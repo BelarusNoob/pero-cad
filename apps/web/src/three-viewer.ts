@@ -104,7 +104,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   host.append(renderer.domElement);
   const camera = new T.OrthographicCamera(-1, 1, 1, -1, .001, 100);
   const controls = new OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true;
+  controls.enableDamping = !window.matchMedia('(pointer: coarse)').matches;
   controls.dampingFactor = .1;
   controls.minZoom = .3;
   controls.maxZoom = 4;
@@ -235,6 +235,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const outlines = new Map<T.BufferGeometry, T.EdgesGeometry>();
   let nextOutline = 0;
   let installedParts = 0;
+  let cameraDirty = false;
   let cssWidth = 1;
   let cssHeight = 1;
   let projection: ProjectionFrame = { halfWidth: 1, halfHeight: 1 };
@@ -344,7 +345,12 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     fixed.obstacles.push(box);
   }
 
-  function render() {
+  function markCameraDirty() {
+    cameraDirty = true;
+  }
+
+  function renderNow() {
+    cameraDirty = false;
     section?.renderOutline();
     renderer.render(world, camera);
     const context = overlay.getContext('2d');
@@ -413,8 +419,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       canvas.height = height;
       const context = canvas.getContext('2d');
       if (!context) return;
-      // Копируем WebGL сразу после render, пока браузер не очистил буфер кадра.
-      render();
+      // Копируем WebGL сразу после отрисовки, пока браузер не очистил буфер кадра.
+      renderNow();
       context.fillStyle = options.dark ? '#172027' : '#e7e0d6';
       context.fillRect(0, 0, width, height);
       context.drawImage(source, 0, 0, width, height);
@@ -477,9 +483,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     placementGesture.reset();
     currentView = view;
     updatePointerControls();
+    const damping = controls.enableDamping;
     controls.enableDamping = false;
     controls.update();
-    controls.enableDamping = true;
+    controls.enableDamping = damping;
     const direction = new T.Vector3(...cameraDirection(scene, view)).normalize();
     const graph = wallLayer?.bounds();
     const frame = graph ? fitBox.clone().union(viewerBox(graph)) : fitBox;
@@ -501,14 +508,14 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     }
     projection = { halfWidth, halfHeight };
     frustum();
-    render();
+    renderNow();
   }
 
   function settleReviewMotion(targets: MotionTargets) {
     options = { ...options, motionTargets: targets };
     if (motionPlayer.setTargets(targets, performance.now(), true)) {
       refreshDimensions();
-      render();
+      renderNow();
     }
   }
 
@@ -581,7 +588,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     frustum();
     controls.update();
     controls.enableDamping = damping;
-    render();
+    renderNow();
     return 'bookmark';
   }
 
@@ -662,7 +669,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   function refreshMaterialDisplay() {
     if (abort.signal.aborted) return;
     for (const part of records) applyDisplay(part);
-    render();
+    renderNow();
   }
 
   function setFastenerHighlight(ids: readonly string[]) {
@@ -678,7 +685,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const redraw = next.enabled !== measurements.enabled || next.showAuthored !== measurements.showAuthored ||
       next.points !== measurements.points;
     measurements = next;
-    if (redraw) render();
+    if (redraw) renderNow();
   }
 
   function applyExplosion() {
@@ -695,7 +702,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     explosionAmount = next;
     applyExplosion();
     frustum();
-    render();
+    renderNow();
   }
 
   function updateMotionDisplay() {
@@ -725,7 +732,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     for (const part of records) applyDisplay(part);
     for (const part of lines) applyLineDisplay(part);
     if (leaveXray) clearXrayMaterials();
-    render();
+    renderNow();
   }
 
   function ensureOutline(part: PartMesh) {
@@ -801,7 +808,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       if (previous) disposePreview(previous);
       previews.set(partId, { material, texture: loaded, sharedTexture: shared });
       for (const record of records) if (record.id === partId) applyDisplay(record);
-      render();
+      renderNow();
       return true;
     };
     if (texture.thumbUrl) {
@@ -821,7 +828,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     for (const preview of previews.values()) disposePreview(preview);
     previews.clear();
     for (const record of records) if (touched.has(record.id)) applyDisplay(record);
-    render();
+    renderNow();
   }
 
   function restoreMaterials() {
@@ -925,7 +932,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     overlay.height = Math.round(cssHeight * pixelRatio);
     overlay.getContext('2d')?.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     frustum();
-    render();
+    renderNow();
   }
 
   const drawingWalls = () => Boolean(wallEditor?.active && currentView === 'top');
@@ -962,7 +969,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     grid.visible = !next;
     if (!drawingWalls() || lengthEditing) stopHover();
     updatePointerControls();
-    render();
+    renderNow();
   }
 
   function syncPlacedParts() {
@@ -991,7 +998,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     placementLayer?.setPending(next?.pending ?? noPendingPlacements);
     syncPlacedParts();
     updatePointerControls();
-    if (placementLayer) render();
+    if (placementLayer) renderNow();
   }
 
   function stopPlacementFrame() {
@@ -1157,7 +1164,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       placementLayer?.setPreview(hint);
       syncPlacedParts();
       onPlacementPreview?.(hint);
-      render();
+      renderNow();
     },
   });
   const pointerUp = (event: PointerEvent) => {
@@ -1274,13 +1281,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   stage.addEventListener('pointerleave', pointerLeave);
   renderer.domElement.addEventListener('contextmenu', contextMenu);
   renderer.domElement.addEventListener('webglcontextlost', contextLost);
-  controls.addEventListener('change', render);
+  controls.addEventListener('change', markCameraDirty);
   renderer.setAnimationLoop(time => {
     const moving = motionPlayer.advance(time);
     if (moving) updateMotionDisplay();
     const addedOutlines = addOutlines();
-    const orbiting = controls.update();
-    if ((moving || addedOutlines || section?.pending()) && !orbiting) render();
+    controls.update();
+    if (cameraDirty || moving || addedOutlines || section?.pending()) renderNow();
   });
   setWallEditor(initialWallEditor);
   setPlacementEditor(initialPlacementEditor);
@@ -1323,7 +1330,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       stopPlacementFrame();
       observer.disconnect();
       renderer.setAnimationLoop(null);
-      controls.removeEventListener('change', render);
+      controls.removeEventListener('change', markCameraDirty);
       controls.dispose();
       renderer.domElement.removeEventListener('webglcontextlost', contextLost);
       renderer.domElement.removeEventListener('pointerdown', placementDown, true);
