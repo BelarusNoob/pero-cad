@@ -31,7 +31,7 @@ function section(root) {
       return [Buffer.of(6), integer(utf16.length / 2), utf16];
     }
     if (typeof value === 'number') {
-      if (Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff)
+      if (!record.real && Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff)
         return [Buffer.of(4), integer(value)];
       return [Buffer.of(5), doubles([value])];
     }
@@ -101,6 +101,41 @@ function catalogEntry(fault) {
     ...(fault === 'catalog-edges' ? [node('Edges', field('Edge', 0))] : []));
 }
 
+function nativeDocument(major, minor, model, ...catalog) {
+  return Buffer.concat([
+    Buffer.of(0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0),
+    section(node('Header', field('Version', minor))),
+    Buffer.of(1, 0, 0, 255, 1),
+    deflateSync(section(node('Document', field('VersionMajor', major), field('VersionMinor', minor), ...catalog, model))),
+  ]);
+}
+
+export function makeAuthoredDimensionB3dFixture() {
+  const square = [[0, 0], [1000, 0], [1000, 1000], [0, 1000]];
+  const panel = node('Obj', ...fields([['ID', 400], ['Type', 4002], ['Name', 'Контрольный куб'], ['Mat', 'Контроль'], ['Thick', 1000]]),
+    contour('Contour', square.map((point, index) => line(point, square[(index + 1) % square.length]))));
+  const real = (name, value) => ({ ...field(name, value), real: true });
+  const dimension = node('Obj', ...fields([['Type', 9000], ['ID', 900], ['Name', 'Размер1'], ['Color', 8421376]]),
+    node('Trans', ...[['X', 0], ['Y', 1000], ['Z', 1000], ['Rx', 0], ['Ry', 0], ['Rz', 0], ['Rw', 1]].map(([key, value]) => real(key, value))),
+    ...[['Size', 1000], ['Length', 84], ['Value', 950], ['TextOffset', 0], ['SignOffset', 1]].map(([key, value]) => real(key, value)));
+  return nativeDocument(23, 15, node('Model', panel, dimension));
+}
+
+export function makeExpandedTreeB3dFixture() {
+  const member = stockPanel(0, 0, undefined);
+  const group = (type, id, name, pose, ...children) => node('Obj', ...fields([['Type', type], ['ID', id], ['Name', name]]),
+    ...(type === 1005 ? [field('JointLength', 0)] : []), node('Params'), pose, node('Objs', ...children));
+  const frame = node('Obj', ...fields([['Type', 1001], ['ID', 205], ['Name', 'Контрольная рамка'],
+    ['Width', 1000], ['Height', 300], ['Depth', 0], ['DatumMode', 6]]), transform(900, 900, 0));
+  const lowest = group(1005, 203, 'Контрольный блок', transform(0, 0, 40), member);
+  const block = group(1004, 202, 'Контрольный узел', transform(0, 30, 0), lowest);
+  const sectionGroup = group(4001, 201, 'Контрольная секция', transform(100, 0, 0), block);
+  const rootPose = node('Trans', ...fields([['X', 10], ['Y', 20], ['Z', 30],
+    ['Rx', 0], ['Ry', 0], ['Rz', Math.SQRT1_2], ['Rw', Math.SQRT1_2]]));
+  const root = group(1005, 200, 'Контрольное изделие', rootPose, frame, sectionGroup);
+  return nativeDocument(23, 15, node('Model', root));
+}
+
 export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts = 1, fault, labels = [] } = {}) {
   const room = node('Obj', ...fields([['Type', 1001], ['Name', 'Контрольная рамка'], ['ID', 100], ['Color', 0],
     ['Width', 2150], ['Height', 1200], ['Depth', 450], ['GridSize', 0], ['LDistance', 0]]), node('Params'));
@@ -112,16 +147,13 @@ export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts
     ...(fault === 'duplicate-catalog-entry' ? [catalogEntry()] : []))];
   if (fault === 'duplicate-catalog-list') catalog.push(node('FurnList', catalogEntry()));
   const model = node('Model', room, group, ...(fault === 'nested-reference' ? [] : fittings));
-  return Buffer.concat([
-    Buffer.of(0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0),
-    section(node('Header', field('Version', 17))),
-    Buffer.of(1, 0, 0, 255, 1),
-    deflateSync(section(node('Document', field('VersionMajor', 25), field('VersionMinor', 17), ...catalog, model))),
-  ]);
+  return nativeDocument(25, 17, model, ...catalog);
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const output = process.argv[2];
-  if (!output || process.argv.length !== 3) throw new Error('Укажите путь нового файла для контрольного B3D.');
-  await writeFile(output, makeWorkshopB3dFixture(), { flag: 'wx' });
+  const [output, mode, extra] = process.argv.slice(2);
+  if (!output || extra !== undefined || (mode !== undefined && mode !== '--expanded-tree'))
+    throw new Error('Укажите путь нового контрольного B3D и при необходимости --expanded-tree.');
+  const fixture = mode === '--expanded-tree' ? makeExpandedTreeB3dFixture() : makeWorkshopB3dFixture();
+  await writeFile(output, fixture, { flag: 'wx' });
 }

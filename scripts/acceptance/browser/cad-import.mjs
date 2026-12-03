@@ -27,7 +27,7 @@ export async function fingerprintFile(file) {
 }
 
 export async function runCadImport({ baseUrl, file, fixtureId = basename(file), partCount, dimensions, toleranceMm = .02,
-  sha256, bytes: expectedBytes, nativeDetails, embeddedPng, profiledCount, profiledDepth, inspectScene }) {
+  sha256, bytes: expectedBytes, nativeDetails, embeddedPng, profiledCount, profiledDepth, inspectScene, expectedGroupChain }) {
   const base = cadAcceptanceOrigin(baseUrl);
   const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
     ? await readFile(process.env.PERO_ACCEPTANCE_INVITE_FILE, 'utf8')
@@ -75,6 +75,17 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     let glbSha256;
     for (const [i, expected] of dimensions.entries()) assert.ok(Math.abs(actual[i] - expected) <= toleranceMm, 'Размеры по данным модели');
     const observed = inspectScene?.(scene);
+    if (expectedGroupChain) {
+      assert.equal(scene.panels.length, 1, 'У контрольного дерева одна видимая панель.');
+      assert.equal(scene.groups.length, expectedGroupChain.length, 'Все уровни группы сохранены.');
+      const byId = new Map(scene.groups.map(group => [group.id, group]));
+      let id = scene.panels[0].groupId;
+      for (const expected of [...expectedGroupChain].reverse()) {
+        assert.equal(id, expected, 'Панель осталась в исходной вложенной группе.');
+        id = byId.get(id)?.parentId;
+      }
+      assert.equal(id, undefined, 'Верхняя группа является корневой.');
+    }
     if (nativeDetails) {
       assert.ok(scene.groups.some(group => group.parentId), 'Сохранились вложенные группы');
       assert.ok(scene.panels.some(panel => panel.bend?.arcDegrees > 0), 'Сохранилась гнутая панель');
@@ -188,7 +199,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     return {
       scenario: `owner-${sourceFormat}-import`, base, fixture: fixtureId, project, revision, partCount, dimensions: actual,
       sourceSha256: source.sha256, sourceBytes: source.bytes, downloadedSha256: downloaded.sha256, downloadedBytes: downloaded.bytes,
-      milling: millingEvidence, observed, glbSha256,
+      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain,
       status: 'passed',
     };
   } finally {
@@ -205,6 +216,7 @@ async function main() {
     height: { type: 'string' },
     depth: { type: 'string' },
     'native-details': { type: 'boolean' },
+    'b3d-group-chain': { type: 'string' },
     'embedded-png': { type: 'boolean' },
     'profiled-cuts': { type: 'string' },
     'profiled-depth': { type: 'string' },
@@ -221,8 +233,11 @@ async function main() {
   assert.ok(profiledCount === undefined || Number.isSafeInteger(profiledCount) && profiledCount > 0, 'Укажите число профильных выборок.');
   assert.ok(profiledDepth === undefined || profiledCount !== undefined && Number.isFinite(profiledDepth) && profiledDepth > 0,
     'Для проверки глубины укажите число профильных выборок.');
+  const expectedGroupChain = values['b3d-group-chain']?.split(',');
+  assert.ok(expectedGroupChain === undefined || expectedGroupChain.length <= 16 && expectedGroupChain.every(id => /^b3d-[0-9]+$/u.test(id)),
+    'Для проверки дерева укажите идентификаторы групп B3D через запятую.');
   const result = await runCadImport({ baseUrl: values['base-url'], file, partCount, dimensions, sha256: values.sha256,
-    nativeDetails: values['native-details'], embeddedPng: values['embedded-png'], profiledCount, profiledDepth });
+    nativeDetails: values['native-details'], embeddedPng: values['embedded-png'], profiledCount, profiledDepth, expectedGroupChain });
   console.log(JSON.stringify(result));
 }
 

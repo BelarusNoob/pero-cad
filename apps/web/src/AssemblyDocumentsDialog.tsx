@@ -97,17 +97,18 @@ export function AssemblyDocumentsDialog({ target, number, onClose, focusAfterClo
       {viewer.showing?.error && <DrawingError title="Не удалось показать сборочный вид" message={viewer.showing.error}
         closeButton={closeButton} onRetry={viewer.retry} />}
       {viewer.showing?.url && <DrawingImage url={viewer.showing.url} alt="Сборочный вид" image={viewer.image} />}
-      <DrawingFormatButtons busy={viewer.activeDownload} disabled={!viewer.showing?.url} onDownload={format => {
+      <DrawingFormatButtons busy={viewer.activeDownload} disabled={!viewer.showing?.url} formats={target.kind === 'offline' ? ['svg'] : undefined} onDownload={format => {
         void viewer.download(format, signal => readAssemblyDocumentsFile(target, { kind: 'view', ...selection, format }, signal));
       }} />
-      <Group gap="xs" role="group" aria-label="Комплект документов выбранного узла">
-        {packages.map(format => <DrawingDownloadButton key={format} label={`Скачать комплект ${format.toUpperCase()}`}
-          action={`package-${format}`} busy={viewer.activeDownload} onClick={() => {
-            void viewer.download(`package-${format}`, signal => readAssemblyDocumentsFile(target, {
-              kind: 'package', scopeKey: scope.key, revisionNumber: number, format,
-            }, signal));
-          }} />)}
-      </Group>
+      {target.kind === 'offline' ? <Text size="sm" className="muted">PNG, PDF и комплект ZIP доступны при подключении к сети.</Text>
+        : <Group gap="xs" role="group" aria-label="Комплект документов выбранного узла">
+          {packages.map(format => <DrawingDownloadButton key={format} label={`Скачать комплект ${format.toUpperCase()}`}
+            action={`package-${format}`} busy={viewer.activeDownload} onClick={() => {
+              void viewer.download(`package-${format}`, signal => readAssemblyDocumentsFile(target, {
+                kind: 'package', scopeKey: scope.key, revisionNumber: number, format,
+              }, signal));
+            }} />)}
+        </Group>}
       {viewer.downloadError && <Text role="alert" size="sm" className="form-error">{viewer.downloadError}</Text>}
     </>}
   </DrawingDialog>;

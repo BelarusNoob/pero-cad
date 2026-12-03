@@ -97,10 +97,10 @@ export function DrawingDownloadButton({ label, action, busy, disabled, onClick }
     leftSection={busy === action ? <Loader size="xs" /> : <Download size={16} aria-hidden="true" />}>{label}</Button>;
 }
 
-const formats: DrawingFileFormat[] = ['svg', 'png', 'pdf'];
+const defaultFormats: DrawingFileFormat[] = ['svg', 'png', 'pdf'];
 
-export function DrawingFormatButtons({ busy, disabled, onDownload }: {
-  busy?: string; disabled?: boolean; onDownload: (format: DrawingFileFormat) => void;
+export function DrawingFormatButtons({ busy, disabled, onDownload, formats = defaultFormats }: {
+  busy?: string; disabled?: boolean; onDownload: (format: DrawingFileFormat) => void; formats?: readonly DrawingFileFormat[];
 }) {
   return <Group gap="xs" role="group" aria-label="Формат чертежа">
     {formats.map(format => <DrawingDownloadButton key={format} label={`Скачать ${format.toUpperCase()}`} action={format}
