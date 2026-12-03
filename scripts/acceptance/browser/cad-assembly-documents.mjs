@@ -10,12 +10,21 @@ import { cadAcceptanceOrigin } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
+  check: { type: 'string' },
   file: { type: 'string' },
   'large-file': { type: 'string' },
   'screenshots-dir': { type: 'string' },
 } });
 const base = cadAcceptanceOrigin(values['base-url']);
-assert.ok(values.file?.toLowerCase().endsWith('.b3d'), 'Укажите контрольное изделие B3D с несколькими узлами.');
+const check = values.check;
+assert.ok(check === undefined || check === 'core' || check === 'volumes', 'Укажите core или volumes в параметре --check.');
+if (check === 'volumes') {
+  assert.ok(values['large-file']?.toLowerCase().endsWith('.b3d'), 'Укажите большой образец B3D через --large-file.');
+  assert.ok(values.file === undefined, 'Для проверки volumes укажите только --large-file.');
+} else {
+  assert.ok(values.file?.toLowerCase().endsWith('.b3d'), 'Укажите контрольное изделие B3D с несколькими узлами.');
+  if (check === 'core') assert.ok(values['large-file'] === undefined, 'Для проверки core укажите только --file.');
+}
 const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
   ? await readFile(process.env.PERO_ACCEPTANCE_INVITE_FILE, 'utf8') : process.env.PERO_ACCEPTANCE_INVITE ?? '').trim();
 assert.ok(invite, 'Укажите приглашение стенда.');
@@ -55,6 +64,15 @@ async function preview(page) {
   await image.evaluate(async element => { await element.decode(); });
   assert.match(await image.getAttribute('src'), /^blob:/u);
   return dialog;
+}
+
+async function openOwnerAssembly(page, projectId) {
+  await page.goto(base + '/?cad=' + projectId);
+  await page.locator('[data-model-phase="ready"]').waitFor({ timeout: 45_000 });
+  const actions = page.getByRole('button', { name: 'Действия модели', exact: true });
+  await actions.tap();
+  await openAssembly(page);
+  return { actions, dialog: await preview(page) };
 }
 
 async function importProject(file, name) {
@@ -114,9 +132,7 @@ async function inspectArchive(download) {
   } finally { await handle.close(); }
 }
 
-try {
-  owner = await browser.newContext(mobile);
-  await json(await owner.request.post(base + '/api/web/session', { data: { token: invite }, maxRedirects: 0 }), 200);
+async function checkCore(page) {
   const { project, url: projectPath } = await importProject(values.file, 'Контроль сборочных видов.b3d');
   const revision = project.revisions[0].id;
   const documents = projectPath + '/revisions/' + revision + '/assembly-documents';
@@ -136,8 +152,8 @@ try {
   const unitPng = await readFileReply(await owner.request.get(documents + '/view?' +
     query({ scope: unit.key, view: 'overview', format: 'png' })), revision, 'image/png');
   assert.equal(unitPng.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-  // С большим образцом проверка всего изделия проходит через скачивание ZIP с томами PDF.
-  const archiveScope = values['large-file']
+  // В CI большой комплект проверяется отдельно. Ручной запуск с одним файлом выгружает всё изделие.
+  const archiveScope = check === 'core' || values['large-file']
     ? units.reduce((smallest, scope) => scope.partIds.length < smallest.partIds.length ? scope : smallest)
     : product;
   const archiveStarted = performance.now();
@@ -147,19 +163,11 @@ try {
   const archive = { scope: archiveScope.kind, parts: archiveScope.partIds.length, bytes: packet.length,
     elapsedMs: Math.round(performance.now() - archiveStarted) };
   if (values['screenshots-dir']) {
-    await mkdir(values['screenshots-dir'], { recursive: true });
     const filename = archiveScope.kind === 'group' ? 'assembly-unit.zip' : 'assembly-product.zip';
     await writeFile(join(values['screenshots-dir'], filename), packet);
   }
 
-  const page = await owner.newPage();
-  page.setDefaultTimeout(20_000);
-  await page.goto(base + '/?cad=' + project.id);
-  await page.locator('[data-model-phase="ready"]').waitFor({ timeout: 45_000 });
-  const actions = page.getByRole('button', { name: 'Действия модели', exact: true });
-  await actions.tap();
-  await openAssembly(page);
-  const dialog = await preview(page);
+  const { actions, dialog } = await openOwnerAssembly(page, project.id);
   const before = await asset(dialog).getAttribute('src');
   const nextView = dialog.getByRole('button', { name: 'Следующий вид', exact: true });
   await nextView.tap();
@@ -208,45 +216,56 @@ try {
   assert.equal((await allow(false)).status(), 200);
   await guestDialog.waitFor({ state: 'hidden' });
   await trigger.waitFor({ state: 'hidden' });
-  let largeArchive;
-  if (values['large-file']) {
-    const large = await importProject(values['large-file'], 'Крупный сборочный комплект.b3d');
-    const largeRevision = large.project.revisions[0].id;
-    const path = large.url + '/revisions/' + largeRevision + '/assembly-documents';
-    const { plan } = await json(await owner.request.get(path), 200);
-    const largeProduct = plan.scopes.find(scope => scope.kind === 'product');
-    assert.equal(largeProduct?.pdfVolumesInZip, true);
-    await page.goto(base + '/?cad=' + large.project.id);
-    await page.locator('[data-model-phase="ready"]').waitFor({ timeout: 45_000 });
-    await actions.tap();
-    await openAssembly(page);
-    const largeDialog = await preview(page);
-    const downloadLink = largeDialog.getByRole('link', { name: 'Скачать ZIP с томами PDF', exact: true });
-    const packageUrl = new URL(await downloadLink.getAttribute('href'), base);
-    assert.equal(packageUrl.origin + packageUrl.pathname, path + '/package');
-    assert.equal(packageUrl.searchParams.get('scope'), largeProduct.key);
-    assert.equal(packageUrl.searchParams.get('format'), 'zip');
-    assert.notEqual(await downloadLink.getAttribute('download'), null);
-    assert.equal(await largeDialog.getByRole('button', { name: 'Скачать комплект PDF', exact: true }).count(), 0);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), mobile.viewport.width);
-    if (values['screenshots-dir']) {
-      await downloadLink.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: join(values['screenshots-dir'], 'assembly-volumes-320.png'), animations: 'disabled' });
-    }
-    const downloadStarted = performance.now();
-    const receiving = page.waitForEvent('download', { predicate: download => download.url() === packageUrl.href, timeout: 120_000 });
-    await downloadLink.tap();
-    const download = await receiving;
-    assert.match(download.suggestedFilename(), /\.zip$/iu);
-    const result = await inspectArchive(download);
-    assert.ok(result.entries > 300);
-    assert.ok(result.pdfVolumes > 1, 'В продуктовом ZIP сохранены PDF-тома.');
-    largeArchive = { ...result, elapsedMs: Math.round(performance.now() - downloadStarted) };
-    if (values['screenshots-dir']) await download.saveAs(join(values['screenshots-dir'], 'assembly-volumes.zip'));
+  return { project: project.id, revision, productParts: product.partIds.length, unitParts: unit.partIds.length,
+    productViews: product.views.length, svgPngPdfZip: true, originalStayedPrivate: true, revoked: true, archive,
+    widths: [320, 390] };
+}
+
+async function checkVolumes(page) {
+  const { project, url } = await importProject(values['large-file'], 'Крупный сборочный комплект.b3d');
+  const revision = project.revisions[0].id;
+  const path = url + '/revisions/' + revision + '/assembly-documents';
+  const { plan } = await json(await owner.request.get(path), 200);
+  const product = plan.scopes.find(scope => scope.kind === 'product');
+  assert.equal(product?.pdfVolumesInZip, true);
+  const { dialog } = await openOwnerAssembly(page, project.id);
+  const downloadLink = dialog.getByRole('link', { name: 'Скачать ZIP с томами PDF', exact: true });
+  const packageUrl = new URL(await downloadLink.getAttribute('href'), base);
+  assert.equal(packageUrl.origin + packageUrl.pathname, path + '/package');
+  assert.equal(packageUrl.searchParams.get('scope'), product.key);
+  assert.equal(packageUrl.searchParams.get('format'), 'zip');
+  assert.notEqual(await downloadLink.getAttribute('download'), null);
+  assert.equal(await dialog.getByRole('button', { name: 'Скачать комплект PDF', exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), mobile.viewport.width);
+  if (values['screenshots-dir']) {
+    await downloadLink.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(values['screenshots-dir'], 'assembly-volumes-320.png'), animations: 'disabled' });
   }
-  console.log(JSON.stringify({ scenario: 'cad-assembly-documents', status: 'passed', project: project.id, revision,
-    productParts: product.partIds.length, unitParts: unit.partIds.length, productViews: product.views.length,
-    svgPngPdfZip: true, originalStayedPrivate: true, revoked: true, archive, largeArchive, widths: [320, 390] }));
+  const downloadStarted = performance.now();
+  const receiving = page.waitForEvent('download', { predicate: download => download.url() === packageUrl.href, timeout: 120_000 });
+  await downloadLink.tap();
+  const download = await receiving;
+  assert.match(download.suggestedFilename(), /\.zip$/iu);
+  const result = await inspectArchive(download);
+  assert.ok(result.entries > 300);
+  assert.ok(result.pdfVolumes > 1, 'В продуктовом ZIP сохранены PDF-тома.');
+  const largeArchive = { ...result, elapsedMs: Math.round(performance.now() - downloadStarted) };
+  if (values['screenshots-dir']) await download.saveAs(join(values['screenshots-dir'], 'assembly-volumes.zip'));
+  return { project: project.id, revision, largeArchive, widths: [320] };
+}
+
+try {
+  owner = await browser.newContext(mobile);
+  await json(await owner.request.post(base + '/api/web/session', { data: { token: invite }, maxRedirects: 0 }), 200);
+  if (values['screenshots-dir']) await mkdir(values['screenshots-dir'], { recursive: true });
+  const page = await owner.newPage();
+  page.setDefaultTimeout(20_000);
+  const core = check === 'volumes' ? undefined : await checkCore(page);
+  const volumes = values['large-file'] ? await checkVolumes(page) : undefined;
+  const report = check === 'volumes'
+    ? { scenario: 'cad-assembly-document-volumes', status: 'passed', ...volumes }
+    : { scenario: 'cad-assembly-documents', status: 'passed', ...core, largeArchive: volumes?.largeArchive };
+  console.log(JSON.stringify(report));
 } catch (failure) {
   let message = failure instanceof Error ? failure.message : String(failure);
   for (const value of [invite, guestToken].filter(Boolean)) message = message.replaceAll(value, '[скрыто]');

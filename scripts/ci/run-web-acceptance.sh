@@ -173,7 +173,7 @@ if run_suite reference-images; then
 fi
 
 if run_suite storage || run_suite viewer || run_suite production-core || run_suite assembly ||
-  run_suite assembly-documents || run_suite assembly-offline; then
+  run_suite mobile-planner || run_suite assembly-offline; then
   docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid "$image" sh -ec '
     pero-b3d-export /tmp/reference-tumba.b3d < crates/b3d-export/fixtures/reference-tumba.json
     cat /tmp/reference-tumba.b3d
@@ -212,6 +212,8 @@ fi
 
 browser_case storage cad-resumable-upload cad-resumable-upload --file "$tmp/reference-tumba.b3d" --parts 80
 browser_case mobile-planner cad-mobile-planner cad-room --layout --planner-review
+browser_case mobile-planner cad-assembly-documents cad-assembly-documents \
+  --check core --file "$tmp/reference-tumba.b3d"
 browser_case storage cad-republish cad-review \
   --file "$tmp/reference-tumba.b3d" --republish --comments --part-name top --embed
 browser_case assembly cad-assembler-session cad-assembler-session
@@ -407,8 +409,8 @@ await writeFile(process.argv[2], makeWorkshopB3dFixture({ panels: 75, references
 NODE
 fi
 
-browser_case assembly-documents cad-assembly-documents cad-assembly-documents \
-  --file "$tmp/reference-tumba.b3d" --large-file "$tmp/assembly-large.b3d"
+browser_case assembly-documents cad-assembly-document-volumes cad-assembly-documents \
+  --check volumes --large-file "$tmp/assembly-large.b3d"
 browser_case b3d-import cad-workshop-b3d cad-workshop-b3d
 browser_case production-core cad-cutting cad-cutting
 browser_case labels cad-labels cad-labels
