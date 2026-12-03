@@ -216,7 +216,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       assert.equal(artifact.status(), 200);
       const bytes = await artifact.body();
       const { verifyGlbParts } = await import('../../../packages/web-model/src/verify-glb.ts');
-      verifyGlbParts(bytes, scene);
+      verifyGlbParts(bytes, scene, { includePreviewParts: sourceFormat === 'b3d' && inspectScene !== undefined });
       glbSha256 = createHash('sha256').update(bytes).digest('hex');
     }
     if (embeddedPng) {
