@@ -121,6 +121,21 @@ export function makeAuthoredDimensionB3dFixture() {
   return nativeDocument(23, 15, node('Model', panel, dimension));
 }
 
+export function makeExpandedTreeB3dFixture() {
+  const member = stockPanel(0, 0, undefined);
+  const group = (type, id, name, pose, ...children) => node('Obj', ...fields([['Type', type], ['ID', id], ['Name', name]]),
+    ...(type === 1005 ? [field('JointLength', 0)] : []), node('Params'), pose, node('Objs', ...children));
+  const frame = node('Obj', ...fields([['Type', 1001], ['ID', 205], ['Name', 'Контрольная рамка'],
+    ['Width', 1000], ['Height', 300], ['Depth', 0], ['DatumMode', 6]]), transform(900, 900, 0));
+  const lowest = group(1005, 203, 'Контрольный блок', transform(0, 0, 40), member);
+  const block = group(1004, 202, 'Контрольный узел', transform(0, 30, 0), lowest);
+  const sectionGroup = group(4001, 201, 'Контрольная секция', transform(100, 0, 0), block);
+  const rootPose = node('Trans', ...fields([['X', 10], ['Y', 20], ['Z', 30],
+    ['Rx', 0], ['Ry', 0], ['Rz', Math.SQRT1_2], ['Rw', Math.SQRT1_2]]));
+  const root = group(1005, 200, 'Контрольное изделие', rootPose, frame, sectionGroup);
+  return nativeDocument(23, 15, node('Model', root));
+}
+
 export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts = 1, fault, labels = [] } = {}) {
   const room = node('Obj', ...fields([['Type', 1001], ['Name', 'Контрольная рамка'], ['ID', 100], ['Color', 0],
     ['Width', 2150], ['Height', 1200], ['Depth', 450], ['GridSize', 0], ['LDistance', 0]]), node('Params'));
@@ -136,7 +151,9 @@ export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const output = process.argv[2];
-  if (!output || process.argv.length !== 3) throw new Error('Укажите путь нового файла для контрольного B3D.');
-  await writeFile(output, makeWorkshopB3dFixture(), { flag: 'wx' });
+  const [output, mode, extra] = process.argv.slice(2);
+  if (!output || extra !== undefined || (mode !== undefined && mode !== '--expanded-tree'))
+    throw new Error('Укажите путь нового контрольного B3D и при необходимости --expanded-tree.');
+  const fixture = mode === '--expanded-tree' ? makeExpandedTreeB3dFixture() : makeWorkshopB3dFixture();
+  await writeFile(output, fixture, { flag: 'wx' });
 }
