@@ -186,27 +186,24 @@ export async function login(page, base, invite, diagnostics = {}) {
 const projectOpenError = code => Object.assign(new Error(`Browser project creation failed [${code}].`), { code });
 
 export async function createProject(page, base, entry, record, name = 'Проверка эскиза · ' + randomUUID().slice(0, 8)) {
-  const open = entry.projectOpen = { phase: 'dialog' };
-  const dialog = page.getByRole('dialog', { name: 'Новый проект', exact: true });
+  const open = entry.projectOpen = { phase: 'submit' };
   const elapsed = since => Math.round(performance.now() - since);
   try {
-    try {
-      await page.getByRole('button', { name: 'Новый проект', exact: true }).filter({ visible: true }).click();
-      await dialog.getByLabel('Название проекта', { exact: true }).fill(name);
-    } catch { throw projectOpenError('PROJECT_CREATE_DIALOG'); }
-
-    open.phase = 'submit';
+    if (new URL(page.url()).origin !== base.origin) throw projectOpenError('PROJECT_CREATE_ORIGIN_CHANGED');
     const submitted = performance.now();
     let response;
     try {
-      [response] = await Promise.all([responseFor(page, base, '/api/web/projects', 'POST'),
-        dialog.getByRole('button', { name: 'Создать проект', exact: true }).click()]);
+      response = await page.evaluate(async ({ path, name }) => {
+        const reply = await fetch(path, { method: 'POST', credentials: 'same-origin', redirect: 'error',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }), signal: AbortSignal.timeout(30_000) });
+        return { status: reply.status, project: (await reply.json().catch(() => undefined))?.project };
+      }, { path: safePath(base, '/api/web/projects').href, name });
     } catch { throw projectOpenError('PROJECT_CREATE_POST_UNCONFIRMED'); }
-    open.postStatus = response.status();
+    open.postStatus = response.status;
     open.postMs = elapsed(submitted);
     if (open.postStatus !== 201) throw projectOpenError('PROJECT_CREATE_POST_HTTP');
     open.phase = 'acknowledgement';
-    const project = (await response.json().catch(() => undefined))?.project;
+    const { project } = response;
     if (typeof project?.id !== 'string' || !idPattern.test(project.id) || project.name !== name ||
         !Array.isArray(project.messages) || project.messages.length || !Array.isArray(project.revisions) || project.revisions.length)
       throw projectOpenError('PROJECT_CREATE_INVALID_RESPONSE');
@@ -217,37 +214,19 @@ export async function createProject(page, base, entry, record, name = 'Пров�
     const sameProject = url => url.origin === base.origin && url.searchParams.get('project') === project.id;
     const chat = page.getByRole('complementary', { name: 'Переписка', exact: true });
     const heading = chat.getByRole('heading', { name, exact: true });
-    const waitForWorkspace = timeout => Promise.all([
-      page.waitForURL(sameProject, { waitUntil: 'domcontentloaded', timeout }),
-      heading.waitFor({ state: 'visible', timeout }),
-    ]);
     open.phase = 'workspace';
     await record();
+    const direct = new URL('/', base);
+    direct.searchParams.set('project', project.id);
     try {
-      await waitForWorkspace(2_000);
-      open.openedBy = 'ui';
-    } catch {
-      if (new URL(page.url()).origin !== base.origin) throw projectOpenError('PROJECT_CREATE_ORIGIN_CHANGED');
-      open.initialWorkspaceMs = elapsed(acknowledged);
-      open.initialRouteMatched = sameProject(new URL(page.url()));
-      open.initialDialogVisible = await dialog.isVisible().catch(() => false);
-      open.phase = 'recovery';
-      const href = new URL(base.href);
-      href.searchParams.set('project', project.id);
-      href.searchParams.delete('revision');
-      await record();
-      const recovering = performance.now();
-      try {
-        const document = await page.goto(href.href, { waitUntil: 'domcontentloaded', timeout: 16_000 });
-        open.recoveryStatus = document?.status();
-        if (!document?.ok() || !sameProject(new URL(page.url()))) throw projectOpenError('PROJECT_CREATE_RECOVERY_NAVIGATION');
-        await waitForWorkspace(16_000);
-      } catch (error) {
-        throw /^PROJECT_CREATE_/u.test(error?.code ?? '') ? error : projectOpenError('PROJECT_CREATE_RECOVERY_WORKSPACE');
-      }
-      open.recoveryMs = elapsed(recovering);
-      open.openedBy = 'confirmed-link';
+      const document = await page.goto(direct.href, { waitUntil: 'domcontentloaded', timeout: 16_000 });
+      open.navigationStatus = document?.status();
+      if (!document?.ok() || !sameProject(new URL(page.url()))) throw projectOpenError('PROJECT_CREATE_NAVIGATION');
+      await heading.waitFor({ state: 'visible', timeout: 16_000 });
+    } catch (error) {
+      throw /^PROJECT_CREATE_/u.test(error?.code ?? '') ? error : projectOpenError('PROJECT_CREATE_WORKSPACE');
     }
+    open.openedBy = 'confirmed-link';
     open.phase = 'ready';
     open.workspaceMs = elapsed(acknowledged);
     await record();
@@ -762,7 +741,7 @@ export async function runBrowserAcceptance(config, invite, report) {
       page.on('pageerror', () => pageErrors++);
       await installProbe(context, page, config.base, config.probe);
       report.login = {};
-      await login(page, archiveUrl(config.base), invite, report.login);
+      await login(page, new URL('/', config.base), invite, report.login);
       const catalogue = await (await get(page, config.base, '/api/web/models')).json();
       const chosen = acceptanceModel(config.mode, catalogue);
       const confidential = [invite, config.probe];

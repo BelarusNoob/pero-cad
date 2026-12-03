@@ -58,10 +58,11 @@ it('открывает подтверждение по фрагменту и у�
   expect(source).toMatch(/<App [^>]*confirmationToken=/);
 });
 
-it('мастер видит недоступный конструктор и отказ на прямых ссылках на конструктор и архив', async () => {
+it('мастер видит недоступный конструктор без отдельного раздела архивных проектов', async () => {
   const source = await readFile(new URL('../../apps/web/src/App.tsx', import.meta.url), 'utf8');
   expect(source).toContain("session?.role === 'master'");
   expect(source).toContain('Конструктор · В разработке');
   expect(source).toMatch(/route\.planner && !sysadmin\)[\s\S]{0,160}Конструктор недоступен/);
-  expect(source).toMatch(/master && archiveRequested\)[\s\S]{0,160}Архив проектов недоступен/);
+  expect(source.includes('Архив проектов')).toBe(false);
+  expect(source.includes("href: '/?archive=1'")).toBe(false);
 });

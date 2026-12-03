@@ -391,7 +391,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(base);
   await page.getByRole('button', { name: 'Загрузить модель', exact: true }).waitFor();
-  await page.getByRole('link', { name: 'Архив проектов', exact: true }).waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Архив проектов', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Создать проект', exact: true }).click();
   await page.getByRole('button', { name: 'На главную', exact: true }).click();
   await page.getByRole('button', { name: 'Создать проект', exact: true }).click();
