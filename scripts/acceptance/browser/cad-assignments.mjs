@@ -159,6 +159,18 @@ try {
   await page.keyboard.press('Escape');
   await drawingDialog.waitFor({ state: 'hidden' });
 
+  const assemblyUrl = api + 'assembly/assignments/' + assignment.id + '/assembly-documents';
+  const assembly = await assembler.request.get(assemblyUrl);
+  assert.equal(assembly.status(), 200);
+  assert.equal((await assembly.json()).revisionId, revisionId);
+  await page.getByRole('button', { name: 'Сборочные виды', exact: true }).tap();
+  const assemblyDialog = page.getByRole('dialog', { name: 'Сборочные виды', exact: true });
+  const assemblyImage = assemblyDialog.getByRole('img', { name: 'Сборочный вид', exact: true });
+  await assemblyImage.waitFor();
+  await assemblyImage.evaluate(async image => { await image.decode(); });
+  await page.keyboard.press('Escape');
+  await assemblyDialog.waitFor({ state: 'hidden' });
+
   const revoked = ownerPage.waitForResponse(response =>
     response.url() === assignedUrl + '/' + assignment.id && response.request().method() === 'DELETE');
   await dialog.getByRole('button', { name: 'Отозвать назначение для ' + worker, exact: true }).tap();
@@ -167,9 +179,11 @@ try {
   assert.equal((await assembler.request.get(api + 'assembly/assignments/' + assignment.id)).status(), 404);
   assert.equal((await assembler.request.get(productionUrl)).status(), 404);
   assert.equal((await assembler.request.get(partDrawingUrl)).status(), 404);
+  assert.equal((await assembler.request.get(assemblyUrl)).status(), 404);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ scenario: 'cad-assignments', parts: 80, firstLoginLinkPreserved: true,
-    revocationRemovedViewer: true, localPng: true, assignedSheet: true, assignedDrawing: true, width: 390, status: 'passed' }));
+    revocationRemovedViewer: true, localPng: true, assignedSheet: true, assignedDrawing: true, assignedAssemblyView: true,
+    width: 390, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
   for (const value of [token, master, worker, masterPassword, temporary, chosen].filter(Boolean)) {

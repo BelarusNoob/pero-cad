@@ -1,7 +1,8 @@
+import type { DrawingFileFormat, AssemblyPackageFormat } from '../../../packages/web-model/src/assembly-document-types.js';
 import type { PanelDrawingEntry, PanelDrawingView } from '../../../packages/web-model/src/part-drawing-types.js';
 import { ApiError } from './api';
 import { readReviewAsset } from './review-api';
-import type { ReviewPublication } from './review-api';
+import type { ReviewDrawingResource, ReviewPublication } from './review-api';
 
 export type PartDrawingTarget = { revisionId: string } & (
   { kind: 'owner'; projectId: string } | { kind: 'assembly'; assignmentId: string } |
@@ -12,9 +13,9 @@ export type PartDrawingSelection = { part: PanelDrawingEntry } & (
   { view: Exclude<PanelDrawingView, 'edge'> } | { view: 'edge'; edge: number }
 );
 
-type DrawingResource = '/drawings' | `/drawings/${string}?${string}`;
+export type DrawingFile = { blob: Blob; filename: string };
 
-async function requestDrawing(target: PartDrawingTarget, asset: DrawingResource, signal: AbortSignal) {
+export async function requestDrawing(target: PartDrawingTarget, asset: ReviewDrawingResource, signal: AbortSignal) {
   if (target.kind === 'review') return readReviewAsset(target.publication, asset, signal);
   signal.throwIfAborted();
   const path = target.kind === 'owner'
@@ -28,7 +29,7 @@ async function requestDrawing(target: PartDrawingTarget, asset: DrawingResource,
   return response;
 }
 
-function exactRevision(target: PartDrawingTarget, revisionId: string | null) {
+export function exactDrawingRevision(target: PartDrawingTarget, revisionId: string | null) {
   if (revisionId !== target.revisionId) throw new ApiError(409, 'Редакция изменилась. Откройте чертежи повторно.');
 }
 
@@ -36,25 +37,42 @@ export async function readPartDrawingList(target: PartDrawingTarget, signal: Abo
   const response = await requestDrawing(target, '/drawings', signal);
   const data = await response.json().catch(() => null) as { revisionId: string; parts: PanelDrawingEntry[] } | null;
   signal.throwIfAborted();
+  if (target.kind === 'review') target.publication.signal.throwIfAborted();
   if (!data || !Array.isArray(data.parts)) throw new ApiError(502, 'Сервер не вернул список чертежей.');
-  exactRevision(target, data.revisionId);
+  exactDrawingRevision(target, data.revisionId);
   return data.parts;
 }
 
-export async function readPartDrawing(target: PartDrawingTarget, selection: PartDrawingSelection, signal: AbortSignal) {
-  const params = new URLSearchParams({ view: selection.view });
-  if (selection.view === 'edge') params.set('edge', String(selection.edge));
-  const response = await requestDrawing(target, `/drawings/${encodeURIComponent(selection.part.partId)}?${params}`, signal);
-  exactRevision(target, response.headers.get('X-Pero-Revision-Id'));
-  if (response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase() !== 'image/svg+xml') {
-    throw new ApiError(502, 'Сервер не вернул чертёж SVG.');
+const drawingMime: Record<DrawingFileFormat | AssemblyPackageFormat, string> = {
+  svg: 'image/svg+xml', png: 'image/png', pdf: 'application/pdf', zip: 'application/zip',
+};
+
+export async function readDrawingFile(target: PartDrawingTarget, response: Response, format: DrawingFileFormat | AssemblyPackageFormat,
+  filename: string, signal: AbortSignal): Promise<DrawingFile> {
+  exactDrawingRevision(target, response.headers.get('X-Pero-Revision-Id'));
+  if (response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase() !== drawingMime[format]) {
+    throw new ApiError(502, `Сервер не вернул файл ${format.toUpperCase()}.`);
   }
   const blob = await response.blob();
   signal.throwIfAborted();
   if (target.kind === 'review') target.publication.signal.throwIfAborted();
-  if (!blob.size) throw new ApiError(502, 'Сервер вернул пустой чертёж.');
-  const number = [...selection.part.number.trim().normalize('NFC').replace(/[^\p{L}\p{N}._-]/gu, '-')].slice(0, 60).join('');
-  return { blob, filename: `detail-${number || 'panel'}-${selection.view}.svg` };
+  if (!blob.size) throw new ApiError(502, 'Сервер вернул пустой файл.');
+  return { blob, filename };
+}
+
+export function safeDrawingName(value: string) {
+  return [...value.trim().normalize('NFC').replace(/[^\p{L}\p{N}._-]/gu, '-')].slice(0, 60).join('');
+}
+
+export async function readPartDrawing(target: PartDrawingTarget, selection: PartDrawingSelection, signal: AbortSignal,
+  format?: DrawingFileFormat) {
+  const params = new URLSearchParams({ view: selection.view });
+  if (selection.view === 'edge') params.set('edge', String(selection.edge));
+  if (format) params.set('format', format);
+  const response = await requestDrawing(target, `/drawings/${encodeURIComponent(selection.part.partId)}?${params}`, signal);
+  const number = safeDrawingName(selection.part.number) || 'panel';
+  const extension = format ?? 'svg';
+  return readDrawingFile(target, response, extension, `detail-${number}-${selection.view}.${extension}`, signal);
 }
 
 export type ReviewDrawingGrant = { signal: AbortSignal; generation: number };
