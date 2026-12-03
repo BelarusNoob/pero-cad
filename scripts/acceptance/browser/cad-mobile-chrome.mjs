@@ -12,6 +12,7 @@ const revisionPath = `${projectPath}/revisions/${revisionId}`;
 const parts = ['left', 'right'].map((partId, index) => ({ partId, number: `${index + 1}`,
   name: index ? 'Правая панель' : 'Левая панель', materialName: 'Фанера', sizeMm: [620, 400, 18], bent: false,
   edges: [{ index: 0, lengthMm: 620 }] }));
+const failedRevisionError = 'Не удалось прочитать B3D. Проверка B3D — неверный заголовок BZ85.';
 
 // Контейнер содержит две реальные сетки одной синтетической панели с разными ID.
 function fixtureGlb() {
@@ -43,16 +44,23 @@ function fixtureGlb() {
   return Buffer.concat([header, json, bin, mesh]);
 }
 
-async function installReadOnlyFixture(context, base) {
+async function installReadOnlyFixture(context, base, failedRevision = false) {
   const updatedAt = '2026-12-03T08:30:00Z';
   const board = 'board';
-  const scene = { units: 'mm', name: 'Проверка мобильного просмотра', modules: [{ id: 'm', name: 'Корпус' }],
+  const name = failedRevision ? 'Контрольная копия' : 'Проверка мобильного просмотра';
+  const scene = { units: 'mm', name, modules: [{ id: 'm', name: 'Корпус' }],
     bounds: { min: [0, 0, 0], max: [1270, 400, 18] },
     materials: [{ id: board, name: 'Фанера', color: '#b59f76', kind: 'board', thickness: 18, unit: 'м²' }],
     panels: parts.map((part, index) => ({ id: part.partId, name: part.name, role: 'loose', moduleId: 'm', materialId: board,
       plane: 'xy', min: [index * 650, 0, 0], max: [index * 650 + 620, 400, 18], holes: [], edges: [] })) };
-  const project = { id: projectId, name: scene.name, kind: 'import', status: 'ready', updatedAt, error: null,
+  const project = { id: projectId, name: scene.name, kind: 'import', status: failedRevision ? 'failed' : 'ready', updatedAt,
+    error: failedRevision ? failedRevisionError : null,
     revisions: [{ id: revisionId, number: 1, createdAt: updatedAt, sourceName: 'Контрольные панели.b3d', sourceFormat: 'b3d' }] };
+  if (failedRevision) {
+    scene.importWarnings = [{ code: 'UNSUPPORTED_B3D_MACHINING', partId: 'left', count: 1 }];
+    scene.motions = [{ id: 'left-drawer', label: 'Ящик', kind: 'drawer', base: 0,
+      tracks: [{ type: 'slide', partIds: ['left'], offset: [0, 0, 120] }] }];
+  }
   const responses = new Map([
     ['/api/web/session', { authenticated: true, role: 'master', demoAvailable: false,
       organization: { id: 'responsive-fixture', name: 'Проверочная мастерская' } }],
@@ -106,14 +114,17 @@ async function readyModel(page) {
 }
 
 async function expectVisibleCanvas(canvas, minimumHeight) {
-  const readable = await canvas.evaluate((element, minimum) => {
+  const measured = await canvas.evaluate(element => {
     const box = element.getBoundingClientRect();
     const workspace = element.closest('.cad-workspace')?.getBoundingClientRect();
     const bottom = Math.min(innerHeight, box.bottom, workspace?.bottom ?? innerHeight);
     const top = Math.max(0, box.top, workspace?.top ?? 0);
-    return bottom - top >= minimum && document.elementFromPoint(box.x + box.width / 2, (top + bottom) / 2) === element;
-  }, minimumHeight);
-  assert.ok(readable, 'Холст 3D виден, его центр не закрыт панелями.');
+    return { height: box.height, visibleHeight: Math.max(0, bottom - top),
+      centerClear: document.elementFromPoint(box.x + box.width / 2, (top + bottom) / 2) === element };
+  });
+  assert.ok(measured.visibleHeight >= minimumHeight && measured.centerClear,
+    'Видимая высота холста 3D должна быть не менее ' + minimumHeight + ' px, центр должен оставаться доступен. ' + JSON.stringify(measured));
+  return measured;
 }
 
 async function expectViewportHelpClear(canvas) {
@@ -147,6 +158,63 @@ async function scrollLandscapeDialog(page, dialog) {
   assert.equal(await page.locator('.cad-workspace').evaluate(element => element.scrollTop), pageBefore,
     'Прокрутка диалога не сдвигает просмотр модели за ним.');
   return dialog.evaluate((element, top) => element.scrollTop - top, before.top);
+}
+
+async function checkFailedRevision(browser, base, screenshotDir) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    serviceWorkers: 'block', reducedMotion: 'reduce' });
+  try {
+    const { writes, unexpectedReads } = await installReadOnlyFixture(context, base, true);
+    const page = await context.newPage();
+    page.setDefaultTimeout(13_000);
+    const errors = [];
+    page.on('pageerror', failure => errors.push(failure.message));
+    await page.goto(base + '/?cad=' + projectId + '&revision=' + revisionId);
+    const model = await readyModel(page);
+    const canvas = model.locator('canvas');
+    const alert = page.getByRole('alert').filter({ hasText: failedRevisionError });
+    const warning = page.getByRole('button', { name: 'Предупреждения модели', exact: true });
+    const motion = page.getByRole('button', { name: 'Открыть всё', exact: true });
+    for (const control of [alert, warning, motion]) {
+      await control.waitFor();
+      const box = await control.boundingBox();
+      assert.ok(box && box.y >= 0 && box.y + box.height <= 844, 'Сообщение и кнопки доступны при открытии редакции.');
+    }
+    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'failed-revision-390.png'), animations: 'disabled' });
+    const measured = await expectVisibleCanvas(canvas, 400);
+    await fitPage(page, 390);
+
+    const workspace = page.locator('.cad-workspace');
+    const before = await workspace.evaluate(element => ({
+      top: element.scrollTop, total: element.scrollHeight - element.clientHeight, horizontal: element.scrollWidth - element.clientWidth,
+    }));
+    assert.equal(before.horizontal, 0, 'У области модели нет горизонтального переполнения.');
+    assert.ok(before.total > 0, 'Нижние элементы доступны через прокрутку области модели.');
+    const alertBox = await alert.boundingBox();
+    assert.ok(alertBox);
+    await page.mouse.move(alertBox.x + alertBox.width / 2, alertBox.y + alertBox.height / 2);
+    await page.mouse.wheel(0, 200);
+    await page.waitForFunction(top => document.querySelector('.cad-workspace').scrollTop > top, before.top);
+    const scrolled = await workspace.evaluate((element, top) => element.scrollTop - top, before.top);
+    const details = await page.locator('.details-button').boundingBox();
+    assert.ok(details && details.y >= 0 && details.y + details.height <= 844, 'После прокрутки доступны детали редакции.');
+
+    await warning.focus();
+    await warning.tap();
+    const dialog = page.getByRole('dialog', { name: 'Предупреждения модели', exact: true });
+    await dialog.getByText('Пропущенные обработки в 3D', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await warning.and(page.locator(':focus')).waitFor();
+    await motion.tap();
+    await page.getByRole('button', { name: 'Закрыть всё', exact: true }).waitFor();
+    assert.deepEqual(writes, [], 'Синтетическая проверка не отправляет изменяющих запросов.');
+    assert.deepEqual(unexpectedReads, [], 'Запросы ошибочной редакции обслуживает синтетический набор.');
+    assert.deepEqual(errors, [], 'Нет исключений браузера после ошибки редакции.');
+    return { ...measured, scrolled, warningFocusRestored: true, motionWorks: true };
+  } finally {
+    await context.close();
+  }
 }
 
 const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, 'screenshots-dir': { type: 'string' } } });
@@ -220,8 +288,11 @@ try {
   assert.deepEqual(writes, [], 'Синтетическая проверка не отправляет изменяющих запросов.');
   assert.deepEqual(unexpectedReads, [], 'Все запросы сценария обслуживает синтетический набор.');
   assert.deepEqual(errors, [], 'Нет исключений браузера.');
+  await context.close();
+  const failedRevision = await checkFailedRevision(browser, base, screenshotDir);
   console.log(JSON.stringify({ scenario: 'cad-mobile-chrome', status: 'passed', data: 'synthetic', widths: [320, 390, 844],
-    landscapeHeight: 390, scrolled, help, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true }));
+    landscapeHeight: 390, scrolled, help, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true,
+    failedRevision }));
 } finally {
   await browser.close();
 }
