@@ -22,6 +22,7 @@ import { CadAssemblyPushStore } from './cad-assembly-push-store.js';
 import { createCadAssemblyPushWorker } from './cad-assembly-push-worker.js';
 import { registerCadAssemblyRoutes } from './cad-assembly-routes.js';
 import { CadAssemblyStore } from './cad-assembly-store.js';
+import { compressGlbOnSend } from './cad-asset-encoding.js';
 import { registerCadCuttingRoutes } from './cad-cutting-routes.js';
 import { CadCuttingStore } from './cad-cutting-store.js';
 import { createCadImportWorker } from './cad-import-worker.js';
@@ -263,6 +264,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   app.addHook('onRoute', (route) => {
     route.config = { ...route.config, webEndpoint: true };
   });
+  app.addHook('onSend', compressGlbOnSend);
   let sessionCleanup: NodeJS.Timeout | undefined;
   const pruneSessions = () => Promise.all([store.pruneExpiredSessions(), accounts.pruneExpiredRegistrations()]).catch(() => {
     console.error('Сайт: очистка истёкших сессий и подтверждений не завершена.');

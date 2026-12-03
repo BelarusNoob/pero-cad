@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { buffer } from 'node:stream/consumers';
-import { gunzipSync } from 'node:zlib';
+import * as zlib from 'node:zlib';
 import Fastify from 'fastify';
 import { unzipSync } from 'fflate';
 import { expect, it, vi } from 'vitest';
@@ -75,7 +75,7 @@ it('сжимает только сборочные SVG по запросу и х
       if (isOfflineAssemblySvgPath(path)) {
         expect(rawManifest.files[index].mime).toBe('image/svg+xml');
         expect(mime).toBe('application/gzip');
-        expect(gunzipSync(gzipFiles[path]).equals(rawFiles[path])).toBe(true);
+        expect(zlib.gunzipSync(gzipFiles[path]).equals(rawFiles[path])).toBe(true);
         expect(bytes).toBeLessThan(rawManifest.files[index].bytes);
         const content = gzipFiles[path];
         const expected = [];
@@ -89,6 +89,43 @@ it('сжимает только сборочные SVG по запросу и х
       }
     }
     expect(gzip.rawPayload.length).toBeLessThan(raw.rawPayload.length);
+    expect(store.getForAssembler).toHaveBeenCalledWith('session', assignment.id);
+  } finally {
+    await app.close();
+  }
+});
+
+it('передаёт ZIP назначения с согласованным HTTP-кодированием и прежним SHA-256', async () => {
+  const store = {
+    getForAssembler: vi.fn().mockResolvedValue(assignment),
+    asset: vi.fn(async (_session: string, _key: string, _revisionId: string, kind: string) => kind === 'glb' ? glb : scene),
+  } as unknown as CadAssemblyStore;
+  const cad = { getAssignedOwnerAppearance: async () => [] } as unknown as CadStore;
+  const app = Fastify();
+  registerCadAssemblyRoutes(app, { store, cad, requireMaster: async () => 'organization', requireAssembler: async () => 'session' });
+  const url = `/assembly/assignments/${assignment.id}/revisions/${assignment.revision.id}/offline`;
+  try {
+    const format = { [offlineArchiveFormatHeader]: offlineGzipAssemblySvg };
+    const raw = await app.inject({ url, headers: format });
+    const gzip = await app.inject({ url, headers: { ...format, 'accept-encoding': 'gzip, zstd;q=0.1' } });
+    const preferred = await app.inject({ url, headers: { ...format, 'accept-encoding': 'zstd, gzip;q=0.8' } });
+    expect(raw.statusCode).toBe(200);
+    expect(raw.headers['content-encoding']).toBeUndefined();
+    expect(gzip.statusCode).toBe(200);
+    expect(gzip.headers).toMatchObject({
+      'content-type': 'application/zip', 'content-encoding': 'gzip', 'cache-control': 'private, no-store',
+      'x-robots-tag': 'noindex, nofollow', 'x-pero-revision-id': assignment.revision.id,
+      'content-disposition': raw.headers['content-disposition'],
+    });
+    expect(gzip.headers.vary).toMatch(/\baccept-encoding\b/iu);
+    expect(gzip.headers['content-length']).toBeUndefined();
+    const decoded = zlib.gunzipSync(gzip.rawPayload);
+    expect(digest(decoded)).toBe(digest(raw.rawPayload));
+    expect(digest(unzipSync(decoded)['model.glb'])).toBe(digest(glb));
+    const zstd = typeof zlib.createZstdCompress === 'function';
+    expect(preferred.headers['content-encoding']).toBe(zstd ? 'zstd' : 'gzip');
+    expect(digest(zstd ? zlib.zstdDecompressSync(preferred.rawPayload) : zlib.gunzipSync(preferred.rawPayload)))
+      .toBe(digest(raw.rawPayload));
     expect(store.getForAssembler).toHaveBeenCalledWith('session', assignment.id);
   } finally {
     await app.close();
@@ -114,7 +151,7 @@ it('сохраняет сборочный лист ровно в предела�
   })));
   const archived = readManifest(files).files.filter(file => isOfflineAssemblySvgPath(file.path));
   expect(archived.map(file => [file.path, file.mime])).toEqual([[offlineAssemblyPath(0, 0), 'application/gzip']]);
-  expect(gunzipSync(files[offlineAssemblyPath(0, 0)]).length).toBe(offlineAssemblySvgByteLimit);
+  expect(zlib.gunzipSync(files[offlineAssemblyPath(0, 0)]).length).toBe(offlineAssemblySvgByteLimit);
   expect(files[offlineAssemblyPath(0, 1)]).toBeUndefined();
   expect(files[offlineAssemblyPath(0, 2)]).toBeUndefined();
 });
