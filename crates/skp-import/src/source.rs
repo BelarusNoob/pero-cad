@@ -215,6 +215,23 @@ fn saved_section_matches_root(model: &Model, page: &Scene) -> bool {
 
 impl Visibility {
     pub fn from_model(model: &Model) -> Result<Self> {
+        // Резервный проход читает плоскости определения без указателя активной плоскости.
+        if model.container == Container::Stream
+            && model
+                .rendering
+                .as_ref()
+                .is_none_or(|rendering| rendering.section_cuts())
+            && model
+                .diagnostics
+                .iter()
+                .any(|entry| matches!(entry, Diagnostic::WholeFileRefused { .. }))
+            && model
+                .geometry
+                .iter()
+                .any(|run| run.def_index.is_some() && !run.sections.is_empty())
+        {
+            return Err("Не удалось подтвердить активную плоскость вложенного сечения SKP.");
+        }
         let active = model
             .selected_scene
             .and_then(|index| model.scenes.get(index));
@@ -288,6 +305,7 @@ mod test_support;
 mod saved_scene_tests {
     use super::{Visibility, decode, test_support::fixture};
     use crate::SavedSectionPlane;
+    use skpwright::Diagnostic;
 
     #[test]
     fn restores_confirmed_root_sections_from_six_native_saved_scenes() {
@@ -319,7 +337,9 @@ mod saved_scene_tests {
             for &hidden in &model.scenes[index].hidden_entities {
                 assert!(!visibility.visible(false, hidden, 0).unwrap());
             }
-            let section = SavedSectionPlane::from_root(&model, root).unwrap().unwrap();
+            let section = SavedSectionPlane::from_run(&model, root, None)
+                .unwrap()
+                .unwrap();
             assert_eq!(section.normal, normal);
             assert!((section.constant_mm - elevation_mm).abs() < 1e-8);
             assert_eq!(section.line_color, "#000000");
@@ -352,6 +372,33 @@ mod saved_scene_tests {
         model.scenes[index] = original;
         model.scenes[index].rendering.as_mut().unwrap().section_fill = Some(true);
         assert!(Visibility::from_model(&model).is_err());
+    }
+
+    #[test]
+    fn refuses_unknown_group_section_state_after_legacy_fallback() {
+        let mut model = decode(&fixture("2017", "section-plane.skp")).unwrap();
+        let run = model
+            .geometry
+            .iter_mut()
+            .find(|run| !run.sections.is_empty())
+            .unwrap();
+        run.def_index = Some(1);
+        run.active_section = None;
+        model.diagnostics.push(Diagnostic::WholeFileRefused {
+            detail: "Контрольное нетипизированное чтение".into(),
+        });
+        assert!(model.rendering.as_ref().unwrap().section_cuts());
+        assert_eq!(
+            Visibility::from_model(&model).err(),
+            Some("Не удалось подтвердить активную плоскость вложенного сечения SKP.")
+        );
+        model.rendering.as_mut().unwrap().section_display &= !2;
+        assert!(Visibility::from_model(&model).is_ok());
+        model.rendering.as_mut().unwrap().section_display |= 2;
+        for run in &mut model.geometry {
+            run.sections.clear();
+        }
+        assert!(Visibility::from_model(&model).is_ok());
     }
 
     #[test]
@@ -393,7 +440,7 @@ mod saved_scene_tests {
             .find(|run| run.def_index.is_none())
             .unwrap();
         assert_eq!(
-            SavedSectionPlane::from_root(&model, root).err(),
+            SavedSectionPlane::from_run(&model, root, None).err(),
             Some("Расширенные настройки заливки сечения SKP пока не поддерживаются."),
         );
     }
@@ -417,7 +464,7 @@ mod saved_scene_tests {
         ] {
             model.rendering.as_mut().unwrap().section_fill_color = color;
             assert_eq!(
-                SavedSectionPlane::from_root(&model, root).err(),
+                SavedSectionPlane::from_run(&model, root, None).err(),
                 Some(message)
             );
         }

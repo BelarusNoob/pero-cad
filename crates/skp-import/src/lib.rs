@@ -91,9 +91,21 @@ struct SavedSectionPlane {
     fill_color: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupSectionPlane {
+    group_id: String,
+    #[serde(flatten)]
+    plane: SavedSectionPlane,
+}
+
 impl SavedSectionPlane {
-    fn from_root(model: &Model, root: &GeometryRun) -> Result<Option<Self>> {
-        let Some(pid) = root.active_section else {
+    fn from_run(
+        model: &Model,
+        run: &GeometryRun,
+        transform: Option<&PlacementTransform>,
+    ) -> Result<Option<Self>> {
+        let Some(pid) = run.active_section else {
             return Ok(None);
         };
         let rendering = model
@@ -108,18 +120,25 @@ impl SavedSectionPlane {
             return Err("В SKP не удалось прочитать настройки заливки сечения.");
         }
         let invalid = "Не удалось прочитать активную секущую плоскость SKP.";
-        let mut matches = root.sections.iter().filter(|plane| plane.pid == pid);
+        let mut matches = run.sections.iter().filter(|plane| plane.pid == pid);
         let plane = matches.next().ok_or(invalid)?;
         if pid == 0 || matches.next().is_some() {
             return Err(invalid);
         }
         let [a, b, c, d] = plane.plane;
-        let normal = DVec3::new(a, b, c);
+        let local = DVec3::new(a, b, c);
+        let (normal, offset) = transform.map_or((local, d), |placement| {
+            placement.world_plane(local, d * 25.4)
+        });
         let length = normal.length();
         if !length.is_finite() || length <= f64::EPSILON {
             return Err(invalid);
         }
-        let constant_mm = d / length * 25.4;
+        let constant_mm = if transform.is_some() {
+            offset / length
+        } else {
+            offset / length * 25.4
+        };
         if !constant_mm.is_finite() {
             return Err(invalid);
         }
@@ -200,6 +219,7 @@ struct Converter<'a> {
     gltf: Gltf,
     parts: Vec<Part>,
     groups: Vec<Group>,
+    group_section_planes: Vec<GroupSectionPlane>,
     paints: BTreeMap<u16, Paint<'a>>,
     production: OclSource,
     normals: BTreeMap<Option<usize>, Rc<CornerNormals>>,
@@ -266,6 +286,7 @@ impl<'a> Converter<'a> {
             gltf: Gltf::default(),
             parts: Vec::new(),
             groups: Vec::new(),
+            group_section_planes: Vec::new(),
             paints: BTreeMap::new(),
             production: OclSource::new(model),
             normals: BTreeMap::new(),
@@ -347,6 +368,12 @@ impl<'a> Converter<'a> {
         if children.is_empty() {
             return Ok(None);
         }
+        if let Some(plane) = SavedSectionPlane::from_run(self.model, run, Some(&transform))? {
+            self.group_section_planes.push(GroupSectionPlane {
+                group_id: id.clone(),
+                plane,
+            });
+        }
         self.groups.push(Group {
             id: id.clone(),
             module_id: MODULE,
@@ -424,9 +451,6 @@ impl<'a> Converter<'a> {
         group: Option<&str>,
         name: &str,
     ) -> Result<Vec<usize>> {
-        if run.def_index.is_some() && run.active_section.is_some() {
-            return Err("Сохраните SKP с отключёнными секущими плоскостями.");
-        }
         if run.topology.images_placed > run.images.len() {
             return Err("Не удалось прочитать все вставленные изображения SKP.");
         }
@@ -657,7 +681,7 @@ impl<'a> Converter<'a> {
             .find(|run| run.def_index.is_none());
         self.locate_dimensions(root, &DMat4::IDENTITY, &[]);
         let (mut children, section_plane) = if let Some(root) = root {
-            let section_plane = SavedSectionPlane::from_root(self.model, root)?;
+            let section_plane = SavedSectionPlane::from_run(self.model, root, None)?;
             let nodes = self.run_parts(
                 root,
                 &PlacementTransform::new(DMat4::IDENTITY)?,
@@ -716,6 +740,17 @@ pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
     let mut converter = Converter::new(&model)?;
     let title = label(title, "Модель SketchUp");
     let (root, section_plane) = converter.render_root(&title)?;
+    if !converter.group_section_planes.is_empty()
+        && (section_plane
+            .as_ref()
+            .is_some_and(|plane| plane.fill_color.is_some())
+            || converter
+                .group_section_planes
+                .iter()
+                .any(|entry| entry.plane.fill_color.is_some()))
+    {
+        return Err("Заливка при вложенных сечениях SKP пока не поддерживается.");
+    }
     let mut material_list: Vec<Value> = converter.paints.values().map(|paint| {
         let [red, green, blue] = paint.color;
         json!({ "id": paint.id, "name": paint.name, "kind": if paint.editable { "board" } else { "component" },
@@ -739,6 +774,9 @@ pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
     }
     if let Some(section_plane) = section_plane {
         scene["sectionPlane"] = json!(section_plane);
+    }
+    if !converter.group_section_planes.is_empty() {
+        scene["groupSectionPlanes"] = json!(converter.group_section_planes);
     }
     let scene_json =
         serde_json::to_vec(&scene).map_err(|_| "Не удалось записать метаданные SKP.")?;

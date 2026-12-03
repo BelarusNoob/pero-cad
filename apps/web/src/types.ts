@@ -107,9 +107,18 @@ export interface AuthoredDimension {
   labelPosition?: Vec3;
 }
 
+export interface SectionPlane {
+  normal: Vec3;
+  constantMm: number;
+  lineColor: string;
+  lineWidthPx: number;
+  fillColor?: string;
+}
+
 export interface Scene {
   referenceView?: { direction: Vec3; flipDepth: boolean };
-  sectionPlane?: { normal: Vec3; constantMm: number; lineColor: string; lineWidthPx: number; fillColor?: string };
+  sectionPlane?: SectionPlane;
+  groupSectionPlanes?: (SectionPlane & { groupId: string })[];
   name: string;
   units: 'mm';
   modules: { id: string; name: string }[];

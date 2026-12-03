@@ -442,10 +442,18 @@ export type AuthoredDimension = {
   label?: string;
   labelPosition?: Vec3;
 };
+/** Видимая сторона сохранённого сечения удовлетворяет dot(normal, xyzMm) + constantMm >= 0. */
+export type SectionPlane = {
+  normal: Vec3;
+  constantMm: number;
+  lineColor: string;
+  lineWidthPx: number;
+  fillColor?: string;
+};
 export type Scene = {
   referenceView?: { direction: Vec3; flipDepth: boolean };
-  /** Видимая сторона сохранённого сечения удовлетворяет dot(normal, xyzMm) + constantMm >= 0. */
-  sectionPlane?: { normal: Vec3; constantMm: number; lineColor: string; lineWidthPx: number; fillColor?: string };
+  sectionPlane?: SectionPlane;
+  groupSectionPlanes?: (SectionPlane & { groupId: string })[];
   units: 'mm';
   name: string;
   modules: { id: string; name: string }[];

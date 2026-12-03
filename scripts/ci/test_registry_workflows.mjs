@@ -90,12 +90,14 @@ test('Отделяет сборку зависимостей конвертер�
   const dependencies = dockerfile.split(' AS skp-dependencies\n')[1]?.split('\nFROM ')[0] ?? '';
   const converter = dockerfile.split('FROM skp-dependencies AS skp\n')[1]?.split('\nFROM ')[0] ?? '';
   assert.match(dependencies, /^COPY crates\/skp-import\/Cargo\.toml crates\/skp-import\/Cargo\.lock \.\/$/mu);
-  assert.equal(dependencies.match(/^COPY /gmu)?.length, 1);
+  assert.match(dependencies, /^COPY crates\/skp-import\/skpwright\/ \.\/skpwright\/$/mu);
+  assert.equal(dependencies.match(/^COPY /gmu)?.length, 2);
+  assert.ok(dependencies.indexOf('COPY crates/skp-import/skpwright/') < dependencies.indexOf('cargo vendor'));
   assert.match(dependencies, /src\/main\.rs[\s\S]*src\/lib\.rs[\s\S]*cargo vendor --locked vendor[\s\S]*cargo build --release --offline --locked/u);
   assert.match(converter, /^COPY crates\/skp-import\/src\/ \.\/src\/$/mu);
   assert.match(converter, /touch src\/main\.rs src\/lib\.rs && cargo build --release --offline --locked/u);
   assert.doesNotMatch(converter, /cargo vendor/u);
-  assert.match(converter, /-cf \/out\/pero-skp-import-source\.tar Cargo\.toml Cargo\.lock LICENSE NOTICE\.md README\.md src \.cargo\/config\.toml vendor[\s\S]*gzip -n/u);
+  assert.match(converter, /-cf \/out\/pero-skp-import-source\.tar Cargo\.toml Cargo\.lock LICENSE NOTICE\.md README\.md src \.cargo\/config\.toml vendor skpwright[\s\S]*gzip -n/u);
 });
 
 function invokeRegistry(...args) {

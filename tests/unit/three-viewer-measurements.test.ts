@@ -3,7 +3,7 @@ import type { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createViewer } from '../../apps/web/src/three-viewer.js';
 import type { DisplayOptions, ViewerMeasurementPoint, ViewerState } from '../../apps/web/src/three-viewer.js';
-import type { Motion, Panel, Scene, Vec3 } from '../../apps/web/src/types.js';
+import type { Motion, Panel, Scene, SectionPlane, Vec3 } from '../../apps/web/src/types.js';
 
 const hooks = vi.hoisted(() => ({
   load: vi.fn(), preview: vi.fn(), render: vi.fn<(camera: T.OrthographicCamera, world: T.Scene) => void>(),
@@ -271,6 +271,105 @@ it('привязка линейки к краю сечения пропуска�
   expect(onPick.mock.lastCall![0].point[1]).toBeLessThanOrEqual(495.001);
 });
 
+const highCut: SectionPlane = { normal: [0, -1, 0], constantMm: 0, lineColor: '#236aff', lineWidthPx: 3 };
+const sideCut: SectionPlane = { normal: [1, 0, 0], constantMm: 0, lineColor: '#287f59', lineWidthPx: 2 };
+const sectionGroupScene: Scene = { ...scene,
+  groups: [
+    { id: 'cabinet', name: 'Шкаф', moduleId: 'module' },
+    { id: 'inner', name: 'Вложенный узел', moduleId: 'module', parentId: 'cabinet' },
+    { id: 'adjacent', name: 'Соседняя деталь', moduleId: 'module' },
+  ],
+  panels: [{ ...scene.panels[0], groupId: 'inner' },
+    { ...plate('front', [700, -200, -270], [1100, 200, -230]), groupId: 'adjacent' }],
+};
+
+function sectionFixture(source: Scene) {
+  const f = fixture(true, 390, source);
+  f.full.front.position.x = .9;
+  f.full.front.material = f.full.board.material;
+  return f;
+}
+
+it('режет дочернюю деталь двумя плоскостями. Соседняя деталь с тем же материалом остаётся видимой', async () => {
+  const f = sectionFixture({ ...sectionGroupScene, groupSectionPlanes: [
+    { ...highCut, groupId: 'cabinet' }, { ...sideCut, groupId: 'inner' },
+  ] });
+  const shared = f.full.front.material;
+  const shader = vi.fn();
+  shared.onBeforeCompile = shader;
+  await f.attach();
+  hooks.animate.mock.lastCall![0]!(1000);
+  const board = f.full.board;
+  expect(board.material).not.toBe(shared);
+  expect(board.material.onBeforeCompile).toBe(shader);
+  expect(board.material.clippingPlanes).toHaveLength(2);
+  expect(f.full.front.material).toBe(shared);
+  expect(shared.clippingPlanes).toBeNull();
+  expect(board.geometry.getAttribute('position').count).toBe(24);
+
+  f.tap(board, [.25, .35, -.02]);
+  expect(f.onSelect).toHaveBeenLastCalledWith(undefined);
+  f.tap(board, [-.25, -.35, -.02]);
+  expect(f.onSelect).toHaveBeenLastCalledWith(undefined);
+  f.tap(board, [.25, -.35, -.02]);
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'board' }));
+  f.tap(f.full.front, [0, .1, -.02]);
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'front' }));
+
+  const world = hooks.render.mock.lastCall![1];
+  const contours = world.getObjectsByProperty('isLineSegments2', true).filter(line => line.visible) as LineSegments2[];
+  expect(contours.map(line => line.material.color.getHexString()).sort()).toEqual(['236aff', '287f59']);
+  const high = contours.find(line => line.material.color.getHexString() === '236aff')!;
+  const side = contours.find(line => line.material.color.getHexString() === '287f59')!;
+  expect(high.material.clippingPlanes).toHaveLength(1);
+  expect(high.material.clippingPlanes![0].normal.distanceTo(new T.Vector3(1, 0, 0))).toBeCloseTo(0);
+  expect(side.material.clippingPlanes).toHaveLength(1);
+  expect(side.material.clippingPlanes![0].normal.distanceTo(new T.Vector3(0, -1, 0))).toBeCloseTo(0);
+
+  const onPick = vi.fn<(point: ViewerMeasurementPoint) => void>();
+  f.viewer.setMeasurementOptions({ enabled: true, showAuthored: false, points: [], onPick });
+  f.tap(board, [.25, .35, -.02]);
+  expect(onPick).not.toHaveBeenCalled();
+  f.tap(board, [.25, -.35, -.02]);
+  f.tap(f.full.front, [0, .1, -.02]);
+  expect(onPick.mock.calls.map(([point]) => point.partId)).toEqual(['board', 'front']);
+
+  f.viewer.setOptions({ ...initial, panelStyle: 'wire' });
+  const edge = board.children.find(child => child.type === 'LineSegments') as T.LineSegments<T.BufferGeometry, T.LineBasicMaterial>;
+  const edgePaint = edge.material;
+  expect(edgePaint.clippingPlanes).toHaveLength(2);
+  expect(edgePaint.color.getHexString()).toBe('43565f');
+  f.viewer.setOptions({ ...initial, panelStyle: 'wire', dark: true });
+  expect(edge.material).toBe(edgePaint);
+  expect(edgePaint.color.getHexString()).toBe('b3c5cd');
+});
+
+it('сохраняет общую плоскость вместе с местной и освобождает клон материала без общей карты', async () => {
+  const f = sectionFixture({ ...sectionGroupScene, sectionPlane: sideCut,
+    groupSectionPlanes: [{ ...highCut, groupId: 'cabinet' }],
+  });
+  const shared = f.full.front.material;
+  shared.map = new T.Texture();
+  const disposeMap = vi.spyOn(shared.map, 'dispose');
+  await f.attach();
+  const inside = f.full.board.material, outside = f.full.front.material;
+  expect(inside.clippingPlanes).toHaveLength(2);
+  expect(outside.clippingPlanes).toHaveLength(1);
+  expect(inside.map).toBe(shared.map);
+  expect(outside.map).toBe(shared.map);
+  expect(shared.clippingPlanes).toBeNull();
+  const disposeInside = vi.spyOn(inside, 'dispose'), disposeOutside = vi.spyOn(outside, 'dispose');
+  shared.dispose();
+  expect(disposeInside).toHaveBeenCalledOnce();
+  expect(disposeOutside).toHaveBeenCalledOnce();
+  expect(disposeMap).not.toHaveBeenCalled();
+  f.viewer.close();
+  active = undefined;
+  expect(disposeInside).toHaveBeenCalledOnce();
+  expect(disposeOutside).toHaveBeenCalledOnce();
+  expect(disposeMap).toHaveBeenCalledOnce();
+});
+
 it('открывает меню детали при click тача, который завершает её выбор', async () => {
   const f = fixture(true, 390);
   await f.attach();
@@ -325,6 +424,34 @@ it('показывает отдельный контур, выбирает ег�
   expect(wire.visible).toBe(false);
   f.tap(wire, [0, 0, 0]);
   expect(onPick).toHaveBeenCalledTimes(2);
+});
+
+it('применяет местное сечение к самостоятельному отрезку и его привязкам', async () => {
+  const original = new T.LineBasicMaterial();
+  const line = new T.LineSegments(new T.BufferGeometry()
+    .setAttribute('position', new T.Float32BufferAttribute([-.1, 0, 0, .1, 0, 0], 3)), original);
+  line.userData.partId = 'reference';
+  const source: Scene = { ...scene, panels: [],
+    groups: [{ id: 'group', name: 'Эскиз', moduleId: 'module' }],
+    groupSectionPlanes: [{ ...sideCut, groupId: 'group' }],
+    previewParts: [{ id: 'reference', name: 'Отрезок', moduleId: 'module', groupId: 'group', materialId: 'stock',
+      primitive: 'lines', role: 'component', appearanceEditable: false, min: [-100, 0, 0], max: [100, 0, 0] }],
+  };
+  const f = fixture(true, 390, source, undefined, line);
+  await f.attach();
+  expect(line.material.clippingPlanes).toHaveLength(1);
+  expect(original.clippingPlanes).toBeNull();
+  f.tap(line, [-.08, 0, 0]);
+  expect(f.onSelect).toHaveBeenLastCalledWith(undefined);
+  f.tap(line, [.08, 0, 0]);
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'reference' }));
+  const onPick = vi.fn<(point: ViewerMeasurementPoint) => void>();
+  f.viewer.setMeasurementOptions({ enabled: true, showAuthored: false, points: [], onPick });
+  f.tap(line, [-.08, 0, 0]);
+  expect(onPick).not.toHaveBeenCalled();
+  f.tap(line, [.08, 0, 0]);
+  expect(onPick).toHaveBeenCalledOnce();
+  expect(onPick.mock.lastCall![0].point[0]).toBeGreaterThan(0);
 });
 
 it('привязывает к вершине и настоящему ребру. Диагональ плоских треугольников остаётся поверхностью', async () => {

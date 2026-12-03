@@ -1,0 +1,19 @@
+[package]
+name = "skpwright"
+description = "Clean-room reader and writer for SketchUp SKP files"
+version = "0.6.1"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/hew3d/skpwright"
+authors = ["Kurt Granroth <kurt.git@granroth.com>"]
+readme = "README.md"
+publish = false
+
+[dependencies]
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+
+[features]
+mutation = []
+
+[dev-dependencies]
+serde_json = "1"

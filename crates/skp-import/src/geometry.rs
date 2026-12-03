@@ -228,6 +228,12 @@ impl PlacementTransform {
         y_up(self.matrix.transform_point3(local))
     }
 
+    pub(crate) fn world_plane(&self, local: DVec3, constant_mm: f64) -> (DVec3, f64) {
+        let normal = self.normal * local;
+        let translation_mm = self.matrix.w_axis.truncate() * 1_000.;
+        (normal, constant_mm - normal.dot(translation_mm))
+    }
+
     pub fn segment(&self, mesh: &Mesh, edge: &MeshEdge) -> Result<[[f32; 3]; 2]> {
         let endpoint = |index: u32| {
             let local = mesh

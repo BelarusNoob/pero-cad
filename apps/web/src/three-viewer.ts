@@ -126,8 +126,6 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const depthSign = viewerDepthSign(scene);
   modelFrame.scale.z = depthSign;
   world.add(modelFrame);
-  const section = scene.sectionPlane && createViewerSection(scene.sectionPlane, modelFrame, world, visibleObject);
-  if (section) renderer.localClippingEnabled = true;
 
   const sourceParts = sceneParts(scene);
   const opaqueFasteners = new Set(fastenerPartIds(sourceParts));
@@ -178,6 +176,12 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const parents = new Map(scene.groups?.map(group => [group.id, group.parentId]));
   const parts = new Map(sourceParts.map(part => [part.id, { category: partGroup(part, scene), hierarchy: groupHierarchy(parents, part.groupId),
     lines: 'primitive' in part && part.primitive === 'lines' }]));
+  const groupPlanes = scene.groupSectionPlanes;
+  const section = scene.sectionPlane || groupPlanes?.length
+    ? createViewerSection(scene.sectionPlane, modelFrame, world, visibleObject,
+      groupPlanes?.length ? { planes: groupPlanes, ancestors: partId => parts.get(partId)?.hierarchy ?? [] } : undefined)
+    : undefined;
+  if (section) renderer.localClippingEnabled = true;
   const standardEdge = new T.LineBasicMaterial({ color: 0x322e29, transparent: true, opacity: .34 });
   const wireEdge = new T.LineBasicMaterial({ color: 0xb3c5cd, transparent: true, opacity: .62 });
   const selectedEdge = new T.LineBasicMaterial({ color: 0xa1e9bd, transparent: true, opacity: .95 });
@@ -189,7 +193,6 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const white = new T.MeshStandardMaterial({ color: 0xe3e7e9, roughness: .82, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   const invisible = new T.MeshBasicMaterial({ visible: false });
   const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selectedLine, fastenerEdge, fastenerWire, selection, white, invisible]);
-  if (section) for (const material of sharedMaterials) section.clipMaterials(material);
   const xrayMaterials = new Map<T.Material, { material: T.Material; release: () => void }>();
   const abort = new AbortController();
   const ray = new T.Raycaster();
@@ -590,8 +593,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function applyLineDisplay(part: PartLine) {
     part.line.visible = partVisible(part.id);
-    part.line.material = options.selected === part.id ? selectedLine : options.panelStyle === 'wire' ? wireEdge : part.original;
-    section?.clipMaterials(part.line.material);
+    const paint = options.selected === part.id ? selectedLine : options.panelStyle === 'wire' ? wireEdge : part.original;
+    part.line.material = section?.clipMaterials(paint, part.id) ?? paint;
   }
 
   function xrayMaterial(base: T.Material) {
@@ -628,25 +631,29 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const shaded = options.panelStyle === 'white' ? white : selected && !reviewMode ? selection : part.original;
     const hasOutline = part.nativeOutline === undefined ? !!part.edges : !!part.nativeOutline;
     const base = preview ?? shaded;
-    if (wire && hasOutline) part.mesh.material = invisible;
+    let paint = base;
+    if (wire && hasOutline) paint = invisible;
     else if (options.panelStyle === 'xray' && !selected && !opaqueFasteners.has(part.id)) {
-      part.mesh.material = Array.isArray(base) ? base.map(xrayMaterial) : xrayMaterial(base);
-    } else {
-      part.mesh.material = base;
+      paint = Array.isArray(base) ? base.map(xrayMaterial) : xrayMaterial(base);
     }
-    section?.clipMaterials(part.mesh.material);
+    part.mesh.material = section?.clipMaterials(paint, part.id) ?? paint;
     const highlighted = part.mesh.visible && highlightedFasteners.has(part.id);
     if (part.edges) {
       part.edges.visible = part.mesh.visible;
-      part.edges.material = selected ? selectedEdge : highlighted ? fastenerEdge : wire ? wireEdge : standardEdge;
+      const edge = selected ? selectedEdge : highlighted ? fastenerEdge : wire ? wireEdge : standardEdge;
+      part.edges.material = section?.clipMaterial(edge, part.id) ?? edge;
     }
     // У гладкой сетки без контура подсветка крепежа использует её исходные треугольники.
     const noOutline = part.nativeOutline === null || part.nativeOutline === undefined && part.edges?.geometry.getAttribute('position').count === 0;
     const showWireframe = highlighted && !selected && noOutline;
-    if (showWireframe && !part.fastenerWireframe) {
-      part.fastenerWireframe = new T.Mesh(part.mesh.geometry, fastenerWire);
-      part.mesh.add(part.fastenerWireframe);
-    } else if (!showWireframe && part.fastenerWireframe) {
+    if (showWireframe) {
+      const wireframePaint = section?.clipMaterial(fastenerWire, part.id) ?? fastenerWire;
+      if (part.fastenerWireframe) part.fastenerWireframe.material = wireframePaint;
+      else {
+        part.fastenerWireframe = new T.Mesh(part.mesh.geometry, wireframePaint);
+        part.mesh.add(part.fastenerWireframe);
+      }
+    } else if (part.fastenerWireframe) {
       part.fastenerWireframe.removeFromParent();
       part.fastenerWireframe = undefined;
     }
@@ -817,6 +824,17 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     render();
   }
 
+  function restoreMaterials() {
+    // У клонов для сечений те же карты, что у исходных материалов.
+    // disposeScene должен видеть исходные материалы и освобождать каждую карту один раз.
+    for (const record of records) {
+      record.mesh.material = record.original;
+      if (record.edges) record.edges.material = standardEdge;
+      if (record.fastenerWireframe) record.fastenerWireframe.material = fastenerWire;
+    }
+    for (const record of lines) record.line.material = record.original;
+  }
+
   function install(next: T.Object3D, primary?: (mesh: T.Mesh) => boolean, native?: GlbNativeEdges) {
     const nextRecords: PartMesh[] = [];
     const nextLines: PartLine[] = [];
@@ -856,8 +874,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       return false;
     }
     if (model) {
-      for (const record of records) record.mesh.material = record.original;
-      for (const record of lines) record.line.material = record.original;
+      restoreMaterials();
       clearXrayMaterials();
       modelFrame.remove(model);
       disposeScene(model, sharedMaterials);
@@ -881,7 +898,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       }
     }
     modelFrame.add(root);
-    section?.bind(records.map(record => record.mesh), mesh => recordsByMesh.get(mesh)!.anchor);
+    section?.bind(records.map(record => record.mesh), mesh => recordsByMesh.get(mesh)!.anchor, mesh => recordsByMesh.get(mesh)!.id);
     const anchors = new Map<string, Set<T.Object3D>>();
     for (const { id, anchor } of [...records, ...lines]) {
       if (!anchors.has(id)) anchors.set(id, new Set());
@@ -1080,8 +1097,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const point = pointerRay(clientX, clientY);
     if (!point) return;
     const hits = ray.intersectObjects(visibleGeometry(), false);
-    const touched = section ? hits.find(hit => section.contains(hit.point)) : hits[0];
-    const part = touched && (recordsByMesh.get(touched.object) ?? recordsByLine.get(touched.object));
+    const touched = section ? hits.find(hit => section.contains(hit.point, partRecord(hit.object)?.id)) : hits[0];
+    const part = touched && partRecord(touched.object);
     return part ? { id: part.id, point } : undefined;
   };
 
@@ -1094,6 +1111,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     return [...records.map(part => part.mesh), ...lines.map(part => part.line)].filter(visibleObject);
   }
 
+  function partRecord(object: T.Object3D) {
+    return recordsByMesh.get(object) ?? recordsByLine.get(object);
+  }
+
   function measureAt(event: PointerEvent) {
     if (abort.signal.aborted || !measurements.onPick || phase !== 'ready' ||
         !motionPlayer.settled || explosionAmount || wallEditor?.active || placementEditor?.catalog || options.panelStyle === 'wire') return;
@@ -1101,21 +1122,23 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const point = pointerRay(event.clientX, event.clientY, tolerance);
     if (!point) return;
     const hit = ray.intersectObjects<T.Mesh | T.LineSegments>(visibleGeometry(), false).find(intersection => {
-      if (section && !section.contains(intersection.point)) return false;
+      if (section && !section.contains(intersection.point, partRecord(intersection.object)?.id)) return false;
       const paint = intersection.object.material;
       const material = Array.isArray(paint) ? paint[intersection.face?.materialIndex ?? 0] : paint;
       return material?.visible && (!material.transparent || material.opacity > 0);
     });
     if (!hit) return;
+    const partId = partRecord(hit.object)?.id;
+    const contains = section && ((point: T.Vector3) => section.contains(point, partId));
     const line = recordsByLine.get(hit.object);
     if (line) {
-      measurements.onPick(snapLineMeasurement(line.id, hit, line.line, point, tolerance, asPixel, modelFrame, section?.contains));
+      measurements.onPick(snapLineMeasurement(line.id, hit, line.line, point, tolerance, asPixel, modelFrame, contains));
       return;
     }
     const part = recordsByMesh.get(hit.object);
     if (!part) return;
     measurements.onPick(snapMeasurement(part.id, { ...hit, object: part.mesh }, point, tolerance,
-      asPixel, modelFrame, () => ensureOutline(part), section?.contains));
+      asPixel, modelFrame, () => ensureOutline(part), contains));
   }
   const placementGesture = createPlacementGesture({
     editor: () => wallEditor?.active ? undefined : placementEditor,
@@ -1321,8 +1344,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       reviewMaterials.close();
       for (const preview of previews.values()) disposePreview(preview);
       previews.clear();
-      for (const record of records) record.mesh.material = record.original;
-      for (const record of lines) record.line.material = record.original;
+      restoreMaterials();
       clearXrayMaterials();
       wallLayer?.close();
       placementLayer?.close();
