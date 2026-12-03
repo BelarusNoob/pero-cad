@@ -60,8 +60,11 @@ const worker = 'assembly-worker-' + batch + '@example.test';
 const masterPassword = 'Мастер проверки назначений 43';
 const temporary = 'Временный пароль назначения 43';
 const chosen = 'Рабочий пароль назначения 43';
+const chromePath = process.env.PERO_ACCEPTANCE_CHROME;
 const browser = await chromium.launch({
-  executablePath: process.env.PERO_ACCEPTANCE_CHROME || undefined, headless: true,
+  executablePath: chromePath || undefined, headless: true,
+  // Headless Shell отклоняет Notification.permission даже при разрешении через Playwright.
+  channel: values['assembly-push'] && !chromePath ? 'chromium' : undefined,
   args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
 });
 let token;
@@ -382,6 +385,8 @@ try {
       if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-offline-retention-${width}.png`), animations: 'disabled' });
     }
     if (values['assembly-push']) {
+      assert.equal(await page.evaluate(() => Notification.permission), 'granted',
+        'В браузере приёмки нужно разрешить показ системных уведомлений.');
       await page.getByRole('button', { name: 'Включить уведомления', exact: true }).tap();
       await page.getByText('Уведомления включены на этом устройстве.', { exact: true }).waitFor();
       const devtools = await assembler.newCDPSession(page);
