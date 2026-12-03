@@ -19,6 +19,7 @@ interface SectionStack {
   cuts: SectionCut[];
   planes: Plane[];
   paints: Map<SectionCut, LineMaterial>;
+  fills: Map<SectionCut, MeshBasicMaterial>;
 }
 
 interface GroupSections {
@@ -27,6 +28,8 @@ interface GroupSections {
 }
 
 interface SectionPart {
+  cut: SectionCut;
+  stack: SectionStack;
   members: SectionMesh[];
   version: number;
   cap?: Mesh<BufferGeometry, MeshBasicMaterial>;
@@ -77,7 +80,16 @@ export function createViewerSection(definition: SectionPlane | undefined, frame:
     plane: new Plane(new Vector3(...source.normal), source.constantMm * .001).applyMatrix4(frame.matrixWorld),
     definition: source,
   });
-  const stackFrom = (cuts: SectionCut[]): SectionStack => ({ cuts, planes: cuts.map(cut => cut.plane), paints: new Map() });
+  function stackFrom(cuts: SectionCut[]): SectionStack {
+    // У совпавших плоскостей одна крышка. Иначе в рентгене накладываются два полупрозрачных слоя.
+    const distinct: SectionCut[] = [];
+    for (const cut of cuts) {
+      const index = distinct.findIndex(previous => previous.plane.equals(cut.plane));
+      if (index < 0) distinct.push(cut);
+      else if (!distinct[index].definition.fillColor && cut.definition.fillColor) distinct[index] = cut;
+    }
+    return { cuts: distinct, planes: distinct.map(cut => cut.plane), paints: new Map(), fills: new Map() };
+  }
   const rootCut = definition && cutFor(definition);
   const rootStack = stackFrom(rootCut ? [rootCut] : []);
   const cutsByGroup = new Map(groups?.planes.map(source => [source.groupId, cutFor(source)]));
@@ -85,14 +97,10 @@ export function createViewerSection(definition: SectionPlane | undefined, frame:
   const stacksByPart = new Map<string, SectionStack>();
   const variants = new Map<Material, { copies: Map<SectionStack, Material>; release: () => void }>();
   const outlinePaints = new Set<LineMaterial>();
+  const fillPaints = new Set<MeshBasicMaterial>();
   const contours = new Group();
   // Габариты модели измеряются по исходным мешам без декоративного контура.
   world.add(contours);
-  const fill = !cutsByGroup.size && definition?.fillColor && new MeshBasicMaterial({
-    color: definition.fillColor, side: DoubleSide, toneMapped: false,
-    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
-  });
-  const fillPlane = fill && rootCut && { normal: rootCut.plane.normal.toArray(), constant: rootCut.plane.constant };
   const middle = new Vector3();
   const extent = new Vector3();
   const triangle = [new Vector3(), new Vector3(), new Vector3()];
@@ -105,6 +113,7 @@ export function createViewerSection(definition: SectionPlane | undefined, frame:
   let work: SectionWork | undefined;
   let segments = 0;
   let moved = false;
+  let fillOpacity = 1;
   let parts: SectionPart[] = [];
   const dirtyParts = new Set<SectionPart>();
   let worker: Worker | undefined;
@@ -175,16 +184,43 @@ export function createViewerSection(definition: SectionPlane | undefined, frame:
     return value;
   }
 
+  function otherPlanes(stack: SectionStack, cut: SectionCut) {
+    // Геометрия контура и заливки уже лежит на своей плоскости.
+    return stack.planes.length > 1 ? stack.planes.filter(plane => plane !== cut.plane) : null;
+  }
+
   function outlineMaterial({ stack, cut }: SectionMesh) {
     const existing = stack.paints.get(cut);
     if (existing) return existing;
     const paint = new LineMaterial({ color: cut.definition.lineColor, linewidth: cut.definition.lineWidthPx, toneMapped: false,
       transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-    // Сам контур лежит на секущей плоскости. Его ограничивают только остальные плоскости детали.
-    if (stack.planes.length > 1) paint.clippingPlanes = stack.planes.filter(plane => plane !== cut.plane);
+    paint.clippingPlanes = otherPlanes(stack, cut);
     stack.paints.set(cut, paint);
     outlinePaints.add(paint);
     return paint;
+  }
+
+  function applyFillOpacity(material: MeshBasicMaterial) {
+    const transparent = fillOpacity > 0 && fillOpacity < 1;
+    material.visible = fillOpacity > 0;
+    material.opacity = fillOpacity;
+    material.depthWrite = !transparent;
+    if (material.transparent !== transparent) {
+      material.transparent = transparent;
+      material.needsUpdate = true;
+    }
+  }
+
+  function fillMaterial({ stack, cut }: SectionPart) {
+    const existing = stack.fills.get(cut);
+    if (existing) return existing;
+    const material = new MeshBasicMaterial({ color: cut.definition.fillColor, side: DoubleSide, toneMapped: false,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+    material.clippingPlanes = otherPlanes(stack, cut);
+    applyFillOpacity(material);
+    stack.fills.set(cut, material);
+    fillPaints.add(material);
+    return material;
   }
 
   function clearCap(part: SectionPart) {
@@ -347,7 +383,7 @@ export function createViewerSection(definition: SectionPlane | undefined, frame:
   }
 
   function prepareFill(deadline: number) {
-    if (requested || fillUnavailable || !fillPlane) return;
+    if (requested || fillUnavailable) return;
     let budget = 8192;
     while ((copying || dirtyParts.size) && budget && performance.now() < deadline) {
       if (!copying) {
@@ -356,7 +392,10 @@ export function createViewerSection(definition: SectionPlane | undefined, frame:
         if (part.members.some(record => record.shown && record.truncated)) continue;
         const members = part.members.filter(record => record.shown && record.slice);
         if (members.reduce((mask, record) => mask | record.slice!.sideMask, 0) !== 3) continue;
-        copying = { part, members, version: part.version, next: 0, offset: 0, request: { plane: fillPlane, slices: [] } };
+        const { normal, constant } = part.cut.plane;
+        // Worker замыкает исходный контур. Остальные плоскости отсекают уже готовую крышку.
+        copying = { part, members, version: part.version, next: 0, offset: 0,
+          request: { plane: { normal: normal.toArray(), constant }, slices: [] } };
       }
       const job = copying;
       const member = job.members[job.next];
@@ -380,13 +419,13 @@ export function createViewerSection(definition: SectionPlane | undefined, frame:
   }
 
   function showFill() {
-    if (!completed || !fill) return;
+    if (!completed) return;
     const { job: { part, version }, fill: result } = completed;
     completed = undefined;
     if (version !== part.version || !result) return;
     const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(result.positions, 3));
     geometry.setIndex(new BufferAttribute(result.indices, 1));
-    const cap = new Mesh(geometry, fill);
+    const cap = new Mesh(geometry, fillMaterial(part));
     cap.renderOrder = 1;
     contours.add(cap);
     part.cap = cap;
@@ -437,23 +476,31 @@ export function createViewerSection(definition: SectionPlane | undefined, frame:
     copying = undefined;
     completed = undefined;
     if (requested) disposeWorker();
-    const byAnchor = new Map<Object3D, SectionPart>();
+    const byAnchor = new Map<Object3D, Map<SectionStack, Map<SectionCut, SectionPart>>>();
+    parts = [];
     records = meshes.flatMap(mesh => {
       const stack = stackFor(partIdFor?.(mesh));
       return stack.cuts.map(cut => {
         const record: SectionMesh = { mesh, cut, stack, matrix: mesh.matrixWorld.clone(), complete: false,
           shown: visible(mesh), segmentCount: 0 };
-        if (fill && !fillUnavailable) {
+        if (cut.definition.fillColor && !fillUnavailable) {
           const anchor = anchorFor(mesh);
-          let part = byAnchor.get(anchor);
-          if (!part) { part = { members: [], version: 0 }; byAnchor.set(anchor, part); }
+          let stacks = byAnchor.get(anchor);
+          if (!stacks) { stacks = new Map(); byAnchor.set(anchor, stacks); }
+          let cuts = stacks.get(stack);
+          if (!cuts) { cuts = new Map(); stacks.set(stack, cuts); }
+          let part = cuts.get(cut);
+          if (!part) {
+            part = { stack, cut, members: [], version: 0 };
+            cuts.set(cut, part);
+            parts.push(part);
+          }
           part.members.push(record);
           record.part = part;
         }
         return record;
       });
     });
-    parts = [...byAnchor.values()];
     for (const part of parts) dirtyParts.add(part);
     queue = [];
     cursor = 0;
@@ -464,15 +511,9 @@ export function createViewerSection(definition: SectionPlane | undefined, frame:
   return {
     contains: (point: Vector3, partId?: string) => stackFor(partId).planes.every(plane => plane.distanceToPoint(point) >= -epsilon),
     setFillOpacity(opacity: number) {
-      if (!fill) return;
-      const transparent = opacity > 0 && opacity < 1;
-      fill.visible = opacity > 0;
-      fill.opacity = opacity;
-      fill.depthWrite = !transparent;
-      if (fill.transparent !== transparent) {
-        fill.transparent = transparent;
-        fill.needsUpdate = true;
-      }
+      if (fillOpacity === opacity) return;
+      fillOpacity = opacity;
+      for (const material of fillPaints) applyFillOpacity(material);
     },
     clipMaterial,
     clipMaterials,
@@ -486,7 +527,7 @@ export function createViewerSection(definition: SectionPlane | undefined, frame:
       contours.removeFromParent();
       for (const paint of outlinePaints) paint.dispose();
       for (const entry of variants.values()) entry.release();
-      if (fill) fill.dispose();
+      for (const material of fillPaints) material.dispose();
     },
   };
 }

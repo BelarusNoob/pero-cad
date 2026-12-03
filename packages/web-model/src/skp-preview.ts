@@ -163,11 +163,8 @@ function validateScene(scene: PreviewScene) {
   }
   const modules = new Set(scene.modules.map(item => item.id));
   const groups = indexedById(scene.groups);
-  const groupSectionPlanes = scene.groupSectionPlanes ?? [];
-  if (groupSectionPlanes.length && (scene.sectionPlane?.fillColor || groupSectionPlanes.some(plane => plane.fillColor)))
-    invalid('Заливка при вложенных сечениях SKP пока не поддерживается.');
   const sectionGroups = new Set<string>();
-  for (const { groupId } of groupSectionPlanes) {
+  for (const { groupId } of scene.groupSectionPlanes ?? []) {
     if (!groups.has(groupId) || sectionGroups.has(groupId)) invalid('Некорректная группа вложенного сечения.');
     sectionGroups.add(groupId);
   }

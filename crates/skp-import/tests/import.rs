@@ -576,6 +576,102 @@ fn nested_section_is_scoped_to_each_transformed_placement() {
     }
 }
 
+fn check_nested_fill(include_root: bool) {
+    let standard = Model::parse(&fixture("2026", "section-plane.skp")).unwrap();
+    let mut source = model();
+    source.rendering = standard.rendering;
+    let rendering = source.rendering.as_mut().unwrap();
+    rendering.section_fill = Some(false);
+    rendering.section_cut_color = [0x12, 0x34, 0x56, 255];
+    rendering.section_cut_width = 4;
+
+    let definition = &mut source.geometry[0];
+    definition.sections.push(skpwright::SectionPlane {
+        pid: 901,
+        plane: [1., 0., 0., -0.2 * skpwright::INCH],
+        ..Default::default()
+    });
+    definition.active_section = Some(901);
+    let root = &mut source.geometry[1];
+    root.placed[0].transform[0] = 2.;
+    root.mesh = box_mesh(0.5, 0.04, 0.4);
+    for point in &mut root.mesh.vertices {
+        point[0] += 2.;
+    }
+    if include_root {
+        root.sections.push(skpwright::SectionPlane {
+            pid: 902,
+            plane: [0., 0., -1., 0.25 * skpwright::INCH],
+            ..Default::default()
+        });
+        root.active_section = Some(902);
+    }
+
+    let write = |source: &Model| Document::from_model(source).unwrap().write().unwrap();
+    let control = convert(&write(&source), "Заливка вложенных сечений").unwrap();
+    let rendering = source.rendering.as_mut().unwrap();
+    rendering.section_fill = Some(true);
+    rendering.section_fill_color = Some([0x26, 0xAB, 0x59, 255]);
+    let bytes = write(&source);
+    let saved = Model::parse(&bytes).unwrap();
+    assert_eq!(
+        saved.rendering.unwrap().section_fill_color,
+        Some([0x26, 0xAB, 0x59, 255])
+    );
+    let filled = convert(&bytes, "Заливка вложенных сечений").unwrap();
+    assert_eq!(filled.glb, control.glb);
+
+    let mut scene: Value = serde_json::from_slice(&filled.scene_json).unwrap();
+    let group_ids: Vec<_> = scene["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| group["id"].clone())
+        .collect();
+    let scoped = scene["groupSectionPlanes"].as_array_mut().unwrap();
+    assert_eq!(group_ids.len(), 2);
+    assert_eq!(scoped.len(), group_ids.len());
+    for (index, (normal, offset)) in [(1., -400.), (-1., 550.)].into_iter().enumerate() {
+        let plane = &mut scoped[index];
+        assert_eq!(plane["groupId"], group_ids[index]);
+        assert_eq!(plane["normal"], serde_json::json!([normal, 0., 0.]));
+        assert!((plane["constantMm"].as_f64().unwrap() - offset).abs() < 1e-8);
+        assert_eq!(plane["lineColor"], "#123456");
+        assert_eq!(plane["lineWidthPx"], 4);
+        assert_eq!(
+            plane.as_object_mut().unwrap().remove("fillColor").unwrap(),
+            "#26AB59"
+        );
+    }
+    if include_root {
+        let plane = &mut scene["sectionPlane"];
+        assert_eq!(plane["normal"], serde_json::json!([0., -1., 0.]));
+        assert!((plane["constantMm"].as_f64().unwrap() - 250.).abs() < 1e-8);
+        assert!(plane.get("groupId").is_none());
+        assert_eq!(
+            plane.as_object_mut().unwrap().remove("fillColor").unwrap(),
+            "#26AB59"
+        );
+    } else {
+        assert!(scene.get("sectionPlane").is_none());
+    }
+    assert_eq!(scene["previewParts"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        scene,
+        serde_json::from_slice::<Value>(&control.scene_json).unwrap()
+    );
+}
+
+#[test]
+fn reads_filled_nested_sections_without_changing_the_glb() {
+    check_nested_fill(false);
+}
+
+#[test]
+fn reads_filled_nested_and_root_sections_without_changing_the_glb() {
+    check_nested_fill(true);
+}
+
 #[test]
 fn imports_native_image_2017() {
     native_image_preview("2017");
