@@ -1,6 +1,6 @@
 import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, type PDFPage, PDFRawStream, PDFStream, PageSizes } from 'pdf-lib';
 import sharp from 'sharp';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   DrawingFormatLimit, DrawingFormatUnavailable, renderDrawingPng, renderDrawingsPdf, renderDrawingsPdfVolumes,
 } from '../src/drawing-formats.js';
@@ -41,6 +41,29 @@ it('пишет непустые страницы A4 и сохраняет кир
   for (const page of pdf.getPages()) {
     expect([page.getWidth(), page.getHeight()].sort()).toEqual([...PageSizes.A4].sort());
     expect(page.node.Resources()?.lookup(PDFName.of('XObject'))?.toString()).toMatch(/Image/u);
+  }
+});
+
+it('пишет исходный RGB в PDF A4 и A3 без кодирования промежуточного PNG', async () => {
+  const svg = smallSvg(12, 8, '<rect x="2" y="1" width="6" height="4" fill="#d12658" opacity="0.5"/>');
+  const encodePng = vi.spyOn(sharp.prototype, 'png');
+  try {
+    const pdf = await PDFDocument.load(await renderDrawingsPdf([svg], 'Лист A4'));
+    const volumes = renderDrawingsPdfVolumes([svg], 'Лист A3', 'A3');
+    const volume = await volumes.next();
+    if (volume.done) throw Error('Не получен том A3.');
+    expect((await volumes.next()).done).toBe(true);
+    const volumePdf = await PDFDocument.load(volume.value.bytes);
+    expect(encodePng).not.toHaveBeenCalled();
+
+    const png = await renderDrawingPng(svg);
+    const { data: pixels, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true });
+    expect(encodePng).toHaveBeenCalledTimes(1);
+    expect([info.width, info.height, info.channels]).toEqual([24, 16, 3]);
+    expect(Buffer.from(pagePixels(pdf.getPages()[0]))).toEqual(pixels);
+    expect(Buffer.from(pagePixels(volumePdf.getPages()[0]))).toEqual(pixels);
+  } finally {
+    encodePng.mockRestore();
   }
 });
 
@@ -115,6 +138,9 @@ it('отклоняет отсутствующий чертёж, непомерн
   await expect(renderDrawingsPdf([], 'Пустой комплект')).rejects.toBeInstanceOf(DrawingFormatUnavailable);
   await expect(renderDrawingPng(sheet(250_000))).rejects.toBeInstanceOf(DrawingFormatLimit);
   await expect(renderDrawingsPdf(Array(225).fill(sheet()), 'Слишком большой комплект')).rejects.toBeInstanceOf(DrawingFormatLimit);
-  await expect(renderDrawingPng(sheet(720, '<image href="https://example.test/fixture.png" width="10" height="10"/>')))
+  const external = sheet(720, '<image href="https://example.test/fixture.png" width="10" height="10"/>');
+  await expect(renderDrawingPng(external)).rejects.toBeInstanceOf(DrawingFormatUnavailable);
+  await expect(renderDrawingsPdf([external], 'Внешний ресурс')).rejects.toBeInstanceOf(DrawingFormatUnavailable);
+  await expect(renderDrawingsPdfVolumes([external], 'Внешний ресурс').next())
     .rejects.toBeInstanceOf(DrawingFormatUnavailable);
 });

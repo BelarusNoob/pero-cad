@@ -1,5 +1,7 @@
-import { type PDFContext, PDFDocument, PDFStream, PDFWriter, PageSizes } from 'pdf-lib';
-import sharp from 'sharp';
+import { promisify } from 'node:util';
+import { deflate } from 'node:zlib';
+import { degrees, drawImage, type PDFContext, PDFDocument, PDFWriter, PageSizes } from 'pdf-lib';
+import sharp, { type Sharp } from 'sharp';
 
 export class DrawingFormatLimit extends Error {}
 export class DrawingFormatUnavailable extends Error {}
@@ -13,11 +15,13 @@ const maxPdfPages = 224;
 const maxPdfBytes = 48 * mib;
 const margin = 24;
 const a4Landscape: [number, number] = [PageSizes.A4[1], PageSizes.A4[0]];
+const compressRgb = promisify(deflate);
 
 type ParsedSvg = { source: string; root: string; width: number; height: number };
 type Paper = 'A4' | 'A3';
 type PdfLayout = { pageWidth: number; pageHeight: number; contentWidth: number; contentHeight: number;
   span: number; step: number; count: number };
+type PdfRaster = { compressedRgb: Buffer; width: number; height: number };
 type PdfVolume = { bytes: Buffer; startPage: number; endPage: number };
 
 function svgAttribute(root: string, name: string) {
@@ -45,7 +49,8 @@ function exportedDrawing(svg: string): ParsedSvg {
   return { source: svg, root, width, height };
 }
 
-async function rasterize(drawing: ParsedSvg, top: number, height: number, side: number) {
+async function rasterize<T>(drawing: ParsedSvg, top: number, height: number, side: number,
+  encode: (raster: Sharp) => Promise<T>): Promise<T> {
   const scale = Math.min(2, side / Math.max(drawing.width, height));
   const pixelsWide = Math.max(1, Math.round(drawing.width * scale));
   const pixelsHigh = Math.max(1, Math.round(height * scale));
@@ -54,8 +59,9 @@ async function rasterize(drawing: ParsedSvg, top: number, height: number, side: 
   const fonts = '<style>text { font-family: "DejaVu Sans", "Segoe UI", sans-serif !important; }</style>';
   const svg = drawing.source.replace(drawing.root, resized).replace(/<\/svg>\s*$/u, fonts + '</svg>');
   try {
-    return await sharp(Buffer.from(svg), { limitInputPixels: side * side, failOn: 'warning' })
-      .flatten({ background: '#ffffff' }).png({ compressionLevel: 4 }).toBuffer();
+    const raster = sharp(Buffer.from(svg), { limitInputPixels: side * side, failOn: 'warning' })
+      .flatten({ background: '#ffffff' });
+    return await encode(raster);
   } catch {
     throw new DrawingFormatUnavailable('Не удалось отрисовать чертёж.');
   }
@@ -63,7 +69,7 @@ async function rasterize(drawing: ParsedSvg, top: number, height: number, side: 
 
 export async function renderDrawingPng(svg: string): Promise<Buffer> {
   const drawing = exportedDrawing(svg);
-  return rasterize(drawing, 0, drawing.height, pngSide);
+  return rasterize(drawing, 0, drawing.height, pngSide, raster => raster.png({ compressionLevel: 4 }).toBuffer());
 }
 
 function pdfPageLimit(paper: Paper): never {
@@ -87,9 +93,14 @@ function pdfLayout(drawing: ParsedSvg, paper: Paper): PdfLayout {
   return { pageWidth, pageHeight, contentWidth, contentHeight, span, step, count };
 }
 
-function rasterPdfPage(drawing: ParsedSvg, layout: PdfLayout, index: number, paper: Paper) {
+function rasterPdfPage(drawing: ParsedSvg, layout: PdfLayout, index: number, paper: Paper): Promise<PdfRaster> {
   const top = index * layout.step;
-  return rasterize(drawing, top, Math.min(layout.span, drawing.height - top), paper === 'A3' ? pngSide : pdfSide);
+  return rasterize(drawing, top, Math.min(layout.span, drawing.height - top),
+    paper === 'A3' ? pngSide : pdfSide, async raster => {
+      const { data, info } = await raster.raw().toBuffer({ resolveWithObject: true });
+      if (info.channels !== 3) throw new Error('Для встраивания в PDF требуется RGB.');
+      return { compressedRgb: await compressRgb(data), width: info.width, height: info.height };
+    });
 }
 
 async function newPdf(title: string) {
@@ -98,16 +109,23 @@ async function newPdf(title: string) {
   return pdf;
 }
 
-async function appendPdfPage(pdf: PDFDocument, png: Buffer, layout: PdfLayout) {
+function appendPdfPage(pdf: PDFDocument, raster: PdfRaster, layout: PdfLayout) {
   const { pageWidth, pageHeight, contentWidth, contentHeight } = layout;
-  const image = await pdf.embedPng(png);
-  const scaled = image.scaleToFit(contentWidth, contentHeight);
-  pdf.addPage([pageWidth, pageHeight]).drawImage(image, {
-    x: (pageWidth - scaled.width) / 2, y: pageHeight - margin - scaled.height, ...scaled,
+  const image = pdf.context.stream(raster.compressedRgb, {
+    Type: 'XObject', Subtype: 'Image', ColorSpace: 'DeviceRGB', BitsPerComponent: 8, Filter: 'FlateDecode',
+    Width: raster.width, Height: raster.height,
   });
-  // Сразу освобождаем распакованные пиксели этой страницы перед растеризацией следующей.
-  await image.embed();
-  return pdf.context.lookup(image.ref, PDFStream).getContentsSize();
+  const ref = pdf.context.register(image);
+  const page = pdf.addPage([pageWidth, pageHeight]);
+  const imageKey = page.node.newXObject('Image', ref);
+  const scale = Math.min(contentWidth / raster.width, contentHeight / raster.height);
+  const width = raster.width * scale, height = raster.height * scale;
+  const rotation = degrees(0);
+  page.pushOperators(...drawImage(imageKey, {
+    x: (pageWidth - width) / 2, y: pageHeight - margin - height, width, height,
+    rotate: rotation, xSkew: rotation, ySkew: rotation,
+  }));
+  return raster.compressedRgb.length;
 }
 
 async function savePdf(pdf: PDFDocument, useObjectStreams = true) {
@@ -130,7 +148,8 @@ export async function renderDrawingsPdf(svgs: Iterable<string>, title: string, p
     if (pages + layout.count > maxPdfPages) pdfPageLimit(paper);
     pages += layout.count;
     for (let index = 0; index < layout.count; index++) {
-      embeddedBytes += await appendPdfPage(pdf, await rasterPdfPage(drawing, layout, index, paper), layout);
+      const raster = await rasterPdfPage(drawing, layout, index, paper);
+      embeddedBytes += appendPdfPage(pdf, raster, layout);
       if (embeddedBytes > maxPdfBytes) pdfSizeLimit();
     }
   }
@@ -177,14 +196,14 @@ export async function* renderDrawingsPdfVolumes(svgs: Iterable<string> | AsyncIt
     for (let index = 0; index < layout.count; index++) {
       pdf ??= await newPdf(title);
       const checkpoint = pdf.context.largestObjectNumber;
-      const png = await rasterPdfPage(drawing, layout, index, paper);
-      await appendPdfPage(pdf, png, layout);
+      const raster = await rasterPdfPage(drawing, layout, index, paper);
+      appendPdfPage(pdf, raster, layout);
       if (await new PdfVolumeSizer(pdf.context).byteLength() > maxPdfBytes) {
         if (!pages) pdfSizeLimit();
         discardPdfPage(pdf, pages, checkpoint);
         yield await finishVolume(pdf);
         pdf = await newPdf(title);
-        await appendPdfPage(pdf, png, layout);
+        appendPdfPage(pdf, raster, layout);
         if (await new PdfVolumeSizer(pdf.context).byteLength() > maxPdfBytes) pdfSizeLimit();
       }
       pages++;
