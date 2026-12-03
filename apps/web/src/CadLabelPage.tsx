@@ -10,14 +10,15 @@ import { useCadRead, type SessionExpired } from './use-cad-read';
 const noPoll = () => false;
 const grainText = { none: 'Направление текстуры не задано', x: 'Текстура вдоль ширины', y: 'Текстура вдоль высоты' };
 
-export function CadLabelPage({ labelKey, onHome, onOpen, onExpired }: {
+export function CadLabelPage({ labelKey, onHome, onOpen, onExpired, loadLabel = readCadLabel }: {
   labelKey: string;
   onHome: () => void;
   onOpen: (result: CadLabelLookup) => void;
   onExpired: SessionExpired;
+  loadLabel?: (key: string, signal: AbortSignal) => Promise<CadLabelLookup>;
 }) {
   const valid = Boolean(parseCadLabelKey(labelKey));
-  const read = useCallback((signal: AbortSignal) => readCadLabel(labelKey, signal), [labelKey]);
+  const read = useCallback((signal: AbortSignal) => loadLabel(labelKey, signal), [labelKey, loadLabel]);
   const state = useCadRead(read, noPoll, onExpired, valid);
   const result = state.data;
   const label = result?.label;

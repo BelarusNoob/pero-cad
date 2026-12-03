@@ -2,6 +2,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { calculateProductionSheet } from '@bazis/web-model';
 import { registerAssemblyDocumentRoutes } from './cad-assembly-document-routes.js';
 import { assignmentNotFound, type CadAssemblyStore } from './cad-assembly-store.js';
+import { drawingHeaders } from './cad-drawing-files.js';
+import { buildOfflineAssemblyPackage } from './cad-offline-package.js';
 import { registerCadPartDrawingRoutes } from './cad-part-drawing-routes.js';
 import type { CadStore } from './cad-store.js';
 import { id, stringValue } from './web-input.js';
@@ -79,6 +81,31 @@ export function registerCadAssemblyRoutes(app: FastifyInstance, { store, cad, re
       return reply.type(texture.mimeType).send(texture.bytes);
     },
   );
+
+  app.get<{ Params: RevisionParams }>(`${revisionPath}/offline`, async (request, reply) => {
+    reply.header('X-Robots-Tag', 'noindex, nofollow');
+    const sessionHash = await requireAssembler(request);
+    const assignmentKey = assignmentId(request.params.assignmentId);
+    const revisionId = assignmentId(request.params.revisionId);
+    const assignment = await store.getForAssembler(sessionHash, assignmentKey);
+    if (assignment.revision.id !== revisionId) throw assignmentNotFound();
+    const [scene, glb, appearance] = await Promise.all([
+      store.asset(sessionHash, assignmentKey, revisionId, 'scene'),
+      store.asset(sessionHash, assignmentKey, revisionId, 'glb'),
+      cad.getAssignedOwnerAppearance(sessionHash, assignmentKey, revisionId),
+    ]);
+    if (Buffer.isBuffer(scene) || !Buffer.isBuffer(glb)) throw assignmentNotFound();
+    const assertCurrent = async () => {
+      const current = await store.getForAssembler(sessionHash, assignmentKey);
+      if (current.revision.id !== revisionId || current.assignedAt !== assignment.assignedAt) throw assignmentNotFound();
+    };
+    const archive = buildOfflineAssemblyPackage({ assignment, scene, glb, appearance, assertCurrent,
+      readTexture: sha256 => cad.getAssignedOwnerAppearanceImage(sessionHash, assignmentKey, revisionId, sha256) });
+    await assertCurrent();
+    drawingHeaders(reply, revisionId);
+    return reply.header('Content-Disposition', `attachment; filename="assembly-rev-${assignment.revision.number}.zip"`)
+      .type('application/zip').send(archive);
+  });
 
   app.get<{ Params: RevisionParams & { asset: string } }>(`${revisionPath}/:asset`, async (request, reply) => {
     const sessionHash = await requireAssembler(request);

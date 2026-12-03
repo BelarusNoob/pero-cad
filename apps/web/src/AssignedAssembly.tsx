@@ -1,13 +1,19 @@
 import { Alert, Button, Loader, Text, Title } from '@mantine/core';
-import { ArrowLeft, ClipboardList, FilePenLine, Layers, ScanLine } from 'lucide-react';
+import { ArrowLeft, ClipboardList, FilePenLine, Layers, MessageSquare, ScanLine } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, request } from './api';
+import { offlineTexturePath } from '../../../packages/web-model/src/assembly-offline-contract.js';
+import type { OfflinePackageRecord } from '../../../packages/web-model/src/assembly-offline-contract.js';
+import { ApiError, errorText, request } from './api';
 import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
+import { AssemblyFeedbackDialog } from './AssemblyFeedbackDialog';
+import { exactOfflineAssignment, readOfflineAssemblyJson } from './assembly-offline-assets';
 import { ownerArchivedImage } from './decor-assets';
 import type { ArchivedAppearance } from './decor-assets';
-import { revisionNumber } from './format';
+import { quantity, revisionNumber } from './format';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
 import type { PartLabelCandidate } from './label-scan-types';
+import { readOfflineFile, touchOfflinePackage } from './offline-assembly';
+import type { OfflinePackageProgress } from './offline-assembly';
 import { PartDrawingDialog } from './PartDrawingDialog';
 import type { PartDrawingTarget } from './part-drawing-api';
 import { ProductionSheetDialog } from './ProductionSheetDialog';
@@ -50,18 +56,55 @@ function ModelLoading() {
   return <div className="pero-access-loading" role="status"><Loader size="sm" /><Text size="sm">Загрузка назначенной модели…</Text></div>;
 }
 
-function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focusPartId, focusPartKey, scan }: {
+export function OfflineAssignmentStatus({ assignment, record, progress }: {
+  assignment: AssemblyAssignment;
+  record?: OfflinePackageRecord;
+  progress?: OfflinePackageProgress;
+}) {
+  const cached = record?.manifest.assignment.id === assignment.id ? record.manifest.assignment.revision : undefined;
+  const downloading = progress?.assignmentId === assignment.id && progress.revisionId === assignment.revision.id ? progress : undefined;
+  const percent = downloading?.totalBytes && downloading.totalBytes > 0
+    ? Math.max(0, Math.min(100, Math.floor(100 * downloading.receivedBytes / downloading.totalBytes))) : undefined;
+  return <>
+    {cached && <Text size="sm" className="pero-access-context" data-offline-ready={cached.id}>Офлайн-редакция {revisionNumber(cached.number)}</Text>}
+    {downloading && <Text size="sm" className="pero-access-context" role="status">
+      Загружаем офлайн-редакцию {revisionNumber(assignment.revision.number)} · {percent === undefined
+        ? `${quantity(downloading.receivedBytes / 1024 / 1024)} МиБ` : `${percent} %`}
+    </Text>}
+  </>;
+}
+
+type AssignmentAssets = { scene: Scene; glb: ArrayBuffer; appearance: ArchivedAppearance };
+
+async function offlineAssemblyModel(record: OfflinePackageRecord, assignmentId: string, revisionId: string, signal: AbortSignal): Promise<AssignmentAssets> {
+  exactOfflineAssignment(record, assignmentId, revisionId);
+  const [scene, bytes, appearance] = await Promise.all([
+    readOfflineAssemblyJson<Scene>(record, 'scene.json', signal),
+    readOfflineFile(record, 'model.glb', signal),
+    readOfflineAssemblyJson<ArchivedAppearance>(record, 'appearance.json', signal),
+  ]);
+  if (scene.units !== 'mm' || !Array.isArray(scene.panels) || !Array.isArray(appearance.overrides) ||
+    bytes.type !== 'model/gltf-binary' || !bytes.size) throw new ApiError(422, 'Модель офлайн-комплекта повреждена.');
+  const glb = await bytes.arrayBuffer();
+  await touchOfflinePackage(record, signal);
+  return { scene, glb, appearance };
+}
+
+function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focusPartId, focusPartKey, scan, offline }: {
   assignment: AssemblyAssignment;
   dark: boolean;
   onFailure: (revisionId: string, failure: unknown) => void;
   trackRequest: TrackAssignmentRequest;
   focusPartId?: string;
   focusPartKey?: number;
+  offline?: OfflinePackageRecord;
   scan?: { onPick: (part: PartLabelCandidate) => void; onClose: () => void; focusAfterClose: () => HTMLButtonElement | null };
 }) {
   const { id, number } = assignment.revision;
   const path = `${assignmentPath(assignment.id)}/revisions/${encodeURIComponent(id)}`;
-  const [assets, setAssets] = useState<{ scene: Scene; glb: ArrayBuffer; appearance: ArchivedAppearance }>();
+  const [assets, setAssets] = useState<AssignmentAssets>();
+  const [failureMessage, setFailureMessage] = useState('');
+  const [attempt, setAttempt] = useState(0);
 
   useLayoutEffect(() => {
     const abort = new AbortController();
@@ -69,6 +112,11 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focu
     async function open() {
       if (!current()) return;
       try {
+        if (offline) {
+          const assets = await offlineAssemblyModel(offline, assignment.id, id, abort.signal);
+          if (current()) setAssets(assets);
+          return;
+        }
         const [scene, glb, appearance] = await Promise.all([
           request<Scene>(path + '/scene', { signal: abort.signal, redirect: 'error' }),
           readAssemblyGlb(path + '/glb', abort.signal),
@@ -76,27 +124,43 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focu
         ]);
         if (current()) setAssets({ scene, glb, appearance });
       } catch (failure) {
-        if (current()) onFailure(id, failure);
+        if (current()) {
+          if (offline) setFailureMessage(errorText(failure));
+          else onFailure(id, failure);
+        }
         abort.abort();
       }
     }
     void open();
     return () => abort.abort();
-  }, [path, id, onFailure, trackRequest]);
+  }, [path, id, assignment.id, onFailure, trackRequest, offline, attempt]);
 
   const readImage = useCallback(async (hash: string, signal: AbortSignal) => {
     const current = trackRequest(signal);
     if (!current()) throw new DOMException('Запрос отменён.', 'AbortError');
     try {
+      if (offline) {
+        const image = await readOfflineFile(offline, offlineTexturePath(hash.toLowerCase()), signal);
+        if (!current()) throw new DOMException('Запрос отменён.', 'AbortError');
+        if (!['image/jpeg', 'image/png', 'image/webp'].includes(image.type) || !image.size) throw new Error('Изображение офлайн-комплекта повреждено.');
+        return { image };
+      }
       const image = await ownerArchivedImage(`${path}/appearance/images/${encodeURIComponent(hash)}`, signal);
       if (!current()) throw new DOMException('Запрос отменён.', 'AbortError');
       return image;
     } catch (failure) {
-      if (current() && accessDenied(failure)) onFailure(id, failure);
+      if (!offline && current() && accessDenied(failure)) onFailure(id, failure);
       throw failure;
     }
-  }, [path, id, onFailure, trackRequest]);
+  }, [path, id, onFailure, trackRequest, offline]);
   const { textures, failed, retry } = useArchivedTextures(assets?.appearance, readImage);
+  if (failureMessage) return <Alert color="red" role="alert" title="Не удалось открыть сохранённую модель">
+    <Text size="sm">{failureMessage}</Text>
+    <Button type="button" variant="subtle" size="sm" onClick={() => {
+      setFailureMessage('');
+      setAttempt(value => value + 1);
+    }}>Повторить</Button>
+  </Alert>;
   if (!assets) return <ModelLoading />;
 
   return <>
@@ -120,7 +184,7 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focu
 
 type AssignmentAccess = { phase: 'loading' | 'unavailable' | 'denied' } | { phase: 'ready'; assignment: AssemblyAssignment };
 
-export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, onAssignments, expectedRevisionId, focusPartId }: {
+export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, onAssignments, expectedRevisionId, focusPartId, offline, feedbackAccountKey }: {
   assignmentId: string;
   dark: boolean;
   trackRequest: TrackAssignmentRequest;
@@ -128,11 +192,14 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   onAssignments: () => void;
   expectedRevisionId?: string;
   focusPartId?: string;
+  offline?: { active: boolean; record?: OfflinePackageRecord; progress?: OfflinePackageProgress };
+  feedbackAccountKey?: string;
 }) {
   const [access, setAccess] = useState<AssignmentAccess>({ phase: 'loading' });
   const [sheetOpenFor, setSheetOpenFor] = useState<string>();
   const [drawingOpen, setDrawingOpen] = useState<{ scope: string; kind: 'part' | 'assembly'; initialPartId?: string }>();
   const [scanOpenFor, setScanOpenFor] = useState<string>();
+  const [feedbackOpenFor, setFeedbackOpenFor] = useState<string>();
   const [scannedPart, setScannedPart] = useState<{ scope: string; partId: string; key: number }>();
   const scanKey = useRef(0);
   const sheetTrigger = useRef<HTMLButtonElement>(null);
@@ -145,9 +212,12 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   const focusAfterAssembly = useCallback(() => assemblyTrigger.current ?? backButton.current, []);
   const focusAfterScan = useCallback(() => scanTrigger.current ?? backButton.current, []);
   const activeRevision = useRef<string | undefined>(undefined);
+  const observedRevision = useRef<string | undefined>(undefined);
   const blockedRevision = useRef<string | undefined>(undefined);
   const denied = useRef(false);
   const refreshAccess = useRef<() => void>(() => {});
+  const offlineOnly = offline?.active === true;
+  const cachedPackage = offline?.record?.manifest.assignment.id === assignmentId ? offline.record : undefined;
 
   const trackSheetRequest = useCallback((signal: AbortSignal) => {
     const current = trackRequest(signal);
@@ -185,6 +255,10 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   }, [onAssetFailure]);
 
   useLayoutEffect(() => {
+    if (offlineOnly) {
+      activeRevision.current = undefined;
+      return;
+    }
     blockedRevision.current = undefined;
     denied.current = false;
     if (!assignmentId) {
@@ -207,7 +281,7 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
 
     function disconnected() {
       cancelCheck();
-      if (current() && !denied.current) hide('unavailable');
+      if (current() && !denied.current && !blockedRevision.current) hide('unavailable');
     }
 
     async function refresh() {
@@ -225,6 +299,7 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
         if (assignment.revision.id === blockedRevision.current) { hide('denied'); return; }
         blockedRevision.current = undefined;
         activeRevision.current = assignment.revision.id;
+        observedRevision.current = assignment.revision.id;
         setAccess({ phase: 'ready', assignment });
       } catch (failure) {
         if (!current() || read.signal.aborted || denied.current) return;
@@ -258,18 +333,28 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
       window.removeEventListener('offline', disconnected);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [assignmentId, hide, onExpired, trackRequest]);
+  }, [assignmentId, hide, onExpired, trackRequest, offlineOnly]);
 
-  const currentAssignment = access.phase === 'ready' && access.assignment.id === assignmentId ? access.assignment : undefined;
-  const revisionMismatch = currentAssignment && expectedRevisionId !== undefined && currentAssignment.revision.id !== expectedRevisionId;
-  const visibleAssignment = revisionMismatch ? undefined : currentAssignment;
+  const closed = !assignmentId || access.phase === 'denied' || offlineOnly && (denied.current || !!blockedRevision.current);
+  const liveAssignment = access.phase === 'ready' && access.assignment.id === assignmentId && activeRevision.current === access.assignment.revision.id
+    ? access.assignment : undefined;
+  const exactCachedRevision = cachedPackage?.manifest.assignment.revision.id;
+  const knownRevision = offlineOnly ? observedRevision.current : liveAssignment?.revision.id;
+  const revisionMismatch = !closed && expectedRevisionId !== undefined && knownRevision !== undefined && knownRevision !== expectedRevisionId;
+  const cachedMismatch = !closed && offlineOnly && expectedRevisionId !== undefined && expectedRevisionId !== exactCachedRevision;
+  const localModel = offlineOnly && !closed && !revisionMismatch && !cachedMismatch ? cachedPackage : undefined;
+  const visibleAssignment = offlineOnly ? localModel?.manifest.assignment : revisionMismatch ? undefined : liveAssignment;
   const documentRevision = visibleAssignment?.revision.id;
-  const reportScope = documentRevision && `${assignmentId}/${documentRevision}`;
+  const reportScope = documentRevision && `${assignmentId}/${documentRevision}/${localModel?.id ?? 'online'}`;
   const drawingTarget = useMemo<PartDrawingTarget | undefined>(() => documentRevision
-    ? { kind: 'assembly', assignmentId, revisionId: documentRevision } : undefined, [assignmentId, documentRevision]);
+    ? localModel ? { kind: 'offline', assignmentId, revisionId: documentRevision, record: localModel }
+      : { kind: 'assembly', assignmentId, revisionId: documentRevision }
+    : undefined, [assignmentId, documentRevision, localModel]);
+  const trackDocumentRequest = localModel ? trackRequest : trackSheetRequest;
   if (sheetOpenFor && sheetOpenFor !== reportScope) setSheetOpenFor(undefined);
   if (drawingOpen && drawingOpen.scope !== reportScope) setDrawingOpen(undefined);
   if (scanOpenFor && scanOpenFor !== reportScope) setScanOpenFor(undefined);
+  if (feedbackOpenFor && feedbackOpenFor !== reportScope) setFeedbackOpenFor(undefined);
   if (scannedPart && scannedPart.scope !== reportScope) setScannedPart(undefined);
   const openScan = reportScope && scanOpenFor === reportScope ? {
     onPick(part: PartLabelCandidate) {
@@ -281,47 +366,63 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   } : undefined;
   const scanned = scannedPart?.scope === reportScope ? scannedPart : undefined;
 
-  return <main className="pero-assigned-assembly" aria-labelledby="assigned-assembly-title">
+  return <main className="pero-assigned-assembly" aria-labelledby="assigned-assembly-title" data-offline-active={localModel?.manifest.assignment.revision.id}>
     <header className="pero-assigned-assembly-header">
-      <Button ref={backButton} type="button" variant="default" leftSection={<ArrowLeft size={16} aria-hidden="true" />}
-        onClick={onAssignments}>К назначениям</Button>
+      <Button ref={backButton} type="button" variant="default" className="pero-assigned-assembly-back"
+        aria-label="К назначениям" leftSection={<ArrowLeft size={16} aria-hidden="true" />} onClick={onAssignments}>К назначениям</Button>
       <div className="pero-assigned-assembly-heading">
         <Title order={1} id="assigned-assembly-title">{visibleAssignment?.projectName ?? 'Назначение'}</Title>
         {visibleAssignment && <Text size="sm" className="pero-access-context">Редакция {revisionNumber(visibleAssignment.revision.number)}</Text>}
+        {visibleAssignment && <OfflineAssignmentStatus assignment={visibleAssignment} record={cachedPackage}
+          progress={offlineOnly ? undefined : offline?.progress} />}
+        {offlineOnly && <Text size="xs" className="pero-assigned-assembly-offline" role="status">Работа без сети</Text>}
       </div>
-      {reportScope && <Button ref={sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
-        aria-haspopup="dialog" leftSection={<ClipboardList size={16} aria-hidden="true" />}
-        onClick={() => setSheetOpenFor(reportScope)}>Ведомость деталей</Button>}
-      {reportScope && <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger"
-        aria-haspopup="dialog" leftSection={<FilePenLine size={16} aria-hidden="true" />}
-        onClick={() => setDrawingOpen({ scope: reportScope, kind: 'part' })}>Чертежи деталей</Button>}
-      {reportScope && <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger"
-        aria-haspopup="dialog" leftSection={<Layers size={16} aria-hidden="true" />}
-        onClick={() => setDrawingOpen({ scope: reportScope, kind: 'assembly' })}>Сборочные виды</Button>}
-      {reportScope && <Button ref={scanTrigger} type="button" variant="default" className="production-sheet-trigger"
-        aria-haspopup="dialog" leftSection={<ScanLine size={16} aria-hidden="true" />}
-        onClick={() => setScanOpenFor(reportScope)}>Считать бирку</Button>}
+      {reportScope && feedbackAccountKey && <Button type="button" variant="default" className="pero-assigned-assembly-feedback"
+        aria-label="Замечания и готовность" title="Замечания и готовность" aria-haspopup="dialog"
+        leftSection={<MessageSquare size={18} aria-hidden="true" />}
+        onClick={() => setFeedbackOpenFor(reportScope)}>Замечания и готовность</Button>}
+      {reportScope && <div className="pero-assigned-assembly-actions" role="group" aria-label="Документы и бирки">
+        <Button ref={sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
+          aria-haspopup="dialog" leftSection={<ClipboardList size={16} aria-hidden="true" />}
+          onClick={() => setSheetOpenFor(reportScope)}>Ведомость деталей</Button>
+        <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger"
+          aria-haspopup="dialog" leftSection={<FilePenLine size={16} aria-hidden="true" />}
+          onClick={() => setDrawingOpen({ scope: reportScope, kind: 'part' })}>Чертежи деталей</Button>
+        <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger"
+          aria-haspopup="dialog" leftSection={<Layers size={16} aria-hidden="true" />}
+          onClick={() => setDrawingOpen({ scope: reportScope, kind: 'assembly' })}>Сборочные виды</Button>
+        <Button ref={scanTrigger} type="button" variant="default" className="production-sheet-trigger"
+          aria-haspopup="dialog" leftSection={<ScanLine size={16} aria-hidden="true" />}
+          onClick={() => setScanOpenFor(reportScope)}>Считать бирку</Button>
+      </div>}
     </header>
-    {access.phase === 'ready' && sheetOpenFor && sheetOpenFor === reportScope &&
-      <ProductionSheetDialog key={reportScope} target={{ assignmentId, revisionId: access.assignment.revision.id }}
-        number={access.assignment.revision.number} trackRequest={trackSheetRequest} onExpired={onExpired}
-        onAccessFailure={onSheetAccessFailure} onClose={() => setSheetOpenFor(undefined)} focusAfterClose={focusAfterSheet} />}
-    {access.phase === 'ready' && drawingTarget && drawingOpen?.kind === 'part' && drawingOpen.scope === reportScope &&
-      <PartDrawingDialog key={reportScope} target={drawingTarget} number={access.assignment.revision.number}
-        initialPartId={drawingOpen.initialPartId} trackRequest={trackSheetRequest} onAccessFailure={onDrawingAccessFailure}
+    {visibleAssignment && feedbackAccountKey && feedbackOpenFor && feedbackOpenFor === reportScope &&
+      <AssemblyFeedbackDialog key={`${feedbackAccountKey}/${reportScope}`} accountKey={feedbackAccountKey} assignmentId={assignmentId}
+        revisionId={visibleAssignment.revision.id} number={visibleAssignment.revision.number} offline={offlineOnly}
+        trackRequest={trackDocumentRequest} onAccessFailure={onDrawingAccessFailure} onClose={() => setFeedbackOpenFor(undefined)} />}
+    {visibleAssignment && sheetOpenFor && sheetOpenFor === reportScope &&
+      <ProductionSheetDialog key={`sheet/${reportScope}`} target={{ assignmentId, revisionId: visibleAssignment.revision.id, offline: localModel }}
+        number={visibleAssignment.revision.number} trackRequest={trackDocumentRequest} onExpired={onExpired}
+        onAccessFailure={localModel ? undefined : onSheetAccessFailure} onClose={() => setSheetOpenFor(undefined)} focusAfterClose={focusAfterSheet} />}
+    {visibleAssignment && drawingTarget && drawingOpen?.kind === 'part' && drawingOpen.scope === reportScope &&
+      <PartDrawingDialog key={`drawing/${reportScope}`} target={drawingTarget} number={visibleAssignment.revision.number}
+        initialPartId={drawingOpen.initialPartId} trackRequest={trackDocumentRequest} onAccessFailure={localModel ? undefined : onDrawingAccessFailure}
         onClose={() => setDrawingOpen(undefined)} focusAfterClose={drawingOpen.initialPartId ? focusAfterScan : focusAfterDrawing} />}
-    {access.phase === 'ready' && drawingTarget && drawingOpen?.kind === 'assembly' && drawingOpen.scope === reportScope &&
-      <AssemblyDocumentsDialog key={reportScope} target={drawingTarget} number={access.assignment.revision.number}
-        trackRequest={trackSheetRequest} onAccessFailure={onDrawingAccessFailure}
+    {visibleAssignment && drawingTarget && drawingOpen?.kind === 'assembly' && drawingOpen.scope === reportScope &&
+      <AssemblyDocumentsDialog key={`assembly/${reportScope}`} target={drawingTarget} number={visibleAssignment.revision.number}
+        trackRequest={trackDocumentRequest} onAccessFailure={localModel ? undefined : onDrawingAccessFailure}
         onClose={() => setDrawingOpen(undefined)} focusAfterClose={focusAfterAssembly} />}
-    {access.phase === 'loading' && <ModelLoading />}
-    {access.phase === 'denied' && <Alert color="red" role="alert">Назначение недоступно.</Alert>}
+    {!offlineOnly && access.phase === 'loading' && <ModelLoading />}
+    {closed && <Alert color="red" role="alert">Назначение недоступно.</Alert>}
     {revisionMismatch && <Alert color="yellow" role="alert">Эта редакция больше не назначена вам.</Alert>}
-    {access.phase === 'unavailable' && <Alert color="red" role="alert">
+    {offlineOnly && !closed && !revisionMismatch && !localModel && <Alert color="yellow" role="status">
+      {cachedMismatch ? 'Редакция из ссылки недоступна офлайн.' : 'Для этого назначения нет загруженной офлайн-копии.'}
+    </Alert>}
+    {!offlineOnly && access.phase === 'unavailable' && <Alert color="red" role="alert">
       <Text size="sm">Не удалось загрузить назначенную модель.</Text>
       <Button type="button" variant="subtle" onClick={() => refreshAccess.current()}>Повторить</Button>
     </Alert>}
-    {visibleAssignment && <AssignedAssemblyModel key={visibleAssignment.revision.id} assignment={visibleAssignment}
+    {visibleAssignment && <AssignedAssemblyModel key={`model/${reportScope}`} assignment={visibleAssignment} offline={localModel}
       dark={dark} onFailure={onAssetFailure} trackRequest={trackRequest} focusPartId={scanned?.partId ?? focusPartId}
       focusPartKey={scanned?.key} scan={openScan} />}
   </main>;

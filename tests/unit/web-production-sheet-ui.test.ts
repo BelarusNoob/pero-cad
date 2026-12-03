@@ -13,7 +13,7 @@ it('открывает ведомость выбранной редакции т
   expect(owner).toContain('Ведомость деталей');
   expect(owner).toMatch(/<ProductionSheetDialog[\s\S]{0,250}revisionId: selectedRevision\.id/u);
   expect(assembler).toContain('Ведомость деталей');
-  expect(assembler).toMatch(/<ProductionSheetDialog[\s\S]{0,250}revisionId: access\.assignment\.revision\.id/u);
+  expect(assembler).toMatch(/<ProductionSheetDialog[\s\S]{0,250}revisionId: visibleAssignment\.revision\.id/u);
   expect(guest).not.toContain('ProductionSheetDialog');
 });
 

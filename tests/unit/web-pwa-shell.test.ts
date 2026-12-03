@@ -72,17 +72,19 @@ function runtime(assets: Map<string, Uint8Array>) {
   return { caches, created, preload, network };
 }
 
-function installedWorker(code: string, environment: ReturnType<typeof runtime>) {
+function installedWorker(code: string, environment: ReturnType<typeof runtime>, windows: { url: string; focus: () => void; postMessage: (data: unknown) => void }[] = []) {
   const events = new Map<string, (event: unknown) => void>();
   const claim = vi.fn(async () => undefined), skipWaiting = vi.fn(async () => undefined);
+  const showNotification = vi.fn(), openWindow = vi.fn();
   runInNewContext(code, {
     URL, Request, Response, Headers, Set, caches: environment.caches, fetch: environment.network,
-    self: { location: new URL(origin + '/sw.js'), clients: { claim }, skipWaiting,
+    self: { location: new URL(origin + '/sw.js'), clients: { claim, openWindow, matchAll: async () => windows }, skipWaiting,
+      registration: { showNotification },
       addEventListener: (type: string, handler: (event: unknown) => void) => events.set(type, handler) },
   });
-  function run(type: 'install' | 'activate'): Promise<void> {
+  function run(type: 'install' | 'activate' | 'push' | 'notificationclick', value?: object): Promise<void> {
     let task: Promise<void> | undefined;
-    events.get(type)!({ waitUntil: (promise: Promise<void>) => { task = promise; } });
+    events.get(type)?.({ ...value, waitUntil: (promise: Promise<void>) => { task = promise; } });
     return task!;
   }
   function read(path: string, options: { mode?: string; destination?: string; method?: string; headers?: HeadersInit } = {}) {
@@ -92,10 +94,36 @@ function installedWorker(code: string, environment: ReturnType<typeof runtime>) 
     events.get('fetch')!({ request, respondWith: (promise: Promise<Response>) => { response = promise; } });
     return response;
   }
-  return { run, read, claim, skipWaiting };
+  return { run, read, claim, skipWaiting, showNotification, openWindow };
 }
 
 describe('версионная офлайн-оболочка PERO', () => {
+  it('показывает общее уведомление и передаёт открытой вкладке только тип события', async () => {
+    const app = { url: origin + '/?assignment=abc', focus: vi.fn(), postMessage: vi.fn() };
+    const external = { url: 'https://other.invalid/', focus: vi.fn(), postMessage: vi.fn() };
+    const shell = await fixture();
+    const worker = installedWorker(shell.code, runtime(shell.assets), [external, app]);
+    await worker.run('push', { data: { json: () => ({ type: 'assembly-assignment', project: 'Скрытый заказ' }) } });
+    expect(worker.showNotification).toHaveBeenCalledExactlyOnceWith('PERO CAD', expect.objectContaining({ body: 'Назначения обновились.' }));
+    expect(JSON.stringify(worker.showNotification.mock.calls)).not.toContain('Скрытый заказ');
+    expect(app.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'assembly-assignment' });
+    expect(external.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('клик открывает своё рабочее место или фокусирует существующее окно', async () => {
+    const shell = await fixture();
+    const app = { url: origin + '/?assignment=abc', focus: vi.fn(), postMessage: vi.fn() };
+    const notification = { close: vi.fn(), tag: 'pero-assembly-assignment', data: { url: 'https://other.invalid/' } };
+    const open = installedWorker(shell.code, runtime(shell.assets), [app]);
+    await open.run('notificationclick', { notification });
+    expect(notification.close).toHaveBeenCalledOnce();
+    expect(app.focus).toHaveBeenCalledOnce();
+    expect(open.openWindow).not.toHaveBeenCalled();
+    const closed = installedWorker(shell.code, runtime(shell.assets));
+    await closed.run('notificationclick', { notification });
+    expect(closed.openWindow).toHaveBeenCalledExactlyOnceWith(origin + '/');
+  });
+
   it('выводит только точные публичные пути и реальные хешированные chunks и шрифты', async () => {
     const shell = await fixture();
     expect(shell.files.map(file => file.path)).toEqual([

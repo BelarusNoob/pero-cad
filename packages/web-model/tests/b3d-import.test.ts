@@ -494,11 +494,12 @@ describe('Импорт нативного B3D', () => {
   });
 
   it('ограничивает чтение точной парой заголовка и версии документа', () => {
-    for (const [header, major, minor] of [[13, 25, 17], [17, 10, 13], [17, 25, 18], [15, 23, 15]]) {
+    for (const [header, major, minor] of [[13, 25, 17], [17, 10, 13], [17, 25, 18], [15, 23, 17], [15, 25, 15], [17, 23, 15]]) {
       expect(() => importB3d(fixture([panel(1)], minor, [], { header, major }), 'Панель')).toThrow(/структура|верси/iu);
     }
     expect(() => importB3d(fixture([frame25(), panel(1)]), 'Панель')).toThrow(/1001/u);
     expect(() => importB3d(fixture([group25([panel(1)])]), 'Панель')).toThrow(/1005/u);
+    expect(() => readNativeArtifact(fixture([panel(1)], 15, [], { header: 15, major: 23 }))).toThrow(/структура/iu);
   });
 
   it('принимает пустое ObjectNotes панели 25.17 и сохраняет неподтверждённую обработку', () => {
@@ -569,6 +570,17 @@ describe('Импорт нативного B3D', () => {
     expect(() => importB3d(preview25([panel(1, node('Butts', edge25(10, 1)))]), 'Панель')).toThrow(/неверный участок/u);
     for (const edge of [edge25(0, '1'), edge25(0, 1, field('Cut', 1)), edge25(0, 1, field('Unknown', true))]) {
       expect(() => importB3d(preview25([panel(1, node('Butts', edge))]), 'Панель')).toThrow(/кромк/iu);
+    }
+  });
+
+  it('проверяет кромки в 23.15 и отмечает неподтверждённый припуск', () => {
+    const source = (edge: Native) => fixture([panel(1, node('Butts', edge))], 15, [], { header: 15, major: 23 });
+    const scene = importB3d(source(edge25(0, 1)), 'Панель');
+    expect(scene.panels[0].edges).toHaveLength(0);
+    expect(scene.importWarnings).toEqual([{ partId: 'b3d-1', code: 'UNSUPPORTED_B3D_EDGE_TREATMENTS', count: 1 }]);
+    for (const edge of [edge25(0, 0, field('Clip', true)), edge25(0, 0, field('Overhung', 1)), edge25(0, 0, field('Cut', 1)),
+      edge25(0, 0, field('Unknown', true))]) {
+      expect(() => importB3d(source(edge), 'Панель')).toThrow(/кромк/iu);
     }
   });
 
