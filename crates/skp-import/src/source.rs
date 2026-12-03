@@ -26,7 +26,7 @@ pub fn decode(bytes: &[u8]) -> Result<Model> {
         .next()
         .and_then(|value| value.parse::<u32>().ok());
     let supported = match container {
-        Container::Stream => matches!(major, Some(17..=20)),
+        Container::Stream => matches!(major, Some(13..=20)),
         Container::Zip => {
             matches!(major, Some(21..=27))
                 && matches!(model.revision.map(|value| value.0), Some(17 | 18))
