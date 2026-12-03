@@ -102,8 +102,10 @@ jobs:
         id: load-sidecar
         env:
           OPENCODE_INPUTS: ${{ steps.sidecar.outputs.inputs }}
+          PERO_CAD_RUNTIME_IMAGE: pero-cad-opencode:ci
         run: |
           node scripts/ci/registry.mjs load "$RUNNER_TEMP/opencode.oci.tar" pero-cad-opencode:ci "$GITHUB_SHA" --opencode-inputs "$OPENCODE_INPUTS"
+          node --test scripts/ci/test_no_python.mjs
           bash scripts/ci/check-opencode.sh pero-cad-opencode:ci
       - name: Publish immutable objects and advance the release pointer
         if: steps.metadata.outputs.current == 'true'
