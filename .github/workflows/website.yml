@@ -39,11 +39,10 @@ jobs:
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version: "22.23.5"
-          cache: npm
-          cache-dependency-path: scripts/acceptance/browser/package-lock.json
-      - name: Authenticate to the private BuildKit cache and staging registry
-        if: inputs.channel == 'production' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main'
-        id: registry
+      - name: Verify the checked-out revision and select the private image repository
+        id: web_target
+        run: node scripts/ci/registry.mjs web-target "$(git rev-parse HEAD)" --channel "$CHANNEL"
+      - name: Authenticate to the private image registry
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -53,6 +52,10 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker --config "$config" login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
           echo "REGISTRY_AUTH_FILE=$config/config.json" >> "$GITHUB_ENV"
+      - name: Configure the private BuildKit cache for a trusted main push
+        if: inputs.channel == 'production' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main'
+        id: registry
+        run: |
           echo "read=type=registry,ref=ghcr.io/belarusnoob/pero-cad-buildcache:web" >> "$GITHUB_OUTPUT"
           echo "write=type=registry,ref=ghcr.io/belarusnoob/pero-cad-buildcache:web,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true" >> "$GITHUB_OUTPUT"
       - name: Configure the BuildKit cache for a trusted staging push
@@ -64,13 +67,14 @@ jobs:
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
         with:
           driver-opts: image=moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
-      - name: Build the amd64 OCI archive once
+      - name: Build and push the amd64 OCI candidate by digest
+        id: build
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
           context: .
           file: infra/Dockerfile.web
           platforms: linux/amd64
-          outputs: type=oci,dest=${{ runner.temp }}/web.oci.tar,oci-mediatypes=true,rewrite-timestamp=true
+          outputs: type=image,name=${{ steps.web_target.outputs.repository }},push=true,push-by-digest=true,name-canonical=true,oci-mediatypes=true,rewrite-timestamp=true
           provenance: false
           sbom: false
           # A fixed epoch preserves unchanged compressed layer digests across revisions.
@@ -80,23 +84,14 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: ${{ steps.registry.outputs.read || steps.staging_cache.outputs.read }}
           cache-to: ${{ steps.registry.outputs.write || steps.staging_cache.outputs.write }}
-      - name: Install OCI transport
-        run: bash scripts/ci/install-registry-tools.sh --oras
-      - name: Authenticate to the private staging packages
-        id: staging_registry
-        if: inputs.channel == 'staging' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/staging'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          umask 077
-          config="$RUNNER_TEMP/pero-stage-registry"
-          install -d "$config"
-          printf '%s' "$GH_TOKEN" | docker --config "$config" login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          echo "REGISTRY_AUTH_FILE=$config/config.json" >> "$GITHUB_ENV"
-      - name: Stage a private image candidate for the browser runners
+      - name: Install ORAS for candidate verification
+        run: bash scripts/ci/install-registry-tools.sh --oras-only
+      - name: Verify and tag the private image candidate
         id: prepare
+        env:
+          BUILT_WEB_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          node scripts/ci/registry.mjs prepare-web "$GITHUB_SHA" --channel "$CHANNEL" --archive "$RUNNER_TEMP/web.oci.tar"
+          node scripts/ci/registry.mjs prepare-web "$GITHUB_SHA" --channel "$CHANNEL" --digest "$BUILT_WEB_DIGEST"
 
   browser_shards:
     name: Browser acceptance (${{ matrix.suite }})
