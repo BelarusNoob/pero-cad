@@ -1,0 +1,126 @@
+import { writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { deflateSync } from 'node:zlib';
+
+const field = (name, value) => ({ name, value, children: [] });
+const node = (name, ...children) => ({ name, children });
+
+function integer(value) {
+  const bytes = Buffer.alloc(4);
+  bytes.writeInt32LE(value);
+  return bytes;
+}
+
+function doubles(values) {
+  const bytes = Buffer.alloc(values.length * 8);
+  values.forEach((value, i) => bytes.writeDoubleLE(value, i * 8));
+  return bytes;
+}
+
+function section(root) {
+  const names = new Map();
+  function collect(record) {
+    if (!names.has(record.name)) names.set(record.name, names.size);
+    record.children.forEach(collect);
+  }
+  function encode(record) {
+    const { value } = record;
+    if (Buffer.isBuffer(value)) return [Buffer.of(7), integer(value.length), value];
+    if (typeof value === 'string') {
+      const utf16 = Buffer.from(value, 'utf16le');
+      return [Buffer.of(6), integer(utf16.length / 2), utf16];
+    }
+    if (typeof value === 'number') {
+      if (Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff)
+        return [Buffer.of(4), integer(value)];
+      return [Buffer.of(5), doubles([value])];
+    }
+    return [Buffer.of(value === undefined ? 0 : value ? 1 : 2)];
+  }
+  collect(root);
+  const dictionary = [...names.keys()].map(name => Buffer.from(name, 'latin1'));
+  const parts = [integer(names.size), ...dictionary.flatMap(name => [integer(name.length), name])];
+  function append(record) {
+    parts.push(integer(names.get(record.name)), integer(record.children.length), ...encode(record));
+    record.children.forEach(append);
+  }
+  append(root);
+  return Buffer.concat(parts);
+}
+
+const line = (a, b) => Buffer.concat([Buffer.of(16), doubles([...a, ...b])]);
+const circle = (center, radius) => Buffer.concat([Buffer.of(17), doubles([...center, radius])]);
+const arc = (center, a, b) => Buffer.concat([Buffer.of(18), doubles([...center, ...a, ...b]), Buffer.of(1)]);
+const contour = (name, segments) => field(name, Buffer.concat([integer(segments.length), ...segments]));
+
+const outline = [
+  line([0, 0], [140, 0]), line([140, 0], [140, 72]), arc([132, 72], [140, 72], [132, 80]),
+  line([132, 80], [0, 80]), line([0, 80], [0, 0]),
+];
+const cutSection = [line([0, -1], [4, -1]), line([4, -1], [4, 3]), line([4, 3], [0, 3]), line([0, 3], [0, -1])];
+const fields = entries => entries.map(([name, value]) => field(name, value));
+
+function transform(x, y, z, incomplete = false) {
+  return node('Trans', ...fields([['X', x], ['Y', y], ['Z', z], ['Rx', 0], ['Ry', 0], ['Rz', 0]]),
+    ...(incomplete ? [] : [field('Rw', 1)]));
+}
+
+function stockPanel(index, omittedCuts, fault) {
+  const cuts = Array.from({ length: omittedCuts }, (_, i) => node('Cut',
+    ...fields([['Name', 'Неподтверждённая операция ' + (i + 1)], ['Sign', ''], ['Elem', -1], ['Thickness', 0]]),
+    contour('Contour', cutSection), contour('Trajectory', [circle([30 + i * 10, 30], 4)]), field('Front', true), node('Params')));
+  const notes = fault === 'object-notes-geometry' ? [field('TriData', Buffer.alloc(0))] : [];
+  return node('Obj',
+    ...fields([['Type', 4002], ['Name', 'Контрольная панель ' + (index + 1)], ['ID', 400 + index],
+      ['Mat', 'Контрольная плита'], ['Thick', 18], ['TexDir', 2]]),
+    transform(index * 170, 2 * index, 0), node('Params', node('ObjectNotes', ...notes)), contour('Contour', outline),
+    ...(cuts.length ? [node('Cuts', ...cuts)] : []));
+}
+
+const catalogId = 1122;
+
+function furnitureReference(index, fault) {
+  return node('Obj',
+    ...fields([['Type', 3001], ['Name', 'Контрольная ссылка'], ['ID', 1000 + index], ['Color', 0],
+      ['BazisFlags', fault === 'unexpected-flags' ? 3 : 2]]),
+    transform(10 + index * 12, 14, 17, fault === 'missing-transform'),
+    node('Params', ...(fault === 'fastener-params' ? [node('ObjectNotes')] : [])),
+    field('FastID', fault === 'unmatched-reference' ? catalogId + 1 : catalogId), field('SalonType', 0),
+    ...(fault === 'instance-mesh' ? [field('TriData', Buffer.alloc(0))] : []));
+}
+
+function catalogEntry(fault) {
+  const hole = node('Hole', ...fields([['X', 0], ['Y', 0], ['Z', 0], ['DirX', 0], ['DirY', 0],
+    ['DirZ', fault === 'invalid-hole-direction' ? 0 : -1], ['Radius', 3], ['Depth', 14], ['DrillMode', 2]]));
+  return node('F' + catalogId,
+    ...fields([['Name', 'Контрольная запись фурнитуры'], ['FastID', catalogId], ['DatumMode', 1], ['ParamType', 6],
+      ['ParamOffset', 12], ['Color', 0], ['MinX', -3], ['MinY', -3], ['MinZ', -14], ['MaxX', 3], ['MaxY', 3], ['MaxZ', 0]]),
+    node('Holes', hole), field('RotHoleIndex', -1), field('RotEdgeIndex', -1),
+    ...(fault === 'catalog-mesh' ? [field('TriData', Buffer.alloc(0))] : []),
+    ...(fault === 'catalog-edges' ? [node('Edges', field('Edge', 0))] : []));
+}
+
+export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts = 1, fault } = {}) {
+  const room = node('Obj', ...fields([['Type', 1001], ['Name', 'Контрольная рамка'], ['ID', 100], ['Color', 0],
+    ['Width', 2150], ['Height', 1200], ['Depth', 450], ['GridSize', 0], ['LDistance', 0]]), node('Params'));
+  const members = Array.from({ length: panels }, (_, i) => stockPanel(i, i === 0 ? omittedCuts : 0, fault));
+  const fittings = Array.from({ length: references }, (_, i) => furnitureReference(i, fault));
+  const group = node('Obj', ...fields([['Type', 1005], ['Name', 'Контрольное изделие'], ['ID', 200], ['JointLength', 0]]),
+    node('Params'), transform(5, 12, 30), node('Objs', ...members, ...(fault === 'nested-reference' ? fittings : [])));
+  const catalog = fault === 'missing-catalog' ? [] : [node('FurnList', catalogEntry(fault),
+    ...(fault === 'duplicate-catalog-entry' ? [catalogEntry()] : []))];
+  if (fault === 'duplicate-catalog-list') catalog.push(node('FurnList', catalogEntry()));
+  const model = node('Model', room, group, ...(fault === 'nested-reference' ? [] : fittings));
+  return Buffer.concat([
+    Buffer.of(0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0),
+    section(node('Header', field('Version', 17))),
+    Buffer.of(1, 0, 0, 255, 1),
+    deflateSync(section(node('Document', field('VersionMajor', 25), field('VersionMinor', 17), ...catalog, model))),
+  ]);
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const output = process.argv[2];
+  if (!output || process.argv.length !== 3) throw new Error('Укажите путь нового файла для контрольного B3D.');
+  await writeFile(output, makeWorkshopB3dFixture(), { flag: 'wx' });
+}

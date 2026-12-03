@@ -123,6 +123,25 @@ describe('производственная ведомость', () => {
     expect(sheet.panels[0].warnings.join(' ')).toMatch(/обработок.*2/iu);
   });
 
+  it('сохраняет подтверждённые панели без выдачи чистой площади при неподтверждённом крепеже', () => {
+    const model = scene([
+      panel({ holes: [drill([80, 80])], edges: [edge(0, 0)] }),
+      panel({ id: 'p2', max: [200, 300, 18] }),
+    ]);
+    expect(calculateProductionSheet(model).status).toBe('ready');
+    const partial = calculateProductionSheet({ ...model, unresolvedB3dFasteners: 10 });
+    expect(partial).toMatchObject({
+      status: 'partial', unresolvedB3dFasteners: 10, nonPanelCount: 0,
+      totals: { panelCount: 2, areaMm2: 560_000, edgeLengthMm: 1000 },
+      panels: [
+        { widthMm: 1000, heightMm: 500, thicknessMm: 18, holeCount: 1 },
+        { widthMm: 200, heightMm: 300, thicknessMm: 18, holeCount: 0 },
+      ],
+    });
+    for (const summary of [partial.totals, ...partial.materials, ...partial.panels])
+      expect(summary).not.toHaveProperty('finishedAreaMm2');
+  });
+
   it('использует аналитическую площадь круглых контуров и длину кромки', () => {
     const sheet = calculateProductionSheet(scene([panel({
       max: [200, 200, 18], contours: [

@@ -2,6 +2,7 @@ import { Alert, Button, Group, NativeSelect, Text } from '@mantine/core';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { AssemblyDocumentScope, AssemblyPackageFormat } from '../../../packages/web-model/src/assembly-document-types.js';
+import { unresolvedFastenersNote } from '../../../packages/web-model/src/b3d-fastener-coverage.js';
 import { readAssemblyDocumentsFile, readAssemblyDocumentsPlan } from './assembly-documents-api';
 import type { AssemblyViewSelection } from './assembly-documents-api';
 import { DrawingDialog, DrawingDownloadButton, DrawingError, DrawingFormatButtons, DrawingImage, DrawingLoading } from './DrawingDialog';
@@ -66,6 +67,9 @@ export function AssemblyDocumentsDialog({ target, number, onClose, focusAfterClo
       closeButton={closeButton} onRetry={retry} />}
     {plan && !plan.scopes.length && <Alert color="gray" title="Нет данных для сборочных видов" role="status">
       В этой редакции нет деталей для сборочных видов.
+    </Alert>}
+    {!!plan?.unresolvedB3dFasteners && <Alert color="yellow" role="status">
+      {unresolvedFastenersNote(plan.unresolvedB3dFasteners)}
     </Alert>}
     {plan && scope && <>
       <div className="part-drawing-controls">
