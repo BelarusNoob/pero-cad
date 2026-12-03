@@ -1,4 +1,8 @@
-import { inflateSync } from 'node:zlib';
+import { readSync } from 'node:fs';
+import { open, rm } from 'node:fs/promises';
+import { Transform, Writable, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createInflate, inflateSync } from 'node:zlib';
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import type { Frame, Segment, Vec2 } from './spec.js';
 
@@ -7,12 +11,17 @@ export type NativeNode = { name: string; value: Value; children: NativeNode[] };
 export type NativePart = { node: NativeNode; world: Matrix4; properties: ReadonlyMap<string, string>; kind: 'panel' | 'solid' };
 export type B3dImportProfile = '10.13' | '23.15' | '25.17';
 type NativePreviewModel = { model: NativeNode; profile: B3dImportProfile; furnitureList?: NativeNode };
+type SectionBytes = { length: number; subarray(start: number, end: number): Buffer };
+type NodeBudget = { remaining: number };
 
 const prefix = Buffer.from([0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0]);
 const marker = Buffer.from([1, 0, 0, 255, 1]);
+const empty = Buffer.alloc(0);
 const mib = 1024 * 1024;
+const maxNativeFileBytes = 250 * mib;
 const legacyInflatedBytes = 96 * mib;
 const modernPreviewInflatedBytes = 160 * mib;
+const modernFileInflatedBytes = 512 * mib;
 const legacyPreviewNodes = 200_000;
 const modernPreviewNodes = 320_000;
 const modernPreviewBlobBytes = 4 * mib;
@@ -21,6 +30,7 @@ const profiles = [
   { name: '23.15', major: 23, minor: 15, previewOnly: true },
   { name: '25.17', major: 25, minor: 17, previewOnly: true },
 ] as const;
+type Profile = typeof profiles[number];
 
 export function badNative(message: string): never {
   throw new Error('Проверка B3D — ' + message);
@@ -28,12 +38,12 @@ export function badNative(message: string): never {
 export const nativeChild = (node: NativeNode | undefined, name: string) => node?.children.find(child => child.name === name);
 export const nativeValue = (node: NativeNode | undefined, name: string) => nativeChild(node, name)?.value;
 
-function section(bytes: Buffer, start: number, budget?: { remaining: number }, maxBlobBytes = Infinity) {
+function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlobBytes = Infinity, headerOnly = false) {
   let offset = start;
   let largestBlob = 0;
-  function take(length: number) {
+  function take(length: number, load = true) {
     if (length < 0 || length > bytes.length - offset) badNative('усечённая запись.');
-    const end = offset + length, result = bytes.subarray(offset, end);
+    const end = offset + length, result = load ? bytes.subarray(offset, end) : empty;
     offset = end;
     return result;
   }
@@ -41,7 +51,11 @@ function section(bytes: Buffer, start: number, budget?: { remaining: number }, m
   const count = uint();
   if (count === 0 || count * 4 > bytes.length - offset || (budget && count > 8192))
     badNative('недопустимый словарь свойств.');
-  const names = Array.from({ length: count }, () => take(uint()).toString('latin1'));
+  const names = Array.from({ length: count }, () => {
+    const length = uint();
+    // В заголовке используются только имена Header и Version.
+    return take(length, !headerOnly || length === 'Header'.length || length === 'Version'.length).toString('latin1');
+  });
   function readNode(depth: number): NativeNode {
     const index = take(4).readInt32LE(), count = uint(), type = take(1)[0];
     if (depth > 128 || index < -1 || index >= names.length || count * 9 > bytes.length - offset)
@@ -58,11 +72,11 @@ function section(bytes: Buffer, start: number, budget?: { remaining: number }, m
       case 3: value = take(1)[0]; break;
       case 4: value = take(4).readInt32LE(); break;
       case 5: case 9: value = take(8).readDoubleLE(); break;
-      case 6: value = take(uint() * 2).toString('utf16le'); break;
+      case 6: value = take(uint() * 2, !headerOnly).toString('utf16le'); break;
       case 7: {
         const length = uint();
         if (length > maxBlobBytes) badNative('бинарное свойство превышает 4 МиБ.');
-        value = take(length);
+        value = take(length, !headerOnly);
         largestBlob = Math.max(largestBlob, length);
         break;
       }
@@ -76,10 +90,9 @@ function section(bytes: Buffer, start: number, budget?: { remaining: number }, m
   return { root, offset, largestBlob };
 }
 
-function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean): NativePreviewModel {
+function readHeader(bytes: SectionBytes, budget: NodeBudget | undefined, preview: boolean) {
   if (!bytes.subarray(0, prefix.length).equals(prefix)) badNative('неверный заголовок BZ85.');
-  const budget = maxNodes === undefined ? undefined : { remaining: maxNodes };
-  const header = section(bytes, prefix.length, budget);
+  const header = section(bytes, prefix.length, budget, Infinity, true);
   const version = nativeValue(header.root, 'Version');
   const profile = profiles.find(candidate => candidate.minor === version && (preview || !candidate.previewOnly));
   if (header.root.name !== 'Header' || !profile ||
@@ -89,13 +102,10 @@ function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean
     // Учитываем записи заголовка в общем лимите после определения профиля документа.
     if (budget) budget.remaining += modernPreviewNodes - legacyPreviewNodes;
   }
-  const maxOutputLength = profile.previewOnly ? modernPreviewInflatedBytes : legacyInflatedBytes;
-  let uncompressed: Buffer;
-  try {
-    uncompressed = inflateSync(bytes.subarray(header.offset + marker.length), { maxOutputLength });
-  } catch {
-    return badNative('не удалось распаковать документ.');
-  }
+  return { profile, dataOffset: header.offset + marker.length };
+}
+
+function readDocument(uncompressed: Buffer, profile: Profile, budget?: NodeBudget): NativePreviewModel {
   const document = section(uncompressed, 0, budget, profile.previewOnly ? modernPreviewBlobBytes : Infinity);
   if (document.offset !== uncompressed.length || document.root.name !== 'Document' ||
       nativeValue(document.root, 'VersionMajor') !== profile.major || nativeValue(document.root, 'VersionMinor') !== profile.minor)
@@ -107,6 +117,19 @@ function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean
   return { model, profile: profile.name, furnitureList: furnitureLists.length === 1 ? furnitureLists[0] : undefined };
 }
 
+function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean): NativePreviewModel {
+  const budget = maxNodes === undefined ? undefined : { remaining: maxNodes };
+  const { profile, dataOffset } = readHeader(bytes, budget, preview);
+  const maxOutputLength = profile.previewOnly ? modernPreviewInflatedBytes : legacyInflatedBytes;
+  let uncompressed: Buffer;
+  try {
+    uncompressed = inflateSync(bytes.subarray(dataOffset), { maxOutputLength });
+  } catch {
+    return badNative('не удалось распаковать документ.');
+  }
+  return readDocument(uncompressed, profile, budget);
+}
+
 export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
   return readModel(bytes, maxNodes, false).model;
 }
@@ -114,6 +137,82 @@ export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
 // Современные профили используются для просмотра импортированных изделий.
 export function readNativePreviewModel(bytes: Buffer): NativePreviewModel {
   return readModel(bytes, legacyPreviewNodes, true);
+}
+
+function readFileSpan(descriptor: number, start: number, length: number): Buffer {
+  const bytes = Buffer.allocUnsafe(length);
+  for (let offset = 0; offset < length;) {
+    const read = readSync(descriptor, bytes, offset, length - offset, start + offset);
+    if (!read) badNative('усечённая запись.');
+    offset += read;
+  }
+  return bytes;
+}
+
+function fileHeaderBytes(descriptor: number, length: number): SectionBytes {
+  let windowStart = 0;
+  let windowBytes = empty;
+  return {
+    length,
+    subarray(start, end) {
+      const boundedEnd = Math.min(end, length);
+      if (boundedEnd <= start) return empty;
+      if (start < windowStart || boundedEnd > windowStart + windowBytes.length) {
+        windowStart = start;
+        windowBytes = readFileSpan(descriptor, start, Math.min(length - start, Math.max(64 * 1024, boundedEnd - start)));
+      }
+      return windowBytes.subarray(start - windowStart, boundedEnd - windowStart);
+    },
+  };
+}
+
+export async function inflateNativeDocument(source: Readable, output: Writable, limit: number): Promise<number> {
+  let size = 0;
+  const overflow = new Error('Проверка B3D — распакованный документ превышает допустимый размер.');
+  const bounded = new Transform({
+    transform(bytes: Buffer, _, write) {
+      size += bytes.length;
+      if (size > limit) write(overflow);
+      else write(null, bytes);
+    },
+  });
+  try {
+    // Возможная подпись после завершённого потока zlib не является частью Document.
+    await pipeline(source, createInflate(), bounded, output);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && typeof error.code === 'string' && error.code.startsWith('Z_'))
+      badNative('не удалось распаковать документ.');
+    throw error;
+  }
+  return size;
+}
+
+/** Серверный просмотр в отдельном процессе импортёра. */
+export async function readNativePreviewFile(path: string, scratchFile: string): Promise<NativePreviewModel> {
+  const source = await open(path, 'r');
+  try {
+    const file = await source.stat();
+    if (!file.isFile()) badNative('ожидался обычный исходный файл.');
+    if (file.size > maxNativeFileBytes) badNative('файл превышает допустимый размер 250 МиБ.');
+    const budget = { remaining: legacyPreviewNodes };
+    const { profile, dataOffset } = readHeader(fileHeaderBytes(source.fd, file.size), budget, true);
+    if (dataOffset >= file.size) badNative('не удалось распаковать документ.');
+    const limit = profile.previewOnly ? modernFileInflatedBytes : legacyInflatedBytes;
+    const scratch = await open(scratchFile, 'wx+', 0o600).catch((error: unknown) => {
+      if (error instanceof Error && 'code' in error && error.code === 'EEXIST') badNative('не удалось создать временный файл.');
+      throw error;
+    });
+    try {
+      const input = source.createReadStream({ start: dataOffset, end: file.size - 1 });
+      const output = new Writable({
+        write(bytes: Buffer, _, done) { void scratch.writeFile(bytes).then(() => done(), done); },
+      });
+      const size = await inflateNativeDocument(input, output, limit);
+      return readDocument(readFileSpan(scratch.fd, 0, size), profile, budget);
+    } finally {
+      try { await scratch.close(); } finally { await rm(scratchFile, { force: true }); }
+    }
+  } finally { await source.close(); }
 }
 
 export function nativeFrame(node: NativeNode): Frame {
