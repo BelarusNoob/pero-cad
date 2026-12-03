@@ -3,6 +3,7 @@ import { calculateProductionSheet } from '@bazis/web-model';
 import { offlineArchiveFormatHeader, offlineGzipAssemblySvg } from '../../../../packages/web-model/src/assembly-offline-contract.js';
 import { registerAssemblyDocumentRoutes } from './cad-assembly-document-routes.js';
 import { assignmentNotFound, type CadAssemblyStore } from './cad-assembly-store.js';
+import { compressOfflineZipOnSend } from './cad-asset-encoding.js';
 import { drawingHeaders } from './cad-drawing-files.js';
 import { buildOfflineAssemblyPackage } from './cad-offline-package.js';
 import { registerCadPartDrawingRoutes } from './cad-part-drawing-routes.js';
@@ -89,7 +90,7 @@ export function registerCadAssemblyRoutes(app: FastifyInstance, { store, cad, re
     },
   );
 
-  app.get<{ Params: RevisionParams }>(`${revisionPath}/offline`, async (request, reply) => {
+  app.get<{ Params: RevisionParams }>(`${revisionPath}/offline`, { onSend: compressOfflineZipOnSend }, async (request, reply) => {
     reply.header('X-Robots-Tag', 'noindex, nofollow');
     const sessionHash = await requireAssembler(request);
     const assignmentKey = assignmentId(request.params.assignmentId);
