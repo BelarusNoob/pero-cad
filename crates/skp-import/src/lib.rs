@@ -7,16 +7,19 @@ mod smoothing;
 mod source;
 
 use geometry::{
-    LINE_LIMIT, PlacementTransform, TRIANGLE_LIMIT, Vertex, connected_faces, instance_matrix,
-    standalone_edges, triangulate,
+    FaceUv, LINE_LIMIT, PlacementTransform, TRIANGLE_LIMIT, Vertex, connected_faces,
+    instance_matrix, standalone_edges, triangulate, y_up,
 };
-use glam::DMat4;
+use glam::{DMat4, DVec3};
 use gltf::{Bounds, Gltf, LINE_COLOR, LINE_MATERIAL, LINE_NAME};
 use material::{Paint, protected};
 use production::{OclSource, Production};
 use serde::Serialize;
 use serde_json::{Value, json};
-use skpwright::{GeometryRun, Instance, MeshEdge, Model, PlacedInstance, Side};
+use skpwright::{
+    Container, Definition, DefinitionKind, GeometryRun, ImagePlacement, Instance, MeshEdge, Model,
+    PlacedInstance, Side,
+};
 use smoothing::{CornerNormals, smooth_normals};
 use source::Visibility;
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -77,6 +80,61 @@ struct Group {
     parent_id: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedSectionPlane {
+    normal: [f64; 3],
+    constant_mm: f64,
+    line_color: String,
+    line_width_px: u32,
+}
+
+impl SavedSectionPlane {
+    fn from_root(model: &Model, root: &GeometryRun) -> Result<Option<Self>> {
+        let Some(pid) = root.active_section else {
+            return Ok(None);
+        };
+        let rendering = model
+            .rendering
+            .as_ref()
+            .ok_or("В SKP не удалось прочитать настройки показа сечения.")?;
+        if !rendering.section_cuts() {
+            return Ok(None);
+        }
+        match rendering.section_fill {
+            Some(true) => return Err("Заливка сечения SKP пока не поддерживается."),
+            // В потоковых версиях декодер оставляет выключенную заливку по умолчанию незаданной.
+            None if model.container != Container::Stream => {
+                return Err("В SKP не удалось прочитать настройки заливки сечения.");
+            }
+            _ => {}
+        }
+        let invalid = "Не удалось прочитать активную секущую плоскость SKP.";
+        let mut matches = root.sections.iter().filter(|plane| plane.pid == pid);
+        let plane = matches.next().ok_or(invalid)?;
+        if pid == 0 || matches.next().is_some() {
+            return Err(invalid);
+        }
+        let [a, b, c, d] = plane.plane;
+        let normal = DVec3::new(a, b, c);
+        let length = normal.length();
+        if !length.is_finite() || length <= f64::EPSILON {
+            return Err(invalid);
+        }
+        let constant_mm = d / length * 25.4;
+        if !constant_mm.is_finite() {
+            return Err(invalid);
+        }
+        let [red, green, blue, _] = rendering.section_cut_color;
+        Ok(Some(Self {
+            normal: y_up(normal / length).to_array(),
+            constant_mm,
+            line_color: format!("#{red:02X}{green:02X}{blue:02X}"),
+            line_width_px: rendering.section_cut_width,
+        }))
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Placement<'a> {
     pid: u32,
@@ -119,7 +177,7 @@ impl<'a> From<&'a PlacedInstance> for Placement<'a> {
 struct Converter<'a> {
     model: &'a Model,
     definitions: BTreeMap<u32, &'a GeometryRun>,
-    definition_names: BTreeMap<u32, &'a str>,
+    definition_info: BTreeMap<u32, &'a Definition>,
     instance_names: BTreeMap<u32, &'a str>,
     visible: Visibility,
     gltf: Gltf,
@@ -165,7 +223,7 @@ impl<'a> Converter<'a> {
                 }
             }
         }
-        let definition_names = model
+        let definition_info = model
             .definition_links
             .iter()
             .map(|&(key, index)| {
@@ -173,7 +231,7 @@ impl<'a> Converter<'a> {
                     .definitions
                     .get(index)
                     .ok_or("Недопустимая ссылка на определение SKP.")?;
-                Ok((key, definition.name.as_str()))
+                Ok((key, definition))
             })
             .collect::<Result<_>>()?;
         let instance_names = model
@@ -185,7 +243,7 @@ impl<'a> Converter<'a> {
         Ok(Self {
             model,
             definitions,
-            definition_names,
+            definition_info,
             instance_names,
             visible: Visibility::from_model(model)?,
             gltf: Gltf::default(),
@@ -242,7 +300,11 @@ impl<'a> Converter<'a> {
                 .get(&placement.pid)
                 .copied()
                 .filter(|name| !name.trim().is_empty())
-                .or_else(|| self.definition_names.get(&placement.definition).copied())
+                .or_else(|| {
+                    self.definition_info
+                        .get(&placement.definition)
+                        .map(|definition| definition.name.as_str())
+                })
                 .unwrap_or(""),
             fallback,
         );
@@ -281,6 +343,62 @@ impl<'a> Converter<'a> {
         )))
     }
 
+    fn placed_image(
+        &mut self,
+        image: &ImagePlacement,
+        parent: &PlacementTransform,
+        group: Option<&str>,
+    ) -> Result<Option<usize>> {
+        self.placements += 1;
+        if self.placements > MAX_PLACEMENTS {
+            return Err("Слишком много размещений SKP.");
+        }
+        if !self.visible.visible(image.hidden, image.pid, image.layer)? {
+            return Ok(None);
+        }
+        if self.parts.len() == PART_LIMIT {
+            return Err("В обзоре поддерживается до 3000 деталей SKP.");
+        }
+        let invalid = "Не удалось прочитать геометрию вставленного изображения SKP.";
+        let definition = self
+            .definition_info
+            .get(&image.defref)
+            .filter(|definition| definition.kind == DefinitionKind::Image)
+            .ok_or(invalid)?;
+        let run = *self.definitions.get(&image.defref).ok_or(invalid)?;
+        let [face] = run.mesh.faces.as_slice() else {
+            return Err(invalid);
+        };
+        if face.outer.len() != 4
+            || !face.holes.is_empty()
+            || !run.placed.is_empty()
+            || !run.images.is_empty()
+            || run.active_section.is_some()
+        {
+            return Err(invalid);
+        }
+        for material in [face.front_material, face.back_material] {
+            let slot = material.ok_or(invalid)?;
+            if paint(self.model, &mut self.paints, slot)?.texture.is_none() {
+                return Err("В SKP отсутствует текстура вставленного изображения.");
+            }
+        }
+        let name = label(&definition.name, "Рисунок SketchUp");
+        let transform =
+            PlacementTransform::new(parent.matrix * instance_matrix(&image.transform)?)?;
+        self.part(
+            &run.mesh,
+            &CornerNormals::default(),
+            &[0],
+            &transform,
+            0,
+            group,
+            &name,
+            Some(image.pid),
+        )
+        .map(Some)
+    }
+
     fn run_parts(
         &mut self,
         run: &'a GeometryRun,
@@ -289,13 +407,11 @@ impl<'a> Converter<'a> {
         group: Option<&str>,
         name: &str,
     ) -> Result<Vec<usize>> {
-        if run.active_section.is_some() {
+        if run.def_index.is_some() && run.active_section.is_some() {
             return Err("Сохраните SKP с отключёнными секущими плоскостями.");
         }
-        if !run.images.is_empty() || run.topology.images_placed > 0 {
-            return Err(
-                "Вставленные изображения SKP пока не поддерживаются. Используйте текстуру материала.",
-            );
+        if run.topology.images_placed > run.images.len() {
+            return Err("Не удалось прочитать все вставленные изображения SKP.");
         }
         if run.mesh.faces.len() > TRIANGLE_LIMIT - self.triangles {
             return Err("Слишком много граней SKP для просмотра.");
@@ -325,7 +441,7 @@ impl<'a> Converter<'a> {
                 format!("{name} · деталь {}", index + 1)
             };
             nodes.push(self.part(
-                &run.mesh, &normals, component, transform, inherited, group, &label,
+                &run.mesh, &normals, component, transform, inherited, group, &label, None,
             )?);
         }
         if components.len() == 1
@@ -347,6 +463,11 @@ impl<'a> Converter<'a> {
         };
         if !edges.is_empty() {
             nodes.push(self.line_part(&run.mesh, &edges, transform, group, name)?);
+        }
+        for image in &run.images {
+            if let Some(node) = self.placed_image(image, transform, group)? {
+                nodes.push(node);
+            }
         }
         Ok(nodes)
     }
@@ -405,6 +526,7 @@ impl<'a> Converter<'a> {
         inherited: u16,
         group: Option<&str>,
         name: &str,
+        image_pid: Option<u32>,
     ) -> Result<usize> {
         let first = &mesh.faces[faces[0]];
         let first_slot = material_slot(first.front_material, inherited);
@@ -420,6 +542,7 @@ impl<'a> Converter<'a> {
         // У однородной нетекстурированной поверхности одна сетка на обе стороны.
         let mut batches = BTreeMap::<(bool, u16), Vec<Vertex>>::new();
         let mut outside_area = BTreeMap::<u16, f64>::new();
+        let inserted_image = image_pid.is_some();
         for &index in faces {
             let face = &mesh.faces[index];
             let shape = triangulate(mesh, face, &mut self.contour_checks)?;
@@ -432,21 +555,11 @@ impl<'a> Converter<'a> {
                     return Err("Готовая модель SKP превышает предел в 800 000 треугольников.");
                 }
                 let paint = paint(self.model, &mut self.paints, slot)?;
-                let uv = paint
-                    .applied_size
-                    .map(|size| {
-                        face.uv_xform(if back { Side::Back } else { Side::Front }, size)
-                            .ok_or("Некорректная проекция текстуры SKP.")
-                    })
-                    .transpose()?;
+                let side = if back { Side::Back } else { Side::Front };
+                let uv = FaceUv::new(face, side, paint.applied_size, inserted_image)?;
                 let output = batches.entry((back, slot)).or_default();
-                let area = shape.append_vertices(
-                    output,
-                    transform,
-                    back,
-                    uv.as_ref(),
-                    normals.get(&index),
-                )?;
+                let area =
+                    shape.append_vertices(output, transform, back, &uv, normals.get(&index))?;
                 if !back {
                     *outside_area.entry(slot).or_default() += area;
                 }
@@ -464,21 +577,26 @@ impl<'a> Converter<'a> {
             .paints
             .get(&primary)
             .ok_or("Не найден основной материал SKP.")?;
-        let (surface, mut bounds) = self
-            .gltf
-            .primitive(&vertices, primary_paint, double_sided)?;
+        let (surface, mut bounds) =
+            self.gltf
+                .primitive(&vertices, primary_paint, double_sided, inserted_image)?;
         let mut primitives = vec![surface];
         for ((_, slot), vertices) in batches {
             let paint = &self.paints[&slot];
-            let (primitive, region) = self.gltf.primitive(&vertices, paint, double_sided)?;
+            let (primitive, region) =
+                self.gltf
+                    .primitive(&vertices, paint, double_sided, inserted_image)?;
             bounds.include(region);
             primitives.push(primitive);
         }
         self.surface_parts += 1;
-        let id = format!("skp-part-{}-{}", self.surface_parts, first.pid);
+        let id = match image_pid {
+            Some(pid) => format!("skp-image-{}-{pid}", self.placements),
+            None => format!("skp-part-{}-{}", self.surface_parts, first.pid),
+        };
         let (min, max) = bounds.mm();
         let name = label(name, "Деталь SketchUp");
-        let editable = primary_paint.editable && !protected(&name);
+        let editable = !inserted_image && primary_paint.editable && !protected(&name);
         let mut extras =
             json!({ "partId": id, "moduleId": MODULE, "materialId": primary_paint.id });
         if let Some(group) = group {
@@ -514,23 +632,25 @@ impl<'a> Converter<'a> {
         }
     }
 
-    fn render_root(&mut self, title: &str) -> Result<usize> {
+    fn render_root(&mut self, title: &str) -> Result<(usize, Option<SavedSectionPlane>)> {
         let root = self
             .model
             .geometry
             .iter()
             .find(|run| run.def_index.is_none());
         self.locate_dimensions(root, &DMat4::IDENTITY, &[]);
-        let mut children = if let Some(root) = root {
-            self.run_parts(
+        let (mut children, section_plane) = if let Some(root) = root {
+            let section_plane = SavedSectionPlane::from_root(self.model, root)?;
+            let nodes = self.run_parts(
                 root,
                 &PlacementTransform::new(DMat4::IDENTITY)?,
                 0,
                 None,
                 "Модель SketchUp",
-            )?
+            )?;
+            (nodes, section_plane)
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
         let mut ranges: Vec<_> = self
             .model
@@ -567,9 +687,10 @@ impl<'a> Converter<'a> {
         if self.parts.is_empty() {
             return Err("В файле SKP нет видимых граней или самостоятельных рёбер.");
         }
-        Ok(self
+        let node = self
             .gltf
-            .group(title, children, json!({ "moduleId": MODULE })))
+            .group(title, children, json!({ "moduleId": MODULE }));
+        Ok((node, section_plane))
     }
 }
 
@@ -577,7 +698,7 @@ pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
     let model = source::decode(bytes)?;
     let mut converter = Converter::new(&model)?;
     let title = label(title, "Модель SketchUp");
-    let root = converter.render_root(&title)?;
+    let (root, section_plane) = converter.render_root(&title)?;
     let mut material_list: Vec<Value> = converter.paints.values().map(|paint| {
         let [red, green, blue] = paint.color;
         json!({ "id": paint.id, "name": paint.name, "kind": if paint.editable { "board" } else { "component" },
@@ -598,6 +719,9 @@ pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
         "previewParts": converter.parts, "bounds": { "min": min, "max": max } });
     if !dimensions.is_empty() {
         scene["authoredDimensions"] = json!(dimensions);
+    }
+    if let Some(section_plane) = section_plane {
+        scene["sectionPlane"] = json!(section_plane);
     }
     let scene_json =
         serde_json::to_vec(&scene).map_err(|_| "Не удалось записать метаданные SKP.")?;

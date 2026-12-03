@@ -1,11 +1,12 @@
 import * as T from 'three';
+import type { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createViewer } from '../../apps/web/src/three-viewer.js';
 import type { DisplayOptions, ViewerMeasurementPoint, ViewerState } from '../../apps/web/src/three-viewer.js';
 import type { Motion, Panel, Scene, Vec3 } from '../../apps/web/src/types.js';
 
 const hooks = vi.hoisted(() => ({
-  load: vi.fn(), preview: vi.fn(), render: vi.fn<(camera: T.OrthographicCamera) => void>(),
+  load: vi.fn(), preview: vi.fn(), render: vi.fn<(camera: T.OrthographicCamera, world: T.Scene) => void>(),
   animate: vi.fn<(frame: ((time: number) => void) | null) => void>(), dom: vi.fn<(canvas: EventTarget) => void>(),
 }));
 
@@ -22,7 +23,7 @@ vi.mock('three', async importOriginal => {
     render(world: T.Scene, camera: T.OrthographicCamera) {
       world.updateMatrixWorld();
       camera.updateMatrixWorld();
-      hooks.render(camera);
+      hooks.render(camera, world);
     }
     dispose() {}
     forceContextLoss() {}
@@ -132,19 +133,124 @@ function fixture(reducedMotion = true, width = 650, source = scene, controls?: r
     reject(new Error('Не удалось загрузить GLB редакции.'));
     await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'limited', parts: 2 }));
   }
-  function tap(mesh: T.Object3D, point: Vec3, options?: { touch?: boolean; drag?: boolean }) {
+  function tap(mesh: T.Object3D, point: Vec3, options?: { touch?: boolean; drag?: boolean; deferClick?: boolean }) {
     const camera = hooks.render.mock.lastCall![0];
     const projected = mesh.localToWorld(new T.Vector3(...point)).project(camera);
     const canvas = hooks.dom.mock.lastCall![0];
     const mouse = { clientX: rect.left + (projected.x + 1) * rect.width / 2,
       clientY: rect.top + (1 - projected.y) * rect.height / 2, button: 0, isPrimary: true, pointerId: 1,
       pointerType: options?.touch ? 'touch' : 'mouse' };
+    window.dispatchEvent(Object.assign(new Event('pointerdown'), mouse));
     canvas.dispatchEvent(Object.assign(new Event('pointerdown'), mouse));
     if (options?.drag) canvas.dispatchEvent(Object.assign(new Event('pointermove'), { ...mouse, clientX: mouse.clientX + 30 }));
     canvas.dispatchEvent(Object.assign(new Event('pointerup'), mouse));
+    const click = (legacy = false) => {
+      const { pointerId, pointerType, ...coordinates } = mouse;
+      const event = Object.assign(new Event('click', { cancelable: true }), coordinates,
+        legacy ? { detail: 1 } : { detail: 1, pointerId, pointerType });
+      window.dispatchEvent(event);
+      return event;
+    };
+    if (options?.touch && !options.deferClick && !options.drag) click();
+    return click;
   }
   return { viewer, preview, attach, rejectGlb, full, onSelect, paint, tap };
 }
+
+it('показывает сечение модели с контуром и исключает отсечённую сторону из выбора', async () => {
+  const f = fixture(true, 390, { ...scene, sectionPlane: {
+    normal: [0, -1, 0], constantMm: 0, lineColor: '#000000', lineWidthPx: 3,
+  } });
+  await f.attach();
+  const visible = { ...initial, hidden: new Set(['front']) };
+  f.viewer.setOptions(visible);
+  f.tap(f.full.board, [0, .35, -.02]);
+  expect(f.onSelect).toHaveBeenLastCalledWith(undefined);
+  f.tap(f.full.board, [0, -.35, -.02]);
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'board' }));
+
+  const world = hooks.render.mock.lastCall![1];
+  const contour = world.getObjectsByProperty('isLineSegments2', true).find(line => line.visible) as LineSegments2 | undefined;
+  expect(contour).toBeDefined();
+  expect(contour!.material.linewidth).toBe(3);
+  expect(contour!.material.color.getHexString()).toBe('000000');
+  expect(contour!.material.depthTest).toBe(true);
+  expect(contour!.geometry.getAttribute('instanceStart').getY(0)).toBeCloseTo(0);
+  const grid = world.getObjectsByProperty('type', 'GridHelper')[0] as T.GridHelper;
+  expect((grid.material as T.Material).clippingPlanes).toBeNull();
+  hooks.animate.mock.lastCall![0]!(1000);
+  for (const style of ['color', 'white', 'xray', 'wire'] as const) {
+    f.viewer.setOptions({ ...visible, panelStyle: style });
+    const [plane] = f.full.board.material.clippingPlanes ?? [];
+    expect(plane?.distanceToPoint(new T.Vector3(0, .35, 0))).toBeCloseTo(-.35);
+  }
+  const edge = f.full.board.children.find(child => child.type === 'LineSegments') as T.LineSegments<T.BufferGeometry, T.LineBasicMaterial> | undefined;
+  expect(edge?.material.clippingPlanes?.[0].distanceToPoint(new T.Vector3(0, .35, 0))).toBeCloseTo(-.35);
+  f.viewer.setOptions({ ...visible, hidden: new Set(['board', 'front']) });
+  expect(f.full.board.visible).toBe(false);
+  expect(contour!.visible).toBe(false);
+});
+
+it('учитывает отражение глубины и убирает контур после перемещения детали из сечения', async () => {
+  const f = fixture(true, 390, { ...scene, sectionPlane: {
+    normal: [0, 0, 1], constantMm: 0, lineColor: '#000000', lineWidthPx: 3,
+  } });
+  await f.attach();
+  const visible = { ...initial, hidden: new Set(['front']) };
+  f.viewer.setOptions(visible);
+  const plane = f.full.board.material.clippingPlanes![0];
+  expect(plane.distanceToPoint(f.full.board.localToWorld(new T.Vector3(0, 0, .01)))).toBeCloseTo(.01);
+  expect(plane.distanceToPoint(f.full.board.localToWorld(new T.Vector3(0, 0, -.01)))).toBeCloseTo(-.01);
+  const world = hooks.render.mock.lastCall![1];
+  const contour = world.getObjectsByProperty('isLineSegments2', true).find(line => line.visible) as LineSegments2 | undefined;
+  expect(contour).toBeDefined();
+  const released = vi.spyOn(contour!.geometry, 'dispose');
+
+  f.viewer.setOptions({ ...visible, motionTargets: new Map([['slide', 1]]) });
+  expect(world.getObjectsByProperty('isLineSegments2', true)).toEqual([]);
+  expect(released).toHaveBeenCalledOnce();
+  expect(plane.distanceToPoint(f.full.board.localToWorld(new T.Vector3(0, 0, -.01)))).toBeCloseTo(.11);
+});
+
+it('привязка линейки к краю сечения пропускает скрытую вершину', async () => {
+  const f = fixture(true, 390, { ...scene, sectionPlane: {
+    normal: [0, -1, 0], constantMm: 495, lineColor: '#000000', lineWidthPx: 3,
+  } });
+  await f.attach();
+  f.viewer.setOptions({ ...initial, hidden: new Set(['front']) });
+  const onPick = vi.fn<(point: ViewerMeasurementPoint) => void>();
+  f.viewer.setMeasurementOptions({ enabled: true, showAuthored: false, points: [], onPick });
+  f.tap(f.full.board, [.497, .496, -.02]);
+  expect(onPick).not.toHaveBeenCalled();
+  f.tap(f.full.board, [.497, .493, -.02]);
+  expect(onPick).toHaveBeenCalledOnce();
+  expect(onPick.mock.lastCall![0].point[1]).toBeLessThanOrEqual(495.001);
+});
+
+it('открывает меню детали при click тача, который завершает её выбор', async () => {
+  const f = fixture(true, 390);
+  await f.attach();
+  f.viewer.setOptions({ ...initial, hidden: new Set(['front']) });
+  const click = f.tap(f.full.board, [0, -.25, -.02], { touch: true, deferClick: true });
+  expect(f.onSelect).not.toHaveBeenCalled();
+  expect(click().defaultPrevented).toBe(true);
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'board', touch: true }));
+  expect(click().defaultPrevented).toBe(false);
+  expect(f.onSelect).toHaveBeenCalledOnce();
+});
+
+it('перетаскивание очищает отложенный выбор, следующий тап принимает обычный MouseEvent', async () => {
+  const f = fixture(true, 390);
+  await f.attach();
+  f.viewer.setOptions({ ...initial, hidden: new Set(['front']) });
+  const discarded = f.tap(f.full.board, [0, -.25, -.02], { touch: true, deferClick: true });
+  f.tap(f.full.board, [0, -.25, -.02], { touch: true, drag: true });
+  expect(discarded().defaultPrevented).toBe(false);
+  expect(f.onSelect).not.toHaveBeenCalled();
+  const accepted = f.tap(f.full.board, [0, -.25, -.02], { touch: true, deferClick: true });
+  expect(accepted(true).defaultPrevented).toBe(true);
+  expect(f.onSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'board', touch: true }));
+});
 
 it('показывает отдельный контур, выбирает его и различает вершину и ребро', async () => {
   const wire = new T.LineSegments(new T.BufferGeometry()

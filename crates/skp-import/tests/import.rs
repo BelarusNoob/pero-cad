@@ -1,10 +1,13 @@
-use glam::Vec3;
+mod support;
+
+use glam::{Vec2, Vec3};
 use pero_skp_import::{INPUT_LIMIT, convert};
 use serde_json::Value;
 use skpwright::{
     Definition, DefinitionKind, Document, GeometryRun, Layer, Material, Mesh, MeshEdge, MeshFace,
     Model, PlacedInstance, Release, StreamDocument,
 };
+use support::fixture;
 
 fn box_mesh(x: f64, y: f64, z: f64) -> Mesh {
     let vertices = vec![
@@ -143,13 +146,328 @@ fn glb_document(raw: &[u8]) -> (Value, &[u8]) {
 }
 
 fn vertex(document: &Value, bin: &[u8], accessor: &Value, index: usize) -> [f32; 3] {
-    let idx = accessor.as_u64().unwrap() as usize;
-    let a = &document["accessors"][idx];
-    let v = &document["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
-    let offset = v["byteOffset"].as_u64().unwrap() as usize + index * 12;
-    std::array::from_fn(|i| {
-        f32::from_le_bytes(bin[offset + i * 4..offset + i * 4 + 4].try_into().unwrap())
-    })
+    float_attribute(document, bin, accessor, index)
+}
+
+#[test]
+fn imports_native_attributes_2017_with_thin_triangles() {
+    check_native_bounds(
+        "2017",
+        "attributes.skp",
+        [0., -601.6625, -31.75],
+        [609.6, 0., 15.9162496],
+    );
+}
+
+#[test]
+fn imports_native_house_2017_with_thin_triangles() {
+    check_native_house_bounds("2017");
+}
+
+#[test]
+fn imports_native_house_2026_with_thin_triangles() {
+    check_native_house_bounds("2026");
+}
+
+fn check_native_house_bounds(version: &str) {
+    check_native_bounds(
+        version,
+        "house.skp",
+        [-0.0009144, 0., -9182.1],
+        [9144.00122682, 2540., 0.00022606],
+    );
+}
+
+fn check_native_bounds(version: &str, name: &str, min_mm: [f64; 3], max_mm: [f64; 3]) {
+    let converted = convert(&fixture(version, name), "Грани SketchUp")
+        .unwrap_or_else(|error| panic!("{version}/{name}: {error}"));
+    let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+    let (doc, _) = glb_document(&converted.glb);
+    assert!(!doc["meshes"].as_array().unwrap().is_empty());
+    // Контрольные габариты получены после преобразования координат экспорта SketchUp DAE.
+    for (bound, coordinates) in [("min", min_mm), ("max", max_mm)] {
+        for (axis, expected) in coordinates.into_iter().enumerate() {
+            let actual = scene["bounds"][bound][axis].as_f64().unwrap();
+            assert!(
+                (actual - expected).abs() < 0.02,
+                "{version}/{name} {axis}: {actual} != {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reads_saved_root_section_plane_2017() {
+    native_section_preview("2017");
+}
+
+#[test]
+fn reads_saved_root_section_plane_2026() {
+    native_section_preview("2026");
+}
+
+fn native_section_preview(version: &str) {
+    let source = fixture(version, "section-plane.skp");
+    let converted = convert(&source, "Сечение SketchUp")
+        .unwrap_or_else(|error| panic!("Сечение SKP {version}: {error}"));
+    let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+    let section = &scene["sectionPlane"];
+    for (axis, expected) in [0., -1., 0.].into_iter().enumerate() {
+        assert!((section["normal"][axis].as_f64().unwrap() - expected).abs() < 1e-8);
+    }
+    assert!((section["constantMm"].as_f64().unwrap() - 500.).abs() < 1e-6);
+    assert_eq!(section["lineColor"], "#000000");
+    assert_eq!(section["lineWidthPx"], 3);
+
+    let plain = convert(&fixture(version, "box.skp"), "Куб SketchUp").unwrap();
+    let plain_scene: Value = serde_json::from_slice(&plain.scene_json).unwrap();
+    assert!(plain_scene.get("sectionPlane").is_none());
+    assert_eq!(scene["bounds"], plain_scene["bounds"]);
+    assert_eq!(
+        scene["previewParts"].as_array().unwrap().len(),
+        plain_scene["previewParts"].as_array().unwrap().len(),
+    );
+
+    let (doc, bin) = glb_document(&converted.glb);
+    let primitive = &doc["meshes"][0]["primitives"][0];
+    let position = &primitive["attributes"]["POSITION"];
+    let count = doc["accessors"][position.as_u64().unwrap() as usize]["count"]
+        .as_u64()
+        .unwrap() as usize;
+    assert_eq!(count, 36);
+    let positions = (0..count).map(|index| vertex(&doc, bin, position, index));
+    let y = positions.map(|point| point[1]).collect::<Vec<_>>();
+    assert!(y.iter().any(|height| height.abs() < 1e-6));
+    assert!(y.iter().any(|height| (height - 1.0).abs() < 1e-6));
+}
+
+#[test]
+fn saved_root_plane_without_displayed_cuts_keeps_the_whole_model_visible() {
+    let mut model = Model::parse(&fixture("2026", "section-plane.skp")).unwrap();
+    let rendering = model.rendering.as_mut().unwrap();
+    rendering.section_display &= !2;
+    rendering.section_fill = Some(true);
+    let source = Document::from_model(&model).unwrap().write().unwrap();
+    let decoded = Model::parse(&source).unwrap();
+    assert!(
+        decoded
+            .geometry
+            .iter()
+            .any(|run| run.active_section.is_some())
+    );
+    assert!(!decoded.rendering.unwrap().section_cuts());
+    let converted = convert(&source, "Выключенное сечение").unwrap();
+    let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+    assert!(scene.get("sectionPlane").is_none());
+    let plain = convert(&fixture("2026", "box.skp"), "Куб SketchUp").unwrap();
+    let plain_scene: Value = serde_json::from_slice(&plain.scene_json).unwrap();
+    assert_eq!(scene["bounds"], plain_scene["bounds"]);
+}
+
+#[test]
+fn rejects_filled_active_sections() {
+    let mut model = Model::parse(&fixture("2026", "section-plane.skp")).unwrap();
+    model.rendering.as_mut().unwrap().section_fill = Some(true);
+    let source = Document::from_model(&model).unwrap().write().unwrap();
+    assert_eq!(
+        Model::parse(&source)
+            .unwrap()
+            .rendering
+            .unwrap()
+            .section_fill,
+        Some(true),
+    );
+    assert_eq!(
+        convert(&source, "Залитое сечение").err(),
+        Some("Заливка сечения SKP пока не поддерживается."),
+    );
+}
+
+#[test]
+fn rejects_active_section_inside_a_component() {
+    let native = Model::parse(&fixture("2026", "section-plane.skp")).unwrap();
+    let section = native
+        .geometry
+        .iter()
+        .find_map(|run| run.sections.first())
+        .unwrap();
+    let mut source = model();
+    source.rendering = native.rendering;
+    source.geometry[0].sections.push(section.clone());
+    source.geometry[0].active_section = Some(section.pid);
+    let bytes = Document::from_model(&source).unwrap().write().unwrap();
+    let decoded = Model::parse(&bytes).unwrap();
+    assert!(
+        decoded
+            .geometry
+            .iter()
+            .any(|run| run.def_index.is_some() && run.active_section.is_some())
+    );
+    assert_eq!(
+        convert(&bytes, "Вложенное сечение").err(),
+        Some("Сохраните SKP с отключёнными секущими плоскостями."),
+    );
+}
+
+#[test]
+fn imports_native_image_2017() {
+    native_image_preview("2017");
+}
+
+#[test]
+fn imports_native_image_2026() {
+    native_image_preview("2026");
+}
+
+fn native_image_preview(version: &str) {
+    let source = fixture(version, "image.skp");
+    let converted = convert(&source, "Изображение SketchUp")
+        .unwrap_or_else(|error| panic!("Вставка SKP {version}: {error}"));
+    let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+    assert!(scene["panels"].as_array().unwrap().is_empty());
+    let parts = scene["previewParts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0]["role"], "component");
+    assert_eq!(parts[0]["appearanceEditable"], false);
+    assert!(parts[0].get("production").is_none());
+    for (bound, coordinates) in [("min", [0., 0., -1000.]), ("max", [1000., 0., 0.])] {
+        for (axis, expected) in coordinates.into_iter().enumerate() {
+            let part = parts[0][bound][axis].as_f64().unwrap();
+            let world = scene["bounds"][bound][axis].as_f64().unwrap();
+            assert!((part - expected).abs() < 0.02, "{part} != {expected}");
+            assert_eq!(part, world);
+        }
+    }
+
+    let (gltf, bin) = glb_document(&converted.glb);
+    assert_eq!(gltf["images"].as_array().unwrap().len(), 1);
+    assert_eq!(gltf["images"][0]["mimeType"], "image/png");
+    let image_view =
+        &gltf["bufferViews"][gltf["images"][0]["bufferView"].as_u64().unwrap() as usize];
+    let offset = image_view["byteOffset"].as_u64().unwrap() as usize;
+    let length = image_view["byteLength"].as_u64().unwrap() as usize;
+    let model = Model::parse(&source).unwrap();
+    let source_png = model
+        .materials
+        .iter()
+        .find_map(|material| match material {
+            Material::Textured {
+                name, image_bytes, ..
+            } if name == "Image1" => image_bytes.as_deref(),
+            _ => None,
+        })
+        .expect("Вставленное изображение содержит исходный PNG");
+    assert_eq!(length, 1059);
+    assert_eq!(&bin[offset..offset + length], source_png);
+    assert_eq!(gltf["materials"][0]["alphaMode"], "BLEND");
+    assert_eq!(gltf["textures"][0]["source"], 0);
+    let sampler = &gltf["samplers"][gltf["textures"][0]["sampler"].as_u64().unwrap() as usize];
+    assert_eq!(sampler["wrapS"], 33071);
+    assert_eq!(sampler["wrapT"], 33071);
+
+    let node = gltf["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["extras"]["partId"] == parts[0]["id"])
+        .unwrap();
+    let primitives = gltf["meshes"][node["mesh"].as_u64().unwrap() as usize]["primitives"]
+        .as_array()
+        .unwrap();
+    assert!(!primitives.is_empty());
+    for primitive in primitives {
+        assert_eq!(primitive["mode"], 4);
+        let attributes = &primitive["attributes"];
+        let accessor = &gltf["accessors"][attributes["TEXCOORD_0"].as_u64().unwrap() as usize];
+        assert_eq!(accessor["count"], 6);
+        let view = &gltf["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+        let at = view["byteOffset"].as_u64().unwrap() as usize;
+        for (index, uv) in bin[at..at + 48].chunks_exact(8).enumerate() {
+            let [x, _, z] = vertex(&gltf, bin, &attributes["POSITION"], index);
+            let u = f32::from_le_bytes(uv[..4].try_into().unwrap());
+            let v = f32::from_le_bytes(uv[4..].try_into().unwrap());
+            assert!((u - x).abs() < 1e-5, "{u} != {x}");
+            assert!((v - (1. + z)).abs() < 1e-5, "{v} != {}", 1. + z);
+        }
+    }
+}
+
+#[test]
+fn places_images_inside_a_mirrored_group_and_respects_visibility() {
+    let mut source = Model::parse(&fixture("2026", "image.skp")).unwrap();
+    let root = source
+        .geometry
+        .iter_mut()
+        .find(|run| run.def_index.is_none())
+        .unwrap();
+    let image = root.images.pop().unwrap();
+    let mut placement = placed(2.5, -1., 0);
+    placement.defref = 20_000;
+    placement.is_group = true;
+    root.placed.push(placement);
+
+    let mut hidden = image.clone();
+    hidden.pid = 20_001;
+    hidden.hidden = true;
+    hidden.transform[9] += 10. * skpwright::INCH;
+    let mut on_hidden_layer = image.clone();
+    on_hidden_layer.pid = 20_002;
+    on_hidden_layer.layer = 20;
+    on_hidden_layer.transform[9] += 20. * skpwright::INCH;
+    source.layer_links.push((20, source.layers.len()));
+    source.layers.push(Layer {
+        name: "Скрытый рисунок".into(),
+        visible: false,
+        rgba: [255; 4],
+    });
+    source
+        .definition_links
+        .push((20_000, source.definitions.len()));
+    source.definitions.push(Definition {
+        name: "Группа с рисунком".into(),
+        kind: DefinitionKind::Group,
+        map_index: Some(20_000),
+        ..Default::default()
+    });
+    source.geometry.push(GeometryRun {
+        def_index: Some(20_000),
+        images: vec![image, hidden, on_hidden_layer],
+        ..Default::default()
+    });
+    let bytes = Document::from_model(&source).unwrap().write().unwrap();
+    let converted = convert(&bytes, "Группа с рисунком").unwrap();
+    let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+    let parts = scene["previewParts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1);
+    let group = &scene["groups"][0];
+    assert_eq!(scene["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(parts[0]["groupId"], group["id"]);
+    // Зеркальное размещение родительской группы отражает рисунок от X=2500 мм.
+    assert!((parts[0]["min"][0].as_f64().unwrap() - 1500.).abs() < 0.02);
+    assert!((parts[0]["max"][0].as_f64().unwrap() - 2500.).abs() < 0.02);
+    assert!(parts[0].get("production").is_none());
+}
+
+#[test]
+fn limits_total_visited_image_placements() {
+    let mut source = Model::parse(&fixture("2026", "image.skp")).unwrap();
+    let root = source
+        .geometry
+        .iter_mut()
+        .find(|run| run.def_index.is_none())
+        .unwrap();
+    let mut hidden = root.images[0].clone();
+    hidden.hidden = true;
+    root.images.extend((20_000..26_000).map(|pid| {
+        let mut placement = hidden.clone();
+        placement.pid = pid;
+        placement
+    }));
+    let bytes = Document::from_model(&source).unwrap().write().unwrap();
+    assert_eq!(
+        convert(&bytes, "Лимит рисунков").err(),
+        Some("Слишком много размещений SKP."),
+    );
 }
 
 fn corner_normals(document: &Value, bin: &[u8], point: Vec3) -> Vec<Vec3> {
@@ -673,4 +991,233 @@ fn cli_errors_are_one_line_without_paths() {
     assert!(message.starts_with("SKP: "));
     assert_eq!(message.lines().count(), 1);
     assert!(!message.contains("pero-inexistent-input"));
+}
+
+fn float_attribute<const N: usize>(
+    document: &Value,
+    bin: &[u8],
+    accessor: &Value,
+    index: usize,
+) -> [f32; N] {
+    let idx = accessor.as_u64().unwrap() as usize;
+    let a = &document["accessors"][idx];
+    let v = &document["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
+    let offset = v["byteOffset"].as_u64().unwrap() as usize + index * N * 4;
+    std::array::from_fn(|i| {
+        f32::from_le_bytes(bin[offset + i * 4..offset + i * 4 + 4].try_into().unwrap())
+    })
+}
+
+#[test]
+fn imports_native_projective_pin_one_2017() {
+    native_projective_preview(
+        "2017",
+        "pin-one.skp",
+        [-0.0744818684, 0.4540414696],
+        1.0804758608,
+    );
+}
+
+#[test]
+fn imports_native_projective_pin_one_2026() {
+    native_projective_preview(
+        "2026",
+        "pin-one.skp",
+        [-0.0744818684, 0.4540414696],
+        1.0804758608,
+    );
+}
+
+#[test]
+fn imports_native_projective_pin_fixed_distort_2017() {
+    native_projective_preview(
+        "2017",
+        "pin-fixed-distort.skp",
+        [-0.1291428571, 0.1291428571],
+        0.5741469816,
+    );
+}
+
+#[test]
+fn imports_native_projective_pin_fixed_distort_2026() {
+    native_projective_preview(
+        "2026",
+        "pin-fixed-distort.skp",
+        [-0.1291428571, 0.1291428571],
+        0.5741469816,
+    );
+}
+
+fn native_projective_preview(version: &str, name: &str, center_uv: [f32; 2], center_q: f32) {
+    let source = fixture(version, name);
+    let preview = convert(&source, "Проективная текстура SketchUp")
+        .unwrap_or_else(|error| panic!("{version}/{name}: {error}"));
+    let scene: Value = serde_json::from_slice(&preview.scene_json).unwrap();
+    for (bound, coordinates) in [("min", [0., 0., -1000.]), ("max", [1000., 0., 0.])] {
+        for (axis, expected) in coordinates.into_iter().enumerate() {
+            let actual = scene["bounds"][bound][axis].as_f64().unwrap();
+            assert!((actual - expected).abs() < 0.02, "{actual} != {expected}");
+        }
+    }
+    assert!(scene["panels"].as_array().unwrap().is_empty());
+
+    let (doc, bin) = glb_document(&preview.glb);
+    assert_eq!(doc["images"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["images"][0]["mimeType"], "image/jpeg");
+    let image_view = &doc["bufferViews"][doc["images"][0]["bufferView"].as_u64().unwrap() as usize];
+    let image_offset = image_view["byteOffset"].as_u64().unwrap() as usize;
+    let image_length = image_view["byteLength"].as_u64().unwrap() as usize;
+    let model = Model::parse(&source).unwrap();
+    let original = model
+        .materials
+        .iter()
+        .find_map(|material| match material {
+            Material::Textured {
+                name, image_bytes, ..
+            } if name == "[Wood Floor Light]" => image_bytes.as_deref(),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(image_length, 17984);
+    assert_eq!(&bin[image_offset..image_offset + image_length], original);
+
+    let surfaces: Vec<_> = doc["meshes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
+        .filter(|primitive| primitive["mode"] == 4)
+        .collect();
+    assert_eq!(surfaces.len(), 2);
+    let plain = &surfaces[0]["attributes"];
+    assert_eq!(vertex(&doc, bin, &plain["NORMAL"], 0), [0., -1., 0.]);
+    assert!(plain.get("_PERO_Q").is_none());
+    let textured = surfaces[1];
+    let material = &doc["materials"][textured["material"].as_u64().unwrap() as usize];
+    assert_eq!(
+        material["pbrMetallicRoughness"]["baseColorTexture"]["index"],
+        0
+    );
+    let attrs = &textured["attributes"];
+    assert_eq!(vertex(&doc, bin, &attrs["NORMAL"], 0), [0., 1., 0.]);
+    let q_entry = &doc["accessors"][attrs["_PERO_Q"].as_u64().unwrap() as usize];
+    assert_eq!(q_entry["type"], "SCALAR");
+    assert_eq!(q_entry["componentType"], 5126);
+    assert_eq!(q_entry["count"], 6);
+
+    let mut center_samples = 0;
+    for triangle in [0, 3] {
+        let [a, b, c] = [triangle, triangle + 1, triangle + 2].map(|index| {
+            let [x, _, z] = vertex(&doc, bin, &attrs["POSITION"], index);
+            Vec2::new(x, z)
+        });
+        let signed_area = (b - a).perp_dot(c - a);
+        let from_a = Vec2::new(0.5, -0.5) - a;
+        let weight_b = from_a.perp_dot(c - a) / signed_area;
+        let weight_c = (b - a).perp_dot(from_a) / signed_area;
+        let weights = [1. - weight_b - weight_c, weight_b, weight_c];
+        if weights.iter().any(|weight| *weight < -1e-6) {
+            continue;
+        }
+        let mut weighted_q = 0.;
+        let mut weighted_uvq = Vec2::ZERO;
+        for (corner, weight) in weights.into_iter().enumerate() {
+            let [q] = float_attribute(&doc, bin, &attrs["_PERO_Q"], triangle + corner);
+            let uv = Vec2::from_array(float_attribute(
+                &doc,
+                bin,
+                &attrs["TEXCOORD_0"],
+                triangle + corner,
+            ));
+            weighted_q += weight * q;
+            weighted_uvq += weight * q * uv;
+        }
+        let uv = weighted_uvq / weighted_q;
+        assert!((weighted_q - center_q).abs() < 1e-6, "Q = {weighted_q}");
+        assert!((uv.x - center_uv[0]).abs() < 1e-6, "U = {}", uv.x);
+        assert!((1. - uv.y - center_uv[1]).abs() < 1e-6, "V = {}", 1. - uv.y);
+        center_samples += 1;
+    }
+    assert!(center_samples > 0);
+}
+
+#[test]
+fn preserves_ordinary_texture_mapping_with_native_pin_roundoff() {
+    for version in ["2017", "2026"] {
+        let preview = convert(&fixture(version, "texture-rot45.skp"), "Поворот текстуры").unwrap();
+        let (doc, bin) = glb_document(&preview.glb);
+        let texture = doc["meshes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
+            .find(|primitive| {
+                let material = &doc["materials"][primitive["material"].as_u64().unwrap() as usize];
+                material["pbrMetallicRoughness"]
+                    .get("baseColorTexture")
+                    .is_some()
+            })
+            .unwrap();
+        let attrs = &texture["attributes"];
+        assert!(attrs.get("_PERO_Q").is_none(), "{version}");
+        let origin = (0..6)
+            .find(|&index| vertex(&doc, bin, &attrs["POSITION"], index) == [0.; 3])
+            .unwrap();
+        assert_eq!(
+            float_attribute(&doc, bin, &attrs["TEXCOORD_0"], origin),
+            [0.; 2]
+        );
+    }
+}
+
+#[test]
+fn supplies_unit_denominators_to_affine_faces_in_the_same_primitive() {
+    let mut model = Model::parse(&fixture("2026", "pin-one.skp")).unwrap();
+    let mesh = &mut model
+        .geometry
+        .iter_mut()
+        .find(|run| run.def_index.is_none())
+        .unwrap()
+        .mesh;
+    let mut affine_face = mesh.faces[0].clone();
+    let vertex_at = |x: f64, y: f64| {
+        mesh.vertices
+            .iter()
+            .position(|point| (point[0] - x).abs() < 1e-8 && (point[1] - y).abs() < 1e-8)
+            .unwrap() as u32
+    };
+    let bottom = vertex_at(1., 0.);
+    let top = vertex_at(1., 1.);
+    let outside = mesh.vertices.len() as u32;
+    mesh.vertices.push([2., 0., 0.]);
+    for (pid, v0, v1) in [(50_001, bottom, outside), (50_002, outside, top)] {
+        mesh.edges.push(MeshEdge {
+            pid,
+            v0,
+            v1,
+            ..Default::default()
+        });
+    }
+    affine_face.pid = 50_003;
+    affine_face.outer = vec![top, outside, bottom];
+    affine_face.texture = None;
+    mesh.faces.push(affine_face);
+    let bytes = Document::from_model(&model).unwrap().write().unwrap();
+    let preview = convert(&bytes, "Грани с общим материалом").unwrap();
+    let (doc, bin) = glb_document(&preview.glb);
+    let attrs = doc["meshes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
+        .map(|primitive| &primitive["attributes"])
+        .find(|attribute| attribute.get("_PERO_Q").is_some())
+        .unwrap();
+    let q_entry = &doc["accessors"][attrs["_PERO_Q"].as_u64().unwrap() as usize];
+    assert_eq!(q_entry["count"], 9);
+    let q_at = |index| float_attribute::<1>(&doc, bin, &attrs["_PERO_Q"], index)[0];
+    assert!((0..6).any(|index| (q_at(index) - 1.).abs() > 0.1));
+    for index in 6..9 {
+        assert_eq!(q_at(index), 1.);
+    }
 }

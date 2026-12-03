@@ -200,6 +200,38 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-me
   --base-url "$base_url" --file "$tmp/single-line.skp" --skp-lines single > "$output/cad-skp-single-line.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
   --base-url "$base_url" --file "$tmp/dimension-radius-arc.skp" --skp-lines radius > "$output/cad-skp-radius.json"
+for version in 2017 2026; do
+  curl --fail --silent --show-error --retry 3 \
+    "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/image.skp" \
+    --output "$tmp/image-$version.skp"
+done
+printf '%s  %s\n' \
+  5e16c30ecfa07682551ec831a05498c522de0447587d843b8d0c6d00a55752ce "$tmp/image-2017.skp" \
+  4aae0aab5322f0a6045ccc956a994b239d2d95905cf0a07d4189150370fa752e "$tmp/image-2026.skp" | sha256sum --check
+for version in 2017 2026; do
+  PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+    --base-url "$base_url" --file "$tmp/image-$version.skp" --parts 1 --width 1000 --height 0 --depth 1000 \
+    --skp-image-texture-sha b2a0a012ccd0f97217ead4a966388f5422fad3d4399222952c64839a661965b4 \
+    > "$output/cad-skp-image-$version.json"
+done
+for version in 2017 2026; do
+  curl --fail --silent --show-error --retry 3 \
+    "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/section-plane.skp" \
+    --output "$tmp/section-$version.skp"
+  PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-skp-section.mjs \
+    --base-url "$base_url" --file "$tmp/section-$version.skp" --version "$version" \
+    > "$output/cad-skp-section-$version.json"
+done
+for version in 2017 2026; do
+  for kind in pin-one pin-fixed-distort; do
+    curl --fail --silent --show-error --retry 3 \
+      "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/$kind.skp" \
+      --output "$tmp/$kind-$version.skp"
+    PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-skp-projective.mjs \
+      --base-url "$base_url" --file "$tmp/$kind-$version.skp" --version "$version" --kind "$kind" \
+      > "$output/cad-skp-$kind-$version.json"
+  done
+done
 docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
   pero-b3d-export /tmp/measurements.b3d
   cat /tmp/measurements.b3d
@@ -224,6 +256,18 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-pr
   --base-url "$base_url" --file "$tmp/measurements.b3d" --next-file "$tmp/reference-tumba.b3d" \
   --preview-file "$tmp/measurements.skp" \
   --skp-production-file crates/skp-import/tests/fixtures/ocl-board-2017.skp > "$output/cad-production-sheet.json"
+for fixture in \
+  '2017 attributes 197 609.6 601.6625 47.66625 1de8005136e34bc45fded50af5f977a3be6340920dc8a2699f8ac732461e6558' \
+  '2017 house 64 9144.002 2540 9182.100 9cd2689df7c1bf0d1ce0d496e4e83c9367abab6d8ff3e21dc9bb8162e982dd30' \
+  '2026 house 64 9144.002 2540 9182.100 f32845d84f38769b275f295afc37abd814eaf0a1f6481b31c8d5035b3f8b3623'; do
+  read -r version name parts width height depth expected_hash <<< "$fixture"
+  curl --fail --silent --show-error --retry 3 \
+    "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/$name.skp" \
+    --output "$tmp/$name-$version.skp"
+  PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+    --base-url "$base_url" --file "$tmp/$name-$version.skp" --parts "$parts" --sha256 "$expected_hash" \
+    --width "$width" --height "$height" --depth "$depth" > "$output/cad-skp-$name-$version.json"
+done
 docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
   pero-b3d-export /tmp/production-checks.b3d
   cat /tmp/production-checks.b3d

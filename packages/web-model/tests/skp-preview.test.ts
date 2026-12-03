@@ -80,6 +80,20 @@ function read(model: Fixture) {
   return readSkpPreview(Buffer.from(JSON.stringify(model.scene)), glb(model.doc, model.bytes));
 }
 
+function projectiveFixture(q: [number, number, number] = [1, .6, .4]) {
+  const model = fixture();
+  const start = Math.ceil(model.bytes.length / 4) * 4;
+  const bytes = Buffer.alloc(start + 12);
+  model.bytes.copy(bytes);
+  q.forEach((value, index) => bytes.writeFloatLE(value, start + 4 * index));
+  model.bytes = bytes;
+  model.doc.buffers[0].byteLength = bytes.length;
+  model.doc.bufferViews.push({ buffer: 0, byteOffset: start, byteLength: 12 });
+  model.doc.accessors.push({ componentType: 5126, count: 3, type: 'SCALAR', bufferView: 4, min: undefined, max: undefined });
+  Object.assign(model.doc.meshes[0].primitives[0].attributes, { _PERO_Q: 3 });
+  return model;
+}
+
 function lineFixture() {
   const model = fixture();
   const bounds = { min: [125, 0, -500], max: [625, 0, -500] };
@@ -112,6 +126,28 @@ function manufacturingFixture() {
 }
 
 describe('проверка представления SketchUp', () => {
+  it('передаёт плоскость сечения без изменения GLB и габаритов детали', () => {
+    const model = fixture();
+    const whole = read(model);
+    const sectionPlane = { normal: [0, -1, 0], constantMm: 500, lineColor: '#000000', lineWidthPx: 3 };
+    Object.assign(model.scene, { sectionPlane });
+    const section = read(model);
+    expect(section.sectionPlane).toEqual(sectionPlane);
+    expect(section.bounds).toEqual(whole.bounds);
+    expect(section.previewParts).toEqual(whole.previewParts);
+    expect(section.panels).toEqual(whole.panels);
+  });
+
+  it.each([{ normal: [0, 0, 0] }, { normal: [0, 2, 0] }, { constantMm: Number.NaN },
+    { lineColor: 'red' }, { lineWidthPx: -1 }, { lineWidthPx: 0.5 }, { fill: true }])(
+    'отклоняет неподтверждённые параметры сечения %j', patch => {
+      const model = fixture();
+      Object.assign(model.scene, { sectionPlane: {
+        normal: [0, -1, 0], constantMm: 500, lineColor: '#000000', lineWidthPx: 3, ...patch,
+      } });
+      expect(() => read(model)).toThrow('Не удалось проверить 3D-модель SketchUp');
+    });
+
   it('передаёт подтверждённую плиту OpenCutList в ведомость и раскрой с исходным ID', () => {
     const { artifact, scene } = manufacturingFixture();
     const result = readSkpPreview(Buffer.from(JSON.stringify(scene)), artifact);
@@ -186,6 +222,45 @@ describe('проверка представления SketchUp', () => {
     expect(scene.previewParts).toEqual(model.scene.previewParts);
     expect(scene.bounds).toEqual(model.scene.bounds);
     expect(scene.panels).toEqual([]);
+  });
+
+  it('принимает конечный проективный знаменатель с одинаковым знаком внутри треугольника', () => {
+    for (const q of [[1, .6, .4], [-1, -.6, -.4]] as const) {
+      const model = projectiveFixture([...q]);
+      const scene = read(model);
+      expect(scene.previewParts).toEqual(model.scene.previewParts);
+      expect(scene.bounds).toEqual(model.scene.bounds);
+    }
+  });
+
+  it.each([NaN, Infinity, 0, -0.5, 1e-10, 1e8])('отклоняет недопустимый знаменатель %s', invalid => {
+    expect(() => read(projectiveFixture([1, invalid, .4]))).toThrow();
+  });
+
+  it.each([
+    { type: 'VEC2' }, { componentType: 5123 }, { count: 2 },
+  ])('отклоняет несовместимый буфер знаменателя %j', patch => {
+    const model = projectiveFixture();
+    Object.assign(model.doc.accessors[3], patch);
+    expect(() => read(model)).toThrow();
+  });
+
+  it('отклоняет знаменатель без UV или с посторонним атрибутом GLB', () => {
+    const missingUv = projectiveFixture();
+    Object.assign(missingUv.doc.meshes[0].primitives[0].attributes, { TEXCOORD_0: undefined });
+    expect(() => read(missingUv)).toThrow();
+    const unknownAttribute = projectiveFixture();
+    Object.assign(unknownAttribute.doc.meshes[0].primitives[0].attributes, { _UNSUPPORTED: 3 });
+    expect(() => read(unknownAttribute)).toThrow();
+  });
+
+  it('проверяет карту материала и диапазон UV у проективного примитива', () => {
+    const missingTexture = projectiveFixture();
+    Object.assign(missingTexture.doc.materials[0].pbrMetallicRoughness, { baseColorTexture: undefined });
+    expect(() => read(missingTexture)).toThrow(/карты материала/u);
+    const invalidUv = projectiveFixture();
+    invalidUv.bytes.writeFloatLE(1e20, invalidUv.doc.bufferViews[2].byteOffset);
+    expect(() => read(invalidUv)).toThrow(/Координаты проективной текстуры/u);
   });
 
   it('принимает авторский размер SketchUp с исходной подписью и сверяет мировые точки', () => {

@@ -48,11 +48,12 @@ pub struct Gltf {
     views: Vec<Value>,
     accessors: Vec<Value>,
     materials: Vec<Value>,
-    material_index: BTreeMap<(u16, bool), usize>,
+    material_index: BTreeMap<(u16, bool, bool), usize>,
     line_material: Option<usize>,
     textures: Vec<Value>,
-    texture_index: BTreeMap<u16, usize>,
+    texture_index: BTreeMap<(u16, bool), usize>,
     images: Vec<Value>,
+    image_index: BTreeMap<u16, usize>,
     image_bytes: usize,
     meshes: Vec<Value>,
     nodes: Vec<Value>,
@@ -101,8 +102,14 @@ impl Gltf {
             }
         }
         let index = self.accessors.len();
+        let kind = match N {
+            1 => "SCALAR",
+            2 => "VEC2",
+            3 => "VEC3",
+            _ => unreachable!("Недопустимый размер атрибута вершины."),
+        };
         let mut accessor = json!({ "bufferView": view, "componentType": 5126,
-            "count": vertices.len(), "type": if N == 3 { "VEC3" } else { "VEC2" } });
+            "count": vertices.len(), "type": kind });
         if let Some(bounds) = bounds {
             accessor["min"] = json!(bounds.min);
             accessor["max"] = json!(bounds.max);
@@ -111,8 +118,13 @@ impl Gltf {
         Ok(index)
     }
 
-    fn material(&mut self, paint: &Paint<'_>, double_sided: bool) -> Result<usize> {
-        let key = (paint.slot, double_sided);
+    fn material(
+        &mut self,
+        paint: &Paint<'_>,
+        double_sided: bool,
+        clamp_to_edge: bool,
+    ) -> Result<usize> {
+        let key = (paint.slot, double_sided, clamp_to_edge);
         if let Some(&index) = self.material_index.get(&key) {
             return Ok(index);
         }
@@ -123,22 +135,29 @@ impl Gltf {
         let mut pbr = json!({ "baseColorFactor": [color[0], color[1], color[2], paint.opacity],
             "roughnessFactor": paint.roughness, "metallicFactor": paint.metallic });
         if let Some(image) = &paint.texture {
-            let texture = if let Some(&index) = self.texture_index.get(&paint.slot) {
+            let texture_key = (paint.slot, clamp_to_edge);
+            let texture = if let Some(&index) = self.texture_index.get(&texture_key) {
                 index
             } else {
-                self.image_bytes += image.bytes.len();
-                if self.image_bytes > IMAGE_LIMIT {
-                    return Err("Встроенные текстуры SKP превышают 16 МиБ суммарно.");
-                }
-                let view = self.view(image.bytes.len(), false)?;
-                self.bin.extend_from_slice(image.bytes);
-                let image_index = self.images.len();
-                self.images
-                    .push(json!({ "bufferView": view, "mimeType": image.mime }));
+                let source = if let Some(&index) = self.image_index.get(&paint.slot) {
+                    index
+                } else {
+                    self.image_bytes += image.bytes.len();
+                    if self.image_bytes > IMAGE_LIMIT {
+                        return Err("Встроенные текстуры SKP превышают 16 МиБ суммарно.");
+                    }
+                    let view = self.view(image.bytes.len(), false)?;
+                    self.bin.extend_from_slice(image.bytes);
+                    let index = self.images.len();
+                    self.images
+                        .push(json!({ "bufferView": view, "mimeType": image.mime }));
+                    self.image_index.insert(paint.slot, index);
+                    index
+                };
                 let index = self.textures.len();
                 self.textures
-                    .push(json!({ "source": image_index, "sampler": 0 }));
-                self.texture_index.insert(paint.slot, index);
+                    .push(json!({ "source": source, "sampler": usize::from(clamp_to_edge) }));
+                self.texture_index.insert(texture_key, index);
                 index
             };
             pbr["baseColorTexture"] = json!({ "index": texture });
@@ -164,6 +183,7 @@ impl Gltf {
         vertices: &[Vertex],
         paint: &Paint<'_>,
         double_sided: bool,
+        clamp_to_edge: bool,
     ) -> Result<(Value, Bounds)> {
         let mut bounds = Bounds::empty();
         for vertex in vertices {
@@ -172,10 +192,14 @@ impl Gltf {
         let position = self.attribute(vertices, |v| v.position, Some(bounds))?;
         let normal = self.attribute(vertices, |v| v.normal, None)?;
         let uv = self.attribute(vertices, |v| v.uv, None)?;
-        let material = self.material(paint, double_sided)?;
+        let material = self.material(paint, double_sided, clamp_to_edge)?;
+        let mut attributes = json!({ "POSITION": position, "NORMAL": normal, "TEXCOORD_0": uv });
+        if vertices.iter().any(|vertex| vertex.texture_q.is_some()) {
+            let q = self.attribute(vertices, |vertex| [vertex.texture_q.unwrap_or(1.)], None)?;
+            attributes["_PERO_Q"] = json!(q);
+        }
         Ok((
-            json!({ "mode": 4, "material": material,
-            "attributes": { "POSITION": position, "NORMAL": normal, "TEXCOORD_0": uv } }),
+            json!({ "mode": 4, "material": material, "attributes": attributes }),
             bounds,
         ))
     }
@@ -227,8 +251,15 @@ impl Gltf {
         if !self.images.is_empty() {
             doc["images"] = json!(self.images);
             doc["textures"] = json!(self.textures);
-            doc["samplers"] =
-                json!([{ "wrapS": 10497, "wrapT": 10497, "magFilter": 9729, "minFilter": 9987 }]);
+            let mut samplers = vec![
+                json!({ "wrapS": 10497, "wrapT": 10497, "magFilter": 9729, "minFilter": 9987 }),
+            ];
+            if self.texture_index.keys().any(|&(_, clamped)| clamped) {
+                samplers.push(
+                    json!({ "wrapS": 33071, "wrapT": 33071, "magFilter": 9729, "minFilter": 9987 }),
+                );
+            }
+            doc["samplers"] = json!(samplers);
         }
         let mut json =
             serde_json::to_vec(&doc).map_err(|_| "Не удалось записать 3D-модель SKP.")?;

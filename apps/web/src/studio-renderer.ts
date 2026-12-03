@@ -2,6 +2,7 @@ import * as T from 'three';
 import { cameraDirection, floorY, viewerDepthSign } from './geometry';
 import { disposeScene, loadLocalGlb } from './three-assets';
 import type { CameraAngle } from './three-assets';
+import { copyProjectiveTexture } from './three-projective-texture';
 import type { Scene } from './types';
 
 const passes = [
@@ -153,6 +154,7 @@ function glassMaterials(frame: T.Group, scene?: Scene) {
         normalMap: source.normalMap, normalScale: source.normalScale.clone(), roughnessMap: source.roughnessMap,
         ior: 1.5, roughness: Math.min(source.roughness, .065), transmission: .97, thickness: .006,
       });
+      copyProjectiveTexture(source, glass);
       adapted.set(source, glass);
       return glass;
     });

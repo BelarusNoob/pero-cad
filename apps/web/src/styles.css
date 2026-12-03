@@ -194,7 +194,9 @@ svg { flex-shrink: 0; }
 .part-options button { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 7px; min-height: 35px; padding: 6px; border-radius: 5px; color: var(--text); background: transparent; font-size: 12px; text-align: left; }
 .part-options button:not(:disabled):hover { background: var(--hover); }
 .part-options button:disabled { color: var(--quiet); }
-.viewport-help { display: flex; align-items: center; gap: 6px; position: absolute; bottom: 13px; right: 13px; color: var(--muted); font-size: 11px; pointer-events: none; }
+.viewport-help { display: flex; align-items: center; gap: 6px; position: absolute; bottom: 13px; right: 13px;
+  /* Слева остаётся 72 px для осей и их подписей при любом повороте. */
+  max-inline-size: calc(100% - 72px - 13px); text-align: end; text-wrap: balance; color: var(--muted); font-size: 11px; pointer-events: none; }
 .touch-help { display: none; }
 .model-info { min-width: 0; }
 .model-stats, .selected-part { display: flex; gap: 8px; align-items: center; min-width: 0; }

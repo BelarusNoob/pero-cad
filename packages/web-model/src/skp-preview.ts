@@ -19,6 +19,9 @@ const maxLineSegments = 120_000;
 const toleranceMm = .25;
 const maxSceneBytes = 32 * 1024 * 1024;
 const maxGlbBytes = 96 * 1024 * 1024;
+const minAbsTextureQ = Math.fround(1e-6);
+const maxAbsTextureQ = 1e6;
+const maxAbsProjectiveUv = 1_000_001;
 const worldOrigin = new Matrix4();
 const stableId = z.string().regex(/^[A-Za-z0-9._~:/-]{1,200}$/u);
 const name = z.string().min(1).max(255).refine(value => value.trim() !== '' && !/[\x00-\x1f\x7f]/u.test(value));
@@ -44,6 +47,13 @@ const authoredDimension = z.object({
   start: pointMm, end: pointMm, lineStart: pointMm, lineEnd: pointMm,
   valueMm: z.number().finite().positive().max(4_000_000), label: name.optional(), labelPosition: pointMm.optional(),
 }).strict();
+const float = z.number().finite();
+const sectionPlane = z.object({
+  normal: z.tuple([float, float, float]).refine(normal => Math.abs(Math.hypot(...normal) - 1) <= 1e-6),
+  constantMm: float,
+  lineColor: z.string().regex(/^#[0-9a-f]{6}$/iu),
+  lineWidthPx: z.number().int().min(0).max(0xffffffff),
+}).strict();
 const sceneSchema = z.object({
   units: z.literal('mm'),
   name,
@@ -62,12 +72,12 @@ const sceneSchema = z.object({
     production: production.optional(),
   })).min(1).max(maxParts),
   authoredDimensions: z.array(authoredDimension).max(maxParts).optional(),
+  sectionPlane: sectionPlane.optional(),
   bounds,
 }).strict();
 
 const index = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const positiveInt = index.min(1);
-const float = z.number().finite();
 const vector = z.tuple([float, float, float]);
 const fraction = float.min(0).max(1);
 const textureRef = z.object({ index });
@@ -87,7 +97,7 @@ const glbSchema = z.object({
     primitives: z.array(z.object({
       mode: z.union([z.literal(1), z.literal(4)]).optional(),
       material: index, indices: index.optional(),
-      attributes: z.object({ POSITION: index, NORMAL: index.optional(), TEXCOORD_0: index.optional() }).strict(),
+      attributes: z.object({ POSITION: index, NORMAL: index.optional(), TEXCOORD_0: index.optional(), _PERO_Q: index.optional() }).strict(),
     }).passthrough()).min(1),
   }).passthrough()).min(1).max(maxParts),
   materials: z.array(z.object({
@@ -221,9 +231,10 @@ function validateGlbParts(doc: GlbDoc, asset: GlbArtifact, scene: PreviewScene) 
   let triangles = 0;
   let floatValues = 0;
   const attributes = new Map<number, { min: number[]; max: number[] }>();
-  function attribute(index: number, components: 2 | 3, expectedCount?: number) {
+  function attribute(index: number, components: 1 | 2 | 3, expectedCount?: number) {
     const { entry, at, stride } = accessorLayout(asset, index, 4 * components);
-    if (entry.type !== 'VEC' + components || entry.componentType !== 5126 || at % 4 || stride % 4 ||
+    const type = components === 1 ? 'SCALAR' : 'VEC' + components;
+    if (entry.type !== type || entry.componentType !== 5126 || at % 4 || stride % 4 ||
         (expectedCount !== undefined && entry.count !== expectedCount)) invalid('Некорректные атрибуты сетки.');
     let range = attributes.get(index);
     if (!range) {
@@ -231,9 +242,16 @@ function validateGlbParts(doc: GlbDoc, asset: GlbArtifact, scene: PreviewScene) 
       if (floatValues > maxGlbBytes / 4) invalid('Слишком много атрибутов вершин GLB.');
       const min = Array<number>(components).fill(Infinity);
       const max = Array<number>(components).fill(-Infinity);
+      let negativeQ = false;
       for (let vertex = 0; vertex < entry.count; vertex++) for (let axis = 0; axis < components; axis++) {
         const value = asset.bytes.readFloatLE(at + vertex * stride + axis * 4);
         if (!Number.isFinite(value)) invalid('Нечисловые атрибуты сетки.');
+        if (components === 1) {
+          const magnitude = Math.abs(value);
+          if (magnitude < minAbsTextureQ || magnitude > maxAbsTextureQ || vertex % 3 !== 0 && (value < 0) !== negativeQ)
+            invalid('Некорректный знаменатель проективной текстуры GLB.');
+          negativeQ = value < 0;
+        }
         min[axis] = Math.min(min[axis], value);
         max[axis] = Math.max(max[axis], value);
       }
@@ -261,13 +279,22 @@ function validateGlbParts(doc: GlbDoc, asset: GlbArtifact, scene: PreviewScene) 
     const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
     const baked = part.world.equals(worldOrigin);
     for (const primitive of part.primitives as GlbDoc['meshes'][number]['primitives']) {
-      const { POSITION, NORMAL, TEXCOORD_0 } = primitive.attributes;
-      if ((primitive.mode === 1) !== lines || lines && (primitive.indices !== undefined || NORMAL !== undefined || TEXCOORD_0 !== undefined))
+      const { POSITION, NORMAL, TEXCOORD_0, _PERO_Q } = primitive.attributes;
+      if ((primitive.mode === 1) !== lines || lines &&
+          (primitive.indices !== undefined || NORMAL !== undefined || TEXCOORD_0 !== undefined || _PERO_Q !== undefined))
         invalid('Вид примитива GLB не соответствует детали.');
       const positions = attribute(POSITION, 3);
       if (NORMAL !== undefined) attribute(NORMAL, 3, positions.count);
-      if (TEXCOORD_0 !== undefined) attribute(TEXCOORD_0, 2, positions.count);
-      if (!doc.materials[primitive.material]) invalid('Не найден материал сетки GLB.');
+      const uv = TEXCOORD_0 === undefined ? undefined : attribute(TEXCOORD_0, 2, positions.count);
+      const material = doc.materials[primitive.material];
+      if (!material) invalid('Не найден материал сетки GLB.');
+      if (_PERO_Q !== undefined) {
+        if (primitive.indices !== undefined || !uv || !material.pbrMetallicRoughness?.baseColorTexture)
+          invalid('Знаменатель проективной текстуры требует треугольников без индексов, UV и карты материала.');
+        if (uv.range.min.some(value => value < -maxAbsProjectiveUv) || uv.range.max.some(value => value > maxAbsProjectiveUv))
+          invalid('Координаты проективной текстуры GLB выходят за допустимые пределы.');
+        attribute(_PERO_Q, 1, positions.count);
+      }
       if (lines) {
         const { count } = positions;
         if (count % 2 || (lineSegments += count / 2) > maxLineSegments) invalid('Слишком много отрезков или линии повреждены.');
