@@ -6,7 +6,7 @@ digest="$2"
 output="$3"
 suite="${4:-all}"
 case "$suite" in
-  all|ai-planner|b3d-import|b3d-details|skp-import|skp-projective|skp-usdz|storage|viewer|measurements|production|assembly|assembly-documents|assembly-offline) ;;
+  all|ai-planner|b3d-import|b3d-details|skp-import|skp-scenes|skp-projective|skp-usdz|storage|viewer|measurements|production|assembly|assembly-documents|assembly-offline) ;;
   *) echo 'Unknown web acceptance suite.' >&2; exit 64 ;;
 esac
 
@@ -275,6 +275,34 @@ if run_suite skp-import; then
     --parts 64 --width 9144.002 --height 2540 --depth 9182.100 --sha256 "$house_2017_sha"
   browser_case skp-import cad-skp-house-2026 cad-import --file "$tmp/house-2026.skp" \
     --parts 64 --width 9144.002 --height 2540 --depth 9182.100 --sha256 "$house_2026_sha"
+fi
+if run_suite skp-scenes; then
+  for version in 2017 2026; do
+    for kind in annotation-order feature-pack house-plus; do
+      curl --fail --silent --show-error --retry 3 \
+        "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/$kind.skp" \
+        --output "$tmp/$kind-$version.skp"
+    done
+  done
+  section_style=(--skp-section-line-color '#000000' --skp-section-line-width-px 3)
+  annotation_order_scene=(--parts 201 --width 11222.98002243042 --height 1601.662516593933 --depth 10261.355728842318
+    --skp-section-normal=0,0,-1 --skp-section-constant-mm 0)
+  feature_pack_scene=(--parts 200 --width 5508.231163024902 --height 1601.662516593933 --depth 2885.5791995301843
+    --skp-section-normal=0,0,-1 --skp-section-constant-mm 0)
+  house_plus_scene=(--parts 65 --width 10997.475385665894 --height 2539.9999618530273 --depth 9182.100521666101
+    --skp-section-normal=0,-1,0 --skp-section-constant-mm 1566.8625)
+  browser_case skp-scenes cad-skp-annotation-order-2017 cad-import --file "$tmp/annotation-order-2017.skp" \
+    --sha256 f0fc0fdde87447cd39463288df30be4e448d59871d2860aa4d5106e6d0ea7c1d "${annotation_order_scene[@]}" "${section_style[@]}"
+  browser_case skp-scenes cad-skp-feature-pack-2017 cad-import --file "$tmp/feature-pack-2017.skp" \
+    --sha256 533ed59f7a3fc65bbf6f3d5ffa0460117a3a66e5aa835dc1f8c3efb46a02b5f8 "${feature_pack_scene[@]}" "${section_style[@]}"
+  browser_case skp-scenes cad-skp-house-plus-2017 cad-import --file "$tmp/house-plus-2017.skp" \
+    --sha256 b14470dd8b5b64ba0b0c21a3a7c11d22670f98c49442781854d67846d6402287 "${house_plus_scene[@]}" "${section_style[@]}"
+  browser_case skp-scenes cad-skp-annotation-order-2026 cad-import --file "$tmp/annotation-order-2026.skp" \
+    --sha256 c80e6efcf0f8128c34c797bcec75256f4861e76de55fe46a4dc805d1996f802b "${annotation_order_scene[@]}" "${section_style[@]}"
+  browser_case skp-scenes cad-skp-feature-pack-2026 cad-import --file "$tmp/feature-pack-2026.skp" \
+    --sha256 853bd03fc4050e0175e903ffd95ad7724d61f3c3bb27f6facfab8c308af503ec "${feature_pack_scene[@]}" "${section_style[@]}"
+  browser_case skp-scenes cad-skp-house-plus-2026 cad-import --file "$tmp/house-plus-2026.skp" \
+    --sha256 8be43d065d04caf898469264b9cb2c50aed154bb27e7235bdd0471d5cd4acbb1 "${house_plus_scene[@]}" "${section_style[@]}"
 fi
 if run_suite skp-projective || run_suite skp-usdz; then
   for version in 2017 2026; do

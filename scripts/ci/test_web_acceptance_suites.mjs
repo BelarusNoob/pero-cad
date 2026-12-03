@@ -12,6 +12,8 @@ const expectedSuites = {
   'b3d-details': ['cad-b3d-edge-treatment', 'cad-b3d-extrusion', 'cad-b3d-bend-reference', 'cad-b3d-reference-curves'],
   'skp-import': ['cad-skp-image-2017', 'cad-skp-image-2026', 'cad-skp-attributes-2017',
     'cad-skp-house-2017', 'cad-skp-house-2026'],
+  'skp-scenes': ['cad-skp-annotation-order-2017', 'cad-skp-feature-pack-2017', 'cad-skp-house-plus-2017',
+    'cad-skp-annotation-order-2026', 'cad-skp-feature-pack-2026', 'cad-skp-house-plus-2026'],
   'skp-projective': ['cad-skp-pin-one-2017', 'cad-skp-pin-fixed-distort-2017',
     'cad-skp-pin-one-2026', 'cad-skp-pin-fixed-distort-2026'],
   'skp-usdz': ['cad-skp-quick-look'],
