@@ -4,8 +4,8 @@ use glam::{Vec2, Vec3};
 use pero_skp_import::{INPUT_LIMIT, convert};
 use serde_json::Value;
 use skpwright::{
-    Definition, DefinitionKind, Document, GeometryRun, Layer, Material, Mesh, MeshEdge, MeshFace,
-    Model, PlacedInstance, Release, StreamDocument,
+    Container, Definition, DefinitionKind, Document, GeometryRun, Layer, Material, Mesh, MeshEdge,
+    MeshFace, Model, PlacedInstance, Release, StreamDocument, detect_container,
 };
 use support::fixture;
 
@@ -193,6 +193,226 @@ fn check_native_bounds(version: &str, name: &str, min_mm: [f64; 3], max_mm: [f64
                 "{version}/{name} {axis}: {actual} != {expected}"
             );
         }
+    }
+}
+
+const LEGACY_STREAMS: [&str; 4] = ["2013", "2014", "2015", "2016"];
+
+fn legacy_preview(version: &str, name: &str) -> pero_skp_import::Converted {
+    convert(&fixture(version, name), "Нативная модель SketchUp")
+        .unwrap_or_else(|error| panic!("{version}/{name}: {error}"))
+}
+
+fn legacy_mesh_triangles(doc: &Value, bin: &[u8], mesh: &Value) -> Vec<[Vec3; 3]> {
+    let mut triangles = Vec::new();
+    for primitive in mesh["primitives"].as_array().unwrap() {
+        assert_eq!(primitive["mode"], 4);
+        assert!(primitive.get("indices").is_none());
+        let position = &primitive["attributes"]["POSITION"];
+        let count = doc["accessors"][position.as_u64().unwrap() as usize]["count"]
+            .as_u64()
+            .unwrap() as usize;
+        assert_eq!(count % 3, 0);
+        for offset in (0..count).step_by(3) {
+            triangles.push(std::array::from_fn(|i| {
+                Vec3::from(vertex(doc, bin, position, offset + i))
+            }));
+        }
+    }
+    triangles
+}
+
+fn check_legacy_boxes(version: &str, name: &str, expected: &[([f32; 3], [f32; 3])]) {
+    let converted = legacy_preview(version, name);
+    let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+    let (doc, bin) = glb_document(&converted.glb);
+    assert_eq!(
+        scene["previewParts"].as_array().unwrap().len(),
+        expected.len(),
+        "{version}/{name}"
+    );
+    let meshes = doc["meshes"].as_array().unwrap();
+    assert_eq!(meshes.len(), expected.len(), "{version}/{name}");
+    let mut regions = Vec::new();
+    for mesh in meshes {
+        let triangles = legacy_mesh_triangles(&doc, bin, mesh);
+        assert_eq!(triangles.len(), 12, "{version}/{name}");
+        let min = triangles
+            .iter()
+            .flatten()
+            .copied()
+            .reduce(Vec3::min)
+            .unwrap();
+        let max = triangles
+            .iter()
+            .flatten()
+            .copied()
+            .reduce(Vec3::max)
+            .unwrap();
+        let center = (min + max) / 2.;
+        for [a, b, c] in triangles {
+            assert!(
+                (b - a).cross(c - a).dot(a - center) > 0.,
+                "{version}/{name}: грань обращена внутрь"
+            );
+        }
+        regions.push((min, max));
+    }
+    regions.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    for ((min, max), &(expected_min, expected_max)) in regions.into_iter().zip(expected) {
+        assert!(
+            min.distance(Vec3::from(expected_min)) < 2e-6,
+            "{version}/{name}: {min}"
+        );
+        assert!(
+            max.distance(Vec3::from(expected_max)) < 2e-6,
+            "{version}/{name}: {max}"
+        );
+    }
+}
+
+#[test]
+fn opens_all_legacy_native_stream_fixtures() {
+    // Нативные сохранения SketchUp Make 2017 с выбором предыдущих форматов.
+    for version in LEGACY_STREAMS {
+        for name in [
+            "annotation-order.skp",
+            "box.skp",
+            "face-with-hole.skp",
+            "geo-located.skp",
+            "instance-scaled.skp",
+            "layers.skp",
+            "long-name.skp",
+            "match-photo.skp",
+            "render-aa-off.skp",
+            "single-line.skp",
+        ] {
+            legacy_preview(version, name);
+        }
+    }
+}
+
+#[test]
+fn legacy_support_respects_the_stream_version_and_container() {
+    let earlier = fixture("8", "box.skp");
+    assert_eq!(detect_container(&earlier), Container::Stream);
+    assert_eq!(
+        convert(&earlier, "Куб SketchUp 8").err(),
+        Some("Эта версия документа SKP пока не поддерживается.")
+    );
+
+    // У архива меняется только версия в наружном заголовке, сам контейнер остаётся ZIP.
+    let mut mislabeled = fixture("2026", "box.skp");
+    let current: Vec<u8> = "{26.2.0}"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let legacy: Vec<u8> = "{16.2.0}"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let at = mislabeled[..64]
+        .windows(current.len())
+        .position(|window| window == current)
+        .expect("Строка версии в заголовке нативного SKP");
+    mislabeled[at..at + current.len()].copy_from_slice(&legacy);
+    assert_eq!(detect_container(&mislabeled), Container::Zip);
+    assert_eq!(
+        convert(&mislabeled, "Куб SketchUp").err(),
+        Some("Эта версия документа SKP пока не поддерживается.")
+    );
+}
+
+#[test]
+fn reads_legacy_native_cube_with_one_meter_sides() {
+    // corpus/model/box.dae: нативный экспорт куба со стороной 1000 мм.
+    for version in LEGACY_STREAMS {
+        check_legacy_boxes(version, "box.skp", &[([0., 0., -1.], [1., 1., 0.])]);
+    }
+}
+
+#[test]
+fn leaves_the_center_of_the_legacy_face_open() {
+    // corpus/model/face-with-hole.json: квадрат 1 м с отверстием 0,5 м.
+    for version in LEGACY_STREAMS {
+        let converted = legacy_preview(version, "face-with-hole.skp");
+        let (doc, bin) = glb_document(&converted.glb);
+        let meshes = doc["meshes"].as_array().unwrap();
+        assert_eq!(meshes.len(), 1, "{version}");
+        let center = Vec2::new(0.5, -0.5);
+        let mut area = 0.;
+        for [a, b, c] in legacy_mesh_triangles(&doc, bin, &meshes[0]) {
+            let normal = (b - a).cross(c - a);
+            if normal.y < 0. {
+                area += normal.length() * 0.5;
+            }
+            let (a, b, c) = (
+                Vec2::new(a.x, a.z),
+                Vec2::new(b.x, b.z),
+                Vec2::new(c.x, c.z),
+            );
+            let sides = [(a, b), (b, c), (c, a)].map(|(p, q)| (q - p).perp_dot(center - p));
+            assert!(
+                !sides.iter().all(|side| *side >= 0.) && !sides.iter().all(|side| *side <= 0.),
+                "{version}: треугольник закрыл центр отверстия"
+            );
+        }
+        assert!((area - 0.75).abs() < 1e-6, "{version}: площадь {area}");
+    }
+}
+
+#[test]
+fn places_scaled_and_mirrored_legacy_native_instances() {
+    // corpus/model/instance-scaled.json: обычный куб, масштаб ×2 и отражение по X.
+    for version in LEGACY_STREAMS {
+        check_legacy_boxes(
+            version,
+            "instance-scaled.skp",
+            &[
+                ([-1., 0., -3.], [0., 1., -2.]),
+                ([0., 0., -1.], [1., 1., 0.]),
+                ([2., 0., -1.], [4., 1., 0.]),
+            ],
+        );
+    }
+}
+
+#[test]
+fn omits_hidden_geometry_on_a_legacy_native_layer() {
+    // corpus/model/layers.json: MediumLayer скрыт, BigLayer и LittleLayer видимы.
+    for version in LEGACY_STREAMS {
+        check_legacy_boxes(
+            version,
+            "layers.skp",
+            &[
+                ([0., 0., -1.], [1., 1., 0.]),
+                ([2.611179, 0., -0.25], [2.861179, 0.25, 0.]),
+            ],
+        );
+    }
+}
+
+#[test]
+fn keeps_the_native_line_in_a_legacy_document_without_faces() {
+    // corpus/model/single-line.json: ребро от 0 до 1000 мм по X.
+    for version in LEGACY_STREAMS {
+        let converted = legacy_preview(version, "single-line.skp");
+        let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+        let parts = scene["previewParts"].as_array().unwrap();
+        assert_eq!(parts.len(), 1, "{version}");
+        assert_eq!(parts[0]["primitive"], "lines");
+        let (doc, bin) = glb_document(&converted.glb);
+        let meshes = doc["meshes"].as_array().unwrap();
+        assert_eq!(meshes.len(), 1, "{version}");
+        let primitives = meshes[0]["primitives"].as_array().unwrap();
+        assert_eq!(primitives.len(), 1, "{version}");
+        assert_eq!(primitives[0]["mode"], 1);
+        let attribute = &primitives[0]["attributes"]["POSITION"];
+        let count = &doc["accessors"][attribute.as_u64().unwrap() as usize]["count"];
+        assert_eq!(*count, 2);
+        let endpoints = [0, 1].map(|index| Vec3::from(vertex(&doc, bin, attribute, index)));
+        assert!(endpoints.contains(&Vec3::ZERO), "{version}: {endpoints:?}");
+        assert!(endpoints.contains(&Vec3::X), "{version}: {endpoints:?}");
     }
 }
 
