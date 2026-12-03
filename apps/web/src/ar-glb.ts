@@ -3,6 +3,7 @@ const maxMetadataBytes = 4 * 1024 * 1024;
 const maxNodes = 12_000;
 const maxMeshes = 6000;
 const maxTriangles = 250_000;
+const maxLineSegments = 120_000;
 const maxTextures = 48;
 const maxPixels = 24 * 1024 * 1024;
 const maxTextureSide = 4096;
@@ -84,7 +85,7 @@ function checkNodes(doc: GlbDoc) {
     for (const child of children) pending.push({ index: child, depth: depth + 1 });
   }
   // Считаем и повторные экземпляры одной сетки.
-  let triangles = 0;
+  let triangles = 0, lines = 0;
   for (const index of seen) {
     const meshIndex = doc.nodes[index].mesh;
     if (meshIndex === undefined) continue;
@@ -92,14 +93,17 @@ function checkNodes(doc: GlbDoc) {
     const mesh = doc.meshes[meshIndex];
     if (mesh.weights?.length || !mesh.primitives.length) invalidGlb();
     for (const primitive of mesh.primitives) {
-      if ((primitive.mode ?? 4) !== 4 || primitive.targets?.length) invalidGlb();
+      const mode = primitive.mode ?? 4;
+      if (mode !== 4 && mode !== 1 || primitive.targets?.length) invalidGlb();
       const position = doc.accessors[primitive.attributes.POSITION], indices = doc.accessors[primitive.indices ?? primitive.attributes.POSITION];
+      const ratio = mode === 1 ? 2 : 3;
       if (!position || position.type !== 'VEC3' || position.componentType !== 5126 || !indices ||
-        !Number.isSafeInteger(indices.count) || indices.count < 3 || indices.count % 3) invalidGlb();
+        !Number.isSafeInteger(indices.count) || indices.count < ratio || indices.count % ratio) invalidGlb();
       if (primitive.indices !== undefined && (indices.type !== 'SCALAR' || ![5121, 5123, 5125].includes(indices.componentType)))
         invalidGlb();
-      triangles += indices.count / 3;
-      if (triangles > maxTriangles) glbLimit();
+      if (mode === 1) lines += indices.count / 2;
+      else triangles += indices.count / 3;
+      if (triangles > maxTriangles || lines > maxLineSegments) glbLimit();
     }
   }
 }

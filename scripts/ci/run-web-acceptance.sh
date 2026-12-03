@@ -149,6 +149,10 @@ node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/bend-reference.b3d" --be
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
   --base-url "$base_url" --file "$tmp/bend-reference.b3d" --parts 1 --width 100 --height 80 --depth 50 \
   --b3d-bend-reference > "$output/cad-b3d-bend-reference.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/reference-curves.b3d" --reference-curves
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/reference-curves.b3d" --parts 3 --width 140 --height 80 --depth 23 \
+  --b3d-reference-curves > "$output/cad-b3d-reference-curves.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-resumable-upload.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 \
   > "$output/cad-resumable-upload.json"

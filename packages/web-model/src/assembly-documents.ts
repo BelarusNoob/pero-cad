@@ -105,7 +105,8 @@ export function createAssemblyDocumentPlan(scene: Scene): AssemblyDocumentPlan {
   const sourceGroups = scene.groups ?? [];
   if (allParts.length > maxParts || sourceGroups.length > maxGroups || scene.modules.length > maxParts)
     return { scopes: [], ...notes };
-  const parts = [...uniqueById(allParts).values()].filter(part => !isRoom(part));
+  const parts = [...uniqueById(allParts).values()].filter(part => !isRoom(part) &&
+    !('primitive' in part && part.primitive === 'lines'));
   if (!parts.length) return { scopes: [], ...notes };
   const modules = uniqueById(scene.modules);
   modules.delete('room-context');
@@ -334,7 +335,7 @@ export function renderAssemblyViewSvg(
     : `Деталей на виде ${pictured.size}`;
   const caption = canonical.kind === 'product' ? chosen.title : `${canonical.title} · ${chosen.title}`;
   const additional: string[] = [];
-  if (selected.some(part => 'appearanceEditable' in part)) additional.push('Геометрия 3D-просмотра SketchUp');
+  if (selected.some(part => 'appearanceEditable' in part && part.source !== 'b3d')) additional.push('Геометрия 3D-просмотра SketchUp');
   if (scene.importWarnings?.some(warning => pictured.has(warning.partId))) additional.push('Часть обработок требует сверки с B3D');
   if (marks.length < pictured.size) additional.push(`Номера на листе ${marks.length} из ${pictured.size}`);
   const footer = [additional.join(' · '),
@@ -350,8 +351,8 @@ export function renderAssemblyViewSvg(
     <g stroke-width=".35" stroke-linejoin="round">${polygons.join('')}</g>
     ${marks.join('')}
     <path d="M 38 620 H 922" stroke="#b6c1cc"/>
-    ${text(status, 38, 640, 14)}
-    ${footer.map((note, index) => text(note, 38, 657 + 13 * index, 12, '#435569')).join('')}
+    ${text(status, 38, 638, 14)}
+    ${footer.map((note, index) => text(note, 38, 655 + 11 * index, 11, '#435569')).join('')}
   </g>
 </svg>`;
   return Buffer.byteLength(svg) <= maxSvgBytes ? svg : undefined;

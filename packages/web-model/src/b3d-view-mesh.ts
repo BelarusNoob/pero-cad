@@ -12,4 +12,5 @@ export type B3dViewMesh = {
   frame: Frame;
   primitives: readonly (B3dMeshPrimitive & { materialId: string })[];
   edges: Float32Array;
+  lineMaterialId?: string;
 };
