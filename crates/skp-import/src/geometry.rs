@@ -11,6 +11,7 @@ const M_PER_INCH: f64 = 0.0254;
 const MAX_FACE_CORNERS: usize = 8_192;
 const MIN_ABS_TEXTURE_Q: f32 = 1e-6;
 const MAX_ABS_TEXTURE_Q: f32 = 1e6;
+const MAX_TEXTURE_FACE_ID: usize = 1 << f32::MANTISSA_DIGITS;
 const MAX_AFFINE_UV_ERROR: f64 = 1. / (16. * MAX_TEXTURE_DIMENSION as f64);
 pub const TRIANGLE_LIMIT: usize = 800_000;
 pub const LINE_LIMIT: usize = 120_000;
@@ -28,7 +29,8 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub uv: [f32; 2],
-    pub texture_q: Option<f32>,
+    pub texture_q: f32,
+    pub texture_face: f32,
 }
 
 #[derive(Default)]
@@ -496,6 +498,16 @@ impl FaceMesh {
             .transpose()?
             .flatten();
         let flip_v = texture.inserted_image || denominators.is_some();
+        let texture_face = if denominators.is_some() {
+            // Все треугольники стороны получают номер её первого треугольника в примитиве.
+            let id = out.len() / 3 + 1;
+            if id > MAX_TEXTURE_FACE_ID {
+                return Err("Идентификатор грани проективной текстуры SKP слишком велик.");
+            }
+            id as f32
+        } else {
+            0.
+        };
         let mut area = 0.;
         for &[a, b, c] in &self.triangles {
             if let Some(q) = &denominators
@@ -530,7 +542,8 @@ impl FaceMesh {
                     position: p.as_vec3().to_array(),
                     normal: per_corner.as_ref().map_or(normal, |normals| normals[index]),
                     uv,
-                    texture_q: denominators.as_ref().map(|values| values[index]),
+                    texture_q: denominators.as_ref().map_or(1., |values| values[index]),
+                    texture_face,
                 });
             }
         }
@@ -659,11 +672,8 @@ mod tests {
             .iter()
             .find(|vertex| vertex.position == [4., 3., -2.])
             .unwrap();
-        assert_eq!(origin.texture_q, Some(-MAX_ABS_TEXTURE_Q));
-        assert!(
-            (f64::from(reflected_x.texture_q.unwrap() / origin.texture_q.unwrap()) - q).abs()
-                < 1e-6
-        );
+        assert_eq!(origin.texture_q, -MAX_ABS_TEXTURE_Q);
+        assert!((f64::from(reflected_x.texture_q / origin.texture_q) - q).abs() < 1e-6);
         assert!((f64::from(reflected_x.uv[0]) - 1. / M_PER_INCH / q / 120.).abs() < 1e-6);
         assert_eq!(reflected_x.uv[1], 1.);
     }
@@ -715,6 +725,29 @@ mod tests {
             .unwrap();
         assert_eq!(generated.triangle_count(), 8);
         assert!((area - 0.96).abs() < 1e-12);
+    }
+
+    #[test]
+    fn labels_each_projective_side_of_a_face_with_a_hole() {
+        let (mesh, mut face) = cutout(0.);
+        let (_, textured) = vertical_texture(0.01, 1.);
+        let mut texture = textured.texture.unwrap();
+        texture.back = texture.front;
+        face.texture = Some(texture);
+        face.normal = [0., 0., 1.];
+        let generated = triangulate(&mesh, &face, &mut 2_000).unwrap();
+        let placement = PlacementTransform::new(DMat4::IDENTITY).unwrap();
+        for (side, back) in [(Side::Front, false), (Side::Back, true)] {
+            let uv = FaceUv::new(&face, side, Some((120., 48.)), false).unwrap();
+            let mut vertices = Vec::new();
+            let area = generated
+                .append_vertices(&mut vertices, &placement, back, &uv, None)
+                .unwrap();
+            assert_eq!(vertices.len(), 24);
+            assert!((area - 0.96).abs() < 1e-12);
+            assert!(vertices.iter().all(|vertex| vertex.texture_face == 1.));
+            assert!(vertices.iter().any(|vertex| vertex.texture_q != 1.));
+        }
     }
 
     #[test]

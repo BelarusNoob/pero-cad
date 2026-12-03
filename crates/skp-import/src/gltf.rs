@@ -194,9 +194,11 @@ impl Gltf {
         let uv = self.attribute(vertices, |v| v.uv, None)?;
         let material = self.material(paint, double_sided, clamp_to_edge)?;
         let mut attributes = json!({ "POSITION": position, "NORMAL": normal, "TEXCOORD_0": uv });
-        if vertices.iter().any(|vertex| vertex.texture_q.is_some()) {
-            let q = self.attribute(vertices, |vertex| [vertex.texture_q.unwrap_or(1.)], None)?;
+        if vertices.iter().any(|vertex| vertex.texture_face > 0.) {
+            let q = self.attribute(vertices, |vertex| [vertex.texture_q], None)?;
+            let face = self.attribute(vertices, |vertex| [vertex.texture_face], None)?;
             attributes["_PERO_Q"] = json!(q);
+            attributes["_PERO_FACE"] = json!(face);
         }
         Ok((
             json!({ "mode": 4, "material": material, "attributes": attributes }),
