@@ -165,7 +165,7 @@ node scripts/acceptance/browser/cad-assembler-session.mjs \
   --base-url "$base_url" > "$output/cad-assembler-session.json"
 node scripts/acceptance/browser/cad-assignments.mjs --base-url "$base_url" \
   --file "$tmp/reference-tumba.b3d" --mail-container "$web" --pinned-labels --scan-labels \
-  --offline-package --assembly-feedback --offline-retention > "$output/cad-assignments.json"
+  --offline-package --assembly-feedback --offline-retention --encoded-assembly > "$output/cad-assignments.json"
 node scripts/acceptance/browser/cad-assignments.mjs --base-url "$base_url" \
   --file "$tmp/reference-tumba.b3d" --mail-container "$web" --assembly-push > "$output/cad-assembly-push.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-library-stages.mjs \
@@ -200,6 +200,20 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-me
   --base-url "$base_url" --file "$tmp/single-line.skp" --skp-lines single > "$output/cad-skp-single-line.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
   --base-url "$base_url" --file "$tmp/dimension-radius-arc.skp" --skp-lines radius > "$output/cad-skp-radius.json"
+for version in 2017 2026; do
+  curl --fail --silent --show-error --retry 3 \
+    "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/image.skp" \
+    --output "$tmp/image-$version.skp"
+done
+printf '%s  %s\n' \
+  5e16c30ecfa07682551ec831a05498c522de0447587d843b8d0c6d00a55752ce "$tmp/image-2017.skp" \
+  4aae0aab5322f0a6045ccc956a994b239d2d95905cf0a07d4189150370fa752e "$tmp/image-2026.skp" | sha256sum --check
+for version in 2017 2026; do
+  PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+    --base-url "$base_url" --file "$tmp/image-$version.skp" --parts 1 --width 1000 --height 0 --depth 1000 \
+    --skp-image-texture-sha b2a0a012ccd0f97217ead4a966388f5422fad3d4399222952c64839a661965b4 \
+    > "$output/cad-skp-image-$version.json"
+done
 docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
   pero-b3d-export /tmp/measurements.b3d
   cat /tmp/measurements.b3d

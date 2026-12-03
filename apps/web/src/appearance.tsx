@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { createTheme, MantineProvider } from '@mantine/core';
+import { Alert, createTheme, MantineProvider } from '@mantine/core';
 import type { CSSVariablesResolver, MantineColorsTuple } from '@mantine/core';
 
 type Appearance = 'light' | 'dark' | 'system';
@@ -21,12 +21,19 @@ const theme = createTheme({
   primaryColor: 'pero',
   primaryShade: { light: 7, dark: 4 },
   defaultRadius: 'sm',
+  components: {
+    Alert: Alert.extend({
+      styles: (_theme, { color, variant }) => color === 'yellow' && (variant ?? 'light') === 'light'
+        ? { title: { color: 'var(--pero-alert-warning-title, var(--alert-color))' } } : {},
+    }),
+  },
 });
 const colors: CSSVariablesResolver = () => ({
   variables: {},
   light: {
     '--mantine-color-body': '#F3F0EC',
     '--mantine-color-text': '#242824',
+    '--pero-alert-warning-title': 'var(--warning)',
   },
   dark: {
     '--mantine-color-body': '#14181c',

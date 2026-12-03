@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import {
   calculateProductionSheet, createAssemblyDocumentRenderer, createPartDrawing, listPanelDrawings,
   renderPartDrawingSvg, type Scene,
 } from '@bazis/web-model';
 import {
-  offlineAssemblyPath, offlineDrawingPath, offlineTexturePath, type OfflineAssignment,
+  offlineAssemblyPath, offlineAssemblySvgByteLimit, offlineDrawingPath, offlineTexturePath, type OfflineAssignment,
 } from '../../../../packages/web-model/src/assembly-offline-contract.js';
 import { checkOfflineZipMinimum, streamOfflineZip, type OfflineZipEntry } from './cad-offline-zip.js';
 import type { CadOwnerAppearance, CadOwnerAppearanceImage } from './cad-store.js';
@@ -17,6 +19,7 @@ type OfflinePackageInput = {
   appearance: CadOwnerAppearance[];
   readTexture: (sha256: string) => Promise<CadOwnerAppearanceImage>;
   assertCurrent: () => Promise<void>;
+  gzipAssemblySvg?: boolean;
 };
 
 const mib = 1024 * 1024;
@@ -25,6 +28,7 @@ const maxGlbBytes = 96 * mib;
 const maxSvgBytes = 6 * mib;
 const maxTextureBytes = 8 * mib;
 const partViews = ['face-a', 'face-b', 'machining'] as const;
+const compressSvg = promisify(gzip);
 
 function jsonFile(path: string, value: unknown): OfflineZipEntry {
   const data = Buffer.from(JSON.stringify(value));
@@ -32,12 +36,14 @@ function jsonFile(path: string, value: unknown): OfflineZipEntry {
   return { path, mime: 'application/json', data };
 }
 
-function svgFile(path: string, svg: string | undefined): OfflineZipEntry | undefined {
-  if (!svg || Buffer.byteLength(svg) > maxSvgBytes) return;
+function svgFile(path: string, svg: string | undefined, maxBytes = maxSvgBytes): OfflineZipEntry | undefined {
+  if (!svg || Buffer.byteLength(svg) > maxBytes) return;
   return { path, mime: 'image/svg+xml', data: Buffer.from(svg) };
 }
 
-export function buildOfflineAssemblyPackage({ assignment, scene, glb, appearance, readTexture, assertCurrent }: OfflinePackageInput) {
+export function buildOfflineAssemblyPackage({
+  assignment, scene, glb, appearance, readTexture, assertCurrent, gzipAssemblySvg,
+}: OfflinePackageInput) {
   if (!glb.length || glb.length > maxGlbBytes) throw new WebError(413, '3D-модель слишком велика для офлайн-комплекта.');
   const { revision } = assignment;
   const revisionId = revision.id;
@@ -53,7 +59,7 @@ export function buildOfflineAssemblyPackage({ assignment, scene, glb, appearance
   ];
   checkOfflineZipMinimum(core, textures.size);
 
-  async function* entries() {
+  async function* entries(): AsyncGenerator<OfflineZipEntry> {
     yield* core;
     for (const sha256 of textures) {
       const texture = await readTexture(sha256);
@@ -77,8 +83,11 @@ export function buildOfflineAssemblyPackage({ assignment, scene, glb, appearance
     }
     for (const [scopeIndex, scope] of plan.scopes.entries()) {
       for (const [viewIndex, view] of scope.views.entries()) {
-        const file = svgFile(offlineAssemblyPath(scopeIndex, viewIndex), render(scope, view, revision));
-        if (file) yield file;
+        const path = offlineAssemblyPath(scopeIndex, viewIndex);
+        const file = svgFile(path, render(scope, view, revision), offlineAssemblySvgByteLimit);
+        if (!file) continue;
+        if (gzipAssemblySvg) yield { path, mime: 'application/gzip', data: await compressSvg(file.data) };
+        else yield file;
       }
     }
   }
