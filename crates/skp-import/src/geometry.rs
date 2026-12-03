@@ -1,13 +1,17 @@
-use crate::{Result, source::Visibility};
+use crate::{Result, material::MAX_TEXTURE_DIMENSION, source::Visibility};
 use glam::{DMat3, DMat4, DVec2, DVec3};
-use skpwright::{Mesh, MeshEdge, MeshFace, UvXform};
+use skpwright::{Mesh, MeshEdge, MeshFace, Side, UvXform};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
 };
 
 const EPS: f64 = 1e-10;
+const M_PER_INCH: f64 = 0.0254;
 const MAX_FACE_CORNERS: usize = 8_192;
+const MIN_ABS_TEXTURE_Q: f32 = 1e-6;
+const MAX_ABS_TEXTURE_Q: f32 = 1e6;
+const MAX_AFFINE_UV_ERROR: f64 = 1. / (16. * MAX_TEXTURE_DIMENSION as f64);
 pub const TRIANGLE_LIMIT: usize = 800_000;
 pub const LINE_LIMIT: usize = 120_000;
 
@@ -24,10 +28,139 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub uv: [f32; 2],
+    pub texture_q: Option<f32>,
+}
+
+#[derive(Default)]
+pub struct FaceUv {
+    transform: Option<UvXform>,
+    denominator: Option<ProjectiveDenominator>,
+    inserted_image: bool,
+}
+
+struct ProjectiveDenominator {
+    u_axis: DVec3,
+    v_axis: DVec3,
+    coefficients: DVec3,
+}
+
+impl FaceUv {
+    pub fn new(
+        face: &MeshFace,
+        side: Side,
+        size: Option<(f64, f64)>,
+        inserted_image: bool,
+    ) -> Result<Self> {
+        let Some(size) = size else {
+            return Ok(Self {
+                inserted_image,
+                ..Self::default()
+            });
+        };
+        let transform = face
+            .uv_xform(side, size)
+            .ok_or("Некорректная проекция текстуры SKP.")?;
+        let denominator = face.texture.as_ref().and_then(|texture| {
+            let k = match side {
+                Side::Front => &texture.front,
+                Side::Back => &texture.back,
+            };
+            (k[2] != 0. || k[5] != 0.)
+                .then(|| ProjectiveDenominator::new(k, DVec3::from_array(face.normal)))
+        });
+        Ok(Self {
+            transform: Some(transform),
+            inserted_image,
+            denominator,
+        })
+    }
+}
+
+impl ProjectiveDenominator {
+    fn new(k: &[f64; 9], normal: DVec3) -> Self {
+        // Массив строк SketchUp в DMat3 хранит Kᵀ. Последняя строка обратной матрицы даёт Q.
+        let inverse_transpose = DMat3::from_cols_array(k).inverse();
+        let coefficients = DVec3::new(
+            inverse_transpose.x_axis.z,
+            inverse_transpose.y_axis.z,
+            inverse_transpose.z_axis.z,
+        );
+        // Обе стороны используют один локальный базис §4v и координаты грани в дюймах.
+        let v_axis = if normal.z.abs() > 1. - 1e-9 {
+            DVec3::Y
+        } else {
+            DVec3::new(
+                -normal.z * normal.x,
+                -normal.z * normal.y,
+                1. - normal.z * normal.z,
+            )
+            .normalize()
+        };
+        Self {
+            u_axis: v_axis.cross(normal),
+            v_axis,
+            coefficients,
+        }
+    }
+
+    fn vertices(
+        &self,
+        points: &[DVec3],
+        uv_at: impl Fn(usize) -> DVec2,
+    ) -> Result<Option<Vec<f32>>> {
+        let mut values = Vec::with_capacity(points.len());
+        let (mut min, mut max) = (f64::INFINITY, 0_f64);
+        let (mut uv_min, mut uv_max) =
+            (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY));
+        for (index, &point) in points.iter().enumerate() {
+            let inches = point / M_PER_INCH;
+            let q = DVec3::new(inches.dot(self.u_axis), inches.dot(self.v_axis), 1.)
+                .dot(self.coefficients);
+            if !q.is_finite() || q == 0. {
+                return Err("Некорректный знаменатель проективной текстуры SKP.");
+            }
+            min = min.min(q.abs());
+            max = max.max(q.abs());
+            values.push(q);
+            let uv = uv_at(index);
+            if !uv.is_finite() {
+                return Err("Координаты или текстура SKP выходят за допустимые пределы.");
+            }
+            uv_min = uv_min.min(uv);
+            uv_max = uv_max.max(uv);
+        }
+        // Верхняя оценка ошибки аффинной интерполяции на грани с Q одного знака.
+        let affine_error = (max - min) / min * (uv_max - uv_min).max_element();
+        if affine_error <= MAX_AFFINE_UV_ERROR
+            && values
+                .windows(2)
+                .all(|pair| pair[0].is_sign_negative() == pair[1].is_sign_negative())
+        {
+            return Ok(None);
+        }
+        let min_allowed = f64::from(MIN_ABS_TEXTURE_Q);
+        let max_allowed = f64::from(MAX_ABS_TEXTURE_Q);
+        if max / min > max_allowed / min_allowed {
+            return Err("Диапазон знаменателя проективной текстуры SKP слишком велик.");
+        }
+        // Общий масштаб стороны сохраняет отношение UVQ и непрерывность на стыках треугольников.
+        let rescale = min < min_allowed || max > max_allowed;
+        Ok(Some(
+            values
+                .into_iter()
+                .map(|q| {
+                    if rescale {
+                        (q / max * max_allowed) as f32
+                    } else {
+                        q as f32
+                    }
+                })
+                .collect(),
+        ))
+    }
 }
 
 pub fn instance_matrix(values: &[f64; 13]) -> Result<DMat4> {
-    const INCH: f64 = 0.0254;
     if values
         .iter()
         .any(|value| !value.is_finite() || value.abs() > 1e8)
@@ -47,9 +180,9 @@ pub fn instance_matrix(values: &[f64; 13]) -> Result<DMat4> {
         values[5],
         values[8],
         0.,
-        values[9] * INCH,
-        values[10] * INCH,
-        values[11] * INCH,
+        values[9] * M_PER_INCH,
+        values[10] * M_PER_INCH,
+        values[11] * M_PER_INCH,
         1.,
     ]);
     Ok(m)
@@ -332,7 +465,7 @@ impl FaceMesh {
         out: &mut Vec<Vertex>,
         placed: &PlacementTransform,
         back: bool,
-        texture: Option<&UvXform>,
+        texture: &FaceUv,
         smooth: Option<&BTreeMap<u32, DVec3>>,
     ) -> Result<f64> {
         let normal = placed.normal_for_side(self.normal, back)?;
@@ -349,18 +482,29 @@ impl FaceMesh {
             .transpose()?;
         let point = |index: usize| placed.world_point(self.local[index]);
         let uv = |index: usize| {
-            texture.map_or(self.projected[index], |mapping| {
-                DVec2::from_array(mapping.apply(self.local[index].to_array()))
-            })
+            texture
+                .transform
+                .as_ref()
+                .map_or(self.projected[index], |mapping| {
+                    DVec2::from_array(mapping.apply(self.local[index].to_array()))
+                })
         };
+        let denominators = texture
+            .denominator
+            .as_ref()
+            .map(|q| q.vertices(&self.local, &uv))
+            .transpose()?
+            .flatten();
+        let flip_v = texture.inserted_image || denominators.is_some();
         let mut area = 0.;
         for &[a, b, c] in &self.triangles {
-            if let Some(mapping) = texture {
-                let center = (self.local[a] + self.local[b] + self.local[c]) / 3.;
-                let mid = DVec2::from_array(mapping.apply(center.to_array()));
-                if !mid.is_finite() || mid.distance((uv(a) + uv(b) + uv(c)) / 3.) > 0.002 {
-                    return Err("Проективная текстура грани SKP пока не поддерживается.");
-                }
+            if let Some(q) = &denominators
+                && (q[a].is_sign_negative() != q[b].is_sign_negative()
+                    || q[a].is_sign_negative() != q[c].is_sign_negative())
+            {
+                return Err(
+                    "Проективная текстура SKP пересекает нулевой знаменатель внутри грани.",
+                );
             }
             let indexes = if placed.mirror ^ back {
                 [a, c, b]
@@ -378,10 +522,15 @@ impl FaceMesh {
                 {
                     return Err("Координаты или текстура SKP выходят за допустимые пределы.");
                 }
+                let mut uv = uv.as_vec2().to_array();
+                if flip_v {
+                    uv[1] = 1. - uv[1];
+                }
                 out.push(Vertex {
                     position: p.as_vec3().to_array(),
                     normal: per_corner.as_ref().map_or(normal, |normals| normals[index]),
-                    uv: uv.as_vec2().to_array(),
+                    uv,
+                    texture_q: denominators.as_ref().map(|values| values[index]),
                 });
             }
         }
@@ -463,6 +612,76 @@ mod test_support;
 mod tests {
     use super::*;
 
+    fn vertical_texture(tilt: f64, texture_scale: f64) -> (Mesh, MeshFace) {
+        let mesh = Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 0., 1.]],
+            ..Default::default()
+        };
+        let affine = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+        let projective = [1., 0., tilt, 0., 1., 0., 0., 0., 1.].map(|value| value * texture_scale);
+        let face = MeshFace {
+            outer: vec![0, 1, 2],
+            normal: [0., -1., 0.],
+            texture: Some(Box::new(skpwright::FaceTexture {
+                front: projective,
+                back: affine,
+                front_extra: [0.; 3],
+                back_extra: [0.; 3],
+                front_pins: Vec::new(),
+                back_pins: Vec::new(),
+                flags: [0, 1],
+            })),
+            ..Default::default()
+        };
+        (mesh, face)
+    }
+
+    #[test]
+    fn keeps_local_signed_denominators_under_reflected_placement_and_common_scale() {
+        let (mesh, face) = vertical_texture(0.01, -1e8);
+        let shape = triangulate(&mesh, &face, &mut 2_000).unwrap();
+        let placement = PlacementTransform::new(
+            DMat4::from_translation(DVec3::new(4., 2., 3.))
+                * DMat4::from_scale(DVec3::new(-2., 3., 4.)),
+        )
+        .unwrap();
+        let uv = FaceUv::new(&face, Side::Front, Some((120., 48.)), false).unwrap();
+        let mut vertices = Vec::new();
+        shape
+            .append_vertices(&mut vertices, &placement, false, &uv, None)
+            .unwrap();
+        let q = 1. - 0.01 / M_PER_INCH;
+        let reflected_x = vertices
+            .iter()
+            .find(|vertex| vertex.position == [2., 3., -2.])
+            .unwrap();
+        let origin = vertices
+            .iter()
+            .find(|vertex| vertex.position == [4., 3., -2.])
+            .unwrap();
+        assert_eq!(origin.texture_q, Some(-MAX_ABS_TEXTURE_Q));
+        assert!(
+            (f64::from(reflected_x.texture_q.unwrap() / origin.texture_q.unwrap()) - q).abs()
+                < 1e-6
+        );
+        assert!((f64::from(reflected_x.uv[0]) - 1. / M_PER_INCH / q / 120.).abs() < 1e-6);
+        assert_eq!(reflected_x.uv[1], 1.);
+    }
+
+    #[test]
+    fn rejects_a_texture_pole_crossing_a_triangle() {
+        let (mesh, face) = vertical_texture(0.05, 1.);
+        let shape = triangulate(&mesh, &face, &mut 2_000).unwrap();
+        let placement = PlacementTransform::new(DMat4::IDENTITY).unwrap();
+        let uv = FaceUv::new(&face, Side::Front, Some((120., 48.)), false).unwrap();
+        assert_eq!(
+            shape
+                .append_vertices(&mut Vec::new(), &placement, false, &uv, None)
+                .err(),
+            Some("Проективная текстура SKP пересекает нулевой знаменатель внутри грани."),
+        );
+    }
+
     fn cutout(shift: f64) -> (Mesh, MeshFace) {
         let mesh = Mesh {
             vertices: vec![
@@ -492,7 +711,7 @@ mod tests {
         let placement = PlacementTransform::new(DMat4::IDENTITY).unwrap();
         let mut vertices = Vec::new();
         let area = generated
-            .append_vertices(&mut vertices, &placement, false, None, None)
+            .append_vertices(&mut vertices, &placement, false, &FaceUv::default(), None)
             .unwrap();
         assert_eq!(generated.triangle_count(), 8);
         assert!((area - 0.96).abs() < 1e-12);

@@ -7,8 +7,8 @@ mod smoothing;
 mod source;
 
 use geometry::{
-    LINE_LIMIT, PlacementTransform, TRIANGLE_LIMIT, Vertex, connected_faces, instance_matrix,
-    standalone_edges, triangulate, y_up,
+    FaceUv, LINE_LIMIT, PlacementTransform, TRIANGLE_LIMIT, Vertex, connected_faces,
+    instance_matrix, standalone_edges, triangulate, y_up,
 };
 use glam::{DMat4, DVec3};
 use gltf::{Bounds, Gltf, LINE_COLOR, LINE_MATERIAL, LINE_NAME};
@@ -542,6 +542,7 @@ impl<'a> Converter<'a> {
         // У однородной нетекстурированной поверхности одна сетка на обе стороны.
         let mut batches = BTreeMap::<(bool, u16), Vec<Vertex>>::new();
         let mut outside_area = BTreeMap::<u16, f64>::new();
+        let inserted_image = image_pid.is_some();
         for &index in faces {
             let face = &mesh.faces[index];
             let shape = triangulate(mesh, face, &mut self.contour_checks)?;
@@ -554,21 +555,11 @@ impl<'a> Converter<'a> {
                     return Err("Готовая модель SKP превышает предел в 800 000 треугольников.");
                 }
                 let paint = paint(self.model, &mut self.paints, slot)?;
-                let uv = paint
-                    .applied_size
-                    .map(|size| {
-                        face.uv_xform(if back { Side::Back } else { Side::Front }, size)
-                            .ok_or("Некорректная проекция текстуры SKP.")
-                    })
-                    .transpose()?;
+                let side = if back { Side::Back } else { Side::Front };
+                let uv = FaceUv::new(face, side, paint.applied_size, inserted_image)?;
                 let output = batches.entry((back, slot)).or_default();
-                let area = shape.append_vertices(
-                    output,
-                    transform,
-                    back,
-                    uv.as_ref(),
-                    normals.get(&index),
-                )?;
+                let area =
+                    shape.append_vertices(output, transform, back, &uv, normals.get(&index))?;
                 if !back {
                     *outside_area.entry(slot).or_default() += area;
                 }
@@ -579,15 +570,6 @@ impl<'a> Converter<'a> {
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .ok_or("У детали SKP нет видимых граней.")?
             .0;
-        let inserted_image = image_pid.is_some();
-        if inserted_image {
-            // Переводим V к верхнему краю изображения по соглашению glTF.
-            for vertices in batches.values_mut() {
-                for vertex in vertices {
-                    vertex.uv[1] = 1. - vertex.uv[1];
-                }
-            }
-        }
         let vertices = batches
             .remove(&(false, primary))
             .ok_or("У детали SKP нет основной поверхности.")?;

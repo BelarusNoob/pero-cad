@@ -1,6 +1,7 @@
 import { BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, MeshStandardMaterial } from 'three';
 import { USDZExporter } from 'three/addons/exporters/USDZExporter.js';
 import type { ArModel } from './ar-types';
+import { hasProjectiveTexture } from './three-projective-texture';
 
 const usdzMediaType = 'model/vnd.usdz+zip';
 const reflection = new Matrix4().makeScale(-1, 1, 1);
@@ -55,6 +56,7 @@ export async function renderArUsdZ(model: ArModel, signal: AbortSignal): Promise
       if (!(object instanceof Mesh)) return;
       if (!(object.material instanceof MeshStandardMaterial)) throw new Error('В модели есть материал без поддержки Quick Look.');
       if (!object.material.visible) return;
+      if (hasProjectiveTexture(object.material)) throw new Error('Для показа проективной текстуры в Quick Look требуется её запекание.');
       const reflected = object.matrixWorld.determinant() < 0;
       const geometry = reflected ? copyGeometry(object.geometry, true, reflectedCopies)
         : object.geometry.getAttribute('normal') ? object.geometry : copyGeometry(object.geometry, false, copies);

@@ -1,7 +1,8 @@
-import { BufferAttribute, LoadingManager, RepeatWrapping, SRGBColorSpace, Texture, TextureLoader } from 'three';
+import { BufferAttribute, Group, LoadingManager, RepeatWrapping, SRGBColorSpace, Texture, TextureLoader } from 'three';
 import type { BufferGeometry, LineSegments, Material, Mesh, Object3D } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import { applyGlbProjectiveTextures } from './three-projective-texture';
 import type { Vec3 } from './types';
 
 export interface CameraAngle {
@@ -114,7 +115,16 @@ export async function loadLocalGlb(url: string, signal: AbortSignal, preloaded?:
     if (resolved.protocol === 'blob:' || resolved.protocol === 'data:' || !preloaded && resolved.origin === address.origin) return resolved.href;
     throw new Error('Ресурс модели недоступен на сервере PERO.');
   });
-  return new GLTFLoader(manager).parseAsync(bytes, base.href);
+  const asset = await new GLTFLoader(manager).parseAsync(bytes, base.href);
+  const roots = [...new Set([asset.scene, ...asset.scenes])];
+  try {
+    signal.throwIfAborted();
+    applyGlbProjectiveTextures(roots);
+    return asset;
+  } catch (error) {
+    disposeScene(new Group().add(...roots));
+    throw error;
+  }
 }
 
 export function disposeScene(root: Object3D, sharedMaterials?: ReadonlySet<Material>) {
