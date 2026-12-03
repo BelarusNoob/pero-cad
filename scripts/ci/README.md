@@ -10,9 +10,9 @@ Each run builds one Linux amd64 OCI image. On a trusted push, Buildx writes the 
 
 The pull request caller uses a local copy of the exact archived digest and runs the same browser suites. Docker loads it into its containerd store or pulls it through a temporary loopback registry with a legacy store.
 
-Production uses the private `pero-cad-buildcache:web` cache. The weekly audit keeps the active cache and prunes old untagged BuildKit manifests. Trusted staging pushes use their own GitHub Actions BuildKit cache with bounded read and write times. The web image has separate dependency and source layers. A fixed epoch lets BuildKit reproduce the compressed bytes of unchanged layers across releases.
+Production uses the private `pero-cad-buildcache:web` cache. The weekly audit keeps the active cache and prunes old untagged BuildKit manifests. Trusted staging pushes use their own GitHub Actions BuildKit cache. Export is best effort. The first upload can add to elapsed time because the cache timeout applies to requests during export. The web image has separate dependency and source layers. A fixed epoch lets BuildKit reproduce the compressed bytes of unchanged layers across releases.
 
-The OpenCode image is keyed by a hash of its Dockerfile, pinned base image, ignore rules, config, npm manifest and lock. The publisher builds and checks it offline when that key has no image yet. Both images carry their source repository and build revision labels.
+The OpenCode image is keyed by a hash of its Dockerfile, pinned base image, ignore rules, config, npm manifest and lock. The publisher installs Skopeo when the key requires a new OpenCode archive. It verifies the new runtime offline before publishing. Both images carry their source repository and build revision labels.
 
 Staging publishes its browser-tested web digest and OpenCode image after
 both required jobs succeed on a trusted push to `staging`. The manifest uses
