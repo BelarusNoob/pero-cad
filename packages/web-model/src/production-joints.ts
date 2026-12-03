@@ -1,7 +1,7 @@
 import { Box3, Vector3 } from 'three';
 import { unresolvedFastenersNote } from './b3d-fastener-coverage.js';
 import { axes, rectangle, segmentLength } from './contours.js';
-import { partMotion, readGlbTriangles } from './glb-artifact.js';
+import { glbParts, glbTriangles, partMotion, readGlbArtifact } from './glb-artifact.js';
 import { validateMilling, validatePath } from './milling.js';
 import { diagnoseMotions } from './motion.js';
 import { createProductionPairEvaluator } from './production-overlap.js';
@@ -22,23 +22,28 @@ const savedFractions = [0, .25, .5, .75, 1];
 type MeshBounds = { boxes: Map<string, Box3>; anonymous: boolean };
 type FindingList = ProductionFinding[];
 
-function readBounds(glb: Buffer): MeshBounds | undefined {
+function readBounds(glb: Buffer, lineIds: ReadonlySet<string>): MeshBounds | undefined {
   if (glb.length < 20 || glb.length > maxGeometryBytes || glb.readUInt32LE(12) > 8 * 1024 * 1024) return;
   const boxes = new Map<string, Box3>();
   const point = new Vector3();
   let triangles = 0, anonymous = false;
   try {
-    for (const { partId, triangle } of readGlbTriangles(glb)) {
-      if (++triangles > maxGeometryTriangles) return;
-      if (!partId) { anonymous = true; continue; }
-      let box = boxes.get(partId);
-      if (!box) {
-        if (boxes.size >= maxParts) return;
-        boxes.set(partId, box = new Box3());
-      }
-      for (const vertex of triangle) {
-        if (!vertex.every(Number.isFinite)) return;
-        box.expandByPoint(point.fromArray(vertex));
+    const asset = readGlbArtifact(glb);
+    for (const part of glbParts(asset)) {
+      const { id } = part;
+      if (id && lineIds.has(id)) continue;
+      for (const triangle of glbTriangles(asset, part)) {
+        if (++triangles > maxGeometryTriangles) return;
+        if (!id) { anonymous = true; continue; }
+        let box = boxes.get(id);
+        if (!box) {
+          if (boxes.size >= maxParts) return;
+          boxes.set(id, box = new Box3());
+        }
+        for (const vertex of triangle) {
+          if (!vertex.every(Number.isFinite)) return;
+          box.expandByPoint(point.fromArray(vertex));
+        }
       }
     }
   } catch { return; }
@@ -65,15 +70,16 @@ function checkFasteners(scene: Scene, mesh: MeshBounds | undefined, findings: Fi
   if (!fasteners.length) return unresolvedB3dFasteners
     ? { kind, coverage: 'partial', examined: 0, note: fastenerNote, unresolvedB3dFasteners }
     : unavailable('Не подтверждены детали с явной ролью крепежа.');
+  const surfaces = scene.previewParts?.filter(part => part.primitive !== 'lines') ?? [];
   const surroundings = [...scene.panels, ...solids.filter(part => part.role !== 'fastener' && !otherFittings.has(part.role ?? '')),
-    ...(scene.previewParts ?? [])];
+    ...surfaces];
   if (!surroundings.length) return unavailable('В модели не представлены возможные опорные детали крепежа.');
-  const represented = [...scene.panels, ...solids, ...(scene.previewParts ?? [])];
+  const represented = [...scene.panels, ...solids, ...surfaces];
   if (!mesh || mesh.anonymous || mesh.boxes.size !== represented.length || represented.some(part => !mesh.boxes.has(part.id)))
     return unavailable('Не подтверждён полный набор сеток для проверки отделения крепежа.');
 
   const exact = fasteners.slice(0, maxFasteners);
-  const incomplete = Boolean(scene.importWarnings?.length || unresolvedB3dFasteners);
+  const incomplete = Boolean(scene.importWarnings?.length || unresolvedB3dFasteners || scene.unresolvedB3dSectionFill || scene.unresolvedB3dSweepBodies);
   const others = [...mesh.boxes];
   const size = new Vector3();
   let examined = 0;
@@ -295,7 +301,7 @@ export function checkProductionJoints(scene: Scene, glb: Buffer): ProductionChec
   const findings: FindingList = [];
   const needsMesh = scene.solids?.some(part => part.role === 'fastener') ||
     (scene.panels.some(part => part.role === 'shelf') && scene.motions?.some(motion => motion.tracks.some(track => track.type === 'hinge')));
-  const mesh = needsMesh ? readBounds(glb) : undefined;
+  const mesh = needsMesh ? readBounds(glb, new Set(scene.previewParts?.filter(part => part.primitive === 'lines').map(part => part.id))) : undefined;
   const checks = [checkFasteners(scene, mesh, findings), checkHinges(scene, glb, mesh, findings), checkEdges(scene, findings)];
   return { findings, checks };
 }

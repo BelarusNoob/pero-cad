@@ -42,7 +42,8 @@ export function floorY(scene: Scene, bottom: number): number {
 
 export function viewerDepthSign(scene?: Scene) {
   if (scene?.referenceView) return scene.referenceView.flipDepth === false ? 1 : -1;
-  return scene?.previewParts?.length && !scene.panels.length && !scene.solids?.length ? 1 : -1;
+  return scene?.previewParts?.length && !scene.previewParts.some(part => part.source === 'b3d') &&
+    !scene.panels.length && !scene.solids?.length ? 1 : -1;
 }
 
 export function cameraDirection(scene: Scene, view: View): Vec3 {

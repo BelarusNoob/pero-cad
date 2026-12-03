@@ -103,11 +103,15 @@ fn image(bytes: &[u8]) -> Result<Image<'_>> {
     })
 }
 
+pub(crate) fn material_id(slot: u16) -> String {
+    format!("skp-material-{slot}")
+}
+
 impl<'a> Paint<'a> {
     pub fn from_model(model: &'a Model, slot: u16) -> Result<Self> {
         let mut paint = Self {
             slot,
-            id: format!("skp-material-{slot}"),
+            id: material_id(slot),
             name: "Материал SketchUp".into(),
             color: [205, 200, 190],
             opacity: 1.,

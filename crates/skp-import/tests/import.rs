@@ -477,6 +477,137 @@ fn imports_visible_components_in_both_containers_with_stable_pick_ids() {
 }
 
 #[test]
+fn places_loose_visible_edges_inside_components_without_duplicating_face_edges() {
+    let mut source = model();
+    let parent = &mut source.geometry[0];
+    parent
+        .mesh
+        .vertices
+        .extend([[0.5, 0.1, 0.2], [0.5, 0.3, 0.2]]);
+    parent.mesh.edges.push(MeshEdge {
+        v0: 8,
+        v1: 9,
+        ..Default::default()
+    });
+    let mut child = placed(0.1, 1., 0);
+    child.defref = 2;
+    child.is_group = true;
+    parent.placed.push(child);
+    source.definitions.push(Definition {
+        name: "Вложенный эскиз".into(),
+        kind: DefinitionKind::Group,
+        map_index: Some(2),
+        ..Default::default()
+    });
+    source.definition_links.push((2, 1));
+    source.geometry.insert(
+        1,
+        GeometryRun {
+            def_index: Some(2),
+            mesh: Mesh {
+                vertices: vec![
+                    [0., 0.1, 0.5],
+                    [0.2, 0.1, 0.6],
+                    [1., 0., 0.],
+                    [2., 0., 0.],
+                    [3., 0., 0.],
+                ],
+                edges: vec![
+                    MeshEdge {
+                        v0: 0,
+                        v1: 1,
+                        ..Default::default()
+                    },
+                    MeshEdge {
+                        v0: 0,
+                        v1: 2,
+                        hidden: true,
+                        ..Default::default()
+                    },
+                    MeshEdge {
+                        v0: 0,
+                        v1: 3,
+                        layer: 1,
+                        ..Default::default()
+                    },
+                    MeshEdge {
+                        v0: 0,
+                        v1: 4,
+                        soft: true,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let bytes = Document::from_model(&source).unwrap().write().unwrap();
+    source.geometry[0].mesh.edges.last_mut().unwrap().hidden = true;
+    source.geometry[1].mesh.edges[0].hidden = true;
+    let unmodified = Document::from_model(&source).unwrap().write().unwrap();
+    let baseline: Value =
+        serde_json::from_slice(&convert(&unmodified, "Модель").unwrap().scene_json).unwrap();
+    let out = convert(&bytes, "Модель").unwrap();
+    let scene: Value = serde_json::from_slice(&out.scene_json).unwrap();
+    let (doc, bin) = glb_document(&out.glb);
+    let parts = scene["previewParts"].as_array().unwrap();
+    let surfaces: Vec<_> = parts
+        .iter()
+        .filter(|part| part["primitive"].is_null())
+        .collect();
+    assert_eq!(
+        surfaces,
+        baseline["previewParts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>()
+    );
+    let lines: Vec<_> = parts
+        .iter()
+        .filter(|part| part["primitive"] == "lines")
+        .collect();
+    assert_eq!(lines.len(), 4);
+    for (line, expected) in lines.into_iter().zip([
+        [[0.5, 0.2, -0.1], [0.5, 0.2, -0.3]],
+        [[0.1, 0.5, -0.1], [0.3, 0.6, -0.1]],
+        [[0.25, 0.2, -0.1], [0.25, 0.2, -0.3]],
+        [[0.65, 0.5, -0.1], [0.45, 0.6, -0.1]],
+    ]) {
+        assert_eq!(line["appearanceEditable"], false);
+        let group = scene["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| group["id"] == line["groupId"])
+            .unwrap();
+        assert_eq!(group["parentId"].is_string(), expected[0][1] == 0.5);
+        let node = doc["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["extras"]["partId"] == line["id"])
+            .unwrap();
+        let primitive = &doc["meshes"][node["mesh"].as_u64().unwrap() as usize]["primitives"][0];
+        assert_eq!(primitive["mode"], 1);
+        let position = &primitive["attributes"]["POSITION"];
+        assert_eq!(
+            doc["accessors"][position.as_u64().unwrap() as usize]["count"],
+            2
+        );
+        let actual = [0, 1].map(|index| Vec3::from(vertex(&doc, bin, position, index)));
+        let expected = expected.map(Vec3::from);
+        assert!(
+            (actual[0].distance(expected[0]) < 1e-6 && actual[1].distance(expected[1]) < 1e-6)
+                || (actual[0].distance(expected[1]) < 1e-6
+                    && actual[1].distance(expected[0]) < 1e-6),
+            "{actual:?} != {expected:?}"
+        );
+    }
+}
+
+#[test]
 fn rejects_unknown_container_and_oversized_input() {
     assert!(
         convert(b"plain text", "test")
