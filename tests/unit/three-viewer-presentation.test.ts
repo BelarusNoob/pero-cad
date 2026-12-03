@@ -9,6 +9,8 @@ const hooks = vi.hoisted(() => ({
   load: vi.fn(), preview: vi.fn(), render: vi.fn<(world: T.Scene, camera: T.OrthographicCamera) => void>(),
   createRenderer: vi.fn<(options: T.WebGLRendererParameters, canvas: HTMLCanvasElement) => void>(),
   animate: vi.fn<(frame: ((time: number) => void) | null) => void>(),
+  cameraChanged: vi.fn<() => void>(),
+  damping: vi.fn<() => boolean>(),
 }));
 
 vi.mock('three', async importOriginal => {
@@ -43,7 +45,12 @@ vi.mock('three/addons/controls/OrbitControls.js', async () => {
     target = new Vector3();
     mouseButtons = {};
     touches = {};
-    constructor(private readonly camera: T.OrthographicCamera) { super(); }
+    enableDamping = true;
+    constructor(private readonly camera: T.OrthographicCamera) {
+      super();
+      hooks.cameraChanged.mockImplementation(() => this.dispatchEvent({ type: 'change' }));
+      hooks.damping.mockImplementation(() => this.enableDamping);
+    }
     update() { this.camera.lookAt(this.target); return false; }
     dispose() {}
   }
@@ -105,8 +112,9 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function fixture(withPreview = true, reducedMotion = true) {
-  vi.stubGlobal('window', Object.assign(new EventTarget(), { devicePixelRatio: 2, matchMedia: () => ({ matches: reducedMotion }) }));
+function fixture(withPreview = true, reducedMotion = true, coarsePointer = false) {
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { devicePixelRatio: 2,
+    matchMedia: (query: string) => ({ matches: query === '(pointer: coarse)' ? coarsePointer : reducedMotion }) }));
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   const output: string[] = [];
   const snapshots: Array<(blob: Blob | null) => void> = [];
@@ -150,6 +158,37 @@ function fixture(withPreview = true, reducedMotion = true) {
 
 const position = (node: T.Object3D) => node.getWorldPosition(new T.Vector3());
 const sameVector = (actual: T.Vector3, expected: T.Vector3) => expect(actual.distanceTo(expected)).toBeLessThan(1e-9);
+
+it('объединяет изменения камеры в ближайший кадр отрисовки', () => {
+  const f = fixture();
+  const frame = hooks.animate.mock.lastCall?.[0];
+  if (!frame) throw Error('Нет цикла отрисовки.');
+  frame(0);
+  hooks.render.mockClear();
+
+  for (let count = 0; count < 6; count++) hooks.cameraChanged();
+  expect(hooks.render.mock.calls.length).toBe(0);
+  frame(16);
+  expect(hooks.render).toHaveBeenCalledTimes(1);
+  frame(32);
+  expect(hooks.render).toHaveBeenCalledTimes(1);
+
+  hooks.cameraChanged();
+  f.viewer.setView('front');
+  expect(hooks.render).toHaveBeenCalledTimes(2);
+  frame(48);
+  expect(hooks.render).toHaveBeenCalledTimes(2);
+});
+
+it('сохраняет прямой отклик сенсорного управления после смены вида', () => {
+  const desktop = fixture(true, false);
+  expect(hooks.damping()).toBe(true);
+  desktop.close();
+  const touch = fixture(true, false, true);
+  expect(hooks.damping()).toBe(false);
+  touch.viewer.setView('front');
+  expect(hooks.damping()).toBe(false);
+});
 
 it('разносит примитивы одной детали вместе и сохраняет мировой сдвиг при повороте, выдвижении и смене GLB', async () => {
   const f = fixture();
