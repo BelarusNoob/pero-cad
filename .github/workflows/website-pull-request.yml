@@ -41,7 +41,9 @@ jobs:
           provenance: false
           sbom: false
           # A fixed epoch preserves unchanged compressed layer digests across revisions.
-          build-args: SOURCE_DATE_EPOCH=0
+          build-args: |
+            SOURCE_DATE_EPOCH=0
+            PERO_WEB_BUILD_TYPES=checked-in-ci
           labels: |
             org.opencontainers.image.source=https://github.com/BelarusNoob/pero-cad
             org.opencontainers.image.revision=${{ github.sha }}
