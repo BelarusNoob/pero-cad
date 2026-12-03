@@ -316,6 +316,36 @@ try {
       await model.waitFor({ timeout: 30_000 });
       assert.equal(Number(await model.getAttribute('data-rendered-parts')), parts);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      const refreshed = await model.evaluate(async host => {
+        const canvas = host.querySelector('canvas');
+        const channel = new BroadcastChannel('pero-offline-assembly-v1');
+        const original = IDBIndex.prototype.getAll;
+        let modelReads = 0;
+        let complete;
+        let deadline;
+        const read = new Promise(resolve => { complete = resolve; });
+        IDBIndex.prototype.getAll = function (...args) {
+          const result = original.apply(this, args);
+          if (this.objectStore.name === 'packages' && this.name === 'account') {
+            this.objectStore.transaction.addEventListener('complete', complete, { once: true });
+          }
+          if (this.objectStore.name === 'blocks' && this.name === 'file' && args[0]?.[1] === 'model.glb') modelReads++;
+          return result;
+        };
+        try {
+          channel.postMessage('changed');
+          await Promise.race([read, new Promise((_, reject) => {
+            deadline = setTimeout(() => reject(new Error('Не обновились метаданные офлайн-комплекта.')), 5_000);
+          })]);
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          return { sameCanvas: !!canvas && host.querySelector('canvas') === canvas, modelReads };
+        } finally {
+          clearTimeout(deadline);
+          IDBIndex.prototype.getAll = original;
+          channel.close();
+        }
+      });
+      assert.deepEqual(refreshed, { sameCanvas: true, modelReads: 0 }, 'Обновление того же комплекта сохраняет открытую 3D-модель.');
       const bounds = await model.boundingBox();
       const viewportHeight = page.viewportSize().height;
       const visibleModelHeight = Math.min(bounds.y + bounds.height, viewportHeight) - Math.max(bounds.y, 0);

@@ -90,7 +90,7 @@ async function offlineAssemblyModel(record: OfflinePackageRecord, assignmentId: 
   return { scene, glb, appearance };
 }
 
-function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focusPartId, focusPartKey, scan, offline }: {
+function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focusPartId, focusPartKey, scan, offline: initialOffline }: {
   assignment: AssemblyAssignment;
   dark: boolean;
   onFailure: (revisionId: string, failure: unknown) => void;
@@ -102,6 +102,8 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focu
 }) {
   const { id, number } = assignment.revision;
   const path = `${assignmentPath(assignment.id)}/revisions/${encodeURIComponent(id)}`;
+  // Ключ модели меняется при смене аккаунта, редакции, пакета или режима доступа.
+  const [offline] = useState(initialOffline);
   const [assets, setAssets] = useState<AssignmentAssets>();
   const [failureMessage, setFailureMessage] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -217,7 +219,9 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   const denied = useRef(false);
   const refreshAccess = useRef<() => void>(() => {});
   const offlineOnly = offline?.active === true;
-  const cachedPackage = offline?.record?.manifest.assignment.id === assignmentId ? offline.record : undefined;
+  const record = offline?.record;
+  const cachedPackage = record?.manifest.assignment.id === assignmentId &&
+    (feedbackAccountKey === undefined || record.accountKey === feedbackAccountKey) ? record : undefined;
 
   const trackSheetRequest = useCallback((signal: AbortSignal) => {
     const current = trackRequest(signal);
@@ -333,7 +337,7 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
       window.removeEventListener('offline', disconnected);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [assignmentId, hide, onExpired, trackRequest, offlineOnly]);
+  }, [assignmentId, feedbackAccountKey, hide, onExpired, trackRequest, offlineOnly]);
 
   const closed = !assignmentId || access.phase === 'denied' || offlineOnly && (denied.current || !!blockedRevision.current);
   const liveAssignment = access.phase === 'ready' && access.assignment.id === assignmentId && activeRevision.current === access.assignment.revision.id
@@ -345,7 +349,8 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   const localModel = offlineOnly && !closed && !revisionMismatch && !cachedMismatch ? cachedPackage : undefined;
   const visibleAssignment = offlineOnly ? localModel?.manifest.assignment : revisionMismatch ? undefined : liveAssignment;
   const documentRevision = visibleAssignment?.revision.id;
-  const reportScope = documentRevision && `${assignmentId}/${documentRevision}/${localModel?.id ?? 'online'}`;
+  const accountKey = feedbackAccountKey ?? localModel?.accountKey ?? '';
+  const reportScope = documentRevision && `${accountKey}/${assignmentId}/${documentRevision}/${localModel?.id ?? 'online'}`;
   const drawingTarget = useMemo<PartDrawingTarget | undefined>(() => documentRevision
     ? localModel ? { kind: 'offline', assignmentId, revisionId: documentRevision, record: localModel }
       : { kind: 'assembly', assignmentId, revisionId: documentRevision }
