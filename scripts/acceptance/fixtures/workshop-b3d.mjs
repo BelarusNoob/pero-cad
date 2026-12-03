@@ -190,6 +190,65 @@ export function makeCatalogMeshB3dFixture({ missingEntry = false } = {}) {
   return nativeDocument(23, 15, node('Model', group), catalog);
 }
 
+export function makeEdgeTreatmentB3dFixture() {
+  const corners = [[0, 0], [500, 0], [500, 300], [0, 300]];
+  const band = [1, 1, 3, 4].map((allowance, index) => node('Butt', ...fields([['Elem', index], ['Mat', 'Контрольная кромка'],
+    ['Sign', 'К1'], ['Thick', 1], ['Width', 0], ['Clip', false], ['Allowance', allowance], ['Overhung', index < 2 ? .5 : 0]]),
+    ...(index < 2 ? [field('Cut', 0)] : [])));
+  const part = node('Obj', ...fields([['ID', 400], ['Type', 4002], ['Name', 'Контрольная панель'], ['Mat', 'Контрольная плита'],
+    ['Thick', 18], ['TexDir', 1], ['TexAngle', Math.PI / 2], ['MtWidth', 3000], ['Vis', true]]),
+    transform(0, 0, 0), node('Params', node('CutSections')), node('Butts', ...band),
+    contour('Contour', corners.map((point, index) => line(point, corners[(index + 1) % corners.length]))));
+  return nativeDocument(23, 15, node('Model', part));
+}
+
+const rectangle = (width, height) => {
+  const points = [[0, 0], [width, 0], [width, height], [0, height]];
+  return points.map((point, index) => line(point, points[(index + 1) % points.length]));
+};
+
+export function makeSignedExtrusionB3dFixture() {
+  const section = (id, x, width, thickness, planes = []) => node('Obj',
+    ...fields([['ID', id], ['Type', 2004], ['Name', 'Контрольное тело'], ['Mat', 'Контрольный материал'], ['Thickness', thickness]]),
+    node('Params'), transform(x, 0, 0), contour('Contour', rectangle(width, 20)), node('ClipPlanes', ...planes));
+  const h = Math.SQRT1_2;
+  const plane = (x, z, d) => node('', ...fields([['x', x], ['y', 0], ['z', z], ['d', d]]));
+  return nativeDocument(23, 15, node('Model', section(900, 0, 30, -20), section(901, 50, 10, 30,
+    [plane(-h, h, 0), plane(-h, -h, 30 * h)])));
+}
+
+export function makeBendReferenceB3dFixture() {
+  const path = [line([0, 0], [50, 0]), arc([50, 50], [50, 0], [100, 50])];
+  const panel = node('Obj', ...fields([['ID', 902], ['Type', 4002], ['Name', 'Контрольный гиб'], ['Mat', 'Контрольный материал'],
+    ['Thick', 18], ['Bent', false], ['BentDirection', 1], ['InterlayerThickness', 0]]),
+    node('Params'), transform(0, 0, 0), contour('Contour', rectangle(50 + 25 * Math.PI, 80)), contour('BentContour', path));
+  return nativeDocument(23, 15, node('Model', panel));
+}
+
+export function makeDeferredProfileB3dFixture() {
+  const cut = node('Cut', ...fields([['Name', 'Контрольная выемка'], ['Elem', -1], ['Thickness', 0]]),
+    contour('Contour', rectangle(3, 5)), contour('Trajectory', []));
+  const panel = node('Obj', ...fields([['ID', 903], ['Type', 4002], ['Name', 'Контрольная панель'], ['Mat', 'Контрольный материал'], ['Thick', 18]]),
+    contour('Contour', rectangle(140, 80)), node('Cuts', cut));
+  const sweep = node('Obj', ...fields([['ID', 904], ['Type', 2001], ['Name', 'Контрольный профиль'], ['Mat', 'Контрольный материал']]),
+    node('Params'), transform(0, 0, 0), contour('Contour', rectangle(5, 20)),
+    contour('Trajectory', [arc([30, 30], [40, 30], [30, 40])]));
+  return nativeDocument(23, 15, node('Model', panel, sweep));
+}
+
+export function makeReferenceCurvesB3dFixture() {
+  const plate = stockPanel(0, 0);
+  const reference = node('Obj', ...fields([['ID', 906], ['Type', 8100], ['Name', 'Опорный контур'], ['Color', 8421376]]),
+    transform(95, 25, -20), node('Params', node('MaterialAttendance', node('List'))),
+    contour('Contour', [...rectangle(20, 30), circle([0, 0], 1)]));
+  const section = node('Obj', ...fields([['ID', 907], ['Type', 2004], ['Name', 'Сложное сечение'],
+    ['Mat', 'Контрольный материал'], ['Thickness', -2]]), node('Params'), transform(55, 40, -3),
+    contour('Contour', [25, 24, 23].map(radius => circle([0, 0], radius))), node('ClipPlanes'));
+  const group = node('Obj', ...fields([['ID', 908], ['Type', 1005], ['Name', 'Контрольный блок']]),
+    transform(0, 0, 0), node('Params'), node('Objs', plate, reference, section));
+  return nativeDocument(23, 15, node('Model', group));
+}
+
 export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts = 1, fault, labels = [] } = {}) {
   const room = node('Obj', ...fields([['Type', 1001], ['Name', 'Контрольная рамка'], ['ID', 100], ['Color', 0],
     ['Width', 2150], ['Height', 1200], ['Depth', 450], ['GridSize', 0], ['LDistance', 0]]), node('Params'));
@@ -208,8 +267,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const [output, mode, extra] = process.argv.slice(2);
   const fixtures = new Map([[undefined, makeWorkshopB3dFixture], ['--expanded-tree', makeExpandedTreeB3dFixture], ['--native-mesh', makeNativeMeshB3dFixture]]);
   fixtures.set('--catalog-mesh', makeCatalogMeshB3dFixture);
+  fixtures.set('--edge-treatment', makeEdgeTreatmentB3dFixture);
+  fixtures.set('--signed-extrusion', makeSignedExtrusionB3dFixture);
+  fixtures.set('--bend-reference', makeBendReferenceB3dFixture);
+  fixtures.set('--reference-curves', makeReferenceCurvesB3dFixture);
   const fixture = fixtures.get(mode);
   if (!output || extra !== undefined || !fixture)
-    throw new Error('Укажите путь нового контрольного B3D и при необходимости --expanded-tree, --native-mesh или --catalog-mesh.');
+    throw new Error('Укажите путь нового контрольного B3D и существующий тип контрольного образца.');
   await writeFile(output, fixture(), { flag: 'wx' });
 }

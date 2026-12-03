@@ -83,4 +83,11 @@ describe('Экспорт карты раскроя', () => {
     const labels = dxfGroups(renderCuttingDxf(numbered, draft)).filter(([code]) => code === '1').map(([, value]) => value);
     expect(labels.some(label => label.includes('КОНЕЦ-1 · U · 0°'))).toBe(true);
   });
+
+  it('передаёт направление из исходной детали при пустых ручных настройках', () => {
+    const imported: CuttingSource = { ...source, parts: [{ ...first, grain: 'u' }, second] };
+    const defaultDraft = { ...draft, settings: { ...draft.settings, grainByPart: {} } };
+    expect(renderCuttingCsv(imported, defaultDraft).toString('utf8')).toContain('Текстура детали по ширине');
+    expect(dxfGroups(renderCuttingDxf(imported, defaultDraft))).toContainEqual(['1', '№ 1 · U · 0° · фигурная деталь']);
+  });
 });

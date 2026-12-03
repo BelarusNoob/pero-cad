@@ -1,6 +1,9 @@
 import { createFastenerCatalog, readFastenerCatalogReference, type B3dCatalogEntry } from './b3d-fastener-catalog.js';
-import { checkImportBounds, readPanelGeometry, readSolidGeometry, type GeometryBudget } from './b3d-import-geometry.js';
+import { readB3dBendSurface } from './b3d-bend-surface.js';
+import { readB3dExtrusionReference } from './b3d-extrusion-reference.js';
+import { checkImportBounds, isUnconfirmedArcSweep, readPanelGeometry, readSolidGeometry, type GeometryBudget } from './b3d-import-geometry.js';
 import { inferB3dDrawerMotions } from './b3d-import-motion.js';
+import { readB3dReferenceCurves } from './b3d-reference-objects.js';
 import { readB3dCatalogMeshGeometry, readB3dMeshGeometry, type B3dMeshBudget } from './b3d-triangle-mesh.js';
 import type { B3dViewMesh } from './b3d-view-mesh.js';
 import { framePoint, identity, multiplyRotation, unitQuaternion } from './frames.js';
@@ -25,7 +28,8 @@ const previewObjectFields = {
   1005: new Set([...groupFields, 'ArtPos', 'Des', 'BazisFlags', 'JointLength', 'Anim', 'DatumMode', 'FurnType', 'JointData',
     'SalonType', 'Symmetrize', 'Vis']),
   4001: new Set([...groupFields, 'Anim', 'BazisFlags']),
-  4002: new Set(['Type', 'Name', 'ArtPos', 'Des', 'ID', 'Trans', 'Params', 'Mat', 'Thick', 'TexDir', 'Contour', 'Butts', 'Cuts']),
+  4002: new Set(['Type', 'Name', 'ArtPos', 'Des', 'ID', 'Trans', 'Params', 'Mat', 'Thick', 'TexDir', 'Contour', 'Butts', 'Cuts',
+    'TexAngle', 'MtWidth', 'Vis', 'Bent', 'BentContour', 'BentDirection', 'InterlayerThickness']),
   4004: new Set([...groupFields, 'Anim']),
   10001: new Set(['Type', 'ID', 'Trans', 'Params', 'Objs']),
 };
@@ -39,6 +43,14 @@ const groupChildTypes: Partial<Record<PreviewGroupType, readonly unknown[]>> = {
   1004: [1004, 1005, 2004], 4004: [3001], 10001: [10000],
 };
 const deferredObjectTypes: readonly unknown[] = [2001, 2002, 2004, 3001, 6000, 8100, 9000, 10000];
+const emptyRootGroupFields = new Set([...groupFields, 'ArtPos', 'Des', 'BazisFlags', 'JointLength', 'Vis']);
+const placementFields = ['Type', 'ID', 'Name', 'Trans'];
+const anchorFields = new Set([...placementFields, 'Color']);
+const anchorFieldsWithParams = new Set([...anchorFields, 'Params']);
+const referenceContourFields = {
+  2002: new Set([...placementFields, 'Params', 'Contour', 'Mat']),
+  8100: new Set([...placementFields, 'Params', 'Contour', 'Color']),
+};
 const emptyPreviewParameters: Record<Exclude<PreviewObjectType, 4002>, readonly string[]> = {
   1001: ['ObjectNotes', 'CutSections'], 1004: [], 1005: ['ObjectNotes', 'CutSections', 'CuttingInfo'],
   4001: ['CutSections', 'User'], 4004: ['ObjectNotes', 'User'], 10001: ['User'],
@@ -51,6 +63,8 @@ const elasticityPlaneFields = new Set(['Axis', 'Pos', 'Weight']);
 const dimensionFields = new Set(['Type', 'ID', 'Name', 'Color', 'Vis', 'Trans', 'Params', 'Size', 'Length', 'Value', 'TextOffset', 'SignOffset', 'TextSize']);
 const meshFields = new Set(['Type', 'ID', 'Name', 'Mat', 'Trans', 'Params', 'TriData', 'Edges']);
 const meshParameters = new Set(['MaterialAttendance', 'CutSections', 'ObjectNotes']);
+const extrusionFields = new Set(['Type', 'ID', 'Name', 'Mat', 'Params', 'Trans', 'Contour', 'Thickness', 'ClipPlanes', 'ArtPos', 'Des', 'MtWidth', 'Color']);
+const sweepFields = new Set(['Type', 'ID', 'Name', 'Mat', 'Params', 'Trans', 'Contour', 'Trajectory']);
 const fastenerReferenceFields = new Set(['Type', 'Name', 'ID', 'Color', 'BazisFlags', 'Trans', 'Params', 'FastID', 'SalonType']);
 const fastenerReferenceContainers = new Set(['Trans', 'Params']);
 const fastenerCatalogFields = new Set(['Name', 'FastID', 'DatumMode', 'ParamType', 'ParamOffset', 'Color',
@@ -59,11 +73,12 @@ const fastenerCatalogContainers = new Set(['Holes']);
 const catalogHoleFields = new Set(['X', 'Y', 'Z', 'DirX', 'DirY', 'DirZ', 'Radius', 'Depth', 'DrillMode']);
 const axes = ['X', 'Y', 'Z'] as const;
 
+type ReferenceContourType = keyof typeof referenceContourFields;
 type NativeObject = {
   id?: number;
   path: string;
   node: NativeNode;
-  type: 3001 | 4001 | 4002 | 2001 | 2004 | 10000;
+  type: 3001 | 4001 | 4002 | 2001 | 2004 | 10000 | ReferenceContourType;
   frame: Frame;
   properties: ReadonlyMap<string, string>;
   parent?: NativeObject;
@@ -111,7 +126,7 @@ function validPreviewParameters(params: NativeNode, panel: boolean): boolean {
   if (params.value !== undefined || new Set(params.children.map(item => item.name)).size !== params.children.length) return false;
   return params.children.every(item => {
     if (item.value !== undefined) return false;
-    if (item.name === 'ObjectNotes') return panel && !item.children.length;
+    if (item.name === 'ObjectNotes' || item.name === 'CutSections') return panel && !item.children.length;
     if (item.name === 'MaterialAttendance') return validMaterialAttendance(item);
     return panel && item.name === 'User' && item.children.every(variable =>
       (variable.name === 'Var' || variable.name === 'Item') && variable.value === undefined && variable.children.length === 2 &&
@@ -190,6 +205,29 @@ function nativeName(value: unknown): boolean {
   return typeof value === 'string' && Boolean(value.trim());
 }
 
+function validLineColor(color: unknown): boolean {
+  return typeof color === 'number' && Number.isInteger(color) && color >= 0 && color <= 0xffffff;
+}
+
+function validateReferenceObject(node: NativeNode, type: ReferenceContourType | 6000, parentType: unknown): void {
+  const invalid = () => badNative('неподдерживаемая структура вспомогательного объекта ' + type + '.');
+  const params = nativeChild(node, 'Params'), trans = nativeChild(node, 'Trans');
+  if (node.name !== 'Obj' || !positiveReferenceId(nativeValue(node, 'ID')) || !nativeName(nativeValue(node, 'Name')) ||
+      !exactFields(trans, transformFields) || !trans.children.every(field => measured(field.value))) return invalid();
+  if (type === 6000) {
+    if (parentType !== undefined || !exactFields(node, params ? anchorFieldsWithParams : anchorFields, previewContainers) ||
+      !validLineColor(nativeValue(node, 'Color')) || params?.children.length) return invalid();
+    nativeFrame(node);
+    return;
+  }
+  const expectedParams = type === 2002 ? ['MaterialAttendance', 'ObjectNotes'] : ['MaterialAttendance'];
+  if (parentType !== (type === 2002 ? 4001 : 1005) ||
+      !exactFields(node, referenceContourFields[type], previewContainers) || !Buffer.isBuffer(nativeValue(node, 'Contour')) ||
+      (type === 2002 ? !nativeName(nativeValue(node, 'Mat')) : !validLineColor(nativeValue(node, 'Color'))) ||
+      !params || params.children.length !== expectedParams.length || !expectedParams.every(name => nativeChild(params, name)) ||
+      !validPreviewParameters(params, true)) return invalid();
+}
+
 function readCatalogFastenerId(list: NativeNode | undefined): number {
   const invalid = () => badNative('неподтверждённая структура каталога фурнитуры FurnList профиля 25.17.');
   if (!list || list.value !== undefined || list.children.length !== 1) return invalid();
@@ -235,6 +273,19 @@ function readFastenerReference(node: NativeNode, root: boolean): number {
 
 function isPreviewObjectType(type: unknown): type is PreviewObjectType {
   return typeof type === 'number' && Object.hasOwn(previewObjectFields, type);
+}
+
+function validEmptyRootGroup(node: NativeNode, params: NativeNode | undefined): boolean {
+  // Общая проверка Params уже проверила структуру Elastic и конечность координат.
+  const elastic = nativeChild(params, 'Elastic'), planes = nativeChild(elastic, 'Planes');
+  const trans = nativeChild(node, 'Trans');
+  return exactFields(node, emptyRootGroupFields, previewContainers) && positiveReferenceId(nativeValue(node, 'ID')) &&
+    nativeName(nativeValue(node, 'Name')) && nativeValue(node, 'Vis') === true && nativeValue(node, 'BazisFlags') === 1 &&
+    nativeValue(node, 'JointLength') === 0 && exactFields(trans, transformFields) && trans.children.every(field => measured(field.value)) &&
+    params?.children.length === 3 && !!nativeChild(params, 'ObjectNotes') && !!nativeChild(params, 'MaterialAttendance') &&
+    elastic?.children.length === 2 && !!nativeChild(elastic, 'AreaMin') && planes?.children.length === 3 &&
+    planes.children.every((plane, index) => nativeValue(plane, 'Axis') === (index === 0 ? undefined : index) &&
+      nativeValue(plane, 'Weight') === 1);
 }
 
 function validPreviewGroup(node: NativeNode, type: PreviewGroupType, parentType: unknown, names: ReadonlySet<string>): boolean {
@@ -286,9 +337,10 @@ function previewObjectType(node: NativeNode, type: unknown, parentType: unknown,
   if (type === 1001) {
     const root = parentType === undefined;
     const color = nativeValue(node, 'Color');
+    const signedColor = profile === '23.15' && parentType === 1005 && color === -16_777_216;
     if ((!root && parentType !== 1005) || (names.has('Vis') && typeof nativeValue(node, 'Vis') !== 'boolean') ||
         (names.has('DatumMode') && !isByte(nativeValue(node, 'DatumMode'))) ||
-        (names.has('Color') && (typeof color !== 'number' || !Number.isSafeInteger(color) || color < 0 || color > 0xffffff))) {
+        (names.has('Color') && !signedColor && !validLineColor(color))) {
       return invalid();
     }
     for (const name of ['Width', 'Height', 'Depth', 'GridSize', 'LDistance']) {
@@ -302,10 +354,21 @@ function previewObjectType(node: NativeNode, type: unknown, parentType: unknown,
     nativeFrame(node);
     return undefined;
   }
+  if (type === 1005 && profile === '23.15' && parentType === undefined && nativeChild(node, 'Objs')?.children.length === 0)
+    return validEmptyRootGroup(node, params) ? 4001 : invalid();
   if (type !== 4002) return validPreviewGroup(node, type, parentType, names) ? 4001 : invalid();
   const textureDirection = nativeValue(node, 'TexDir');
   if (names.has('TexDir') && (typeof textureDirection !== 'number' || !Number.isSafeInteger(textureDirection) || textureDirection < 0)) {
     return invalid();
+  }
+  const stockWidth = nativeValue(node, 'MtWidth');
+  if ((names.has('TexAngle') && !measured(nativeValue(node, 'TexAngle'))) ||
+      (names.has('MtWidth') && (!measured(stockWidth) || stockWidth < 0)) ||
+      (names.has('Vis') && nativeValue(node, 'Vis') !== true)) return invalid();
+  if (['Bent', 'BentContour', 'BentDirection', 'InterlayerThickness'].some(field => names.has(field))) {
+    const direction = nativeValue(node, 'BentDirection');
+    if (nativeValue(node, 'Bent') !== false || !Buffer.isBuffer(nativeValue(node, 'BentContour')) ||
+        nativeValue(node, 'InterlayerThickness') !== 0 || (direction !== undefined && direction !== 1)) return invalid();
   }
   return 4002;
 }
@@ -362,6 +425,28 @@ function validateMeshObject(node: NativeNode, parentType: unknown) {
         ? !validMaterialAttendance(field) : field.value !== undefined || field.children.length > 0))) return invalid();
 }
 
+function validateModernBody(node: NativeNode, type: 2001 | 2004) {
+  const invalid = () => badNative(`неподдерживаемая структура тела ${type}.`);
+  const names = new Set(node.children.map(field => field.name));
+  const allowed = type === 2004 ? extrusionFields : sweepFields;
+  if (node.name !== 'Obj' || node.value !== undefined || names.size !== node.children.length ||
+      node.children.some(field => !allowed.has(field.name) ||
+        ((previewContainers.has(field.name) || field.name === 'ClipPlanes') ? field.value !== undefined : field.children.length > 0))) return invalid();
+  const trans = nativeChild(node, 'Trans'), params = nativeChild(node, 'Params');
+  if (!positiveReferenceId(nativeValue(node, 'ID')) || !nativeName(nativeValue(node, 'Mat')) || !nativeName(nativeValue(node, 'Name')) ||
+      !exactFields(trans, transformFields) || !trans.children.every(field => measured(field.value)) ||
+      !params || !validPreviewParameters(params, true) || !Buffer.isBuffer(nativeValue(node, 'Contour'))) return invalid();
+  if (type === 2001) {
+    if (!Buffer.isBuffer(nativeValue(node, 'Trajectory'))) return invalid();
+  } else {
+    const stockWidth = nativeValue(node, 'MtWidth'), color = nativeValue(node, 'Color');
+    if (!measured(nativeValue(node, 'Thickness')) || !nativeChild(node, 'ClipPlanes') ||
+      (names.has('MtWidth') && (!measured(stockWidth) || stockWidth < 0)) ||
+      (names.has('Color') && (typeof color !== 'number' || !Number.isInteger(color) || color < 0 || color > 0xffffff)) ||
+      ['ArtPos', 'Des'].some(field => names.has(field) && typeof nativeValue(node, field) !== 'string')) return invalid();
+  }
+}
+
 function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureList?: NativeNode) {
   const objects: NativeObject[] = [], idCounts = new Map<number, number>();
   const dimensions: (Pick<NativeObject, 'id' | 'path'> & { geometry: DimensionGeometry })[] = [];
@@ -384,6 +469,10 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
         continue;
       }
       const parentType = nativeValue(parent?.node, 'Type');
+      const placementOnly = profile === '23.15' && sourceType === 6000;
+      const referenceContour = profile === '23.15' && (sourceType === 2002 || sourceType === 8100);
+      if (placementOnly || referenceContour) validateReferenceObject(node, sourceType, parentType);
+      if (placementOnly) continue;
       const extended = sourceType === 3001 && profile === '23.15';
       let catalogEntry: B3dCatalogEntry | undefined;
       if (extended) {
@@ -392,10 +481,13 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
         catalogEntry = catalog(fastId);
         if (!catalogEntry.hasMesh) { unresolvedB3dFasteners++; continue; }
       }
-      const type = modern && !extended && sourceType !== 9000 && sourceType !== 10000
+      const body = modern && (sourceType === 2001 || sourceType === 2004);
+      if (body) validateModernBody(node, sourceType);
+      const type = modern && !extended && !body && !referenceContour && sourceType !== 9000 && sourceType !== 10000
         ? previewObjectType(node, sourceType, parentType, profile) : sourceType;
       if (type === undefined && modern) continue;
-      if (type !== 3001 && type !== 4001 && type !== 4002 && type !== 2001 && type !== 2004 && type !== 9000 && type !== 10000) return badObjectType(type);
+      if (!(type === 3001 || type === 4001 || type === 4002 || type === 2001 || type === 2004 ||
+        type === 9000 || type === 10000 || (referenceContour && (type === 2002 || type === 8100)))) return badObjectType(type);
       if (type === 3001 && !catalogEntry) return badObjectType(type);
       if (!modern && (type === 9000 || type === 10000)) return badObjectType(type);
       if (type === 10000) validateMeshObject(node, parentType);
@@ -450,11 +542,15 @@ export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene:
   const budget: GeometryBudget & B3dMeshBudget = { segments: 80_000, triangles: profile === '23.15' ? 1_000_000 : 800_000,
     holeChecks: 2_000_000, contourChecks: 4_000_000, edgeSegments: 120_000, bytes: 88 * 1024 * 1024 };
   let nativeFacesRemaining = 1_200_000;
+  let unresolvedB3dBendThickness = 0;
+  let unresolvedB3dSectionFill = 0;
+  let unresolvedB3dSweepBodies = 0;
   const bounds: Scene['bounds'] = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
-  function extendBounds(min: Vec3, max: Vec3) {
+  const referenceBounds: Scene['bounds'] = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
+  function extendBounds(min: Vec3, max: Vec3, target = bounds) {
     for (let i = 0; i < 3; i++) {
-      bounds.min[i] = Math.min(bounds.min[i], min[i]);
-      bounds.max[i] = Math.max(bounds.max[i], max[i]);
+      target.min[i] = Math.min(target.min[i], min[i]);
+      target.max[i] = Math.max(target.max[i], max[i]);
     }
   }
   function hasTexture(image: string) {
@@ -469,7 +565,7 @@ export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene:
     return available;
   }
   function materialFor(node: NativeNode, fallback: Material['kind'], thickness: number, properties = nativeProperties(node),
-    name = label(nativeValue(node, 'Mat'), 'Материал не задан')) {
+    name = label(nativeValue(node, 'Mat'), 'Материал не задан'), doubleSided = false) {
     const known = Object.hasOwn(knownMaterials, name) ? knownMaterials[name] : undefined;
     const kind = fallback === 'edge' ? fallback : known?.kind ?? fallback;
     const sourceMaterialId = readMaterialId(properties.get('PERO_MATERIAL_ID'));
@@ -480,21 +576,31 @@ export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene:
     const sourceTexture = materialTexture(properties);
     const texture = sourceTexture && hasTexture(sourceTexture.image) ? sourceTexture : undefined;
     const appearanceEstimate = !sourceColor || Boolean(properties.get('PERO_TEXTURE_IMAGE') && !texture);
-    const key = JSON.stringify([name, kind, color, thickness, texture, appearanceEstimate, sourceMaterialId, baseMaterialId]);
+    const key = JSON.stringify([name, kind, color, thickness, texture, appearanceEstimate, sourceMaterialId, baseMaterialId, doubleSided]);
     const cached = materials.get(key);
     if (cached) return cached;
     const material: Material = {
       id: 'b3d-material-' + (materials.size + 1), name, kind, color: color ?? '#b9b6b1', thickness,
       appearanceEstimate, texture, sourceMaterialId, baseMaterialId,
+      ...(doubleSided && { doubleSided: true }),
       unit: kind === 'edge' ? 'м' : kind === 'component' ? 'шт' : 'м²',
     };
     materials.set(key, material);
     return material;
   }
-  function appendMesh(part: PreviewPart, mesh: B3dViewMesh) {
+  function appendMesh(part: PreviewPart, mesh: B3dViewMesh, target = bounds) {
     previewParts.push(part);
     nativeMeshes.push(mesh);
-    extendBounds(part.min, part.max);
+    extendBounds(part.min, part.max, target);
+  }
+  function referenceMaterial(auxiliary: boolean) {
+    const key = auxiliary ? 'reference-curves' : 'section-contours';
+    const saved = materials.get(key);
+    if (saved) return saved;
+    const material: Material = { id: 'b3d-material-' + (materials.size + 1), kind: 'component', unit: 'шт', thickness: 0,
+      name: auxiliary ? 'Вспомогательные линии' : 'Контуры сечений', color: auxiliary ? '#36584f' : '#855521' };
+    materials.set(key, material);
+    return material;
   }
   function useNativeFaces(count: number) {
     nativeFacesRemaining -= count;
@@ -519,12 +625,26 @@ export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene:
       groups.push({ id, name, moduleId, parentId: groupId });
       continue;
     }
-    if (type === 10000) {
-      const { primitives, edges, boundsMm } = readB3dMeshGeometry(node, frame, budget);
+    const auxiliary = type === 2002 || type === 8100;
+    const lines = auxiliary ? readB3dReferenceCurves(node, frame, budget)
+      : type === 2004 && profile !== '10.13' ? readB3dExtrusionReference(node, frame, budget, profile) : undefined;
+    if (lines) {
+      const { edges, boundsMm } = lines;
+      const { id: materialId } = referenceMaterial(auxiliary);
+      appendMesh({ id, name, moduleId, groupId, materialId, role: 'component', source: 'b3d', primitive: 'lines',
+        appearanceEditable: false, ...boundsMm }, { id, frame, primitives: [], edges, lineMaterialId: materialId },
+      auxiliary ? referenceBounds : bounds);
+      if (type === 2004) unresolvedB3dSectionFill++;
+      continue;
+    }
+    const bendSurface = profile !== '10.13' && type === 4002 && Boolean(nativeChild(node, 'BentContour'));
+    if (type === 10000 || bendSurface) {
+      const { primitives, edges, boundsMm } = bendSurface ? readB3dBendSurface(node, frame, budget) : readB3dMeshGeometry(node, frame, budget);
       useNativeFaces(primitives.reduce((sum, primitive) => sum + primitive.positions.length / 9, 0));
-      const materialId = materialFor(node, 'component', 0, properties).id;
+      const materialId = materialFor(node, 'component', 0, properties, undefined, bendSurface).id;
       appendMesh({ id, name, moduleId, groupId, materialId, role: 'component', source: 'b3d', appearanceEditable: false, ...boundsMm },
         { id, frame, primitives: primitives.map(primitive => ({ ...primitive, materialId })), edges });
+      if (bendSurface) unresolvedB3dBendThickness++;
       continue;
     }
     if (type === 3001) {
@@ -546,6 +666,10 @@ export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene:
         { id, frame, primitives, edges });
       continue;
     }
+    if (profile !== '10.13' && type === 2001 && isUnconfirmedArcSweep(node, budget)) {
+      unresolvedB3dSweepBodies++;
+      continue;
+    }
     let part: ScenePanel | Solid;
     if (type === 4002) {
       const { shape, unsupportedCuts, unsupportedEdges } = readPanelGeometry(node, frame, budget,
@@ -556,7 +680,7 @@ export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene:
       part = { id, name, moduleId, groupId, materialId: material.id, role: material.kind === 'front' ? 'front' : 'loose', ...shape };
       panels.push(part);
     } else {
-      const shape = readSolidGeometry(node, type, frame, budget);
+      const shape = readSolidGeometry(node, type, frame, budget, profile);
       const material = materialFor(node, 'component', 0, properties);
       part = { id, name, moduleId, groupId, materialId: material.id, ...shape };
       solids.push(part);
@@ -566,11 +690,15 @@ export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene:
     extendBounds(part.min, part.max);
   }
   if (!panels.length && !solids.length && !previewParts.length) badNative('в модели нет деталей для просмотра.');
-  checkImportBounds(bounds);
-  const scene: Scene = { name: title, units: 'mm', bounds, modules: [{ id: moduleId, name: title }],
+  const sceneBounds = bounds.min[0] === Infinity ? referenceBounds : bounds;
+  if (sceneBounds === bounds) checkImportBounds(bounds);
+  const scene: Scene = { name: title, units: 'mm', bounds: sceneBounds, modules: [{ id: moduleId, name: title }],
     materials: [...materials.values()], groups, panels, solids, ...(importWarnings.length && { importWarnings }),
     ...(authoredDimensions.length && { authoredDimensions }),
     ...(previewParts.length && { previewParts }),
+    ...(unresolvedB3dBendThickness && { unresolvedB3dBendThickness }),
+    ...(unresolvedB3dSectionFill && { unresolvedB3dSectionFill }),
+    ...(unresolvedB3dSweepBodies && { unresolvedB3dSweepBodies }),
     ...(unresolvedB3dFasteners && { unresolvedB3dFasteners }) };
   const motions = inferB3dDrawerMotions(scene, objects.map(object => ({ id: objectId(object),
     parentId: object.parent && objectId(object.parent), properties: object.properties })));

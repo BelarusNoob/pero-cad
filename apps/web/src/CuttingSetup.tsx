@@ -141,7 +141,7 @@ export function CuttingSetup({ source, fields, disabled, onChange, onCalculate }
         <NativeSelect label="Деталь для настройки текстуры" value={pickedPart.partId} disabled={disabled}
           data={source.parts.map(part => ({ value: part.partId, label: `№ ${part.number} · ${part.name}` }))}
           onChange={event => setPickedPartId(event.currentTarget.value)} />
-        <NativeSelect label="Текстура заготовки" value={fields.grainByPart[pickedPart.partId] ?? 'free'}
+        <NativeSelect label="Текстура заготовки" value={fields.grainByPart[pickedPart.partId] ?? pickedPart.grain ?? 'free'}
           data={partGrain} disabled={disabled} onChange={event => onChange({ ...fields, grainByPart: {
             ...fields.grainByPart, [pickedPart.partId]: event.currentTarget.value as CuttingSettings['grainByPart'][string],
           } })} />

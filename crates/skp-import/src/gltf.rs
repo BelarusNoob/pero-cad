@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 
 const OUTPUT_LIMIT: usize = 96 * 1024 * 1024;
 const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
+pub const LINE_MATERIAL: &str = "skp-reference-lines";
+pub const LINE_NAME: &str = "Опорные линии SketchUp";
+pub const LINE_COLOR: [u8; 3] = [54, 88, 79];
 
 #[derive(Clone, Copy)]
 pub struct Bounds {
@@ -46,6 +49,7 @@ pub struct Gltf {
     accessors: Vec<Value>,
     materials: Vec<Value>,
     material_index: BTreeMap<(u16, bool), usize>,
+    line_material: Option<usize>,
     textures: Vec<Value>,
     texture_index: BTreeMap<u16, usize>,
     images: Vec<Value>,
@@ -84,10 +88,10 @@ impl Gltf {
         Ok(index)
     }
 
-    fn attribute<const N: usize>(
+    fn attribute<T, const N: usize>(
         &mut self,
-        vertices: &[Vertex],
-        get: impl Fn(&Vertex) -> [f32; N],
+        vertices: &[T],
+        get: impl Fn(&T) -> [f32; N],
         bounds: Option<Bounds>,
     ) -> Result<usize> {
         let view = self.view(vertices.len() * N * 4, true)?;
@@ -172,6 +176,27 @@ impl Gltf {
         Ok((
             json!({ "mode": 4, "material": material,
             "attributes": { "POSITION": position, "NORMAL": normal, "TEXCOORD_0": uv } }),
+            bounds,
+        ))
+    }
+
+    pub fn lines(&mut self, positions: &[[f32; 3]]) -> Result<(Value, Bounds)> {
+        let mut bounds = Bounds::empty();
+        for &position in positions {
+            bounds.add(position);
+        }
+        let position = self.attribute(positions, |point| *point, Some(bounds))?;
+        let material = *self.line_material.get_or_insert_with(|| {
+            let index = self.materials.len();
+            let [r, g, b] = LINE_COLOR.map(linear);
+            self.materials.push(
+                json!({ "name": LINE_NAME, "extras": { "materialId": LINE_MATERIAL },
+                "pbrMetallicRoughness": { "baseColorFactor": [r, g, b, 1.] } }),
+            );
+            index
+        });
+        Ok((
+            json!({ "mode": 1, "material": material, "attributes": { "POSITION": position } }),
             bounds,
         ))
     }

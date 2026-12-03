@@ -102,7 +102,7 @@ function prepare(source: CuttingSource, settings: CuttingSettings): Prepared {
     checkId(part.materialId, 'материала детали');
     return { id: part.partId, materialId: part.materialId, order,
       w: sourceLength(part.widthMm) + 2 * allowance, h: sourceLength(part.heightMm) + 2 * allowance,
-      thickness: sourceThickness(part.thicknessMm), grain: grainByPart.get(part.partId) ?? 'free' };
+      thickness: sourceThickness(part.thicknessMm), grain: grainByPart.get(part.partId) ?? part.grain ?? 'free' };
   });
   const stockIds = new Set<string>();
   let copies = 0;

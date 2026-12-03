@@ -555,11 +555,18 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       const token = reviewToken(request, reply);
       const expected = expectedReviewId(request, true);
       const source = await reviews.drawingScene(token, expected);
-      return { ...source, async readGlb() {
-        const { revisionId, data } = await reviews.drawingGlb(token, expected);
-        if (revisionId !== source.revisionId) throw new WebError(412, 'Публикация изменилась.');
-        return data;
-      } };
+      return { ...source,
+        async assertCurrent() {
+          const review = await reviews.guest(token, expected);
+          if (!review.allowDrawings) throw new WebError(403, 'В этом обзоре доступ к чертежам отключён.');
+          if (review.revisionId !== source.revisionId) throw new WebError(412, 'Публикация изменилась.');
+        },
+        async readGlb() {
+          const { revisionId, data } = await reviews.drawingGlb(token, expected);
+          if (revisionId !== source.revisionId) throw new WebError(412, 'Публикация изменилась.');
+          return data;
+        },
+      };
     });
     const catalog = defaultDecorCatalog();
     registerDecorsRoutes(app, {
@@ -721,11 +728,19 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       const projectId = id(request.params.projectId ?? '', 'Проект не найден.');
       const revisionId = id(request.params.revisionId ?? '', 'Редакция не найдена.');
       const source = await cad.ownedDrawingScene(owner, projectId, revisionId);
-      return { ...source, async readGlb() {
-        const { data } = await cad.revisionAsset(owner, projectId, revisionId, 'glb');
-        if (!Buffer.isBuffer(data)) throw new WebError(422, 'Не удалось прочитать геометрию редакции.');
-        return data;
-      } };
+      return { ...source,
+        async assertCurrent() {
+          const currentOwner = await requireSession(request, 'write');
+          const project = await cad.project(currentOwner, projectId);
+          if (currentOwner !== owner || !project.revisions.some(revision => revision.id === revisionId))
+            throw new WebError(404, 'Редакция не найдена.');
+        },
+        async readGlb() {
+          const { data } = await cad.revisionAsset(owner, projectId, revisionId, 'glb');
+          if (!Buffer.isBuffer(data)) throw new WebError(422, 'Не удалось прочитать геометрию редакции.');
+          return data;
+        },
+      };
     });
     app.get<{ Params: { projectId: string; revisionId: string; asset: string } }>(
       '/cad/projects/:projectId/revisions/:revisionId/:asset', async (request, reply) => {

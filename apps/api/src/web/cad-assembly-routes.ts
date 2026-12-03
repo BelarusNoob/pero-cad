@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { calculateProductionSheet } from '@bazis/web-model';
+import { offlineArchiveFormatHeader, offlineGzipAssemblySvg } from '../../../../packages/web-model/src/assembly-offline-contract.js';
 import { registerAssemblyDocumentRoutes } from './cad-assembly-document-routes.js';
 import { assignmentNotFound, type CadAssemblyStore } from './cad-assembly-store.js';
 import { drawingHeaders } from './cad-drawing-files.js';
@@ -62,11 +63,17 @@ export function registerCadAssemblyRoutes(app: FastifyInstance, { store, cad, re
     const sessionHash = await requireAssembler(request);
     const id = assignmentId(request.params.assignmentId ?? '');
     const source = await store.assignedScene(sessionHash, id);
-    return { ...source, async readGlb() {
-      const data = await store.asset(sessionHash, id, source.revisionId, 'glb');
-      if (!Buffer.isBuffer(data)) throw assignmentNotFound();
-      return data;
-    } };
+    return { ...source,
+      async assertCurrent() {
+        const current = await store.getForAssembler(sessionHash, id);
+        if (current.revision.id !== source.revisionId) throw assignmentNotFound();
+      },
+      async readGlb() {
+        const data = await store.asset(sessionHash, id, source.revisionId, 'glb');
+        if (!Buffer.isBuffer(data)) throw assignmentNotFound();
+        return data;
+      },
+    };
   });
 
   app.get<{ Params: RevisionParams }>(`${revisionPath}/appearance`, async request => ({
@@ -100,6 +107,7 @@ export function registerCadAssemblyRoutes(app: FastifyInstance, { store, cad, re
       if (current.revision.id !== revisionId || current.assignedAt !== assignment.assignedAt) throw assignmentNotFound();
     };
     const archive = buildOfflineAssemblyPackage({ assignment, scene, glb, appearance, assertCurrent,
+      gzipAssemblySvg: request.headers[offlineArchiveFormatHeader] === offlineGzipAssemblySvg,
       readTexture: sha256 => cad.getAssignedOwnerAppearanceImage(sessionHash, assignmentKey, revisionId, sha256) });
     await assertCurrent();
     drawingHeaders(reply, revisionId);
