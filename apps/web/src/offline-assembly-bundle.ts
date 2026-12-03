@@ -203,6 +203,12 @@ async function verifyDirectory(reader: ArchiveReader, entries: LocalEntry[]) {
 }
 
 export function offlineContentLength(response: Response) {
+  // Fetch декодирует тело, сохраняя Content-Length в байтах сжатого HTTP-ответа.
+  const encodings = response.headers.get('Content-Encoding')?.split(',');
+  if (encodings?.some(encoding => {
+    const name = encoding.trim().toLowerCase();
+    return name !== '' && name !== 'identity';
+  })) return;
   const declared = response.headers.get('Content-Length');
   if (declared === null) return;
   const length = Number(declared);
