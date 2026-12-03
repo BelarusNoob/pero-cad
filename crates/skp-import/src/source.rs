@@ -50,7 +50,13 @@ pub fn decode(bytes: &[u8]) -> Result<Model> {
         return Err("Структуру или материалы документа SKP не удалось прочитать полностью.");
     }
     if model.geometry.len() > 8_192
-        || model.instances.len() > 32_768
+        || model.instances.len()
+            + model
+                .geometry
+                .iter()
+                .map(|run| run.images.len())
+                .sum::<usize>()
+            > 32_768
         || model.materials.len() > 4_096
         || model
             .geometry

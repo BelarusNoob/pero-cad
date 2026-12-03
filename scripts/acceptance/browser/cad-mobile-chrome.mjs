@@ -116,6 +116,23 @@ async function expectVisibleCanvas(canvas, minimumHeight) {
   assert.ok(readable, 'Холст 3D виден, его центр не закрыт панелями.');
 }
 
+async function expectViewportHelpClear(canvas) {
+  const measured = await canvas.evaluate(element => {
+    const viewport = element.closest('.viewport');
+    const bounds = viewport.querySelector('.dimension-canvas').getBoundingClientRect();
+    const text = viewport.querySelector('.viewport-help .touch-help');
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const lines = [...range.getClientRects()];
+    const start = Math.min(...lines.map(line => line.left - bounds.left));
+    const inside = lines.every(line => line.top >= bounds.top && line.right <= bounds.right && line.bottom <= bounds.bottom);
+    return { start, lines: lines.length, inside };
+  });
+  assert.ok(measured.lines > 0 && measured.start >= 70 && measured.inside,
+    `Текст подсказки полностью помещается справа от области осей (${JSON.stringify(measured)}).`);
+  return measured;
+}
+
 async function scrollLandscapeDialog(page, dialog) {
   const before = await dialog.evaluate(element => ({ top: element.scrollTop, total: element.scrollHeight - element.clientHeight }));
   assert.ok(before.total > 20, 'В ландшафте чертёж и инструменты можно прокрутить внутри диалога.');
@@ -155,6 +172,7 @@ try {
   const canvas = (await readyModel(page)).locator('canvas');
   await expectVisibleCanvas(canvas, 200);
   await fitPage(page, 320);
+  const help = await expectViewportHelpClear(canvas);
   await capture('viewport-320');
 
   await page.getByRole('button', { name: 'Действия модели', exact: true }).tap();
@@ -203,7 +221,7 @@ try {
   assert.deepEqual(unexpectedReads, [], 'Все запросы сценария обслуживает синтетический набор.');
   assert.deepEqual(errors, [], 'Нет исключений браузера.');
   console.log(JSON.stringify({ scenario: 'cad-mobile-chrome', status: 'passed', data: 'synthetic', widths: [320, 390, 844],
-    landscapeHeight: 390, scrolled, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true }));
+    landscapeHeight: 390, scrolled, help, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true }));
 } finally {
   await browser.close();
 }
