@@ -362,6 +362,7 @@ try {
       if (!values['assembly-feedback']) await assembler.setOffline(false);
     }
     if (values['assembly-feedback']) {
+      phase = 'передача локальных действий';
       const operations = [];
       await assembler.route(api + feedbackPath, async route => {
         if (route.request().method() !== 'POST') { await route.continue(); return; }
@@ -372,8 +373,11 @@ try {
         assert.equal(accepted.status(), 200);
         await route.abort('failed');
       });
+      const lostReply = page.waitForEvent('requestfailed', { timeout: 25_000,
+        predicate: request => request.url() === api + feedbackPath && request.method() === 'POST' });
       await assembler.setOffline(false);
-      for (let tries = 0; operations.length === 0 && tries < 60; tries++) await pause(250);
+      // Перехват имитирует потерю ответа только после подтверждения записи сервером.
+      await lostReply;
       assert.equal(operations[0]?.kind, 'comment', 'Первое замечание дошло до сервера при восстановлении связи.');
       const beforeRetry = await owner.request.get(api + masterFeedbackPath);
       assert.equal(beforeRetry.status(), 200);
