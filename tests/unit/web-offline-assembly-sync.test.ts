@@ -1,0 +1,131 @@
+import { createHash } from 'node:crypto';
+import { strToU8, zipSync } from 'fflate';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { offlineCoreFiles, type OfflineAssignment, type OfflinePackageRecord } from '../../packages/web-model/src/assembly-offline-contract';
+import { synchronizeOfflineAssemblies } from '../../apps/web/src/offline-assembly';
+
+const storage = vi.hoisted(() => ({
+  claimOfflineSync: vi.fn(), discardOfflinePackage: vi.fn(), listOfflinePackages: vi.fn(), promoteOfflinePackage: vi.fn(),
+  readOfflineIdentity: vi.fn(), setOfflineIdentity: vi.fn(), readOfflineFile: vi.fn(), reconcileOfflinePackages: vi.fn(),
+  releaseOfflineSync: vi.fn(), renewOfflineSync: vi.fn(), startOfflinePackage: vi.fn(), watchOfflineStorage: vi.fn(),
+  writeOfflineBlock: vi.fn(), clearDeniedOfflineOwner: vi.fn(),
+}));
+
+vi.mock('../../apps/web/src/offline-assembly-storage', () => storage);
+
+const account = 'a'.repeat(64);
+const claim = { id: 'lease', accountKey: account, generation: 'первый сеанс' };
+const oldAssignment: OfflineAssignment = {
+  id: '00000000-0000-4000-8000-000000000001', projectId: '00000000-0000-4000-8000-000000000002', projectName: 'Кухня',
+  revision: { id: '00000000-0000-4000-8000-000000000003', number: 2 }, assignedAt: '2026-12-03T00:00:00.000Z',
+};
+const changed = { ...oldAssignment, revision: { id: '00000000-0000-4000-8000-000000000004', number: 3 } };
+const withdrawn = { ...oldAssignment, id: '00000000-0000-4000-8000-000000000005' };
+
+function saved(id: string, assignment: OfflineAssignment): OfflinePackageRecord {
+  return { id, accountKey: account, downloadedAt: 123, manifest: { format: 'pero-assembly-v1', assignment, files: [] } };
+}
+
+function start() {
+  storage.claimOfflineSync.mockResolvedValue(claim);
+  storage.releaseOfflineSync.mockResolvedValue(undefined);
+  storage.startOfflinePackage.mockResolvedValue('новый ид');
+  storage.discardOfflinePackage.mockResolvedValue(undefined);
+  const denied = vi.fn();
+  return { denied, run: () => synchronizeOfflineAssemblies(account, new AbortController().signal, vi.fn(), denied) };
+}
+
+function verifiedResponse(assignment: OfflineAssignment) {
+  const contents: Record<string, Uint8Array<ArrayBuffer>> = {};
+  const data = strToU8('{}');
+  const sha256 = createHash('sha256').update(data).digest('hex');
+  const files = offlineCoreFiles.map(path => {
+    contents[path] = data;
+    return { path, mime: path === 'model.glb' ? 'model/gltf-binary' : 'application/json', bytes: data.length, chunkSha256: [sha256] };
+  });
+  contents['manifest.json'] = strToU8(JSON.stringify({ format: 'pero-assembly-v1', assignment, files }));
+  return new Response(zipSync(contents, { level: 0 }), { headers: {
+    'Content-Type': 'application/zip', 'X-Pero-Revision-Id': assignment.revision.id,
+  } });
+}
+
+afterEach(() => {
+  vi.resetAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('Онлайн-сверка проверенных комплектов', () => {
+  it('убирает отсутствующее назначение, сохраняя проверенную старую редакцию присутствующего', async () => {
+    let active = [saved('прошлая проверенная версия', oldAssignment), saved('отозвано', withdrawn)];
+    storage.listOfflinePackages.mockImplementation(async () => active);
+    storage.reconcileOfflinePackages.mockImplementation(async (lease, present: ReadonlySet<string>) => {
+      expect(lease).toEqual(claim);
+      active = active.filter(record => present.has(record.manifest.assignment.id));
+    });
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ assignments: [changed] }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', fetch);
+    const { run, denied } = start();
+    await run();
+    expect(storage.reconcileOfflinePackages).toHaveBeenCalledOnce();
+    expect(active.map(item => item.id)).toEqual(['прошлая проверенная версия']);
+    expect(storage.promoteOfflinePackage).not.toHaveBeenCalled();
+    expect(storage.clearDeniedOfflineOwner).not.toHaveBeenCalled();
+    expect(denied).not.toHaveBeenCalled();
+  });
+
+  it('пропускает сверку по неполному или невалидному списку и при ошибке транспорта', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ assignments: [] }, { status: 206 }))
+      .mockResolvedValueOnce(Response.json({ assignments: [changed, changed] }))
+      .mockRejectedValueOnce(new TypeError('Нет связи'))
+      .mockResolvedValueOnce(Response.json({ assignments: [] }, { status: 503 })));
+    const { run, denied } = start();
+    for (let attempt = 0; attempt < 4; attempt++) await expect(run()).rejects.toThrow();
+    expect(storage.reconcileOfflinePackages).not.toHaveBeenCalled();
+    expect(storage.clearDeniedOfflineOwner).not.toHaveBeenCalled();
+    expect(denied).not.toHaveBeenCalled();
+  });
+
+  it('очищает только текущего владельца при подтверждённом отказе в полном списке', async () => {
+    storage.clearDeniedOfflineOwner.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({}, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 403 })));
+    const { run, denied } = start();
+    await expect(run()).rejects.toHaveProperty('status', 401);
+    expect(denied).toHaveBeenCalledWith(expect.objectContaining({ status: 401 }));
+    await expect(run()).rejects.toHaveProperty('status', 403);
+    expect(storage.clearDeniedOfflineOwner).toHaveBeenCalledTimes(2);
+    expect(storage.clearDeniedOfflineOwner).toHaveBeenCalledWith(claim, expect.any(AbortSignal));
+    expect(denied).toHaveBeenCalledOnce();
+    expect(storage.reconcileOfflinePackages).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403])('очищает текущего владельца при отказе %s в скачивании ZIP после успешного списка', async status => {
+    storage.listOfflinePackages.mockResolvedValue([]);
+    storage.clearDeniedOfflineOwner.mockResolvedValue(true);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ assignments: [changed] }))
+      .mockResolvedValueOnce(new Response(null, { status })));
+    const { run, denied } = start();
+    await expect(run()).rejects.toHaveProperty('status', status);
+    expect(storage.clearDeniedOfflineOwner).toHaveBeenCalledOnce();
+    expect(storage.clearDeniedOfflineOwner).toHaveBeenCalledWith(claim, expect.any(AbortSignal));
+    expect(denied).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status }));
+  });
+
+  it('обрабатывает отказ при финальной сверке и пропускает callback при смене владельца', async () => {
+    storage.listOfflinePackages.mockResolvedValue([]);
+    storage.clearDeniedOfflineOwner.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ assignments: [changed] }))
+      .mockResolvedValueOnce(verifiedResponse(changed)).mockResolvedValueOnce(Response.json({}, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ assignments: [changed] }))
+      .mockResolvedValueOnce(verifiedResponse(changed)).mockResolvedValueOnce(Response.json({}, { status: 403 })));
+    const { run, denied } = start();
+    await expect(run()).rejects.toHaveProperty('status', 401);
+    await expect(run()).rejects.toHaveProperty('status', 403);
+    expect(storage.writeOfflineBlock).toHaveBeenCalledTimes(2 * offlineCoreFiles.length);
+    expect(storage.promoteOfflinePackage).not.toHaveBeenCalled();
+    expect(storage.discardOfflinePackage).toHaveBeenCalledTimes(2);
+    expect(storage.clearDeniedOfflineOwner).toHaveBeenCalledTimes(2);
+    expect(denied).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 401 }));
+  });
+});

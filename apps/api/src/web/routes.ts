@@ -36,6 +36,8 @@ import { CadReviewEvents } from './cad-review-events.js';
 import { registerCadReviewStageRoutes } from './cad-review-stage-routes.js';
 import { CadReviewStageStore } from './cad-review-stage-store.js';
 import { CadReviewStore, type CadGuestReview, type CadReviewCommentView, type ReviewAudience, type ReviewOwnerAccess } from './cad-review-store.js';
+import { registerCadSketchRoutes } from './cad-sketch-routes.js';
+import { CadSketchStore } from './cad-sketch-store.js';
 import { CAD_UPLOAD_LIMIT, CadStore, type CadSourceFormat } from './cad-store.js';
 import { registerCadTextureFolderRoutes } from './cad-texture-folder.js';
 import { registerCadUploadRoutes } from './cad-upload-routes.js';
@@ -373,6 +375,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     registerCadAssemblyRoutes(app, { store: assembly, cad, requireMaster, requireAssembler });
     registerCadAssemblyFeedbackRoutes(app, { store: new CadAssemblyFeedbackStore(pool), requireMaster, requireAssembler });
     registerCadLibraryRoutes(app, { store: new CadLibraryStore(pool, cad), requireOwner: request => requireSession(request, 'write') });
+    registerCadSketchRoutes(app, { cad, store: new CadSketchStore(pool), requireOwner: request => requireSession(request, 'write') });
     registerCadCuttingRoutes(app, { cad, store: cutting, requireOwner: request => requireSession(request, 'write') });
     registerCadLabelRoutes(app, {
       cad, cutting, assembly, labels: new CadLabelStore(pool), requireOwner: request => requireSession(request, 'write'),
@@ -735,12 +738,16 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   }
 
   function publicSession(session: Session | null) {
+    const assembler = session?.kind === 'account' && session.account.role === 'assembler' ? session.account : undefined;
     return {
       authenticated: Boolean(session), demoAvailable: options.demoEnabled, demoSession: session?.kind === 'demo',
       ...(sendConfirmation && publicOrigin ? { registrationAvailable: true } : {}),
       ...(session?.kind === 'invite' && canUsePlanner(session.owner_key) ? { role: 'sysadmin' } : {}),
       ...(session?.kind === 'account' ? { role: session.account.role, organization: session.account.organization } : {}),
-      ...(session?.kind === 'account' && session.account.role === 'assembler' ? { mustChangePassword: session.account.mustChangePassword } : {}),
+      ...(assembler && { mustChangePassword: assembler.mustChangePassword }),
+      ...(assembler && !assembler.mustChangePassword && {
+        offlineAssemblerKey: digest(`pero-offline-assembler-v1\0${assembler.id}\0${assembler.organization.id}`),
+      }),
     };
   }
 

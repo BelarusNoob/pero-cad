@@ -14,6 +14,7 @@ const { values } = parseArgs({ options: {
   'unresolved-fasteners': { type: 'string' }, 'screenshots-dir': { type: 'string' },
   'pinned-labels': { type: 'boolean' },
   'scan-labels': { type: 'boolean' },
+  'offline-package': { type: 'boolean' },
 } });
 const base = loopback(values['base-url']);
 const container = values['mail-container'];
@@ -220,6 +221,69 @@ try {
     await scanTrigger.and(page.locator(':focus')).waitFor();
   }
 
+  if (values['offline-package']) {
+    const identityResponse = await assembler.request.get(api + 'session');
+    assert.equal(identityResponse.status(), 200);
+    assert.match((await identityResponse.json()).offlineAssemblerKey ?? '', /^[a-f0-9]{64}$/u);
+    const labelsReply = await owner.request.get(api + projectPath + '/revisions/' + revisionId + '/labels');
+    assert.equal(labelsReply.status(), 200);
+    const partLabel = (await labelsReply.json()).parts[0];
+    assert.ok(partLabel?.key);
+    await page.locator(`[data-offline-ready="${revisionId}"]`).waitFor({ timeout: 125_000 });
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 45_000 });
+    const requests = [];
+    const observe = request => {
+      if (new URL(request.url()).pathname.startsWith('/api/web/assembly/assignments')) requests.push(request.method());
+    };
+    await assembler.setOffline(true);
+    page.on('request', observe);
+    try {
+      await page.reload();
+      await page.locator(`main[data-offline-active="${revisionId}"]`).waitFor({ timeout: 30_000 });
+      await page.getByText('Работа без сети', { exact: true }).waitFor();
+      await model.waitFor({ timeout: 30_000 });
+      assert.equal(Number(await model.getAttribute('data-rendered-parts')), parts);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      const bounds = await model.boundingBox();
+      const viewportHeight = page.viewportSize().height;
+      const visibleModelHeight = Math.min(bounds.y + bounds.height, viewportHeight) - Math.max(bounds.y, 0);
+      assert.ok(visibleModelHeight >= viewportHeight * 0.45, `Видимая область 3D занимает ${visibleModelHeight}px на экране ${viewportHeight}px.`);
+      if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-offline-model-${width}.png`), animations: 'disabled' });
+
+      await page.getByRole('button', { name: 'Ведомость деталей', exact: true }).tap();
+      await sheet.getByText('Редакция 01', { exact: true }).waitFor();
+      await sheet.getByText('Площадь по контуру', { exact: true }).first().waitFor();
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'hidden' });
+
+      await page.getByRole('button', { name: 'Чертежи деталей', exact: true }).tap();
+      await drawingImage.waitFor();
+      await drawingImage.evaluate(async image => { await image.decode(); });
+      assert.match(await drawingImage.getAttribute('src'), /^blob:/u);
+      await page.keyboard.press('Escape');
+      await drawingDialog.waitFor({ state: 'hidden' });
+
+      await page.getByRole('button', { name: 'Сборочные виды', exact: true }).tap();
+      await assemblyImage.waitFor();
+      await assemblyImage.evaluate(async image => { await image.decode(); });
+      assert.match(await assemblyImage.getAttribute('src'), /^blob:/u);
+      if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-offline-${width}.png`), animations: 'disabled' });
+      await page.keyboard.press('Escape');
+      await assemblyDialog.waitFor({ state: 'hidden' });
+
+      await page.goto(base + '/?label=' + encodeURIComponent(partLabel.key));
+      await page.getByRole('heading', { name: `Деталь № ${partLabel.number}`, exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Открыть деталь в 3D', exact: true }).tap();
+      await model.and(page.locator(`[data-selected-part="${partLabel.partId}"]`)).waitFor();
+      assert.deepEqual(requests, [], 'Сцена и документы взяты из проверенного офлайн-комплекта.');
+    } finally {
+      page.off('request', observe);
+      await assembler.setOffline(false);
+    }
+    await page.locator('main[data-offline-active]').waitFor({ state: 'hidden' });
+    await model.waitFor();
+  }
+
   if (values['pinned-labels']) {
     const labels = await owner.request.get(api + projectPath + '/revisions/' + revisionId + '/labels');
     assert.equal(labels.status(), 200);
@@ -312,6 +376,7 @@ try {
     revocationRemovedViewer: true, localPng: true, assignedSheet: true, assignedDrawing: true, assignedAssemblyView: true,
     pinnedLabel: values['pinned-labels'] || undefined,
     scannedLabel: values['scan-labels'] || undefined,
+    offlinePackage: values['offline-package'] || undefined,
     width, unresolvedFasteners, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);

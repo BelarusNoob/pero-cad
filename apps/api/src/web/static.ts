@@ -18,6 +18,7 @@ const MIME_TYPES: Record<string, string> = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.glb': 'model/gltf-binary',
 };
 
@@ -46,9 +47,19 @@ export function registerWebStatic(app: FastifyInstance, staticRoot: string) {
   });
   app.get('/favicon.svg', { config }, async (_request, reply) => sendFile(reply, join(staticRoot, 'favicon.svg'), 'no-cache'));
   app.get('/robots.txt', { config }, async (_request, reply) => sendFile(reply, join(staticRoot, 'robots.txt'), 'no-cache'));
+  for (const file of ['manifest.webmanifest', 'sw.js']) {
+    app.get('/' + file, { config }, async (_request, reply) => {
+      reply.header('X-Robots-Tag', 'noindex, nofollow');
+      return sendFile(reply, join(staticRoot, file), 'no-cache');
+    });
+  }
   app.get<{ Params: { '*': string } }>('/assets/*', { config }, async (request, reply) => {
     const file = request.params['*'];
     if (!/^[a-z0-9_-][a-z0-9_.-]*$/i.test(file)) return reply.code(404).send({ error: 'Файл сайта не найден.' });
+    if (/^pero-pwa-(?:192|512|maskable|apple)\.png$/u.test(file)) {
+      reply.header('X-Robots-Tag', 'noindex, nofollow');
+      return sendFile(reply, join(staticRoot, 'assets', file), 'no-cache');
+    }
     return sendFile(reply, join(staticRoot, 'assets', file), 'public, max-age=31536000, immutable');
   });
 }
