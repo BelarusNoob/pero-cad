@@ -3,7 +3,7 @@ cad.peromebel.by {
     # Немедленное правило покрывает ошибки Caddy, отложенное убирает дубли.
     header X-Robots-Tag "noindex, nofollow"
     header >X-Robots-Tag "noindex, nofollow"
-    @cad_site path / /favicon.svg /robots.txt /assets/* /api/web/*
+    @cad_site path / /favicon.svg /robots.txt /manifest.webmanifest /sw.js /assets/* /api/web/*
     route {
         import /etc/caddy/pero-cad/acceptance-gate.caddy
         reverse_proxy @cad_site 10.203.0.115:8787 {

@@ -8,7 +8,7 @@ cad-staging.peromebel.by {
         method POST
         path /api/web/cad/planner/projects/*/sources /api/web/cad/planner/projects/*/sources/*/renditions
     }
-    @cad_site path / /favicon.svg /robots.txt /assets/* /api/web/*
+    @cad_site path / /favicon.svg /robots.txt /manifest.webmanifest /sw.js /assets/* /api/web/*
     route {
         reverse_proxy @planner_proposal 10.203.0.116:8787
         reverse_proxy @planner_source_conversion 10.203.0.116:8787
