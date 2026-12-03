@@ -23,6 +23,8 @@ import { snapLineMeasurement, snapMeasurement } from './viewer-measurements';
 import type { ViewerMeasurementOptions } from './viewer-measurements';
 import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
+import { createViewerOpaqueBatches, opaqueBatchSourceLayer } from './viewer-opaque-batches';
+import type { ViewerOpaqueBatches } from './viewer-opaque-batches';
 import { createViewerSection } from './viewer-section';
 import { disposeScene, isPrimaryGlbPrimitive, loadLocalGlb, loadReviewTexture, readGlbNativeEdges } from './three-assets';
 import type { CameraAngle, GlbNativeEdges } from './three-assets';
@@ -104,7 +106,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   host.append(renderer.domElement);
   const camera = new T.OrthographicCamera(-1, 1, 1, -1, .001, 100);
   const controls = new OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = !window.matchMedia('(pointer: coarse)').matches;
+  const coarsePointer = window.matchMedia('(pointer: coarse)').matches;
+  controls.enableDamping = !coarsePointer;
   controls.dampingFactor = .1;
   controls.minZoom = .3;
   controls.maxZoom = 4;
@@ -196,6 +199,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const xrayMaterials = new Map<T.Material, { material: T.Material; release: () => void }>();
   const abort = new AbortController();
   const ray = new T.Raycaster();
+  const canBatchOpaqueMeshes = coarsePointer && !section;
+  if (canBatchOpaqueMeshes) ray.layers.enable(opaqueBatchSourceLayer);
   const editableParts = editableReviewParts(scene);
   const texturePanels = new Map(scene.panels.filter(part => editableParts.has(part.id)).map(part => [part.id, part]));
   const textureMeshes = new Set(scene.previewParts?.filter(part => editableParts.has(part.id)).map(part => part.id));
@@ -232,6 +237,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let lines: PartLine[] = [];
   let recordsByLine = new Map<T.Object3D, PartLine>();
   let model: T.Object3D | undefined;
+  let opaqueBatches: ViewerOpaqueBatches | undefined;
   const outlines = new Map<T.BufferGeometry, T.EdgesGeometry>();
   let nextOutline = 0;
   let installedParts = 0;
@@ -351,6 +357,11 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function renderNow() {
     cameraDirty = false;
+    if (opaqueBatches) {
+      opaqueBatches.setEnabled(options.panelStyle === 'color' && !explosionAmount && motionPlayer.settled &&
+        motionPlayer.atBase && !wallEditor?.active && !placementEditor);
+      opaqueBatches.flush();
+    }
     section?.renderOutline();
     renderer.render(world, camera);
     const context = overlay.getContext('2d');
@@ -644,6 +655,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       paint = Array.isArray(base) ? base.map(xrayMaterial) : xrayMaterial(base);
     }
     part.mesh.material = section?.clipMaterials(paint, part.id) ?? paint;
+    opaqueBatches?.update(part.mesh);
     const highlighted = part.mesh.visible && highlightedFasteners.has(part.id);
     if (part.edges) {
       part.edges.visible = part.mesh.visible;
@@ -881,6 +893,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       return false;
     }
     if (model) {
+      opaqueBatches?.close();
+      opaqueBatches = undefined;
       restoreMaterials();
       clearXrayMaterials();
       modelFrame.remove(model);
@@ -905,6 +919,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       }
     }
     modelFrame.add(root);
+    if (canBatchOpaqueMeshes && primary && records.length >= 128) {
+      opaqueBatches = createViewerOpaqueBatches(modelFrame, records.map(record => record.mesh));
+    }
     section?.bind(records.map(record => record.mesh), mesh => recordsByMesh.get(mesh)!.anchor, mesh => recordsByMesh.get(mesh)!.id);
     const anchors = new Map<string, Set<T.Object3D>>();
     for (const { id, anchor } of [...records, ...lines]) {
@@ -1349,6 +1366,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       renderer.domElement.removeEventListener('contextmenu', contextMenu);
       previewToken++;
       reviewMaterials.close();
+      opaqueBatches?.close();
+      opaqueBatches = undefined;
       for (const preview of previews.values()) disposePreview(preview);
       previews.clear();
       restoreMaterials();
