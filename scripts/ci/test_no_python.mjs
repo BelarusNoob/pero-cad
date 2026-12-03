@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -45,4 +45,29 @@ test('CI, сборка и сервисы не запускают Python или p
     }
   }
   assert.deepEqual(uses, []);
+});
+
+const runtimeImage = process.env.PERO_CAD_RUNTIME_IMAGE;
+test('В файловой системе контейнера отсутствуют среда и исходники Python', { skip: !runtimeImage }, () => {
+  const checkRuntime = String.raw`
+    for executable in python python3 pip pip3; do
+      if command -v "$executable" >/dev/null; then
+        printf 'Найдена команда Python %s\n' "$executable" >&2
+        exit 1
+      fi
+    done
+    artifact=$(find / -xdev \( -iname '*.py' -o -iname '*.pyi' -o -iname '*.pyc' \
+      -o -iname '*.pyo' -o -iname '*.whl' -o -name 'pyproject.toml' -o -name 'libpython*.so*' \
+      -o -path '*/bin/python[0-9.]*' -o -path '*/bin/pip[0-9.]*' \) -print -quit)
+    if [ -n "$artifact" ]; then
+      printf 'Найден файл Python %s\n' "$artifact" >&2
+      exit 1
+    fi
+  `;
+  const result = spawnSync('docker', [
+    'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
+    '--entrypoint', '/bin/sh', runtimeImage, '-ec', checkRuntime,
+  ], { encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr.trim());
 });

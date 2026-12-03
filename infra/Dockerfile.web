@@ -59,7 +59,11 @@ COPY --from=skp /out/pero-skp-import-source.tar.gz /usr/share/doc/pero-skp-impor
 COPY --from=cad /build/fixtures/reference-tumba*.json /app/crates/b3d-export/fixtures/
 COPY scripts/web-live-check.mjs scripts/cad-pack-bazis.mjs ./scripts/
 COPY scripts/acceptance/ ./scripts/acceptance/
-RUN install -d -o node -g node -m 0700 /var/lib/pero-cad/objects
+# Удаляем npm и скрипты отладчиков из среды выполнения.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
+      /usr/local/share/doc/node/lldb_commands.py /usr/share/gcc/python/ \
+    && find /usr/share/gdb/auto-load -type f -name '*-gdb.py' -delete \
+    && install -d -o node -g node -m 0700 /var/lib/pero-cad/objects
 USER node
 EXPOSE 8787
 HEALTHCHECK --interval=20s --start-period=15s --timeout=4s CMD node -e "fetch('http://127.0.0.1:8787/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
