@@ -248,6 +248,25 @@ if run_suite skp-import; then
     --parts 1 --width 1000 --height 0 --depth 1000 --skp-image-texture-sha "$skp_image_texture_sha"
   browser_case skp-import cad-skp-image-2026 cad-import --file "$tmp/image-2026.skp" \
     --parts 1 --width 1000 --height 0 --depth 1000 --skp-image-texture-sha "$skp_image_texture_sha"
+  for fixture in '2017 attributes' '2017 house' '2026 house'; do
+    read -r version name <<< "$fixture"
+    curl --fail --silent --show-error --retry 3 \
+      "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/$name.skp" \
+      --output "$tmp/$name-$version.skp"
+  done
+  attributes_2017_sha=1de8005136e34bc45fded50af5f977a3be6340920dc8a2699f8ac732461e6558
+  house_2017_sha=9cd2689df7c1bf0d1ce0d496e4e83c9367abab6d8ff3e21dc9bb8162e982dd30
+  house_2026_sha=f32845d84f38769b275f295afc37abd814eaf0a1f6481b31c8d5035b3f8b3623
+  printf '%s  %s\n' \
+    "$attributes_2017_sha" "$tmp/attributes-2017.skp" \
+    "$house_2017_sha" "$tmp/house-2017.skp" \
+    "$house_2026_sha" "$tmp/house-2026.skp" | sha256sum --check
+  browser_case skp-import cad-skp-attributes-2017 cad-import --file "$tmp/attributes-2017.skp" \
+    --parts 197 --width 609.6 --height 601.6625 --depth 47.66625 --sha256 "$attributes_2017_sha"
+  browser_case skp-import cad-skp-house-2017 cad-import --file "$tmp/house-2017.skp" \
+    --parts 64 --width 9144.002 --height 2540 --depth 9182.100 --sha256 "$house_2017_sha"
+  browser_case skp-import cad-skp-house-2026 cad-import --file "$tmp/house-2026.skp" \
+    --parts 64 --width 9144.002 --height 2540 --depth 9182.100 --sha256 "$house_2026_sha"
 fi
 if run_suite measurements || run_suite production; then
   docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
