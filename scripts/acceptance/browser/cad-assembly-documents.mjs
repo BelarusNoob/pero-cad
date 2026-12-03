@@ -4,6 +4,7 @@ import { mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { inflateRawSync } from 'node:zlib';
 import { chromium } from 'playwright';
 import { cadAcceptanceOrigin } from './cad-import.mjs';
 
@@ -80,7 +81,36 @@ async function inspectArchive(download) {
     const tail = Buffer.alloc(22);
     assert.equal((await handle.read(tail, 0, tail.length, size - tail.length)).bytesRead, tail.length);
     assert.equal(tail.readUInt32LE(0), 0x06054b50, 'Выгрузка завершилась центральным каталогом ZIP.');
-    return { bytes: size, entries: tail.readUInt16LE(10) };
+    const entries = tail.readUInt16LE(10);
+    const directorySize = tail.readUInt32LE(12);
+    const directoryOffset = tail.readUInt32LE(16);
+    assert.equal(directoryOffset + directorySize, size - tail.length);
+    const directory = Buffer.alloc(directorySize);
+    assert.equal((await handle.read(directory, 0, directory.length, directoryOffset)).bytesRead, directory.length);
+    let offset = 0;
+    const pdfVolumes = new Set();
+    for (let entry = 0; entry < entries; entry++) {
+      assert.equal(directory.readUInt32LE(offset), 0x02014b50);
+      const nameStart = offset + 46;
+      const nameEnd = nameStart + directory.readUInt16LE(offset + 28);
+      const name = directory.toString('utf8', nameStart, nameEnd);
+      if (/^pdf\/volume-\d{3}\.pdf$/u.test(name)) {
+        const memberOffset = directory.readUInt32LE(offset + 42);
+        const member = Buffer.alloc(30);
+        assert.equal((await handle.read(member, 0, member.length, memberOffset)).bytesRead, member.length);
+        assert.equal(member.readUInt32LE(0), 0x04034b50);
+        const dataOffset = memberOffset + member.length + member.readUInt16LE(26) + member.readUInt16LE(28);
+        const compressed = directory.readUInt16LE(offset + 10) !== 0;
+        const data = Buffer.alloc(compressed ? directory.readUInt32LE(offset + 20) : 5);
+        assert.equal((await handle.read(data, 0, data.length, dataOffset)).bytesRead, data.length);
+        const pdf = compressed ? inflateRawSync(data) : data;
+        assert.equal(pdf.toString('ascii', 0, 5), '%PDF-', 'Том в комплекте содержит PDF.');
+        pdfVolumes.add(name);
+      }
+      offset = nameEnd + directory.readUInt16LE(offset + 30) + directory.readUInt16LE(offset + 32);
+    }
+    assert.equal(offset, directory.length);
+    return { bytes: size, entries, pdfVolumes: pdfVolumes.size };
   } finally { await handle.close(); }
 }
 
@@ -96,7 +126,8 @@ try {
   const product = index.plan.scopes.find(scope => scope.kind === 'product');
   assert.equal(product.views[0].key, 'overview');
   assert.ok(product.views.length > 1, 'У общего вида есть отличный по составу вид узла.');
-  const unit = index.plan.scopes.find(scope => scope.kind === 'group' && scope.partIds.length > 3 && scope.partIds.length < product.partIds.length);
+  const units = index.plan.scopes.filter(scope => scope.kind === 'group' && scope.partIds.length > 3 && scope.partIds.length < product.partIds.length);
+  const unit = units[0];
   assert.ok(unit, 'Для комплекта доступен собственный состав узла.');
 
   const overview = await readFileReply(await owner.request.get(documents + '/view?' +
@@ -105,12 +136,20 @@ try {
   const unitPng = await readFileReply(await owner.request.get(documents + '/view?' +
     query({ scope: unit.key, view: 'overview', format: 'png' })), revision, 'image/png');
   assert.equal(unitPng.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  // С большим образцом проверка всего изделия проходит через скачивание ZIP с томами PDF.
+  const archiveScope = values['large-file']
+    ? units.reduce((smallest, scope) => scope.partIds.length < smallest.partIds.length ? scope : smallest)
+    : product;
+  const archiveStarted = performance.now();
   const packet = await readFileReply(await owner.request.get(documents + '/package?' +
-    query({ scope: product.key, format: 'zip' }), { timeout: 120_000 }), revision, 'application/zip');
+    query({ scope: archiveScope.key, format: 'zip' }), { timeout: 120_000 }), revision, 'application/zip');
   assert.equal(packet.subarray(0, 4).toString('hex'), '504b0304');
+  const archive = { scope: archiveScope.kind, parts: archiveScope.partIds.length, bytes: packet.length,
+    elapsedMs: Math.round(performance.now() - archiveStarted) };
   if (values['screenshots-dir']) {
     await mkdir(values['screenshots-dir'], { recursive: true });
-    await writeFile(join(values['screenshots-dir'], 'assembly-product.zip'), packet);
+    const filename = archiveScope.kind === 'group' ? 'assembly-unit.zip' : 'assembly-product.zip';
+    await writeFile(join(values['screenshots-dir'], filename), packet);
   }
 
   const page = await owner.newPage();
@@ -175,31 +214,39 @@ try {
     const largeRevision = large.project.revisions[0].id;
     const path = large.url + '/revisions/' + largeRevision + '/assembly-documents';
     const { plan } = await json(await owner.request.get(path), 200);
-    assert.equal(plan.scopes[0].pdfVolumesInZip, true);
+    const largeProduct = plan.scopes.find(scope => scope.kind === 'product');
+    assert.equal(largeProduct?.pdfVolumesInZip, true);
     await page.goto(base + '/?cad=' + large.project.id);
     await page.locator('[data-model-phase="ready"]').waitFor({ timeout: 45_000 });
     await actions.tap();
     await openAssembly(page);
     const largeDialog = await preview(page);
     const downloadLink = largeDialog.getByRole('link', { name: 'Скачать ZIP с томами PDF', exact: true });
-    assert.match(await downloadLink.getAttribute('href'), new RegExp(`/revisions/${largeRevision}/assembly-documents/package`));
+    const packageUrl = new URL(await downloadLink.getAttribute('href'), base);
+    assert.equal(packageUrl.origin + packageUrl.pathname, path + '/package');
+    assert.equal(packageUrl.searchParams.get('scope'), largeProduct.key);
+    assert.equal(packageUrl.searchParams.get('format'), 'zip');
+    assert.notEqual(await downloadLink.getAttribute('download'), null);
     assert.equal(await largeDialog.getByRole('button', { name: 'Скачать комплект PDF', exact: true }).count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), mobile.viewport.width);
     if (values['screenshots-dir']) {
       await downloadLink.scrollIntoViewIfNeeded();
       await page.screenshot({ path: join(values['screenshots-dir'], 'assembly-volumes-320.png'), animations: 'disabled' });
     }
-    const receiving = page.waitForEvent('download', { timeout: 120_000 });
+    const downloadStarted = performance.now();
+    const receiving = page.waitForEvent('download', { predicate: download => download.url() === packageUrl.href, timeout: 120_000 });
     await downloadLink.tap();
     const download = await receiving;
     assert.match(download.suggestedFilename(), /\.zip$/iu);
-    largeArchive = await inspectArchive(download);
-    assert.ok(largeArchive.entries > 300);
+    const result = await inspectArchive(download);
+    assert.ok(result.entries > 300);
+    assert.ok(result.pdfVolumes > 1, 'В продуктовом ZIP сохранены PDF-тома.');
+    largeArchive = { ...result, elapsedMs: Math.round(performance.now() - downloadStarted) };
     if (values['screenshots-dir']) await download.saveAs(join(values['screenshots-dir'], 'assembly-volumes.zip'));
   }
   console.log(JSON.stringify({ scenario: 'cad-assembly-documents', status: 'passed', project: project.id, revision,
     productParts: product.partIds.length, unitParts: unit.partIds.length, productViews: product.views.length,
-    svgPngPdfZip: true, originalStayedPrivate: true, revoked: true, largeArchive, widths: [320, 390] }));
+    svgPngPdfZip: true, originalStayedPrivate: true, revoked: true, archive, largeArchive, widths: [320, 390] }));
 } catch (failure) {
   let message = failure instanceof Error ? failure.message : String(failure);
   for (const value of [invite, guestToken].filter(Boolean)) message = message.replaceAll(value, '[скрыто]');

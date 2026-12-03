@@ -7,7 +7,7 @@ import { readB3dReferenceCurves } from './b3d-reference-objects.js';
 import { readB3dCatalogMeshGeometry, readB3dMeshGeometry, type B3dMeshBudget } from './b3d-triangle-mesh.js';
 import type { B3dViewMesh } from './b3d-view-mesh.js';
 import { framePoint, identity, multiplyRotation, unitQuaternion } from './frames.js';
-import { badNative, nativeChild, nativeFrame, nativeProperties, nativeValue, readNativePreviewModel,
+import { badNative, nativeChild, nativeFrame, nativeProperties, nativeValue, readNativePreviewFile, readNativePreviewModel,
   type B3dImportProfile, type NativeNode } from './native-artifact.js';
 import type { AuthoredDimension, Frame, Group, Material, PreviewPart, Scene, ScenePanel, Solid, Vec3 } from './spec.js';
 import { getTextureAsset } from './texture-library.js';
@@ -529,7 +529,15 @@ export function importB3d(bytes: Buffer, name: string): Scene {
 
 export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene: Scene; nativeMeshes: B3dViewMesh[] } {
   if (bytes.length > 250 * 1024 * 1024) badNative('файл превышает допустимый размер 250 МиБ.');
-  const { model, profile, furnitureList } = readNativePreviewModel(bytes);
+  return assembleB3dImport(readNativePreviewModel(bytes), name);
+}
+
+export async function importB3dFileWithNativeMeshes(path: string, scratchFile: string, name: string) {
+  return assembleB3dImport(await readNativePreviewFile(path, scratchFile), name);
+}
+
+function assembleB3dImport({ model, profile, furnitureList }: ReturnType<typeof readNativePreviewModel>, name: string):
+  { scene: Scene; nativeMeshes: B3dViewMesh[] } {
   const { objects, objectId, authoredDimensions, unresolvedB3dFasteners } = collectObjects(model, profile, furnitureList);
   const title = label(name, 'Импортированная модель');
   const materials = new Map<string, Material>();
