@@ -1,5 +1,5 @@
 import { Alert, Button, Group, NativeSelect, Text } from '@mantine/core';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { AssemblyDocumentScope, AssemblyPackageFormat } from '../../../packages/web-model/src/assembly-document-types.js';
 import { unresolvedFastenersNote } from '../../../packages/web-model/src/b3d-fastener-coverage.js';
@@ -7,9 +7,11 @@ import { readAssemblyDocumentsFile, readAssemblyDocumentsPlan } from './assembly
 import type { AssemblyViewSelection } from './assembly-documents-api';
 import { DrawingDialog, DrawingDownloadButton, DrawingError, DrawingFormatButtons, DrawingImage, DrawingLoading } from './DrawingDialog';
 import type { DrawingDialogProps } from './DrawingDialog';
+import { drawingUrl } from './part-drawing-api';
 import { useDrawingIndex, useDrawingRequests, useDrawingViewer } from './use-drawing-document';
 
 const packages: AssemblyPackageFormat[] = ['pdf', 'zip'];
+const volumeLabel = 'Скачать ZIP с томами PDF';
 
 function scopeLabel(scope: AssemblyDocumentScope) {
   if (scope.kind === 'product') return 'Изделие';
@@ -71,6 +73,9 @@ export function AssemblyDocumentsDialog({ target, number, onClose, focusAfterClo
     {!!plan?.unresolvedB3dFasteners && <Alert color="yellow" role="status">
       {unresolvedFastenersNote(plan.unresolvedB3dFasteners)}
     </Alert>}
+    {!!plan?.geometryNotes?.length && <Alert color="yellow" title="Неполная геометрия B3D" role="status">
+      {plan.geometryNotes.map(note => <Text key={note} size="sm">{note}</Text>)}
+    </Alert>}
     {plan && scope && <>
       <div className="part-drawing-controls">
         <NativeSelect label="Узел сборки" value={scope.key} data={drawingOptions(plan.scopes, scopeLabel)} onChange={event => {
@@ -102,7 +107,13 @@ export function AssemblyDocumentsDialog({ target, number, onClose, focusAfterClo
       }} />
       {target.kind === 'offline' ? <Text size="sm" className="muted">PNG, PDF и комплект ZIP доступны при подключении к сети.</Text>
         : <Group gap="xs" role="group" aria-label="Комплект документов выбранного узла">
-          {packages.map(format => <DrawingDownloadButton key={format} label={`Скачать комплект ${format.toUpperCase()}`}
+          {scope.pdfVolumesInZip && target.kind === 'owner'
+            ? <Button component="a" variant="default" leftSection={<Download size={16} aria-hidden="true" />} download
+              href={drawingUrl(target, `/assembly-documents/package?${new URLSearchParams({ scope: scope.key, format: 'zip' })}`)}>
+              {volumeLabel}
+            </Button>
+            : (scope.pdfVolumesInZip ? ['zip'] as const : packages).map(format => <DrawingDownloadButton key={format}
+            label={scope.pdfVolumesInZip ? volumeLabel : `Скачать комплект ${format.toUpperCase()}`}
             action={`package-${format}`} busy={viewer.activeDownload} onClick={() => {
               void viewer.download(`package-${format}`, signal => readAssemblyDocumentsFile(target, {
                 kind: 'package', scopeKey: scope.key, revisionNumber: number, format,

@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { strToU8, zipSync } from 'fflate';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { offlineCoreFiles, type OfflineAssignment, type OfflinePackageRecord } from '../../packages/web-model/src/assembly-offline-contract';
+import {
+  offlineArchiveFormatHeader, offlineCoreFiles, offlineGzipAssemblySvg, type OfflineAssignment, type OfflinePackageRecord,
+} from '../../packages/web-model/src/assembly-offline-contract';
 import { synchronizeOfflineAssemblies } from '../../apps/web/src/offline-assembly';
 
 const storage = vi.hoisted(() => ({
@@ -57,6 +59,28 @@ afterEach(() => {
 });
 
 describe('Онлайн-сверка проверенных комплектов', () => {
+  it.each(['gzip', 'нет API', 'формат недоступен'])('согласовывает gzip только при наличии декодера (%s)', async support => {
+    if (support === 'нет API') vi.stubGlobal('DecompressionStream', undefined);
+    if (support === 'формат недоступен') {
+      vi.stubGlobal('DecompressionStream', class { constructor() { throw new TypeError('Формат недоступен'); } });
+    }
+    vi.stubGlobal('navigator', {});
+    storage.listOfflinePackages.mockResolvedValue([]);
+    const fetch = vi.fn<(_url: string, _init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ assignments: [changed] }))
+      .mockResolvedValueOnce(verifiedResponse(changed))
+      .mockResolvedValueOnce(Response.json({ assignment: changed }));
+    vi.stubGlobal('fetch', fetch);
+    const { run } = start();
+    await run();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    for (const [url, init] of fetch.mock.calls) {
+      const negotiated = new Headers(init?.headers).get(offlineArchiveFormatHeader);
+      expect(negotiated).toBe(support === 'gzip' && url.endsWith('/offline') ? offlineGzipAssemblySvg : null);
+    }
+    expect(storage.promoteOfflinePackage).toHaveBeenCalledOnce();
+  });
+
   it('после закрытия вкладки возобновляет сверку с подтверждённой блокировкой браузера', async () => {
     const requestLock = vi.fn(async (name: string, _options: LockOptions, callback: LockGrantedCallback) =>
       callback({ name, mode: 'exclusive' }));

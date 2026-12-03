@@ -1,8 +1,11 @@
 export const offlineBundleFormat = 'pero-assembly-v1';
 export const offlineChunkBytes = 4 * 1024 * 1024;
 export const offlineBundleByteLimit = 512 * 1024 * 1024;
+export const offlineAssemblySvgByteLimit = 6 * 1024 * 1024;
 export const offlineEntryLimit = 32_768;
 export const offlineManifestPath = 'manifest.json';
+export const offlineArchiveFormatHeader = 'x-pero-offline-archive';
+export const offlineGzipAssemblySvg = 'gzip-assembly-svg';
 
 export type OfflineAssignment = {
   id: string;
@@ -12,7 +15,7 @@ export type OfflineAssignment = {
   assignedAt: string;
 };
 
-export type OfflineMime = 'application/json' | 'model/gltf-binary' | 'image/svg+xml' | 'image/jpeg' | 'image/png' | 'image/webp';
+export type OfflineMime = 'application/json' | 'application/gzip' | 'model/gltf-binary' | 'image/svg+xml' | 'image/jpeg' | 'image/png' | 'image/webp';
 export type OfflineFile = { path: string; mime: OfflineMime; bytes: number; chunkSha256: string[] };
 export type OfflineManifest = { format: typeof offlineBundleFormat; assignment: OfflineAssignment; files: OfflineFile[] };
 
@@ -37,7 +40,11 @@ export function offlineDrawingPath(index: number, view: 'face-a' | 'face-b' | 'm
 export const offlineAssemblyPath = (scopeIndex: number, viewIndex: number) => `assembly/${scopeIndex}/${viewIndex}.svg`;
 export const offlineTexturePath = (sha256: string) => `textures/${sha256}`;
 
+export function isOfflineAssemblySvgPath(path: string) {
+  return /^assembly\/\d{1,5}\/\d{1,5}\.svg$/u.test(path);
+}
+
 export function isOfflineFilePath(path: string) {
-  return offlineCoreFiles.some(file => file === path) ||
-    /^(?:drawings\/\d{1,5}\/(?:face-a|face-b|machining|edge-\d{1,5})\.svg|assembly\/\d{1,5}\/\d{1,5}\.svg|textures\/[a-f0-9]{64})$/u.test(path);
+  return offlineCoreFiles.some(file => file === path) || isOfflineAssemblySvgPath(path) ||
+    /^(?:drawings\/\d{1,5}\/(?:face-a|face-b|machining|edge-\d{1,5})\.svg|textures\/[a-f0-9]{64})$/u.test(path);
 }
