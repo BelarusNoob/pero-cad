@@ -3,6 +3,7 @@ import { zipSync, type Zippable } from 'fflate';
 import { renderAssemblyViewSvg } from '../../../../packages/web-model/src/assembly-documents.js';
 import type { AssemblyDocumentScope, AssemblyPackageFormat } from '../../../../packages/web-model/src/assembly-document-types.js';
 import { unresolvedFastenersNote, verifyB3dFastenerHoles } from '../../../../packages/web-model/src/b3d-fastener-coverage.js';
+import { writeCsv } from '../../../../packages/web-model/src/csv.js';
 import { DrawingFormatLimit, DrawingFormatUnavailable, renderDrawingPng, renderDrawingsPdf } from '../../../../packages/web-model/src/drawing-formats.js';
 import { createPartDrawing, listPanelDrawings } from '../../../../packages/web-model/src/part-drawing.js';
 import { renderPartDrawingSvg } from '../../../../packages/web-model/src/part-drawing-svg.js';
@@ -21,12 +22,6 @@ const maxZipBytes = 72 * 1024 * 1024;
 const maxZipFiles = 1_024;
 const mainViews = ['face-a', 'face-b', 'machining'] as const;
 
-function csvCell(value: string | number | undefined) {
-  if (typeof value !== 'string') return value === undefined ? '' : String(value);
-  const safe = /^\s*[=+\-@]/u.test(value) ? "'" + value : value;
-  return `"${safe.replaceAll('"', '""')}"`;
-}
-
 function productionCsv(sheet: ProductionSheet) {
   const header = ['Номер', 'Деталь', 'Материал', 'Ширина (мм)', 'Высота (мм)', 'Толщина (мм)', 'Площадь (мм²)',
     'Площадь после сквозных операций (мм²)', 'Длина кромки (мм)', 'Сверления', 'Фрезеровки', 'Примечания'];
@@ -34,7 +29,7 @@ function productionCsv(sheet: ProductionSheet) {
     ? [unresolvedFastenersNote(sheet.unresolvedB3dFasteners), verifyB3dFastenerHoles] : [];
   const lines = sheet.panels.map(row => [row.number, row.name, row.materialName, row.widthMm, row.heightMm, row.thicknessMm,
     row.areaMm2, row.finishedAreaMm2, row.edgeLengthMm, row.holeCount, row.millingCount, [...row.warnings, ...modelWarnings].join(' ')]);
-  return '\uFEFF' + [header, ...lines].map(row => row.map(csvCell).join(';')).join('\r\n') + '\r\n';
+  return writeCsv([header, ...lines]);
 }
 
 function zipLimit(): never {
