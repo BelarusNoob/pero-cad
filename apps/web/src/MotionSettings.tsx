@@ -3,7 +3,7 @@ import { useRef, useState } from 'react';
 import { errorText } from './api';
 import { Dialog } from './Dialog';
 import { millimetres } from './format';
-import { groupHierarchy } from './geometry';
+import { groupHierarchy, sceneParts } from './geometry';
 import type { Motion, Part, Scene, Vec3 } from './types';
 
 export type ImportMotionSetting = { kind: 'drawer'; offset: Vec3 } |
@@ -21,7 +21,8 @@ const directions: { id: string; label: string; vector: Vec3 }[] = [
   { id: '+z', label: '+Z', vector: [0, 0, 1] }, { id: '-z', label: '−Z', vector: [0, 0, -1] },
 ];
 const axes = ['X', 'Y', 'Z'];
-const targetMotionId = (targetId: string) => `import-motion-${targetId}`;
+const motionPrefix = 'import-motion-';
+const targetMotionId = (targetId: string) => motionPrefix + targetId;
 
 function motionDraft(part: Part, motion?: Motion): MotionDraft {
   const track = motion?.tracks[0];
@@ -77,8 +78,8 @@ function CoordinateFields({ label, legend, value, disabled, onChange }: {
   </fieldset>;
 }
 
-export function MotionSettings({ part, scene, busy, onClose, onSave }: {
-  part: Part; scene: Scene; busy: boolean;
+export function MotionSettings({ part, motionId, scene, busy, onClose, onSave }: {
+  part: Part; motionId?: string; scene: Scene; busy: boolean;
   onClose: () => void; onSave: (id: string, setting: ImportMotionSetting | null) => Promise<boolean>;
 }) {
   const groups = new Map(scene.groups?.map(group => [group.id, group]));
@@ -87,8 +88,19 @@ export function MotionSettings({ part, scene, busy, onClose, onSave }: {
     const group = groups.get(id);
     return group && group.id !== part.id ? [{ id, label: `Группа «${group.name}»` }] : [];
   })];
+  const knownMotion = motionId?.startsWith(motionPrefix) ? scene.motions?.find(motion => motion.id === motionId &&
+    motion.tracks.some(track => track.partIds.includes(part.id))) : undefined;
+  const knownTarget = knownMotion?.id.slice(motionPrefix.length);
+  if (knownTarget && !targets.some(item => item.id === knownTarget)) {
+    // Подвижная направляющая может принадлежать соседней группе ящика.
+    const group = groups.get(knownTarget);
+    const leaf = !group && sceneParts(scene).find(item => item.id === knownTarget);
+    if (group?.moduleId === part.moduleId) targets.push({ id: group.id, label: `Группа «${group.name}»` });
+    if (leaf && leaf.moduleId === part.moduleId) targets.push({ id: leaf.id, label: `Деталь «${leaf.name}»` });
+  }
   const getMotion = (id: string) => scene.motions?.find(motion => motion.id === targetMotionId(id));
-  const [targetId, setTargetId] = useState(() => (targets.find(item => getMotion(item.id)) ?? targets[0]).id);
+  const [targetId, setTargetId] = useState(() => (targets.find(item => item.id === knownTarget) ??
+    targets.find(item => getMotion(item.id)) ?? targets[0]).id);
   const [draft, setDraft] = useState(() => motionDraft(part, getMotion(targetId)));
   const [error, setError] = useState('');
   const saving = useRef(false);

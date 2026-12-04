@@ -93,7 +93,7 @@ export default function ModelView({
   showOverallDimensions?: boolean;
   reviewAppearance?: { textures: ReadonlyMap<string, ReviewSurfaceTexture>; onEdit?: (part: Part) => void };
   reviewComment?: { onCreate?: (part: Part, view: ReviewCamera) => void; active?: { key: string; partId: string; view: ReviewCamera } };
-  onMotionSettings?: (part: Part) => void;
+  onMotionSettings?: (part: Part, motionId?: string) => void;
   onPartPick?: (part: Part | undefined) => void;
   onReady?: () => void;
   allowEmptyScene?: boolean;
@@ -373,7 +373,7 @@ export default function ModelView({
     ? [...hideSelection.ids].map(id => hideGroupLabel(id, groupParents, groupNamesById)).join('; ') : '';
   const hiddenCount = hidden.size + (canHideGroups ? hiddenGroups.size : 0);
   const part = selected && visibleParts.has(selected) ? parts.find(item => item.id === selected) : undefined;
-  const mechanism = selected ? mechanismByPart.get(selected) : undefined;
+  const mechanism = part ? mechanismByPart.get(part.id) : undefined;
   // Деталь под контекстным меню: правый клик не выбирает деталь, чтобы подсветка не прятала предпросмотр декора.
   const menuPart = typeof menu === 'object' && visibleParts.has(menu.id) ? parts.find(item => item.id === menu.id) : undefined;
   const mayEditMaterial = menuPart && (reviewAppearance
@@ -1345,7 +1345,12 @@ export default function ModelView({
       </div>}
       {typeof menu === 'object' && menuPart && <PartActions part={menuPart} point={menu.point} touch={menu.touch} compact={compact} motion={menuMechanism}
         warning={menuMechanism && warnings.get(menuMechanism.id)} open={!!menuMechanism && isOpen(menuMechanism)} onHide={() => hidePart(menuPart.id)} onToggle={() => { if (menuMechanism) toggle(menuMechanism); }}
-        onMotionSettings={onMotionSettings && (() => { setMenu(undefined); setSelected(menuPart.id); onMotionSettings(menuPart); })}
+        onMotionSettings={onMotionSettings && (() => {
+          setMenu(undefined);
+          setSelected(menuPart.id);
+          focusViewport();
+          onMotionSettings(menuPart, menuMechanism?.id);
+        })}
         onPlannerSettings={mayEditBlock ? () => { setMenu(undefined); setSelected(menuPart.id); plannerPartSettings?.onEdit(menuPart); } : undefined}
         onMaterial={mayEditMaterial ? () => editMaterial(menuPart) : undefined}
         onComment={reviewComment?.onCreate ? () => commentOnPart(menuPart) : undefined} />}
@@ -1395,6 +1400,11 @@ export default function ModelView({
             <strong>{part.name}</strong><span>{[module?.name, groupName, material?.name].filter(Boolean).join(' · ')}</span>
           </div></div>
           <span className="part-measures">{part.max.map((value, index) => millimetres(value - part.min[index])).join(' × ')} мм</span>
+          {mechanism && !plannerEditing && <Button type="button" size="compact-xs" variant="default"
+            h={compact ? 44 : 30} miw={44} px={8} style={{ flexShrink: 0 }} onClick={() => {
+              dismissMenu();
+              toggle(mechanism);
+            }}>{isOpen(mechanism) ? 'Закрыть' : 'Открыть'}</Button>}
           <button className="icon-button" type="button" title="Скрыть деталь" aria-label="Скрыть деталь" onClick={() => hidePart(part.id)}><EyeOff size={17} /></button>
         </div>}
         <div className="viewport-help"><Mouse size={16} />{wallActive && view === 'top' ? <>

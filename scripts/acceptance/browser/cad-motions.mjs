@@ -39,9 +39,14 @@ const awaitModel = page => page.locator(ready).waitFor({ timeout: 90_000 });
 const motionCount = (page, open, total) => page.getByText('Открыто ' + open + ' из ' + total, { exact: true })
   .waitFor({ state: 'attached' });
 
-async function menu(page, partName) {
+async function menu(page, partName, partId) {
   await page.locator('.details-button').click();
-  await page.locator('.part-options').getByRole('button', { name: partName, exact: true }).first().click();
+  const options = page.locator('.part-options');
+  if (partId) {
+    await options.getByRole('textbox', { name: 'Поиск деталей', exact: true }).fill(partName);
+    const selector = '[data-value=' + JSON.stringify('part:' + partId) + ']';
+    await options.getByRole('treeitem').and(page.locator(selector)).getByRole('button', { name: partName, exact: true }).click();
+  } else await options.getByRole('button', { name: partName, exact: true }).first().click();
 }
 
 async function switchMotion(page, partName, action) {
@@ -102,6 +107,7 @@ try {
   let scene = await currentScene();
   const parts = () => [...scene.panels, ...(scene.solids ?? []), ...(scene.previewParts ?? [])];
   const drawings = scene.motions?.filter(motion => motion.kind === 'drawer') ?? [];
+  const canvasOnly = { style: '.viewport > :not(.viewport-host) { visibility: hidden !important; }' };
   if (values['expected-drawers']) {
     assert.equal(drawings.length, Number(values['expected-drawers']));
     assert.equal(scene.estimatedMotionIds.length, drawings.length);
@@ -119,26 +125,74 @@ try {
   };
 
   if (!values.planner) {
+    const intermediate = values['expected-drawers'] ? drawings[0].tracks.find(track => Math.hypot(...track.offset) === 150) : undefined;
     const targetPart = values['manual-door']
       ? parts().find(part => part.name === values['manual-door'])
-      : parts().find(part => drawings[0]?.tracks[0].partIds.includes(part.id) && /фасад/u.test(part.name.toLowerCase()));
+      : intermediate ? parts().find(part => part.id === intermediate.partIds[0])
+        : parts().find(part => drawings[0]?.tracks[0].partIds.includes(part.id) && /фасад/u.test(part.name.toLowerCase()));
     assert.ok(targetPart, 'В контрольной модели есть выбранный элемент движения.');
-    await menu(owner, targetPart.name);
-    await owner.getByRole('menuitem', { name: 'Настроить движение…', exact: true }).click();
+    let drawerTargetId;
+    if (intermediate) {
+      const prefix = 'import-motion-';
+      assert.ok(drawings[0].id.startsWith(prefix));
+      drawerTargetId = drawings[0].id.slice(prefix.length);
+      const drawerGroup = scene.groups.find(group => group.id === drawerTargetId);
+      const runnerGroup = scene.groups.find(group => group.id === targetPart.groupId);
+      assert.ok(drawerGroup && runnerGroup && drawerGroup.id !== runnerGroup.id && drawerGroup.parentId === runnerGroup.parentId);
+
+      await menu(owner, targetPart.name, targetPart.id);
+      await owner.keyboard.press('Escape');
+      const card = owner.locator('.selected-part');
+      const canvas = owner.locator(ready + ' canvas').first();
+      const closed = await canvas.screenshot(canvasOnly);
+      const writes = [];
+      const watch = request => {
+        if (request.url().startsWith(projectUrl + '/') && request.method() !== 'GET' && request.method() !== 'HEAD') writes.push(request.method());
+      };
+      owner.on('request', watch);
+      try {
+        await card.getByRole('button', { name: 'Открыть', exact: true }).click();
+        await motionCount(owner, 1, scene.motions.length);
+        await checkPaint(canvas, closed, canvasOnly);
+        await card.getByRole('button', { name: 'Закрыть', exact: true }).click();
+        await motionCount(owner, 0, scene.motions.length);
+        const projectReply = await ownerContext.request.get(projectUrl);
+        assert.equal(projectReply.status(), 200);
+        assert.equal((await projectReply.json()).project.revisions[0].id, revisionId);
+        assert.deepEqual(writes, []);
+      } finally { owner.off('request', watch); }
+    }
     const setup = owner.getByRole('dialog', { name: 'Настроить движение' });
-    await setup.waitFor();
+    async function showSettings() {
+      await menu(owner, targetPart.name, intermediate ? targetPart.id : undefined);
+      await owner.getByRole('menuitem', { name: 'Настроить движение…', exact: true }).click();
+      await setup.waitFor();
+    }
+    await showSettings();
     if (values['manual-door']) {
       await setup.getByRole('combobox', { name: 'Объект движения' }).selectOption(targetPart.id);
       await setup.getByRole('combobox', { name: 'Тип движения' }).selectOption('door');
       for (let axis = 0; axis < 3; axis++)
         await setup.getByLabel('Точка петли ' + 'XYZ'[axis], { exact: true }).fill(String(targetPart.min[axis]));
       await setup.getByLabel('Угол открывания', { exact: true }).fill('90');
-    } else await setup.getByLabel('Ход выдвижения', { exact: true }).fill('250');
+    } else {
+      const stroke = setup.getByLabel('Ход выдвижения', { exact: true });
+      if (drawerTargetId) {
+        assert.equal(await setup.getByRole('combobox', { name: 'Объект движения' }).inputValue(), drawerTargetId);
+        assert.equal(await stroke.inputValue(), '300');
+        await owner.keyboard.press('Escape');
+        await setup.waitFor({ state: 'hidden' });
+        await owner.locator(ready).and(owner.locator(':focus')).waitFor();
+        await showSettings();
+      }
+      await stroke.fill('250');
+    }
     const replacing = owner.waitForResponse(response => response.url() === projectUrl + '/motions' &&
       response.request().method() === 'POST');
     await setup.getByRole('button', { name: 'Сохранить движение', exact: true }).click();
     const changed = await replacing;
     assert.equal(changed.status(), 201);
+    if (drawerTargetId) assert.equal(changed.request().postDataJSON().targetId, drawerTargetId);
     const updated = (await changed.json()).project.revisions[0].id;
     assert.notEqual(updated, revisionId);
     revisionId = updated;
@@ -148,6 +202,7 @@ try {
       const edited = scene.motions.find(motion => motion.id === drawings[0].id);
       assert.equal(Math.hypot(...edited.tracks[0].offset), 250);
       assert.ok(edited.tracks.some(track => Math.hypot(...track.offset) === 125));
+      assert.deepEqual(edited.tracks.map(track => track.partIds), drawings[0].tracks.map(track => track.partIds));
       assert.deepEqual(scene.motions.find(motion => motion.id === drawings[1].id), drawings[1]);
     }
   }
@@ -199,7 +254,6 @@ try {
   await motionCount(observer, 0, motions.length);
   if (second) {
     const guestCanvas = actor.locator(ready + ' canvas').first();
-    const canvasOnly = { style: '.viewport > :not(.viewport-host) { visibility: hidden !important; }' };
     await menu(actor, secondName);
     await actor.keyboard.press('Escape');
     const oneOpen = await guestCanvas.screenshot(canvasOnly);
