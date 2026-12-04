@@ -6,7 +6,7 @@ import { hashBytes, inspectB3d, inspectGlb } from '../artifacts.mjs';
 import { measureCompound, parseCompoundConstruction, parseCompoundFixture } from '../compound-fixture.mjs';
 import { verifyReferenceEvidence, verifyScopedEdit } from '../reference-evidence.mjs';
 import { visibleFeatureFixtureSchema, verifyVisibleRegionDeclaration } from '../visible-feature-fixture.mjs';
-import { createProject, download, get, safeCalls, waitForTurn, waitForViewerModel, waitRevision } from './driver.mjs';
+import { createProject, download, get, safeCalls, waitForTurn, waitForViewerModel, waitForViewerMotions, waitRevision } from './driver.mjs';
 import { checkBuildTime, localEditLimitMs, measureBuildTime, measureTurnTime, provenMaxObservation } from './timing.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r,ms));
@@ -220,7 +220,6 @@ export async function inspectDrawersInViewer(page,scene,revision) {
   await sleep(420);
   const drawerFronts=scene.panels.filter(p=>p.role==='drawer-front').sort((a,b)=>a.min[0]-b.min[0]);
   assert.equal(drawerFronts.length,2);
-  const status=page.locator('.model-commands [role="status"]');
   const menu=page.getByRole('menu',{name:/^Действия с деталью/u});
   const picked=[];
   for(const front of drawerFronts){
@@ -236,12 +235,12 @@ export async function inspectDrawersInViewer(page,scene,revision) {
       if(found)break;
     }
     assert.ok(found,'Could not open the selected drawer in the 3D viewport: '+front.name);
-    await status.filter({hasText:'Открыто 1 из 2'}).waitFor({state:'attached'});
+    await waitForViewerMotions(page,1,2);
     await sleep(440);
     await page.getByRole('button',{name:'Открыть всё',exact:true}).click();
-    await status.filter({hasText:'Открыто 2 из 2'}).waitFor({state:'attached'});
+    await waitForViewerMotions(page,2,2);
     await page.getByRole('button',{name:'Закрыть всё',exact:true}).click();
-    await status.filter({hasText:'Открыто 0 из 2'}).waitFor({state:'attached'});await sleep(440);
+    await waitForViewerMotions(page,0,2);await sleep(440);
     picked.push(front.id);
   }
   return picked;
