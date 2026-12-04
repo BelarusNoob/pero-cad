@@ -272,6 +272,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   };
   let previewToken = 0;
   let options = initial;
+  let markedParts = new Set<string>();
   let numberLabels: Map<string, string> | undefined;
   let explosionAmount = 0;
   let explosionAnchors = new Map<string, Set<T.Object3D>>();
@@ -481,7 +482,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       point.project(camera);
       if (!Number.isFinite(point.x + point.y + point.z) || Math.max(Math.abs(point.x), Math.abs(point.y), Math.abs(point.z)) > 1) continue;
       candidates.push({ id, number, x: (point.x + 1) * cssWidth / 2, y: (1 - point.y) * cssHeight / 2,
-        depth: point.z, selected: id === options.selected });
+        depth: point.z, selected: partHighlighted(id) });
     }
     obstacles.push({ left: 0, right: 68, top: Math.max(0, cssHeight - 64), bottom: cssHeight });
     drawViewerPartNumbers(context, { candidates, width: cssWidth, height: cssHeight, obstacles, dark: options.dark });
@@ -791,7 +792,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function applyLineDisplay(part: PartLine) {
     part.line.visible = partVisible(part.id);
-    const paint = options.selected === part.id ? selectedLine : options.panelStyle === 'wire' ? wireEdge : part.original;
+    const paint = partHighlighted(part.id) ? selectedLine : options.panelStyle === 'wire' ? wireEdge : part.original;
     part.line.material = section?.clipMaterials(paint, part.id) ?? paint;
   }
 
@@ -822,7 +823,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   function applyDisplay(part: PartMesh) {
     const previousVisible = part.mesh.visible, previousMaterial = part.mesh.material;
     part.mesh.visible = partVisible(part.id);
-    const selected = options.selected === part.id;
+    const selected = partHighlighted(part.id);
     const wire = options.panelStyle === 'wire';
     // Предпросмотр декора сохраняет видимость текстуры выбранной детали.
     const preview = reviewMode ? reviewMaterials.materialFor(part) : previews.get(part.id)?.material;
@@ -915,18 +916,49 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (changedMode) refreshMaterialDisplay();
   }
 
+  function partHighlighted(id: string) {
+    return options.selected === id || markedParts.has(id);
+  }
+
+  function refreshPartDisplay(id: string) {
+    for (const part of recordsByPart.get(id) ?? []) {
+      if ('mesh' in part) applyDisplay(part);
+      else applyLineDisplay(part);
+    }
+  }
+
   function setSelected(selected?: string) {
     const previous = options.selected;
     if (abort.signal.aborted || previous === selected) return;
     options = { ...options, selected };
+    let redraw = false;
     for (const id of [previous, selected]) {
-      if (id === undefined) continue;
-      for (const part of recordsByPart.get(id) ?? []) {
-        if ('mesh' in part) applyDisplay(part);
-        else applyLineDisplay(part);
-      }
+      if (id === undefined || markedParts.has(id)) continue;
+      refreshPartDisplay(id);
+      redraw = true;
     }
-    renderNow();
+    if (redraw) renderNow();
+  }
+
+  function setMarkedParts(ids: ReadonlySet<string>) {
+    if (abort.signal.aborted) return;
+    const next = new Set<string>();
+    const changed: string[] = [];
+    for (const id of ids) {
+      if (!parts.has(id)) continue;
+      next.add(id);
+      if (!markedParts.has(id)) changed.push(id);
+    }
+    for (const id of markedParts) if (!next.has(id)) changed.push(id);
+    if (!changed.length) return;
+    markedParts = next;
+    let redraw = false;
+    for (const id of changed) {
+      if (id === options.selected) continue;
+      refreshPartDisplay(id);
+      redraw = true;
+    }
+    if (redraw) renderNow();
   }
 
   function setOptions(next: DisplayOptions) {
@@ -1644,6 +1676,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     fitView,
     zoomBy,
     setSelected,
+    setMarkedParts,
     setOptions,
     setFastenerHighlight,
     setMeasurementOptions,
@@ -1665,6 +1698,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     },
     close() {
       abort.abort();
+      markedParts.clear();
       stopHover();
       stopPlacementFrame();
       observer.disconnect();
