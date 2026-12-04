@@ -655,7 +655,7 @@ async function verifyThroughApp(browser, source, kind, version, expectedSha256) 
     pageUrl.search = new URLSearchParams({ cad: project.id, revision }).toString();
     await page.goto(pageUrl.href);
     await page.locator('[data-model-phase="ready"][data-model-revision="' + revision + '"]').waitFor({ timeout: 50_000 });
-    const tools = page.getByRole('button', { name: 'Инструменты 3D', exact: true });
+    const tools = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
     await tools.tap();
     await page.getByRole('button', { name: 'Примерить в AR', exact: true }).tap();
     const dialog = page.getByRole('dialog', { name: 'Примерка в AR', exact: true });

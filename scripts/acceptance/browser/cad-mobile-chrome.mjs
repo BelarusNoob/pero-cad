@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { cadAcceptanceOrigin } from './cad-import.mjs';
+import { cadAcceptanceOrigin, revealViewButton, selectViewerTab } from './cad-import.mjs';
 
 const projectId = 'c0bf0779-3e2e-4323-bf98-a619f31d634f';
 const revisionId = '15bc3d01-f0a4-4d27-988e-522de7ebb0b9';
@@ -184,8 +184,8 @@ async function checkFailedRevision(browser, base, screenshotDir) {
     const canvas = model.locator('canvas');
     const alert = page.getByRole('alert').filter({ hasText: failedRevisionError });
     const warning = page.getByRole('button', { name: 'Предупреждения модели', exact: true });
-    const motion = page.getByRole('button', { name: 'Открыть всё', exact: true });
-    for (const control of [alert, warning, motion]) {
+    const tools = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
+    for (const control of [alert, warning, tools]) {
       await control.waitFor();
       const box = await control.boundingBox();
       assert.ok(box && box.y >= 0 && box.y + box.height <= 844, 'Сообщение и кнопки доступны при открытии редакции.');
@@ -199,12 +199,13 @@ async function checkFailedRevision(browser, base, screenshotDir) {
       top: element.scrollTop, total: element.scrollHeight - element.clientHeight, horizontal: element.scrollWidth - element.clientWidth,
     }));
     assert.equal(before.horizontal, 0, 'У области модели нет горизонтального переполнения.');
-    assert.ok(before.total > 0, 'Нижние элементы доступны через прокрутку области модели.');
-    const alertBox = await alert.boundingBox();
-    assert.ok(alertBox);
-    await page.mouse.move(alertBox.x + alertBox.width / 2, alertBox.y + alertBox.height / 2);
-    await page.mouse.wheel(0, 200);
-    await page.waitForFunction(top => document.querySelector('.cad-workspace').scrollTop > top, before.top);
+    if (before.total > 0) {
+      const alertBox = await alert.boundingBox();
+      assert.ok(alertBox);
+      await page.mouse.move(alertBox.x + alertBox.width / 2, alertBox.y + alertBox.height / 2);
+      await page.mouse.wheel(0, 200);
+      await page.waitForFunction(top => document.querySelector('.cad-workspace').scrollTop > top, before.top);
+    }
     const scrolled = await workspace.evaluate((element, top) => element.scrollTop - top, before.top);
     const details = await page.locator('.details-button').boundingBox();
     assert.ok(details && details.y >= 0 && details.y + details.height <= 844, 'После прокрутки доступны детали редакции.');
@@ -216,8 +217,10 @@ async function checkFailedRevision(browser, base, screenshotDir) {
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     await warning.and(page.locator(':focus')).waitFor();
-    await motion.tap();
-    await page.getByRole('button', { name: 'Закрыть всё', exact: true }).waitFor();
+    await (await revealViewButton(page, 'Открыть всё', 'Анимации')).tap();
+    await (await revealViewButton(page, 'Закрыть всё', 'Анимации')).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: 'Инструменты 3D', exact: true }).waitFor({ state: 'hidden' });
 
     await page.setViewportSize({ width: 844, height: 390 });
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -228,10 +231,26 @@ async function checkFailedRevision(browser, base, screenshotDir) {
     await fitPage(page, 844);
     if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'failed-revision-844x390.png'), animations: 'disabled' });
 
+    await page.addInitScript(() => {
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(type, ...parameters) {
+        return type.startsWith('webgl') ? null : getContext.call(this, type, ...parameters);
+      };
+    });
+    await page.setViewportSize({ width: 320, height: 780 });
+    await page.reload();
+    await page.getByRole('heading', { name: '3D недоступно в браузере', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Комментарии', exact: true }).waitFor();
+    await warning.tap();
+    await dialog.getByText('Пропущенные обработки в 3D', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Действия модели', exact: true }).waitFor();
+
     assert.deepEqual(writes, [], 'Синтетическая проверка не отправляет изменяющих запросов.');
     assert.deepEqual(unexpectedReads, [], 'Запросы ошибочной редакции обслуживает синтетический набор.');
     assert.deepEqual(errors, [], 'Нет исключений браузера после ошибки редакции.');
-    return { ...measured, scrolled, warningFocusRestored: true, motionWorks: true, landscape };
+    return { ...measured, scrolled, warningFocusRestored: true, motionWorks: true, landscape, actionsWithoutWebGl: true };
   } finally {
     await context.close();
   }
@@ -259,9 +278,71 @@ try {
   await page.goto(`${base}/?cad=${projectId}&revision=${revisionId}`);
   const model = await readyModel(page);
   const canvas = model.locator('canvas');
-  await expectVisibleCanvas(canvas, 200);
+  const originalCanvas = await canvas.elementHandle();
+  const portraitCanvas = await expectVisibleCanvas(canvas, 585);
   await fitPage(page, 320);
+  assert.equal(await page.locator('.viewer-compact-actions').getByRole('button').count(), 1,
+    'Под холстом одна кнопка меню инструментов модели.');
   const help = await expectViewportHelpClear(canvas);
+  const mainMenu = page.getByRole('button', { name: 'Меню PERO CAD', exact: true });
+  await mainMenu.tap();
+  const menu = page.getByRole('menu').and(page.locator('.pero-shell-menu'));
+  await menu.getByRole('menuitem', { name: 'Просмотр', exact: true }).waitFor();
+  assert.equal(await menu.getByRole('menuitem', { name: 'Конструктор · В разработке', exact: true }).isDisabled(), true);
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  await mainMenu.and(page.locator(':focus')).waitFor();
+
+  const toolsTrigger = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
+  await page.getByRole('button', { name: 'Приблизить', exact: true }).tap();
+  await page.getByRole('button', { name: 'Отдалить', exact: true }).tap();
+  const quickXray = page.getByRole('button', { name: 'Рентген', exact: true });
+  await quickXray.tap();
+  assert.equal(await quickXray.getAttribute('aria-pressed'), 'true');
+  await quickXray.tap();
+  assert.equal(await quickXray.getAttribute('aria-pressed'), 'false');
+  await toolsTrigger.tap();
+  const toolPanel = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
+  assert.deepEqual((await toolPanel.getByRole('tab').allTextContents()).map(label => label.trim()),
+    ['Линейка', 'Вид', 'Анимации', 'Чертежи', 'Проект', 'Проверка модели']);
+  await (await revealViewButton(page, 'Белые панели')).tap();
+  await page.keyboard.press('Escape');
+  await toolPanel.waitFor({ state: 'hidden' });
+  await quickXray.tap();
+  await quickXray.tap();
+  await toolsTrigger.tap();
+  assert.equal(await (await revealViewButton(page, 'Белые панели')).getAttribute('aria-pressed'), 'true');
+  const xray = await revealViewButton(page, 'Рентген');
+  await xray.tap();
+  assert.equal(await xray.getAttribute('aria-pressed'), 'true');
+  await (await revealViewButton(page, 'Закрашенные панели')).tap();
+  await (await revealViewButton(page, 'Сверху')).tap();
+  await page.getByRole('dialog', { name: 'Инструменты 3D', exact: true }).waitFor({ state: 'hidden' });
+  await model.and(page.locator('[data-camera-view="top"]')).waitFor();
+  await toolsTrigger.and(page.locator(':focus')).waitFor();
+  await (await revealViewButton(page, 'Изометрия')).tap();
+  await model.and(page.locator('[data-camera-view="iso"]')).waitFor();
+
+  const commentTrigger = page.getByRole('button', { name: 'Комментарии', exact: true });
+  await commentTrigger.tap();
+  const comments = page.getByRole('dialog', { name: 'Комментарии', exact: true });
+  await comments.getByText('Комментариев пока нет.', { exact: true }).waitFor();
+  await comments.getByRole('button', { name: 'Закрыть комментарии', exact: true }).tap();
+  await comments.waitFor({ state: 'hidden' });
+  await commentTrigger.and(page.locator(':focus')).waitFor();
+
+  await (await revealViewButton(page, 'Линейка', 'Линейка')).tap();
+  const ruler = page.getByRole('region', { name: 'Линейка', exact: true });
+  await ruler.waitFor();
+  await commentTrigger.tap();
+  await comments.waitFor();
+  await comments.getByRole('button', { name: 'Закрыть комментарии', exact: true }).focus();
+  await page.keyboard.press('Escape');
+  await comments.waitFor({ state: 'hidden' });
+  assert.ok(await ruler.isVisible(), 'Закрытие комментариев по Escape сохраняет измерение.');
+  await ruler.getByRole('button', { name: 'Закрыть линейку', exact: true }).tap();
+  await ruler.waitFor({ state: 'hidden' });
+  await toolsTrigger.and(page.locator(':focus')).waitFor();
   await capture('viewport-320');
 
   await page.locator('.details-button').tap();
@@ -287,12 +368,21 @@ try {
   await hidePart.tap({ trial: true });
   await capture('selection-320-dark');
 
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fitPage(page, 390);
+  const largerPortraitCanvas = await expectVisibleCanvas(canvas, 675);
+  await capture('viewport-390-dark');
+  await page.setViewportSize({ width: 320, height: 780 });
   await page.getByRole('button', { name: 'Действия модели', exact: true }).tap();
   const actions = page.getByRole('dialog', { name: 'Действия модели', exact: true });
   await trapFocus(page, actions.getByRole('button', { name: 'Закрыть', exact: true }),
     actions.getByRole('button', { name: 'Загруженные модели', exact: true }));
-  await actions.getByRole('button', { name: 'Чертежи деталей', exact: true }).tap();
+  await page.keyboard.press('Escape');
   await actions.waitFor({ state: 'hidden' });
+  await toolsTrigger.tap();
+  await selectViewerTab(toolPanel, 'Чертежи');
+  await toolPanel.getByRole('button', { name: 'Чертежи деталей', exact: true }).tap();
+  await toolPanel.waitFor({ state: 'hidden' });
   const dialog = page.getByRole('dialog', { name: 'Чертежи деталей', exact: true });
   const selection = dialog.getByLabel('Деталь', { exact: true });
   const view = dialog.getByLabel('Вид чертежа', { exact: true });
@@ -324,7 +414,7 @@ try {
   await dialog.waitFor({ state: 'hidden' });
   const actionsTrigger = page.getByRole('button', { name: 'Действия модели', exact: true });
   assert.ok(await actionsTrigger.isVisible(), 'После поворота действия модели доступны через компактную кнопку.');
-  await actionsTrigger.and(page.locator(':focus')).waitFor();
+  await toolsTrigger.and(page.locator(':focus')).waitFor();
   await readyModel(page);
   await page.locator('.cad-workspace').evaluate(element => { element.scrollTop = 0; });
   assert.ok(await page.getByRole('button', { name: 'Предупреждения модели', exact: true }).isVisible(),
@@ -335,12 +425,20 @@ try {
   await expectVisibleCanvas(canvas, 120);
   await fitPage(page, 844);
   await selectedModel.waitFor();
+  assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas),
+    'Поворот и открытие панелей сохраняют исходный 3D-холст.');
   const selectedLandscape = await expectViewportHelpClear(canvas, true);
   await capture('selection-844x390');
   await hidePart.tap();
   await model.and(page.locator('[data-filter-visible-parts="1"]')).waitFor();
   await card.waitFor({ state: 'hidden' });
   await capture('viewport-844x390');
+  const detailsTrigger = page.locator('.details-button');
+  await detailsTrigger.tap();
+  await details.getByRole('button', { name: 'Вернуть скрытые (1)', exact: true }).tap();
+  await details.waitFor({ state: 'hidden' });
+  await detailsTrigger.and(page.locator(':focus')).waitFor();
+  await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
   assert.ok(drawingReads.some(([part, face]) => part === 'right' && face === 'face-b'));
   assert.deepEqual(writes, [], 'Синтетическая проверка не отправляет изменяющих запросов.');
   assert.deepEqual(unexpectedReads, [], 'Все запросы сценария обслуживает синтетический набор.');
@@ -349,7 +447,8 @@ try {
   const failedRevision = await checkFailedRevision(browser, base, screenshotDir);
   console.log(JSON.stringify({ scenario: 'cad-mobile-chrome', status: 'passed', data: 'synthetic', widths: [320, 390, 844],
     landscapeHeight: 390, scrolled, help, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true,
-    selection: { light: selectedLight, dark: selectedDark, landscape: selectedLandscape, hideWorks: true }, firstLandscapeCanvas,
+    selection: { light: selectedLight, dark: selectedDark, landscape: selectedLandscape, hideWorks: true },
+    portraitCanvas, largerPortraitCanvas, firstLandscapeCanvas,
     failedRevision }));
 } finally {
   await browser.close();

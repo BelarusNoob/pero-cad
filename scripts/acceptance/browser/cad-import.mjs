@@ -16,6 +16,32 @@ export function cadAcceptanceOrigin(value) {
   return target.origin;
 }
 
+export async function selectViewerTab(tools, name) {
+  const tab = tools.getByRole('tab', { name, exact: true });
+  if (await tab.isVisible()) await tab.click();
+}
+
+export async function revealViewButton(page, name, section = 'Вид') {
+  const panel = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
+  const control = page.getByRole('button', { name, exact: true });
+  if (await panel.isVisible() || !await control.isVisible()) {
+    const tools = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
+    if (await tools.getAttribute('aria-expanded') !== 'true') await tools.click();
+    await panel.waitFor();
+    await selectViewerTab(panel, section);
+    return panel.getByRole('button', { name, exact: true });
+  }
+  return control;
+}
+
+async function dismissViewTools(page) {
+  const tools = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
+  if (await tools.isVisible()) {
+    await page.keyboard.press('Escape');
+    await tools.waitFor({ state: 'hidden' });
+  }
+}
+
 export async function fingerprintFile(file) {
   const hash = createHash('sha256');
   let bytes = 0;
@@ -215,9 +241,10 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
         assert.equal(second.extras.peroNativeEdges, entry.extras.peroNativeEdges);
         assert.notDeepEqual(second.translation, entry.translation);
         assert.equal(scene.unresolvedB3dFasteners, 1);
-        const highlight = page.getByRole('button', { name: 'Подсветить крепёж', exact: true });
+        const highlight = await revealViewButton(page, 'Подсветить крепёж');
         await highlight.click();
         assert.equal(await highlight.getAttribute('aria-pressed'), 'true');
+        await dismissViewTools(page);
         catalogue = { instances: entries.length, sharedMesh: true, unresolved: scene.unresolvedB3dFasteners, highlight: true };
       }
     }
@@ -415,13 +442,15 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       await page.screenshot({ path: join(screenshots, 'cad-view-390.png'), animations: 'disabled' });
       if (skpImageTextureSha) {
         await page.setViewportSize({ width: 320, height: 780 });
-        await page.getByRole('button', { name: 'Сверху', exact: true }).click();
+        await (await revealViewButton(page, 'Сверху')).click();
         await page.screenshot({ path: join(screenshots, 'cad-image-320.png'), animations: 'disabled' });
       }
       if (b3dPreviewMesh) {
-        await page.getByRole('button', { name: 'Каркас', exact: true }).click();
+        await (await revealViewButton(page, 'Каркас')).click();
+        await dismissViewTools(page);
         await page.screenshot({ path: join(screenshots, 'cad-edges-390.png'), animations: 'disabled' });
-        await page.getByRole('button', { name: 'Закрашенные панели', exact: true }).click();
+        await (await revealViewButton(page, 'Закрашенные панели')).click();
+        await dismissViewTools(page);
       }
       await page.setViewportSize({ width: 1440, height: 900 });
     }

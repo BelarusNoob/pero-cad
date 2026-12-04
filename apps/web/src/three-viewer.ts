@@ -302,7 +302,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function measurementObstacles(): ScreenRect[] {
-    const controls = stage.querySelectorAll?.('.view-segment, .view-tools, .viewport-help, .selected-part');
+    const controls = stage.querySelectorAll?.('.view-segment, .view-tools, .viewport-help, .selected-part, [data-viewport-obstacle]');
     const canvas = controls?.length && overlay.getBoundingClientRect?.();
     if (!canvas || !canvas.width || !canvas.height) return [];
     const scaleX = cssWidth / canvas.width, scaleY = cssHeight / canvas.height;
@@ -511,6 +511,15 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     camera.top = halfHeight;
     camera.bottom = -halfHeight;
     camera.updateProjectionMatrix();
+  }
+
+  function zoomBy(factor: number) {
+    if (abort.signal.aborted || !Number.isFinite(factor) || factor <= 0) return;
+    const zoom = T.MathUtils.clamp(camera.zoom * factor, controls.minZoom, controls.maxZoom);
+    if (zoom === camera.zoom) return;
+    camera.zoom = zoom;
+    camera.updateProjectionMatrix();
+    markCameraDirty();
   }
 
   function setView(view: View) {
@@ -1401,6 +1410,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   return {
     setView,
+    zoomBy,
     setSelected,
     setOptions,
     setFastenerHighlight,

@@ -588,7 +588,6 @@ svg { flex-shrink: 0; }
 .cad-share-option { display: flex; align-items: center; gap: 6px; min-height: 32px; color: var(--muted); }
 .cad-share-option input { accent-color: var(--accent); }
 .cad-review-view { position: relative; }
-.cad-import-review-tools { display: contents; }
 
 @media (max-width: 47.99375em) and (orientation: portrait) {
   .cad-workspace > .cad-import-error ~ .cad-review-view .viewport {
@@ -600,9 +599,7 @@ svg { flex-shrink: 0; }
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
   .cad-workspace > .cad-import-view,
   .cad-import-view .model-body { min-block-size: min-content; }
-  .cad-import-view .viewport { min-block-size: 240px; }
-  .cad-import-review-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-inline: 8px; }
-  .cad-import-review-tools > .cad-import-warning-trigger { padding-inline: 0; }
+  .cad-import-view .viewport { min-block-size: 180px; }
 }
 
 .review-decor-panel { right: 12px; }

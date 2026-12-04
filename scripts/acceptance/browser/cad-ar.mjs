@@ -53,7 +53,7 @@ async function openAr(page, project, revision) {
   page.setDefaultTimeout(17_000);
   await page.goto(`${base}/?cad=${project}&revision=${revision}`);
   await page.locator(`[data-model-phase="ready"][data-model-revision="${revision}"]`).waitFor({ timeout: 50_000 });
-  await page.getByRole('button', { name: 'Инструменты 3D', exact: true }).tap();
+  await page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u }).tap();
   await page.getByRole('button', { name: 'Примерить в AR', exact: true }).tap();
   return page.getByRole('dialog', { name: 'Примерка в AR', exact: true });
 }
@@ -100,7 +100,7 @@ try {
   assert.equal(await fallback.getByRole('button', { name: 'Запустить AR', exact: true }).count(), 0);
   await fallbackPage.keyboard.press('Escape');
   await fallback.waitFor({ state: 'hidden' });
-  await fallbackPage.getByRole('button', { name: 'Инструменты 3D', exact: true }).and(fallbackPage.locator(':focus')).waitFor();
+  await fallbackPage.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u }).and(fallbackPage.locator(':focus')).waitFor();
   await unsupported.close();
 
   step = 'подготовка приватного USDZ';
@@ -141,7 +141,7 @@ try {
   }
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
-  await page.getByRole('button', { name: 'Инструменты 3D', exact: true }).and(page.locator(':focus')).waitFor();
+  await page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u }).and(page.locator(':focus')).waitFor();
   assert.deepEqual(externalRequests, [], 'AR использует данные с того же сайта.');
   console.log(JSON.stringify({ scenario: 'cad-ar', status: 'passed', project: project.id, revision, format: extension.slice(1),
     nativeOriginal: Boolean(original), productMm: productSize, moduleMm: moduleSize, usdzBytes: product.bytes,

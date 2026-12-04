@@ -2,6 +2,7 @@
   align-items: center;
   flex-wrap: nowrap;
   gap: 8px;
+  padding-block: 4px;
 }
 
 .cad-import-compact-heading > div {
@@ -12,6 +13,23 @@
   flex: 0 0 auto;
   min-height: 44px;
 }
+
+.cad-import-compact-heading .cad-import-project-title { flex: 1; }
+.cad-import-compact-heading .cad-import-project-title h1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--mantine-font-size-md);
+}
+.cad-import-source-name { overflow-wrap: anywhere; }
+.cad-import-view .viewport .cad-viewport-utilities {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+}
+.cad-import-view .cad-viewport-warning { color: var(--warning); }
+.viewer-compact-panel .cad-actions :is(.button, .cad-revision) { min-height: 44px; }
 
 .cad-import-tools.mantine-Drawer-content {
   height: auto;

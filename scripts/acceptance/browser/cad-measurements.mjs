@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { cadAcceptanceOrigin } from './cad-import.mjs';
+import { cadAcceptanceOrigin, revealViewButton } from './cad-import.mjs';
 import { makeAuthoredDimensionB3dFixture } from '../fixtures/workshop-b3d.mjs';
 
 const { values } = parseArgs({ options: {
@@ -139,8 +139,8 @@ try {
   await page.goto(base + '/?cad=' + project.id);
   const model = page.locator('[data-model-phase="ready"]');
   await model.waitFor({ timeout: 45_000 });
-  const openTools = page.getByRole('button', { name: 'Инструменты 3D', exact: true });
-  await page.getByRole('button', { name: lineFixture === 'radius' ? 'Сверху' : 'Спереди', exact: true }).tap();
+  const openTools = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
+  await (await revealViewButton(page, lineFixture === 'radius' ? 'Сверху' : 'Спереди')).tap();
   await openTools.tap();
   const tools = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
   await tools.waitFor();
@@ -163,11 +163,11 @@ try {
     await page.keyboard.press('Escape');
     await tools.waitFor({ state: 'hidden' });
   } else {
-    await tools.getByRole('button', { name: 'Линейка', exact: true }).tap();
+    await (await revealViewButton(page, 'Линейка', 'Линейка')).tap();
     await tools.waitFor({ state: 'hidden' });
     await ruler.waitFor();
     frontMm = await measureWidth(page, model, ruler, lineFixture === 'single');
-    await page.getByRole('button', { name: lineFixture === 'single' ? 'Изометрия' : 'Слева', exact: true }).tap();
+    await (await revealViewButton(page, lineFixture === 'single' ? 'Изометрия' : 'Слева')).tap();
     assert.equal(Number(await ruler.getAttribute('data-measurement-mm')), frontMm, 'Поворот камеры сохраняет измерение');
     if (!lineFixture) {
       await ruler.getByRole('button', { name: 'Очистить измерение', exact: true }).tap();

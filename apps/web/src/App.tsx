@@ -1,5 +1,6 @@
 import { ActionIcon, Alert, AppShell, Button, Card, Loader, Menu, NavLink, Text, Title } from '@mantine/core';
-import { Box, Check, CircleAlert, CircleHelp, Grid2X2, Home, LogIn, LogOut, MessageSquare, Monitor, Moon, Ruler, Sun, Users } from 'lucide-react';
+import { useMediaQuery } from '@mantine/hooks';
+import { Box, Check, CircleAlert, CircleHelp, Grid2X2, Home, LogIn, LogOut, Menu as MenuIcon, MessageSquare, Monitor, Moon, Ruler, Sun, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import { api, ApiError, errorText, unconfirmedResponse } from './api';
@@ -121,10 +122,11 @@ function AccountControls({ authenticated, accountBusy, showAccount, theme, onThe
   </div>;
 }
 
-function ShellNavigation({ current, master, sysadmin, onNavigate }: {
+function ShellNavigation({ current, master, sysadmin, compact, onNavigate }: {
   current?: ShellMode;
   master: boolean;
   sysadmin: boolean;
+  compact: boolean;
   onNavigate: (mode: ShellMode) => void;
 }) {
   const navigateFromLink = (event: MouseEvent, mode: ShellMode) => {
@@ -132,9 +134,31 @@ function ShellNavigation({ current, master, sysadmin, onNavigate }: {
     event.preventDefault();
     onNavigate(mode);
   };
+  const links = shellLinks.filter(({ id }) => id !== 'assemblers' || master);
+  if (compact) return <Menu position="bottom-end" width={220} offset={8} shadow="md" radius="md">
+    <Menu.Target>
+      <ActionIcon type="button" size={44} variant="default" className="pero-model-menu-trigger"
+        aria-label="Меню PERO CAD" title="Меню PERO CAD"><MenuIcon size={18} aria-hidden="true" /></ActionIcon>
+    </Menu.Target>
+    <Menu.Dropdown className="pero-shell-menu" aria-label="Основная навигация">
+      {links.map(({ id, title, href, icon: Icon }) => {
+        const icon = <Icon size={16} aria-hidden="true" />;
+        if (!sysadmin && id === 'planner') return <Menu.Item key={id} disabled leftSection={icon}>
+          Конструктор · В разработке
+        </Menu.Item>;
+        return <Menu.Item key={id} component="a" href={href} leftSection={icon} aria-label={title}
+          aria-current={current === id ? 'page' : undefined}
+          aria-describedby={id === 'planner' ? 'planner-nav-status' : undefined}
+          onClick={event => navigateFromLink(event, id)}>
+          {title}{id === 'planner' && <Text component="span" id="planner-nav-status" size="xs" c="dimmed" display="block">
+            В разработке
+          </Text>}
+        </Menu.Item>;
+      })}
+    </Menu.Dropdown>
+  </Menu>;
   return <nav className="pero-shell-nav" aria-label="Основная навигация">
-    {shellLinks.map(({ id, title, label, href, icon: Icon }) => {
-      if (!master && id === 'assemblers') return null;
+    {links.map(({ id, title, label, href, icon: Icon }) => {
       if (!sysadmin && id === 'planner') return <NavLink key={id} component="button" type="button" disabled className="pero-shell-link"
         aria-label="Конструктор · В разработке" leftSection={<Icon size={16} aria-hidden="true" />}
         label={<><span className="pero-shell-link-full">Конструктор · В разработке</span>
@@ -210,6 +234,9 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const teamLogin = !starting && !assembler && (cadOpen || route.assemblers || assignmentOpen || labelOpen ? !signedIn :
     legacyOpen && !session?.authenticated);
   const compactHeader = confirming || assembler || starting && !session;
+  const narrowScreen = useMediaQuery('(max-width: 47.99375em)', undefined, { getInitialValueInEffect: false });
+  const compactModelHeader = !compactHeader && narrowScreen && signedIn && (master || sysadmin) &&
+    route.cad !== undefined && route.cad !== 'list';
 
   const selectRoute = useCallback((next: Route) => {
     if (routeRef.current.project !== next.project) selectionVersion.current++;
@@ -833,10 +860,13 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   }
 
   const showAccount = assembler || !compactHeader && (homeOpen || !teamLogin && (!starting || !!session));
-  return <AppShell mode="static" header={{ height: { base: compactHeader ? 52 : 104, sm: 64 } }} className="pero-shell" transitionDuration={0}>
-    <AppShell.Header className="pero-shell-header" data-compact={compactHeader || undefined}>
+  return <AppShell mode="static" header={{ height: { base: compactHeader || compactModelHeader ? 52 : 104, sm: 64 } }}
+    className="pero-shell" transitionDuration={0}>
+    <AppShell.Header className="pero-shell-header" data-compact={compactHeader || undefined}
+      data-compact-model={compactModelHeader || undefined}>
       <Brand />
-      {!compactHeader && <ShellNavigation current={shellMode} master={master} sysadmin={sysadmin} onNavigate={navigateShell} />}
+      {!compactHeader && <ShellNavigation current={shellMode} master={master} sysadmin={sysadmin} compact={compactModelHeader}
+        onNavigate={navigateShell} />}
       <AccountControls authenticated={signedIn} accountBusy={accountBusy} showAccount={showAccount} theme={theme} onTheme={setTheme}
         onHelp={!helpOpen && (!homeOpen || compactHeader) ? openHelp : undefined}
         onSignIn={openSignIn} onSignOut={() => { void signOut(); }} />

@@ -1,3 +1,4 @@
+import { ActionIcon, Drawer } from '@mantine/core';
 import { LoaderCircle, MessageSquare, RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { request } from './api';
@@ -8,7 +9,11 @@ import type { ReviewCommentDraft } from './review-comments';
 import { useCadRead } from './use-cad-read';
 import type { SessionExpired } from './use-cad-read';
 
-export function ReviewCommentsButton({ open, onClick }: { open: boolean; onClick: () => void }) {
+export function ReviewCommentsButton({ open, onClick, iconOnly = false }: { open: boolean; onClick: () => void; iconOnly?: boolean }) {
+  if (iconOnly) return <ActionIcon size={44} type="button" variant="default"
+    title="Комментарии" aria-label="Комментарии" aria-haspopup="dialog" aria-expanded={open} onClick={onClick}>
+    <MessageSquare size={18} aria-hidden="true" />
+  </ActionIcon>;
   return <div className="cad-status cad-comment-toolbar">
     <button className="button small secondary" type="button" aria-expanded={open} onClick={onClick}>
       <MessageSquare size={15} />Комментарии
@@ -48,14 +53,35 @@ export function ReviewCommentForm({ draft, submitting, error, notice, onText, on
   </form>;
 }
 
-export function ReviewCommentsPanel({ items, error, onFocus, onClose, onRefresh, children }: {
+export function ReviewCommentsPanel({ items, error, onFocus, onClose, onRefresh, children, drawerOpened }: {
   items?: ReviewComment[];
   error: string;
   onFocus: (comment: ReviewComment) => void;
   onClose: () => void;
   onRefresh?: () => void;
   children?: ReactNode;
+  drawerOpened?: boolean;
 }) {
+  const contents = <>
+    {children}
+    {error && <p className="form-error" role="alert">{error}</p>}
+    {!items && !error && <p className="muted" role="status">Загружаем комментарии…</p>}
+    {items?.length === 0 && <p className="muted">Комментариев пока нет.</p>}
+    {!!items?.length && <ul className="review-comments-list scrollable">
+      {items.map(comment => <li key={comment.id}>
+        <button className="review-comment-item" type="button" aria-label={comment.text} onClick={() => onFocus(comment)}>
+          <span className="review-comment-text">{comment.text}</span>
+          <span className="review-comment-meta">{comment.partName} · {dateLabel(comment.createdAt)} {clockTime(comment.createdAt)}</span>
+        </button>
+      </li>)}
+    </ul>}
+  </>;
+  if (drawerOpened !== undefined) return <Drawer opened={drawerOpened} onClose={onClose} title="Комментарии" position="bottom" size="auto"
+    classNames={{ content: 'cad-import-tools' }} closeButtonProps={{ 'aria-label': 'Закрыть комментарии' }}>
+    {onRefresh && <ActionIcon type="button" variant="default" aria-label="Обновить комментарии" onClick={onRefresh}>
+      <RefreshCw size={16} aria-hidden="true" /></ActionIcon>}
+    {contents}
+  </Drawer>;
   return <aside className="decor-panel review-comments-panel" role="dialog" aria-label="Комментарии"
     onKeyDown={event => {
       if (event.key === 'Escape') {
@@ -70,28 +96,18 @@ export function ReviewCommentsPanel({ items, error, onFocus, onClose, onRefresh,
         <button className="icon-button" type="button" aria-label="Закрыть комментарии" onClick={onClose}><X size={17} /></button>
       </div>
     </header>
-    {children}
-    {error && <p className="form-error" role="alert">{error}</p>}
-    {!items && !error && <p className="muted" role="status">Загружаем комментарии…</p>}
-    {items?.length === 0 && <p className="muted">Комментариев пока нет.</p>}
-    {!!items?.length && <ul className="review-comments-list scrollable">
-      {items.map(comment => <li key={comment.id}>
-        <button className="review-comment-item" type="button" aria-label={comment.text} onClick={() => onFocus(comment)}>
-          <span className="review-comment-text">{comment.text}</span>
-          <span className="review-comment-meta">{comment.partName} · {dateLabel(comment.createdAt)} {clockTime(comment.createdAt)}</span>
-        </button>
-      </li>)}
-    </ul>}
+    {contents}
   </aside>;
 }
 
 const noPoll = () => false;
 
-export function OwnerReviewComments({ projectId, revisionId, onFocus, onExpired }: {
+export function OwnerReviewComments({ projectId, revisionId, onFocus, onExpired, compactTrigger = false }: {
   projectId: string;
   revisionId: string;
   onFocus: (comment: ReviewComment) => void;
   onExpired: SessionExpired;
+  compactTrigger?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const read = useCallback(async (signal: AbortSignal) => {
@@ -100,8 +116,9 @@ export function OwnerReviewComments({ projectId, revisionId, onFocus, onExpired 
   }, [projectId, revisionId]);
   const comments = useCadRead(read, noPoll, onExpired, open);
   return <>
-    <ReviewCommentsButton open={open} onClick={() => setOpen(previous => !previous)} />
-    {open && <ReviewCommentsPanel items={comments.data} error={comments.error}
+    <ReviewCommentsButton open={open} iconOnly={compactTrigger} onClick={() => setOpen(previous => !previous)} />
+    {(open || compactTrigger) && <ReviewCommentsPanel items={comments.data} error={comments.error}
+      drawerOpened={compactTrigger ? open : undefined}
       onFocus={comment => { onFocus(comment); setOpen(false); }}
       onClose={() => setOpen(false)} onRefresh={() => comments.refresh()} />}
   </>;

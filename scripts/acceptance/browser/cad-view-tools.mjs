@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { cadAcceptanceOrigin } from './cad-import.mjs';
+import { cadAcceptanceOrigin, selectViewerTab } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
@@ -38,7 +38,7 @@ async function json(response, expected) {
 }
 
 async function toolsPanel(page) {
-  const trigger = page.getByRole('button', { name: toolsName, exact: true });
+  const trigger = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
   await trigger.click();
   const dialog = page.getByRole('dialog', { name: toolsName, exact: true });
   await dialog.waitFor();
@@ -69,6 +69,8 @@ async function openModel(page, url, glbUrl) {
 }
 
 async function snapshot(page, dialog) {
+  const [previousTab] = await dialog.getByRole('tab', { selected: true }).allTextContents();
+  await selectViewerTab(dialog, 'Вид');
   await renderedFrames(page, 2);
   const expectedSize = await modelOf(page).locator('canvas').first().evaluate(canvas => [canvas.width, canvas.height]);
   assert.ok(expectedSize.every(size => size > 1), 'В браузере измерена область 3D');
@@ -80,6 +82,7 @@ async function snapshot(page, dialog) {
   const png = await readFile(await download.path());
   assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], expectedSize, 'Снимок содержит всю видимую сцену');
+  if (previousTab && previousTab.trim() !== 'Вид') await selectViewerTab(dialog, previousTab.trim());
   return png;
 }
 
@@ -120,21 +123,26 @@ async function checkXray(page, normalFrame) {
   const group = page.getByRole('group', { name: 'Отображение панелей', exact: true });
   const xray = group.getByRole('button', { name: 'Рентген', exact: true });
   const revision = await modelOf(page).getAttribute('data-model-revision');
+  const insideTools = !await group.isVisible();
+  const alreadyOpen = insideTools ? await toolsPanel(page) : undefined;
   await xray.press('Enter');
   assert.equal(await xray.getAttribute('aria-pressed'), 'true');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-  const tools = await toolsPanel(page);
+  const tools = alreadyOpen ?? await toolsPanel(page);
+  await selectViewerTab(tools, 'Линейка');
   assert.equal(await tools.getByRole('button', { name: 'Линейка', exact: true }).isEnabled(), true);
+  await selectViewerTab(tools, 'Вид');
   const transparentFrame = await snapshot(page, tools);
   const changed = await pixelDifference(page, normalFrame, transparentFrame);
   visiblyChanged(changed, 'Рентген должен заметно изменить изображение модели');
   await page.keyboard.press('Escape');
   await tools.waitFor({ state: 'hidden' });
+  const reopened = insideTools ? await toolsPanel(page) : undefined;
   const opaque = group.getByRole('button', { name: 'Закрашенные панели', exact: true });
   await opaque.click();
   assert.equal(await opaque.getAttribute('aria-pressed'), 'true');
   assert.equal(await xray.getAttribute('aria-pressed'), 'false');
-  const after = await toolsPanel(page);
+  const after = reopened ?? await toolsPanel(page);
   const restored = await pixelDifference(page, normalFrame, await snapshot(page, after));
   assert.ok(restored.changed <= restored.pixels * .001 && restored.meanRgbDelta <= .015 && restored.alpha === 0,
     `Переключение восстанавливает прежнее оформление (${JSON.stringify(restored)})`);
@@ -192,6 +200,7 @@ try {
   const tools = await toolsPanel(page);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   const closed = await snapshot(page, tools);
+  await selectViewerTab(tools, 'Анимации');
   await tools.getByRole('button', { name: 'Открыть ' + motion.label, exact: true }).click();
   const openMechanism = tools.getByRole('button', { name: 'Закрыть ' + motion.label, exact: true });
   await openMechanism.waitFor();
@@ -218,7 +227,7 @@ try {
     `Кадр после сброса стабилен (${JSON.stringify(repeatedDiff)})`);
   await page.keyboard.press('Escape');
   await tools.waitFor({ state: 'hidden' });
-  await page.getByRole('button', { name: toolsName, exact: true }).and(page.locator(':focus')).waitFor();
+  await page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u }).and(page.locator(':focus')).waitFor();
   const unchanged = (await json(await owner.request.get(projectPath), 200)).project;
   assert.equal(unchanged.revisions[0].id, revision, 'Инструменты просмотра не создают новую редакцию');
   const ownerXray = await checkXray(page, restored);
