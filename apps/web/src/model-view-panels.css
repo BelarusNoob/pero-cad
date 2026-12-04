@@ -238,21 +238,46 @@
   z-index: 3;
   order: -1;
   align-self: flex-start;
-  margin-block-start: var(--viewer-edge-top);
+  margin-block-start: var(--viewer-tree-top, var(--viewer-edge-top));
   margin-inline-start: var(--viewer-edge-left);
 }
 .model-body.model-body-desktop-tools > .viewport .viewer-desktop-actions {
   position: absolute;
-  inset-block-start: var(--viewer-edge-top);
+  inset-block-start: calc(var(--viewer-edge-top) + 52px);
   inset-inline: auto var(--viewer-edge-right);
   margin: 0;
   flex-flow: column nowrap;
 }
 .model-body.model-body-desktop-tools > .viewport .viewer-desktop-actions-with-utilities {
-  inset-block-start: calc(var(--viewer-edge-top) + 52px);
+  inset-block-start: calc(var(--viewer-edge-top) + 104px);
+}
+.model-body.model-body-desktop-tools:not(.model-body-fullscreen) > .viewport .viewer-desktop-actions {
+  inset-block-start: max(7rem, calc(50% - 7rem));
+}
+.viewer-desktop-top-actions {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: var(--viewer-edge-top);
+  inset-inline-end: var(--viewer-edge-right);
+}
+@media (max-height: 540px) {
+  .model-body-desktop-tools > .viewport .viewer-desktop-top-actions {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+  .model-body.model-body-desktop-tools > .viewport .viewer-desktop-actions,
+  .model-body.model-body-desktop-tools:not(.model-body-fullscreen) > .viewport .viewer-desktop-actions {
+    inset-block-start: calc(var(--viewer-edge-top) + 48px);
+    max-block-size: calc(100% - var(--viewer-edge-top) - 48px);
+    gap: 2px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    pointer-events: auto;
+  }
 }
 .model-body.model-body-desktop-tools > .viewport .viewer-popover.part-popover {
-  --viewer-tree-offset: calc(var(--viewer-edge-top) + 42px);
+  --viewer-tree-offset: calc(var(--viewer-tree-top, var(--viewer-edge-top)) + 42px);
   inset-block: var(--viewer-tree-offset) auto;
   inset-inline: var(--viewer-edge-left) auto;
   max-block-size: calc(100% - var(--viewer-tree-offset) - var(--viewer-dock-clearance));
@@ -260,7 +285,7 @@
   overscroll-behavior: contain;
 }
 .model-body.model-body-desktop-tools > .viewport:has(> .viewport-load) .viewer-popover.part-popover {
-  --viewer-tree-offset: calc(var(--viewer-edge-top) + 77px);
+  --viewer-tree-offset: calc(var(--viewer-tree-top, var(--viewer-edge-top)) + 77px);
 }
 .model-body-desktop-tools .viewer-popover.part-popover .part-options {
   max-block-size: none;

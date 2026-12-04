@@ -14,7 +14,7 @@ export function ViewerMeasurement({ points, focusRef, onClear, onClose }: {
 }) {
   const [first, second] = points;
   const distance = first && second ? measurementDistance(first, second) : undefined;
-  return <section className="viewer-measurement" ref={focusRef} tabIndex={-1} aria-label="Линейка"
+  return <section className="viewer-measurement" ref={focusRef} tabIndex={-1} aria-label="Линейка" data-viewport-obstacle
     data-measurement-count={points.length} data-measurement-mm={distance} data-snap-first={first?.snap} data-snap-second={second?.snap}>
     <div role="status" className="viewer-measurement-result">
       <Text size="sm" className="viewer-measurement-line" fw={distance === undefined ? undefined : 650}>

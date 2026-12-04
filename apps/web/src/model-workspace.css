@@ -1,5 +1,11 @@
 .model-workspace-scene { display: contents; }
 
+.cad-workspace:has(> .model-workspace-desktop),
+.pero-assigned-assembly:has(> .model-workspace-desktop) {
+  min-block-size: 0;
+  overflow: hidden;
+}
+
 .workspace-panel.model-workspace.model-workspace-desktop {
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(17rem, 26vw, 22rem);
@@ -19,6 +25,19 @@
   display: flex;
   flex-direction: column;
 }
+
+.model-workspace-desktop .model-body-desktop-tools:not(.model-body-fullscreen) {
+  padding: 0;
+  gap: 0;
+}
+
+.model-workspace-desktop .model-body-desktop-tools:not(.model-body-fullscreen) > .viewport {
+  border: 0;
+  border-radius: 0;
+}
+
+.model-workspace-desktop .viewport-footer > .model-info { align-self: flex-end; }
+.model-workspace-desktop .viewport-footer > .viewer-measurement { pointer-events: auto; }
 
 .model-workspace-desktop .viewport-toolbar {
   position: relative;
@@ -54,13 +73,13 @@
   background: var(--sidebar);
 }
 
-.model-workspace-tabs {
+.model-workspace-tools > .model-workspace-tabs {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-block-size: 0;
 }
-.model-workspace-tabs > .mantine-ScrollArea-root { flex: 1; min-block-size: 0; }
+.model-workspace-tabs > .mantine-ScrollArea-root { flex: 1 1 0; min-block-size: 0; }
 .model-workspace-tabs .mantine-Tabs-list {
   display: grid;
   flex: 0 0 auto;
@@ -90,5 +109,7 @@
   inset-block-start: 8px;
   inset-inline-end: 8px;
 }
+
+.model-workspace .viewport .viewer-desktop-top-actions > .cad-viewport-utilities { position: static; }
 
 .model-workspace .cad-viewport-warning { color: var(--warning); }
