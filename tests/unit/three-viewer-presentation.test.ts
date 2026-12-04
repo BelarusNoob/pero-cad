@@ -191,6 +191,38 @@ it('сохраняет прямой отклик сенсорного управ
   expect(hooks.damping()).toBe(false);
 });
 
+it('вращает камеру без перерасчёта статичных деталей и обновляет подвижные детали', async () => {
+  const f = fixture(false, true);
+  await f.attach();
+  const wallMatrix = f.full.wall.matrixWorld.clone();
+  const drawerMatrix = f.full.drawer.matrixWorld.clone();
+  const local = vi.spyOn(f.full.wall, 'updateMatrix');
+  const world = vi.spyOn(f.full.wall.matrixWorld, 'multiplyMatrices');
+
+  f.viewer.setView('front');
+  f.viewer.setView('left');
+  expect(local.mock.calls.length).toBe(0);
+  expect(world.mock.calls.length).toBe(0);
+  expect(f.full.wall.matrixWorld.equals(wallMatrix)).toBe(true);
+
+  f.viewer.setOptions({ ...initial, motionTargets: new Map([['slide', 1]]) });
+  expect(f.full.drawer.matrixWorld.equals(drawerMatrix)).toBe(false);
+  expect(f.full.wall.matrixWorld.equals(wallMatrix)).toBe(true);
+});
+
+it('переиспользует штатное обновление матриц всего GLB с пользовательским обработчиком', async () => {
+  const f = fixture(false, true);
+  f.full.door.onBeforeRender = () => { f.full.wall.position.y += .1; };
+  await f.attach();
+  const local = vi.spyOn(f.full.wall, 'updateMatrix');
+  f.full.wall.position.y += .1;
+
+  f.viewer.setView('front');
+
+  expect(local).toHaveBeenCalledOnce();
+  expect(f.full.wall.matrixWorld.elements[13]).toBeCloseTo(f.full.wall.position.y);
+});
+
 it('при смене выбора обновляет материалы только прежней и новой детали', async () => {
   const f = fixture(false, true, true);
   await f.attach();
