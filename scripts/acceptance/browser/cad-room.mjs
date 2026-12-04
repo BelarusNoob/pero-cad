@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { revealDesktopSection } from './cad-import.mjs';
+import { pixelDifference } from './viewer-pixels.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -219,6 +220,43 @@ async function checkWalls(view, wallsShown) {
   assert.fail('После обратного переключения исходный вид помещения не восстановился.');
 }
 
+async function checkRoomEnvironment(page, model, scene) {
+  const parts = [...scene.panels, ...scene.solids ?? [], ...scene.previewParts ?? []];
+  const environment = parts.filter(part => part.moduleId === 'room-context' &&
+    (part.role === 'room-wall' || part.role === 'room-floor'));
+  assert.ok(environment.some(part => part.role === 'room-wall') && environment.some(part => part.role === 'room-floor'));
+  const view = await revealDesktopSection(page, 'Вид');
+  const toggle = view.getByRole('switch', { name: 'Окружение помещения', exact: true });
+  await toggle.waitFor({ timeout: 5000 });
+  assert.equal(await toggle.isChecked(), true);
+  const visible = count => model.and(page.locator(`[data-filter-visible-parts="${count}"]`)).waitFor();
+  await visible(parts.length);
+  const canvas = model.locator('canvas').first();
+  const original = await canvas.elementHandle();
+  const before = await canvas.screenshot({ animations: 'disabled' });
+  const glb = [];
+  const observe = request => {
+    if (new URL(request.url()).pathname.endsWith('/glb')) glb.push(request.url());
+  };
+  page.on('request', observe);
+  try {
+    await toggle.uncheck();
+    await visible(parts.length - environment.length);
+    const hidden = await pixelDifference(page, before, await canvas.screenshot({ animations: 'disabled' }));
+    assert.ok(hidden.changed > 16, 'Отключение окружения меняет кадр.');
+    await toggle.check();
+    await visible(parts.length);
+    const restored = await pixelDifference(page, before, await canvas.screenshot({ animations: 'disabled' }));
+    assert.ok(restored.changed <= restored.pixels * .001 && restored.meanRgbDelta <= .015,
+      'Повторное включение восстанавливает вид помещения.');
+    assert.ok(await canvas.evaluate((current, initial) => current === initial, original));
+    assert.deepEqual(glb, []);
+  } finally { page.off('request', observe); }
+  // Для проверки декоров фасад остаётся видимым со всех сторон.
+  await toggle.uncheck();
+  await visible(parts.length - environment.length);
+}
+
 async function runAiKitchens(page, context, project) {
   const projectPath = '/api/web/cad/planner/projects/' + project.id;
   const forms = [
@@ -317,7 +355,7 @@ async function runPlannerReview(page, context, project, revision) {
     await Promise.all([model.waitFor({ timeout: 45_000 }), secondModel.waitFor({ timeout: 45_000 })]);
     assert.equal(await model.getAttribute('data-model-revision'), revision);
     assert.equal(await secondModel.getAttribute('data-model-revision'), revision);
-    await checkWalls(second, false);
+    await checkRoomEnvironment(second, secondModel, source);
     const baseline = await canvas.screenshot();
     await selectPart();
     await guest.getByRole('menuitem', { name: 'Материал…', exact: true }).click();

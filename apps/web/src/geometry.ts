@@ -17,8 +17,14 @@ type ScenePart = Panel | Solid | PreviewPart;
 
 export const sceneParts = (scene: Scene): ScenePart[] => [...scene.panels, ...(scene.solids ?? []), ...(scene.previewParts ?? [])];
 
+const roomContextId = 'room-context';
+
+export function roomEnvironmentPartIds(parts: readonly Pick<Part, 'id' | 'moduleId' | 'role'>[]) {
+  return new Set(parts.filter(part => part.moduleId === roomContextId &&
+    (part.role === 'room-wall' || part.role === 'room-floor')).map(part => part.id));
+}
+
 export function displayRoomWalls(parts: readonly Pick<Part, 'id' | 'moduleId' | 'role'>[], hidden: Set<string>, visible?: boolean) {
-  const roomContextId = 'room-context';
   const wallIds = new Set(parts.filter(part => part.moduleId === roomContextId && part.role === 'room-wall').map(part => part.id));
   const wallsVisible = !wallIds.size || (visible ?? parts.every(part => part.moduleId === roomContextId));
   return { wallIds, wallsVisible, displayHidden: wallsVisible ? hidden : new Set([...hidden, ...wallIds]) };
