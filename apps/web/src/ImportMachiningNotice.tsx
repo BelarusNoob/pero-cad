@@ -13,7 +13,7 @@ const sectionsTitle = 'Сечения тел показаны контурами
 const warningsTitle = 'Предупреждения модели';
 const materialNotice = 'Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.';
 
-export function ImportMachiningNotice({ scene }: { scene: Scene }) {
+export function ImportMachiningNotice({ scene, forceCompact = false }: { scene: Scene; forceCompact?: boolean }) {
   const compact = useMediaQuery('(max-width: 47.99375em)', undefined, { getInitialValueInEffect: false });
   const [opened, { open, close }] = useDisclosure(false);
   const skippedByPart = new Map<string, { machining: number; edges: number }>();
@@ -67,7 +67,7 @@ export function ImportMachiningNotice({ scene }: { scene: Scene }) {
     {estimatedMaterials && <p className="cad-status" role="status">{materialNotice}</p>}
   </>;
 
-  if (!compact) return notices;
+  if (!compact && !forceCompact) return notices;
 
   return <>
     <div className="cad-import-warning-trigger">

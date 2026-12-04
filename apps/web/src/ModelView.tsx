@@ -719,16 +719,22 @@ export default function ModelView({
         <h3 id={`${panelId}-title`}>{panelTitles[panel]}</h3>
         {panelContents}
       </div>)}
-      {part && <div className="selected-part" aria-live="polite"><div className="selected-label"><i style={{ background: material?.color }} /><div><strong>{part.name}</strong><span>{[module?.name, groupName, material?.name].filter(Boolean).join(' · ')}</span></div></div>
-        <span className="part-measures">{part.max.map((value, index) => millimetres(value - part.min[index])).join(' × ')} мм</span>
-        <button className="icon-button" type="button" title="Скрыть деталь" aria-label="Скрыть деталь" onClick={() => hidePart(part.id)}><EyeOff size={17} /></button></div>}
-      <div className="viewport-help"><Mouse size={16} />{wallActive && view === 'top' ? <>
-        <span>Щелчок — вершина · Колесо — масштаб</span><span className="touch-help">Касание — вершина · Перетаскивание — черновик</span>
-      </> : placementMode === 'catalog' ? <>
-        <span>Щелчок — разместить · Esc — отменить</span><span className="touch-help">Коснитесь пола, чтобы разместить</span>
-      </> : placementMode === 'move' ? <>
-        <span>Перетаскивание — перенос · Щелчок — деталь</span><span className="touch-help">Перетащите объект · Два пальца — камера</span>
-      </> : <><span>Щелчок — деталь · Колесо — масштаб</span><span className="touch-help">Касание — деталь · Перетаскивание — вращение</span></>}</div>
+      <div className="viewport-footer">
+        {part && <div className="selected-part" aria-live="polite">
+          <div className="selected-label"><i style={{ background: material?.color }} /><div>
+            <strong>{part.name}</strong><span>{[module?.name, groupName, material?.name].filter(Boolean).join(' · ')}</span>
+          </div></div>
+          <span className="part-measures">{part.max.map((value, index) => millimetres(value - part.min[index])).join(' × ')} мм</span>
+          <button className="icon-button" type="button" title="Скрыть деталь" aria-label="Скрыть деталь" onClick={() => hidePart(part.id)}><EyeOff size={17} /></button>
+        </div>}
+        <div className="viewport-help"><Mouse size={16} />{wallActive && view === 'top' ? <>
+          <span>Щелчок — вершина · Колесо — масштаб</span><span className="touch-help">Касание — вершина · Перетаскивание — черновик</span>
+        </> : placementMode === 'catalog' ? <>
+          <span>Щелчок — разместить · Esc — отменить</span><span className="touch-help">Коснитесь пола, чтобы разместить</span>
+        </> : placementMode === 'move' ? <>
+          <span>Перетаскивание — перенос · Щелчок — деталь</span><span className="touch-help">Перетащите объект · Два пальца — камера</span>
+        </> : <><span>Щелчок — деталь · Колесо — масштаб</span><span className="touch-help">Касание — деталь · Перетаскивание — вращение</span></>}</div>
+      </div>
     </div>
     {rulerActive && <ViewerMeasurement points={points} focusRef={rulerFeedback}
       onClear={() => setMeasurement(undefined)} onClose={closeRuler} />}
