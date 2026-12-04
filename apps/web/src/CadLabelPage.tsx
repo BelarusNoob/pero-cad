@@ -1,26 +1,42 @@
 import { Alert, Button, Card, Group, Loader, Stack, Text, Title } from '@mantine/core';
 import { Box, Undo2 } from 'lucide-react';
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import { parseCadLabelKey } from '../../../packages/web-model/src/cad-label-key';
 import type { CadLabelLookup } from '../../../packages/web-model/src/cad-label-types';
 import { readCadLabel } from './cad-label-api';
 import { quantity, revisionNumber } from './format';
+import type { CadLabelRead } from './offline-label';
 import { useCadRead, type SessionExpired } from './use-cad-read';
 
 const noPoll = () => false;
 const grainText = { none: 'Направление текстуры не задано', x: 'Текстура вдоль ширины', y: 'Текстура вдоль высоты' };
+const loadLiveLabel = async (key: string, signal: AbortSignal): Promise<CadLabelRead> =>
+  ({ result: await readCadLabel(key, signal), fromCache: false });
 
-export function CadLabelPage({ labelKey, onHome, onOpen, onExpired, loadLabel = readCadLabel }: {
+export function CadLabelPage({ labelKey, onHome, onOpen, onExpired, loadLabel = loadLiveLabel, canShowCached }: {
   labelKey: string;
   onHome: () => void;
   onOpen: (result: CadLabelLookup) => void;
   onExpired: SessionExpired;
-  loadLabel?: (key: string, signal: AbortSignal) => Promise<CadLabelLookup>;
+  loadLabel?: (key: string, signal: AbortSignal) => Promise<CadLabelRead>;
+  canShowCached?: (result: CadLabelLookup) => boolean;
 }) {
   const valid = Boolean(parseCadLabelKey(labelKey));
   const read = useCallback((signal: AbortSignal) => loadLabel(labelKey, signal), [labelKey, loadLabel]);
-  const state = useCadRead(read, noPoll, onExpired, valid);
-  const result = state.data;
+  const { data, error, refresh } = useCadRead<CadLabelRead | null>(read, noPoll, onExpired, valid);
+  const recheckOnConnection = canShowCached !== undefined;
+  useEffect(() => {
+    if (!valid || !recheckOnConnection) return;
+    const recheck = () => refresh(null);
+    window.addEventListener('focus', recheck);
+    window.addEventListener('online', recheck);
+    return () => {
+      window.removeEventListener('focus', recheck);
+      window.removeEventListener('online', recheck);
+    };
+  }, [valid, recheckOnConnection, refresh]);
+  const cacheUnavailable = data?.fromCache && !canShowCached?.(data.result);
+  const result = error || cacheUnavailable ? undefined : data?.result;
   const label = result?.label;
   const size = label?.sizeMm?.map(value => quantity(value)).join(' × ');
 
@@ -28,7 +44,7 @@ export function CadLabelPage({ labelKey, onHome, onOpen, onExpired, loadLabel = 
     <Card component="section" withBorder className="pero-access-card" aria-label="Бирка PERO CAD">
       <Title order={1}>{label?.kind === 'part' ? `Деталь № ${label.number}` : label ? `Остаток № ${label.number}` : 'Бирка PERO CAD'}</Title>
       {!valid ? <Alert color="yellow" role="alert">Адрес бирки не распознан.</Alert>
-        : state.error ? <Alert color="red" role="alert">{state.error}</Alert>
+        : error || cacheUnavailable ? <Alert color="red" role="alert">{error || 'Редакция больше недоступна на устройстве.'}</Alert>
           : !result || !label ? <Group role="status" gap="xs"><Loader size="sm" /><Text size="sm">Открываем бирку…</Text></Group>
             : <Stack gap="xs">
               <Text fw={650}>{label.kind === 'part' ? label.name : label.materialName}</Text>

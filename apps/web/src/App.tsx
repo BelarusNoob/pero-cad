@@ -3,6 +3,7 @@ import { useMediaQuery } from '@mantine/hooks';
 import { Box, Check, CircleAlert, CircleHelp, Grid2X2, Home, LogIn, LogOut, Menu as MenuIcon, MessageSquare, Monitor, Moon, Ruler, Sun, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
+import type { CadLabelLookup } from '../../../packages/web-model/src/cad-label-types';
 import { api, ApiError, errorText, unconfirmedResponse } from './api';
 import { usePeroAppearance } from './appearance';
 import { Assemblers } from './Assemblers';
@@ -19,7 +20,7 @@ import { Dialog } from './Dialog';
 import { useCompactWorkspace } from './ModelWorkspaceLayout';
 import { readOfflineIdentity, setOfflineIdentity, useOfflineAssemblies, withOfflineRequestTimeout } from './offline-assembly';
 import { forgetAssemblyPushBinding } from './pwa-assembly-push';
-import { readOfflinePartLabel } from './offline-label';
+import { readAssemblyLabel, readOfflinePartLabel } from './offline-label';
 import { offlineAssemblerIdentity, restoreOfflineAssembler, useOfflineAssemblyAccess } from './offline-session';
 import { PwaHelp } from './PwaHelp';
 import { Brand } from './ProjectList';
@@ -244,6 +245,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const [passwordChanged, setPasswordChanged] = useState(false);
   const changingAccount = useRef(false);
   const sessionVersion = useRef(0);
+  const deniedOfflineLabels = useRef<{ accountKey?: string; keys: Set<string> }>({ keys: new Set() });
   const accountBusy = starting || switchingAccount;
   const confirming = confirmationToken !== undefined;
   const master = session?.role === 'master';
@@ -345,18 +347,19 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     setProject(next);
   }, [updateRecovery]);
 
-  const failRead = useCallback((failure: unknown) => {
+  const failRead = useCallback((failure: unknown, clearOffline = true) => {
     if (failure instanceof ApiError && failure.status === 401) {
       sessionVersion.current++;
       setSession(previous => ({ authenticated: false, demoAvailable: !!previous?.demoAvailable, registrationAvailable: previous?.registrationAvailable }));
       setOfflineAssemblyActive(false);
-      void setOfflineIdentity(undefined).catch(() => undefined);
+      if (clearOffline) void setOfflineIdentity(undefined).catch(() => undefined);
       current.current = undefined;
       setProject(undefined);
       resetRecovery();
     }
     setError(errorText(failure));
   }, [resetRecovery]);
+  const failAssemblerLabel = useCallback((failure: ApiError) => failRead(failure, false), [failRead]);
 
   const offlineAccessDenied = useCallback((failure: ApiError) => {
     if (!changingAccount.current) failRead(new ApiError(401, failure.message));
@@ -367,6 +370,19 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const loadOfflineLabel = useCallback((key: string, signal: AbortSignal) =>
     readOfflinePartLabel(key, offlineIdentity?.key, window.location.origin, signal, assemblyAccess.mayRead),
   [offlineIdentity?.key, assemblyAccess.mayRead]);
+  const loadAssemblerLabel = useCallback((key: string, signal: AbortSignal) => {
+    const accountKey = offlineIdentity?.key;
+    if (!accountKey) throw new ApiError(403, 'Сеанс сборщика недоступен.');
+    if (deniedOfflineLabels.current.accountKey !== accountKey) {
+      deniedOfflineLabels.current = { accountKey, keys: new Set() };
+    }
+    return readAssemblyLabel(key, signal, { accountKey, offline: offlineAssemblyActive, denied: deniedOfflineLabels.current.keys, loadSaved: loadOfflineLabel });
+  }, [offlineAssemblyActive, offlineIdentity?.key, loadOfflineLabel]);
+  const canShowSavedLabel = useCallback(({ assignmentId, projectId, revisionId }: CadLabelLookup) =>
+    assignmentId !== undefined && assemblyAccess.mayRead(assignmentId, revisionId) &&
+      offlineAssemblies.packages.some(({ manifest: { assignment } }) =>
+        assignment.id === assignmentId && assignment.projectId === projectId && assignment.revision.id === revisionId),
+  [assemblyAccess.mayRead, offlineAssemblies.packages]);
 
   const refreshCompletedTurn = useCallback((projectId: string, turnId: string) => {
     const poll = workPoll.current;
@@ -821,8 +837,10 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       <Loader size="sm" /><Text size="sm">Загрузка…</Text>
     </div></main>;
   } else if (route.label !== undefined && signedIn && !confirming && !session?.mustChangePassword) {
-    content = <CadLabelPage key={`${offlineIdentity?.key ?? ''}/${route.label}`} labelKey={route.label} onHome={goHome} onExpired={failRead}
-      loadLabel={offlineAssemblyActive ? loadOfflineLabel : undefined}
+    content = <CadLabelPage key={`${offlineIdentity?.key ?? ''}/${route.label}`} labelKey={route.label} onHome={goHome}
+      onExpired={offlineIdentity?.key ? failAssemblerLabel : failRead}
+      loadLabel={offlineIdentity?.key ? loadAssemblerLabel : undefined}
+      canShowCached={offlineIdentity?.key ? canShowSavedLabel : undefined}
       onOpen={result => {
         const part = result.label.kind === 'part' ? result.label.partId : undefined;
         navigate({ ...(result.assignmentId ? { assignment: result.assignmentId } : { cad: result.projectId }),

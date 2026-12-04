@@ -322,11 +322,16 @@ try {
   if (values['offline-package']) {
     const identityResponse = await assembler.request.get(api + 'session');
     assert.equal(identityResponse.status(), 200);
-    assert.match((await identityResponse.json()).offlineAssemblerKey ?? '', /^[a-f0-9]{64}$/u);
+    const { offlineAssemblerKey } = await identityResponse.json();
+    assert.match(offlineAssemblerKey ?? '', /^[a-f0-9]{64}$/u);
     const labelsReply = await owner.request.get(api + projectPath + '/revisions/' + revisionId + '/labels');
     assert.equal(labelsReply.status(), 200);
     const partLabel = (await labelsReply.json()).parts[0];
     assert.ok(partLabel?.key);
+    const labelPath = '/?label=' + encodeURIComponent(partLabel.key);
+    const labelUrl = api + 'cad/labels/' + encodeURIComponent(partLabel.key);
+    const labelHeading = page.getByRole('heading', { name: `Деталь № ${partLabel.number}`, exact: true });
+    const labelModel = page.getByRole('button', { name: 'Открыть деталь в 3D', exact: true });
     phase = 'готовность скачанного комплекта при задержке оболочки';
     await page.getByRole('button', { name: 'К назначениям', exact: true }).tap();
     const assignmentLink = page.locator(`a[href="/?assignment=${encodeURIComponent(assignment.id)}"]`);
@@ -388,6 +393,70 @@ try {
     await listRestored;
     await offlineStatus.waitFor({ state: 'hidden' });
     await assignmentLink.waitFor();
+
+    phase = 'скачанная бирка при недоступном API';
+    const missingLabel = 'Бирка не найдена или её редакция недоступна.';
+    let breakLabelRead = true;
+    const labelRead = route => breakLabelRead ? route.abort('failed') : route.fulfill({ status: 404, json: { error: missingLabel } });
+    const failedLabelRead = () => page.waitForEvent('requestfailed', {
+      predicate: request => request.url() === labelUrl && request.method() === 'GET',
+    });
+    await page.route(labelUrl, labelRead);
+    try {
+      const disconnected = failedLabelRead();
+      await page.evaluate(path => {
+        history.pushState(null, '', path);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      }, labelPath);
+      await disconnected;
+      assert.equal(await page.evaluate(() => navigator.onLine), true);
+      await labelHeading.waitFor();
+      await page.getByText('Редакция 01', { exact: true }).waitFor();
+      await labelModel.waitFor();
+
+      phase = 'подтверждённый отказ после открытия скачанной бирки';
+      breakLabelRead = false;
+      const denied = page.waitForResponse(response => response.url() === labelUrl && response.status() === 404);
+      await focus();
+      await denied;
+      await page.getByRole('alert').getByText(missingLabel, { exact: true }).waitFor();
+      await labelHeading.waitFor({ state: 'hidden' });
+      await labelModel.waitFor({ state: 'hidden' });
+
+      phase = 'запрет скачанной бирки после полной перезагрузки';
+      breakLabelRead = true;
+      const sessionRead = page.waitForResponse(response => response.url() === api + 'session' && response.ok() &&
+        response.request().method() === 'GET');
+      const coldFailure = failedLabelRead();
+      const [reloaded, savedSession] = await Promise.all([page.reload(), sessionRead, coldFailure]);
+      assert.equal(reloaded?.fromServiceWorker(), true);
+      const session = await savedSession.json();
+      assert.ok(session.authenticated && session.role === 'assembler' && session.offlineAssemblerKey === offlineAssemblerKey);
+      assert.equal(await page.evaluate(() => navigator.onLine), true);
+      await page.getByRole('alert').getByText('Бирка недоступна.', { exact: true }).waitFor();
+      assert.equal(await labelHeading.count(), 0);
+      assert.equal(await labelModel.count(), 0);
+      const savedRevision = await page.evaluate(key => new Promise((resolve, reject) => {
+        const opening = indexedDB.open('pero-offline-assembly-v1');
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const db = opening.result;
+          const read = db.transaction('packages').objectStore('packages').get(key);
+          read.onsuccess = () => { db.close(); resolve(read.result?.manifest.assignment.revision.id); };
+          read.onerror = () => { db.close(); reject(read.error); };
+        };
+      }), [offlineAssemblerKey, assignment.id]);
+      assert.equal(savedRevision, revisionId, 'Запрет бирки сохранился при физически существующей офлайн-редакции.');
+    } finally { await page.unroute(labelUrl, labelRead); }
+
+    phase = 'возврат серверного доступа к бирке';
+    const labelRestored = page.waitForResponse(response => response.url() === labelUrl && response.ok());
+    await focus();
+    const restoredLabel = await (await labelRestored).json();
+    assert.deepEqual([restoredLabel.assignmentId, restoredLabel.revisionId, restoredLabel.label.partId],
+      [assignment.id, revisionId, partLabel.partId]);
+    await labelHeading.waitFor();
+    await labelModel.waitFor();
 
     phase = 'холодный запуск при зависшей проверке сеанса';
     const coldStart = await assembler.newPage();
@@ -506,9 +575,9 @@ try {
       await page.keyboard.press('Escape');
       await assemblyDialog.waitFor({ state: 'hidden' });
 
-      await page.goto(base + '/?label=' + encodeURIComponent(partLabel.key));
-      await page.getByRole('heading', { name: `Деталь № ${partLabel.number}`, exact: true }).waitFor();
-      await page.getByRole('button', { name: 'Открыть деталь в 3D', exact: true }).tap();
+      await page.goto(base + labelPath);
+      await labelHeading.waitFor();
+      await labelModel.tap();
       await model.and(page.locator(`[data-selected-part="${partLabel.partId}"]`)).waitFor();
       assert.deepEqual(requests, [], 'Сцена и документы взяты из проверенного офлайн-комплекта.');
     } finally {
@@ -732,6 +801,7 @@ try {
     scannedLabel: values['scan-labels'] || undefined,
     offlinePackage: values['offline-package'] || undefined,
     liveOfflineFallback: values['offline-package'] || undefined,
+    liveOfflineLabel: values['offline-package'] || undefined,
     assemblyFeedback: values['assembly-feedback'] || undefined,
     offlineRetention: values['offline-retention'] || undefined,
     assemblyPush: values['assembly-push'] || undefined,

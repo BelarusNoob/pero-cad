@@ -145,7 +145,7 @@ function forgetOwner(stores: Stores) {
   stores.lease.clear();
   stores.feedback.clear();
   stores.suppression.clear();
-  stores.identity.delete(current);
+  stores.identity.clear();
 }
 
 export async function readOfflineIdentity(): Promise<OfflineIdentity | undefined> {
@@ -172,6 +172,50 @@ export async function setOfflineIdentity(identity?: OfflineIdentity): Promise<vo
     });
   });
   if (changed) publish();
+}
+
+type OfflineLabelOwner = Pick<OfflineLease, 'accountKey' | 'generation'>;
+const labelDenialKey = ({ generation }: OfflineLabelOwner, labelKey: string) => ['denied-label', generation, labelKey];
+const labelOwnerMatches = (owner: Owner | undefined, expected: OfflineLabelOwner) =>
+  owner?.identity.key === expected.accountKey && owner.generation === expected.generation;
+
+export async function readOfflineLabelOwner(accountKey: string, signal: AbortSignal): Promise<OfflineLabelOwner | null | undefined> {
+  if (typeof indexedDB === 'undefined') return;
+  return transaction<OfflineLabelOwner | null | undefined>('readonly', (stores, read, done) => {
+    read<Owner | undefined>(stores.identity.get(current), owner => {
+      if (!owner) { done(undefined); return; }
+      done(owner.identity.key === accountKey ? { accountKey, generation: owner.generation } : null);
+    });
+  }, signal);
+}
+
+export async function hasOfflineLabelDenial(expected: OfflineLabelOwner, labelKey: string, signal: AbortSignal): Promise<boolean> {
+  if (typeof indexedDB === 'undefined') return true;
+  return transaction<boolean>('readonly', (stores, read, done) => {
+    read<Owner | undefined>(stores.identity.get(current), owner => {
+      if (!labelOwnerMatches(owner, expected)) { done(true); return; }
+      read(stores.identity.get(labelDenialKey(expected, labelKey)), value => done(value === true));
+    });
+  }, signal);
+}
+
+export async function recordOfflineLabelDecision(expected: OfflineLabelOwner, labelKey: string,
+  decision: 'allow' | 'deny' | 'expire', signal: AbortSignal): Promise<boolean> {
+  if (typeof indexedDB === 'undefined') return false;
+  const applied = await transaction<boolean>('readwrite', (stores, read, done) => {
+    read<Owner | undefined>(stores.identity.get(current), owner => {
+      if (!labelOwnerMatches(owner, expected)) { done(false); return; }
+      if (decision === 'expire') forgetOwner(stores);
+      else {
+        const key = labelDenialKey(expected, labelKey);
+        if (decision === 'deny') stores.identity.put(true, key);
+        else stores.identity.delete(key);
+      }
+      done(true);
+    });
+  }, signal);
+  if (applied && decision === 'expire') publish();
+  return applied;
 }
 
 function packageTarget(assignment: OfflineAssignment): PackageTarget {
