@@ -17,6 +17,7 @@ import { createReviewMaterials, editableReviewParts, meshTextureSpace, panelText
 import type { ReviewMesh, ReviewSurfaceTexture } from './review-materials';
 import { createScenePreview } from './scene-preview';
 import type { Motion, Part, Scene, Vec2, Vec3 } from './types';
+import { createViewerAuxiliary } from './viewer-auxiliary';
 import { bindExplosion, planExplosion } from './viewer-explosion';
 import { drawViewerMeasurements, nearestLabelCenter } from './viewer-measurement-overlay';
 import type { ScreenRect, ScreenSegment } from './viewer-measurement-overlay';
@@ -65,6 +66,7 @@ export interface DisplayOptions {
   panelStyle: PanelStyle;
   motionTargets: MotionTargets;
   presentation?: ViewerDisplayPreferences;
+  auxiliaryObjectsVisible?: boolean;
 }
 
 interface PartMesh extends ReviewMesh {
@@ -198,7 +200,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const explosionPlan = planExplosion(sourceParts);
   const savedRoomWalls = sourceParts.some(part => part.moduleId === 'room-context' && part.role === 'room-wall');
   const sceneBounds = bounds(scene);
-  const emptyRoom = !sourceParts.length && (Boolean(initialWallEditor) || allowEmptyScene);
+  const auxiliaryObjects = scene.auxiliaryObjects;
+  const auxiliaryOnly = !sourceParts.length && Boolean(auxiliaryObjects?.length);
+  const emptyRoom = !sourceParts.length && !auxiliaryOnly && (Boolean(initialWallEditor) || allowEmptyScene);
   const hasRoomBounds = sceneBounds.size[0] > 0 && sceneBounds.size[2] > 0 &&
     [...sceneBounds.min, ...sceneBounds.max].every(Number.isFinite);
   const { min, max, size } = emptyRoom && !hasRoomBounds ? {
@@ -215,7 +219,15 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let dimensions = size;
   const fitBox = viewerBox(motionPlayer.envelope(cadBox, sourceParts));
   const floor = floorY(scene, min[1]) * .001;
-  fitBox.min.y = Math.min(fitBox.min.y, floor);
+  if (auxiliaryOnly) {
+    // Вспомогательные объекты задают только опорные точки, включая вырожденный габарит.
+    const minimumFrameSize = .5;
+    for (const axis of ['x', 'y', 'z'] as const) {
+      const padding = Math.max(0, minimumFrameSize - (fitBox.max[axis] - fitBox.min[axis])) / 2;
+      fitBox.min[axis] -= padding;
+      fitBox.max[axis] += padding;
+    }
+  } else fitBox.min.y = Math.min(fitBox.min.y, floor);
   const center = fitBox.getCenter(new T.Vector3());
   const fitDiagonal = fitBox.getSize(new T.Vector3()).length();
   const diameter = Math.max(...size) * .001;
@@ -303,6 +315,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   };
   let previewToken = 0;
   let options = initial;
+  let auxiliaryLayer: ReturnType<typeof createViewerAuxiliary> | undefined;
   let markedParts = new Set<string>();
   let numberLabels: Map<string, string> | undefined;
   let explosionAmount = 0;
@@ -462,6 +475,15 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     }
     outlineBatches?.flush(camera, outlineBatchesAllowed() && !hasVisibleOutlineBlocker());
     section?.renderOutline();
+    if (options.auxiliaryObjectsVisible && auxiliaryObjects?.length) {
+      const color = selectionColors(options.dark).accent;
+      if (!auxiliaryLayer) {
+        auxiliaryLayer = createViewerAuxiliary(auxiliaryObjects, depthSign, color);
+        world.add(auxiliaryLayer.group);
+        worldMatricesCurrent = false;
+      }
+      auxiliaryLayer.update(camera, color);
+    }
     const reuseWorldMatrices = cameraOnly && worldMatricesCurrent && coarsePointer && phase === 'ready' &&
       staticModelInstalled && motionPlayer.settled && motionPlayer.atBase && !explosionAmount &&
       !section && !shadows.enabled && !wallEditor && !placementEditor;
@@ -484,7 +506,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const authored = measurements.showAuthored ? scene.authoredDimensions ?? [] : [];
     const points = measurements.enabled && phase === 'ready' && motionPlayer.settled && !explosionAmount ? measurements.points : [];
     const showPartNumbers = options.presentation?.partNumbers === true;
-    const obstacles = options.dimensions || wallEditor?.active || authored.length || points.length || showPartNumbers ? measurementObstacles() : [];
+    const showOverallDimensions = options.dimensions && !auxiliaryOnly;
+    const obstacles = showOverallDimensions || wallEditor?.active || authored.length || points.length || showPartNumbers ? measurementObstacles() : [];
     const fixed: FixedMeasurements = { captions: [], strokes: [], obstacles };
     if (wallEditor?.active && wallEditor.draft && currentView === 'top') {
       const { start, end } = wallEditor.draft;
@@ -492,7 +515,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       const b = new T.Vector3(end.xMm * .001, 0, end.zMm * .001 * depthSign);
       measure(context, a, b, 22, wallCentimetres(wallLengthMm(start, end)) + ' см', fixed);
     }
-    if (options.dimensions) drawOverallDimensions(context, fixed);
+    if (showOverallDimensions) drawOverallDimensions(context, fixed);
     if (authored.length || points.length) drawViewerMeasurements(context, { authored, points, project: projectMeasurement,
       width: cssWidth, height: cssHeight, dark: options.dark, fixedStrokes: fixed.strokes, obstacles: fixed.obstacles,
       labelObstacles: showPartNumbers ? fixed.obstacles : undefined });
@@ -561,7 +584,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   async function capturePng(): Promise<Blob | undefined> {
     const source = renderer.domElement;
     const { width, height } = source;
-    if (abort.signal.aborted || (!model && !emptyRoom) || !host.clientWidth || !host.clientHeight || !width || !height) return;
+    if (abort.signal.aborted || (!model && !emptyRoom && !auxiliaryOnly) || !host.clientWidth || !host.clientHeight || !width || !height) return;
     let stop: (() => void) | undefined;
     try {
       const canvas = source.ownerDocument.createElement('canvas');
@@ -1008,6 +1031,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const leaveXray = options.panelStyle === 'xray' && next.panelStyle !== 'xray';
     const appearanceChanged = options.dark !== next.dark;
     options = next;
+    if (auxiliaryLayer) auxiliaryLayer.group.visible = next.auxiliaryObjectsVisible === true;
     shadows.setEnabled(next.presentation?.shadows === true);
     opaqueBatches?.setReceiveShadow(shadows.enabled);
     updateGrid();
@@ -1651,7 +1675,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   };
   const contextLost = (event: Event) => { event.preventDefault(); abort.abort(); report('unavailable'); };
   function loadFullModel() {
-    if (!url || loadingFullModel || abort.signal.aborted) return;
+    if (!url || auxiliaryOnly || loadingFullModel || abort.signal.aborted) return;
     loadingFullModel = true;
     report(model ? 'preview' : 'loading');
     void loadLocalGlb(url, abort.signal, preloadedGlb)
@@ -1705,11 +1729,11 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const reviewProjection = projection;
   if (initialWallEditor?.active) setView('top');
   resize();
-  if (!emptyRoom && !scene.previewParts?.length) {
+  if (!emptyRoom && !auxiliaryOnly && !scene.previewParts?.length) {
     // Параметрические детали можно показать до загрузки GLB с текстурами.
     try { install(createScenePreview(scene)); } catch { /* GLB по-прежнему может загрузиться. */ }
   }
-  if (emptyRoom) report('ready');
+  if (emptyRoom || auxiliaryOnly) report('ready');
   else if (url) loadFullModel();
   else report(model ? 'limited' : 'failed');
 
@@ -1784,6 +1808,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       wallLayer?.close();
       placementLayer?.close();
       section?.close();
+      auxiliaryLayer?.close();
       shadows.close();
       disposeScene(world, sharedMaterials);
       for (const material of sharedMaterials) material.dispose();

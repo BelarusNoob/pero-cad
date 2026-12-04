@@ -136,6 +136,12 @@ export default function ModelView({
   // A published revision is immutable. Chat polling may deserialize the same scene repeatedly.
   const savedScene = useMemo(() => revision.scene, [revision.id, glbUrl, hasScene]);
   const scene = savedScene ?? (canDrawWalls ? emptyRoom : undefined);
+  const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
+  const hasParts = parts.length > 0;
+  const hasAuxiliaryObjects = !!scene?.auxiliaryObjects?.length;
+  const auxiliaryOnly = hasAuxiliaryObjects && !hasParts;
+  const hasSceneObjects = hasParts || hasAuxiliaryObjects;
+  const canShowScene = hasSceneObjects || canShowEmpty;
   const [view, setView] = useState<View | undefined>(wallActive ? 'top' : 'iso');
   const [wallLengthInput, setWallLengthInput] = useState<string>();
   const [placementStatus, setPlacementStatus] = useState<PlacementStatus>();
@@ -147,8 +153,6 @@ export default function ModelView({
   const draftLength = draft && wallLengthMm(draft.start, draft.end);
   const manualLength = wallLengthInput !== undefined ? readWallLengthMm(wallLengthInput) : undefined;
   const [dimensions, setDimensions] = useState(true);
-  const canShowDimensions = showOverallDimensions && !wallActive && !replaceRoom;
-  const showDimensions = dimensions && canShowDimensions;
   const [panelStyle, setPanelStyle] = useState<PanelStyle>('color');
   const lastNonXrayPanelStyle = useRef<Exclude<PanelStyle, 'xray'>>('color');
   const [groups, setGroups] = useState(shown);
@@ -165,10 +169,11 @@ export default function ModelView({
   const [measurement, setMeasurement] = useState<{ scope: RulerScope; points: readonly ViewerMeasurementPoint[] }>();
   const [wallVisibility, setWallVisibility] = useState<{ revisionId: string; visible: boolean }>();
   const [environmentVisibility, setEnvironmentVisibility] = useState<{ revisionId: string; visible: boolean }>();
+  const [auxiliaryVisibility, setAuxiliaryVisibility] = useState<{ revisionId: string; visible: boolean }>();
   const [menu, setMenu] = useState<Menu>();
   const [toolsTab, setToolsTab] = useState<string | null>('view');
   const roleTab = toolsTab === 'drawings' || toolsTab === 'project' || toolsTab === 'analysis';
-  const removedToolsTab = roleTab && !compactActions?.[toolsTab];
+  const removedToolsTab = roleTab && !compactActions?.[toolsTab] || auxiliaryOnly && (toolsTab === 'ruler' || toolsTab === 'motion');
   const narrow = useMediaQuery('(max-width: 47.99375em)');
   const compact = compactWorkspace || narrow;
   const desktopChrome = !compact && Boolean(desktopTools?.hosts.view);
@@ -208,6 +213,12 @@ export default function ModelView({
   useLayoutEffect(() => {
     if (sharedDesktopTools && menu === 'tools') setMenu(undefined);
   }, [menu, sharedDesktopTools]);
+  const setPartsToolsHidden = desktopTools?.setPartsToolsHidden;
+  useLayoutEffect(() => {
+    if (!auxiliaryOnly || !setPartsToolsHidden) return;
+    setPartsToolsHidden(true);
+    return () => setPartsToolsHidden(false);
+  }, [auxiliaryOnly, setPartsToolsHidden]);
   const rulerFeedback = useRef<HTMLElement>(null);
   const rulerOrigin = useRef<HTMLElement | null>(null);
   const panelPopover = useRef<HTMLDivElement>(null);
@@ -227,7 +238,10 @@ export default function ModelView({
   currentPlacementEditor.current = placementEditor;
   const currentDraftLength = useRef(draftLength);
   currentDraftLength.current = draftLength;
-  const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
+  const auxiliaryObjectsVisible = hasAuxiliaryObjects && (auxiliaryVisibility?.revisionId === revision.id
+    ? auxiliaryVisibility.visible : auxiliaryOnly);
+  const canShowDimensions = showOverallDimensions && !wallActive && !replaceRoom && !auxiliaryOnly;
+  const showDimensions = dimensions && canShowDimensions;
   const panelAreas = useMemo(() => collectPanelAreas(scene), [scene]);
   const areaPickIds = useMemo(() => areaActive ? new Set(panelAreas.keys()) : undefined, [areaActive, panelAreas]);
   const currentAreaPickIds = useRef(areaPickIds);
@@ -286,7 +300,7 @@ export default function ModelView({
     return hidden;
   }, [viewHidden, placementEditor?.byPartId, placementEditor?.pending]);
   const options: DisplayOptions = { groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark,
-    panelStyle, motionTargets, presentation };
+    panelStyle, motionTargets, presentation, auxiliaryObjectsVisible };
   const settings = useRef(options);
   settings.current = options;
   // Правый клик по модели: при открытой панели декоров просто меняем целевую деталь.
@@ -386,7 +400,7 @@ export default function ModelView({
   useEffect(() => {
     const host = cameraHost.current;
     const overlay = dimensionsOverlay.current;
-    if (!host || !overlay || !scene || (!parts.length && !canShowEmpty) || unavailable) return;
+    if (!host || !overlay || !scene || !canShowScene || unavailable) return;
     try {
       setPlacementStatus(undefined);
       const instance = createViewer(host, overlay, scene, glbUrl, motions, settings.current,
@@ -412,7 +426,7 @@ export default function ModelView({
     } catch {
       setViewer({ phase: 'unavailable', parts: 0 });
     }
-  }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle, preloadedGlb, canShowEmpty, allowEmptyScene]);
+  }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle, preloadedGlb, canShowScene, canShowEmpty, allowEmptyScene]);
 
   useEffect(() => { controller.current?.setReviewAppearance(reviewTextures); }, [reviewTextures]);
   useEffect(() => { controller.current?.setFastenerHighlight(highlightedFasteners); }, [highlightedFasteners]);
@@ -481,7 +495,7 @@ export default function ModelView({
   }, [wallActive]);
 
   useEffect(() => { controller.current?.setOptions(settings.current); },
-    [groups, hiddenGroups, displayHidden, showDimensions, dark, panelStyle, motionTargets, presentation]);
+    [groups, hiddenGroups, displayHidden, showDimensions, dark, panelStyle, motionTargets, presentation, auxiliaryObjectsVisible]);
   useEffect(() => { controller.current?.setSelected(selected); }, [selected]);
 
   useEffect(() => {
@@ -822,7 +836,7 @@ export default function ModelView({
       }
       return;
     }
-    if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || plannerEditing || decorTarget ||
+    if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || !hasParts || plannerEditing || decorTarget ||
         (target !== cameraHost.current && target !== rulerFeedback.current)) return;
     const action = viewerShortcut(event);
     if (!action) return;
@@ -923,7 +937,7 @@ export default function ModelView({
     setMenu(undefined);
   }
 
-  if (!scene || (!parts.length && !canShowEmpty)) return <div className="empty-state">
+  if (!scene || !canShowScene) return <div className="empty-state">
     <Box size={32} /><h2>Модель ещё не создана</h2><p>Опишите изделие в переписке, чтобы собрать первую редакцию.</p>
     {viewportActions && <MantineGroup gap="xs">{viewportActions}</MantineGroup>}
     {fallbackActions}
@@ -993,7 +1007,9 @@ export default function ModelView({
       onChange={event => showEnvironment(event.currentTarget.checked)} />}
     {fasteners.length > 0 && !plannerEditing && <Switch label="Крепёж и фурнитура" labelPosition="left" checked={fastenersVisible}
       onChange={event => showFasteners(event.currentTarget.checked)} />}
-    {presentationSwitches.filter(([key]) => key !== 'partNumbers' || !compactWorkspace && !desktopChrome)
+    {hasAuxiliaryObjects && <Switch label="Вспомогательные объекты" labelPosition="left" checked={auxiliaryObjectsVisible}
+      onChange={event => setAuxiliaryVisibility({ revisionId: revision.id, visible: event.currentTarget.checked })} />}
+    {presentationSwitches.filter(([key]) => (!auxiliaryOnly || key === 'grid') && (key !== 'partNumbers' || !compactWorkspace && !desktopChrome))
       .map(([key, label]) => <Switch key={key} label={label} labelPosition="left" checked={presentation[key]}
       onChange={event => {
         const checked = event.currentTarget.checked;
@@ -1012,7 +1028,7 @@ export default function ModelView({
     else dismissMenu();
     setShortcutHelp(true);
   };
-  const shadingSettings = <Stack component="section" gap={6} role="group" aria-labelledby={`${panelId}-surfaces`}>
+  const shadingSettings = !auxiliaryOnly && <Stack component="section" gap={6} role="group" aria-labelledby={`${panelId}-surfaces`}>
     <Text component="h4" size="sm" fw={650} id={`${panelId}-surfaces`}>Отображение панелей</Text>
     <SimpleGrid type="container" cols={{ base: 1, '18rem': 2 }} spacing={6} className="viewer-surface-options">
       {panelStyles.map(style => <Button key={style.id} type="button" variant={style.id === panelStyle ? 'filled' : 'default'}
@@ -1063,7 +1079,7 @@ export default function ModelView({
         </MantineGroup>
       </Stack>}
     {renderTools('view', host)}
-    <Button type="button" variant="subtle" onClick={openShortcutHelp}>Все клавиши</Button>
+    {!auxiliaryOnly && <Button type="button" variant="subtle" onClick={openShortcutHelp}>Все клавиши</Button>}
   </Stack>;
   const motionTools = <Stack gap="sm">
     {motions.length > 0 && <Button type="button" variant="default" onClick={toggleAllMotions}>{allOpen ? 'Закрыть всё' : 'Открыть всё'}</Button>}
@@ -1137,28 +1153,28 @@ export default function ModelView({
     if (value !== 'view') finishPanelArea();
   }} keepMounted={false} className="viewer-compact-tabs">
     <Tabs.List aria-label="Разделы инструментов 3D">
-      <Tabs.Tab value="ruler">Линейка</Tabs.Tab>
+      {!auxiliaryOnly && <Tabs.Tab value="ruler">Линейка</Tabs.Tab>}
       <Tabs.Tab ref={defaultToolsTab} value="view">Вид</Tabs.Tab>
-      <Tabs.Tab value="motion">Анимации</Tabs.Tab>
+      {!auxiliaryOnly && <Tabs.Tab value="motion">Анимации</Tabs.Tab>}
       {compactActions?.drawings && <Tabs.Tab value="drawings">Чертежи</Tabs.Tab>}
       {compactActions?.project && <Tabs.Tab value="project">Проект</Tabs.Tab>}
       {compactActions?.analysis && <Tabs.Tab value="analysis">Проверка модели</Tabs.Tab>}
     </Tabs.List>
-    <Tabs.Panel value="ruler" pt="sm">{renderTools('ruler')}</Tabs.Panel>
+    {!auxiliaryOnly && <Tabs.Panel value="ruler" pt="sm">{renderTools('ruler')}</Tabs.Panel>}
     <Tabs.Panel value="view" pt="sm">{renderViewTools()}</Tabs.Panel>
-    <Tabs.Panel value="motion" pt="sm">{motionTools}</Tabs.Panel>
+    {!auxiliaryOnly && <Tabs.Panel value="motion" pt="sm">{motionTools}</Tabs.Panel>}
     {compactActions?.drawings && <Tabs.Panel value="drawings" pt="sm">{compactActions.drawings(closePanel, getToolsTrigger)}</Tabs.Panel>}
     {compactActions?.project && <Tabs.Panel value="project" pt="sm">{compactActions.project(closePanel, getToolsTrigger)}</Tabs.Panel>}
     {compactActions?.analysis && <Tabs.Panel value="analysis" pt="sm">{compactActions.analysis(closePanel, getToolsTrigger)}</Tabs.Panel>}
   </Tabs> : <Stack gap="md">
     {fullscreen.active && shadingSettings}
-    {renderTools()}
+    {!auxiliaryOnly && renderTools()}
     {presentationControls}
     {areaTools}
     {fullscreen.active && motions.length > 0 && <Button type="button" variant="default" onClick={toggleAllMotions}>
       {allOpen ? 'Закрыть всё' : 'Открыть всё'}
     </Button>}
-    {desktopChrome && fullscreen.active && <Button type="button" variant="subtle" onClick={openShortcutHelp}>Все клавиши</Button>}
+    {!auxiliaryOnly && desktopChrome && fullscreen.active && <Button type="button" variant="subtle" onClick={openShortcutHelp}>Все клавиши</Button>}
   </Stack> : null;
 
   const selectedGroupLabels = selectedGroupPaths && <Text className="viewer-hide-group-path" size="xs" lineClamp={2}
@@ -1196,10 +1212,10 @@ export default function ModelView({
     onKeyDown={handleViewerKey}>
     {snapshot === 'capturing' && <VisuallyHidden role="status">Готовим снимок PNG…</VisuallyHidden>}
     {snapshot === 'ready' && <VisuallyHidden role="status">Снимок PNG готов.</VisuallyHidden>}
-    {sharedDesktopTools && desktopTools?.hosts.ruler && createPortal(renderTools('ruler', desktopTools.hosts.ruler), desktopTools.hosts.ruler)}
+    {!auxiliaryOnly && sharedDesktopTools && desktopTools?.hosts.ruler && createPortal(renderTools('ruler', desktopTools.hosts.ruler), desktopTools.hosts.ruler)}
     {sharedDesktopTools && desktopTools?.hosts.view && createPortal(renderViewTools(desktopTools.hosts.view), desktopTools.hosts.view)}
-    {sharedDesktopTools && desktopTools?.hosts.motion && createPortal(motionTools, desktopTools.hosts.motion)}
-    {shortcutHelp && <Dialog title="Все клавиши" onClose={() => setShortcutHelp(false)}>
+    {!auxiliaryOnly && sharedDesktopTools && desktopTools?.hosts.motion && createPortal(motionTools, desktopTools.hosts.motion)}
+    {!auxiliaryOnly && shortcutHelp && <Dialog title="Все клавиши" onClose={() => setShortcutHelp(false)}>
       <Stack gap="xs">
         {viewerShortcuts.map(({ action, key, russian, shift, label }) => <MantineGroup key={action} justify="space-between">
           <Text size="sm">{label}</Text>
@@ -1239,15 +1255,15 @@ export default function ModelView({
         {glbUrl && <button type="button" className="text-action" onClick={() => controller.current?.loadFullModel()}>Повторить загрузку</button>}</div>}
       {!wallActive && placementStatus && <p className="viewer-placement-status" role="status"
         data-placement-valid={placementStatus.valid} data-placement-wall={placementStatus.wallId}>{placementStatus.label}</p>}
-      {compactWorkspace && parts.length > 0 ? <MantineGroup className="viewer-compact-top-actions" gap={6} wrap="nowrap">
+      {compactWorkspace && hasSceneObjects ? <MantineGroup className="viewer-compact-top-actions" gap={6} wrap="nowrap">
         {viewportActions}
         {fullscreenControl}
       </MantineGroup> : viewportActions}
-      {desktopChrome && parts.length > 0 && <ActionIcon ref={detailsButton} className="details-button viewer-structure-trigger"
+      {desktopChrome && hasParts && <ActionIcon ref={detailsButton} className="details-button viewer-structure-trigger"
         type="button" size={edgeSize} variant="default" aria-label="Структура модели" title="Структура модели" aria-expanded={panel === 'parts'}
         aria-controls={panel === 'parts' ? panelId : undefined} data-viewport-obstacle
         onClick={() => setMenu(panel === 'parts' ? undefined : 'parts')}><ListTree size={18} aria-hidden="true" /></ActionIcon>}
-      {(compactWorkspace || desktopChrome) && parts.length > 0 && <div
+      {(compactWorkspace || desktopChrome) && hasSceneObjects && <div
         className={`viewer-quick-actions${desktopChrome ? ' viewport-toolbar viewer-desktop-actions' : ''}${desktopChrome && viewportActions ? ' viewer-desktop-actions-with-utilities' : ''}`}
         role="group" aria-label="Быстрые действия 3D" data-viewport-obstacle>
         {!compactWorkspace && fullscreenControl}
@@ -1255,28 +1271,28 @@ export default function ModelView({
           onClick={() => controller.current?.zoomBy(1.2)}><Plus size={18} aria-hidden="true" /></ActionIcon>
         <ActionIcon type="button" size={edgeSize} variant="default" aria-label="Отдалить" title="Отдалить"
           onClick={() => controller.current?.zoomBy(1 / 1.2)}><Minus size={18} aria-hidden="true" /></ActionIcon>
-        {motions.length > 0 && <ActionIcon type="button" size={edgeSize} variant="default"
+        {hasParts && motions.length > 0 && <ActionIcon type="button" size={edgeSize} variant="default"
           aria-label={allOpen ? 'Закрыть все блоки' : 'Открыть все блоки'} title={allOpen ? 'Закрыть все блоки' : 'Открыть все блоки'}
           onClick={toggleAllMotions}>{allOpen ? <DoorClosed size={18} aria-hidden="true" /> : <DoorOpen size={18} aria-hidden="true" />}</ActionIcon>}
-        <ActionIcon type="button" size={edgeSize} variant={presentation.partNumbers ? 'filled' : 'default'}
+        {hasParts && <ActionIcon type="button" size={edgeSize} variant={presentation.partNumbers ? 'filled' : 'default'}
           aria-label="Номера деталей" title="Номера деталей" aria-pressed={presentation.partNumbers}
           onClick={() => setPresentation(previous => ({ ...previous, partNumbers: !previous.partNumbers }))}>
           <Hash size={18} aria-hidden="true" />
-        </ActionIcon>
-        <ActionIcon type="button" size={edgeSize} variant={panelStyle === 'xray' ? 'filled' : 'default'}
+        </ActionIcon>}
+        {hasParts && <ActionIcon type="button" size={edgeSize} variant={panelStyle === 'xray' ? 'filled' : 'default'}
           aria-label="Рентген" title="Рентген" aria-pressed={panelStyle === 'xray'}
-          onClick={toggleXray}><Eye size={18} aria-hidden="true" /></ActionIcon>
-        {compactWorkspace && <ActionIcon ref={detailsButton} className="details-button" type="button" size={edgeSize} variant="default"
+          onClick={toggleXray}><Eye size={18} aria-hidden="true" /></ActionIcon>}
+        {compactWorkspace && hasParts && <ActionIcon ref={detailsButton} className="details-button" type="button" size={edgeSize} variant="default"
           aria-label="Детали редакции" title="Поиск детали" aria-haspopup="dialog" aria-expanded={panel === 'parts'}
           aria-controls={panel === 'parts' ? panelId : undefined}
           onClick={() => setMenu(panel === 'parts' ? undefined : 'parts')}><Search size={18} aria-hidden="true" /></ActionIcon>}
-        <ActionIcon ref={layersButton} className="layers-button" type="button" size={edgeSize} variant="default"
+        {hasParts && <ActionIcon ref={layersButton} className="layers-button" type="button" size={edgeSize} variant="default"
           aria-label={canBatchHide ? 'Скрыть' : 'Группы деталей'} title={canBatchHide ? 'Скрыть' : 'Видимость объектов'}
           aria-haspopup={compactWorkspace ? 'dialog' : undefined} aria-expanded={panel === 'groups'}
           aria-controls={panel === 'groups' ? panelId : undefined}
           onClick={() => setMenu(panel === 'groups' ? undefined : 'groups')}>
           {canBatchHide ? <EyeOff size={18} aria-hidden="true" /> : <Layers3 size={18} aria-hidden="true" />}
-        </ActionIcon>
+        </ActionIcon>}
         {desktopChrome && !plannerEditing && <ActionIcon ref={toolsButton} className="viewer-tools-trigger" type="button" size={edgeSize}
           variant={panel === 'tools' ? 'filled' : 'default'} aria-label="Инструменты 3D" title="Инструменты 3D"
           aria-expanded={fullscreen.active ? panel === 'tools' : undefined} aria-controls={panel === 'tools' ? panelId : undefined}
@@ -1284,15 +1300,15 @@ export default function ModelView({
       </div>}
       {!compactWorkspace && !desktopChrome && <div className="viewport-toolbar">
         {cameraInToolbar && cameraPresets}
-        {parts.length > 0 && <div className="view-tools">
+        {hasSceneObjects && <div className="view-tools">
           {credits.length > 0 && <button className="viewer-tool" type="button" aria-label="Модели и лицензии" title="Модели и лицензии"
             onClick={() => setCreditsOpen(true)}><BookOpen size={16} aria-hidden="true" /></button>}
           {canShowDimensions && <button type="button" className="viewer-tool" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}><Ruler size={16} /><span>Размеры</span></button>}
-          <button ref={layersButton} type="button" className="viewer-tool layers-button" aria-expanded={panel === 'groups'}
+          {hasParts && <button ref={layersButton} type="button" className="viewer-tool layers-button" aria-expanded={panel === 'groups'}
             aria-controls={panel === 'groups' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}
             aria-label="Группы деталей" title="Группы деталей" onClick={() => setMenu(panel === 'groups' ? undefined : 'groups')}>
             <Layers3 size={16} /><ChevronDown className="layers-arrow" size={12} />
-          </button>
+          </button>}
           {fasteners.length > 0 && <button type="button" className="viewer-tool fastener-highlight-button" aria-pressed={highlightFasteners}
             aria-label="Подсветить крепёж" title="Подсветить крепёж" onClick={toggleFasteners}>
             <Wrench size={16} aria-hidden="true" />
@@ -1302,8 +1318,8 @@ export default function ModelView({
             aria-label="Инструменты 3D" title="Инструменты 3D" onClick={toggleTools}>
             <SlidersHorizontal size={16} aria-hidden="true" />
           </button>}
-          <ActionIcon type="button" variant="subtle" className="viewer-tool" title="Все клавиши" aria-label="Все клавиши"
-            onClick={openShortcutHelp}><Keyboard size={16} aria-hidden="true" /></ActionIcon>
+          {hasParts && <ActionIcon type="button" variant="subtle" className="viewer-tool" title="Все клавиши" aria-label="Все клавиши"
+            onClick={openShortcutHelp}><Keyboard size={16} aria-hidden="true" /></ActionIcon>}
           {fullscreenControl}
         </div>}
       </div>}
@@ -1386,19 +1402,20 @@ export default function ModelView({
           <span>Щелчок — разместить · Esc — отменить</span><span className="touch-help">Коснитесь пола, чтобы разместить</span>
         </> : placementMode === 'move' ? <>
           <span>Перетаскивание — перенос · Щелчок — деталь</span><span className="touch-help">Перетащите объект · Два пальца — камера</span>
-        </> : <><span>Щелчок — деталь · Колесо — масштаб</span><span className="touch-help">Касание — деталь · Перетаскивание — вращение</span></>}</div>
+        </> : auxiliaryOnly ? <><span>Колесо — масштаб</span><span className="touch-help">Перетаскивание — вращение</span></>
+          : <><span>Щелчок — деталь · Колесо — масштаб</span><span className="touch-help">Касание — деталь · Перетаскивание — вращение</span></>}</div>
       </div>
     </div>
     {rulerActive && <ViewerMeasurement points={points} focusRef={rulerFeedback}
       onClear={() => setMeasurement(undefined)} onClose={closeRuler} />}
-    {parts.length > 0 && (compactWorkspace ? <div className="viewer-compact-actions">
+    {hasSceneObjects && (compactWorkspace ? <div className="viewer-compact-actions">
       {hideActions}
       {areaActions}
       <Button ref={toolsButton} className="viewer-tools-trigger" type="button" variant="default" fullWidth
         aria-label="Меню инструментов 3D" aria-haspopup="dialog" leftSection={areaActive ? undefined : compactToolsIcon}
         disabled={plannerEditing} aria-expanded={panel === 'tools'} aria-controls={panel === 'tools' ? panelId : undefined}
         onClick={toggleTools}>{areaActive ? compactToolsIcon : 'Меню'}</Button>
-    </div> : (!desktopChrome || hidden.size > 0 || suspension > 1 || showOverallDimensions && size) && <div className="model-info">
+    </div> : hasParts && (!desktopChrome || hidden.size > 0 || suspension > 1 || showOverallDimensions && size) && <div className="model-info">
       <div className="model-stats">
         {!desktopChrome && <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={panel === 'parts'}
           aria-controls={panel === 'parts' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}

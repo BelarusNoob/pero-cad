@@ -1,4 +1,5 @@
 mod authored_dimensions;
+mod auxiliary_objects;
 mod geometry;
 mod gltf;
 mod material;
@@ -673,12 +674,11 @@ impl<'a> Converter<'a> {
         }
     }
 
-    fn render_root(&mut self, title: &str) -> Result<(usize, Option<SavedSectionPlane>)> {
-        let root = self
-            .model
-            .geometry
-            .iter()
-            .find(|run| run.def_index.is_none());
+    fn render_root(
+        &mut self,
+        title: &str,
+        root: Option<&'a GeometryRun>,
+    ) -> Result<(Option<usize>, Option<SavedSectionPlane>)> {
         self.locate_dimensions(root, &DMat4::IDENTITY, &[]);
         let (mut children, section_plane) = if let Some(root) = root {
             let section_plane = SavedSectionPlane::from_run(self.model, root, None)?;
@@ -725,12 +725,10 @@ impl<'a> Converter<'a> {
                 children.push(node);
             }
         }
-        if self.parts.is_empty() {
-            return Err("В файле SKP нет видимых граней или самостоятельных рёбер.");
-        }
-        let node = self
-            .gltf
-            .group(title, children, json!({ "moduleId": MODULE }));
+        let node = (!self.parts.is_empty()).then(|| {
+            self.gltf
+                .group(title, children, json!({ "moduleId": MODULE }))
+        });
         Ok((node, section_plane))
     }
 }
@@ -739,7 +737,15 @@ pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
     let model = source::decode(bytes)?;
     let mut converter = Converter::new(&model)?;
     let title = label(title, "Модель SketchUp");
-    let (root, section_plane) = converter.render_root(&title)?;
+    let root_run = model.geometry.iter().find(|run| run.def_index.is_none());
+    let (root, section_plane) = converter.render_root(&title, root_run)?;
+    let auxiliary = auxiliary_objects::collect(&model, root_run, &converter.visible)?;
+    let (min, max) = if root.is_some() {
+        converter.bounds.mm()
+    } else {
+        auxiliary_objects::bounds_mm(&auxiliary)
+            .ok_or("В файле SKP нет видимых граней или самостоятельных рёбер.")?
+    };
     let mut material_list: Vec<Value> = converter.paints.values().map(|paint| {
         let [red, green, blue] = paint.color;
         json!({ "id": paint.id, "name": paint.name, "kind": if paint.editable { "board" } else { "component" },
@@ -752,12 +758,14 @@ pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
             "color": format!("#{red:02X}{green:02X}{blue:02X}"), "thickness": 0, "unit": "шт" }),
         );
     }
-    let (min, max) = converter.bounds.mm();
     let dimensions =
         authored_dimensions::project(&model, &converter.visible, &converter.dimension_locations);
     let mut scene = json!({ "units": "mm", "name": title, "modules": [{ "id": MODULE, "name": title }],
         "materials": material_list, "panels": [], "groups": converter.groups,
         "previewParts": converter.parts, "bounds": { "min": min, "max": max } });
+    if !auxiliary.is_empty() {
+        scene["auxiliaryObjects"] = json!(auxiliary);
+    }
     if !dimensions.is_empty() {
         scene["authoredDimensions"] = json!(dimensions);
     }
@@ -769,6 +777,9 @@ pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
     }
     let scene_json =
         serde_json::to_vec(&scene).map_err(|_| "Не удалось записать метаданные SKP.")?;
-    let glb = converter.gltf.finish(&title, root)?;
+    let glb = match root {
+        Some(root) => converter.gltf.finish(&title, root)?,
+        None => Gltf::empty_scene()?,
+    };
     Ok(Converted { glb, scene_json })
 }

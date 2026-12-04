@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import type { SceneAuxiliaryObject } from './auxiliary-object.js';
 import { coordinate, face, hole, id, millingSchema, planeSchema, quaternion, scalar, segment, size, title, vec2, vec3 } from './geometry-schema.js';
 import { sceneEditSchema } from './scene-edits-schema.js';
 export { millingSchema, planeSchema, vec2 } from './geometry-schema.js';
@@ -470,6 +471,7 @@ export type Scene = {
   motionWarnings?: MotionWarning[];
   estimatedMotionIds?: string[];
   authoredDimensions?: AuthoredDimension[];
+  auxiliaryObjects?: SceneAuxiliaryObject[];
   /** Число экземпляров крепежа B3D, для которых в документе не подтверждена геометрия. */
   unresolvedB3dFasteners?: number;
   unresolvedB3dBendThickness?: number;
