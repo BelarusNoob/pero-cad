@@ -5,6 +5,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { pixelDifference } from './viewer-pixels.mjs';
 
 export function cadAcceptanceOrigin(value) {
   let target;
@@ -261,6 +262,34 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
         const highlight = await revealViewButton(page, 'Подсветить крепёж');
         await highlight.click();
         assert.equal(await highlight.getAttribute('aria-pressed'), 'true');
+        const view = await revealDesktopSection(page, 'Вид');
+        assert.ok(view, 'Открыта панель настроек отображения.');
+        const visibility = view.getByRole('switch', { name: 'Крепёж и фурнитура', exact: true });
+        await visibility.waitFor({ timeout: 5000 });
+        assert.equal(await visibility.isChecked(), true);
+        const canvas = model.locator('canvas').first();
+        const originalCanvas = await canvas.elementHandle();
+        const withFasteners = await canvas.screenshot({ animations: 'disabled' });
+        const reloads = [];
+        const observe = request => {
+          if (new URL(request.url()).pathname.endsWith('/glb')) reloads.push(request.url());
+        };
+        page.on('request', observe);
+        try {
+          await visibility.press('Space');
+          await model.and(page.locator('[data-filter-visible-parts="0"]')).waitFor();
+          const withoutFasteners = await canvas.screenshot({ animations: 'disabled' });
+          assert.ok((await pixelDifference(page, withFasteners, withoutFasteners)).changed > 16,
+            'Отключение крепежа меняет изображение на холсте.');
+          await visibility.press('Space');
+          await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+          const restored = await pixelDifference(page, withFasteners, await canvas.screenshot({ animations: 'disabled' }));
+          assert.ok(restored.changed <= restored.pixels * .001 && restored.meanRgbDelta <= .015,
+            'Крепёж и его подсветка видны снова.');
+          assert.equal(await highlight.getAttribute('aria-pressed'), 'true');
+          assert.ok(await canvas.evaluate((current, initial) => current === initial, originalCanvas));
+          assert.deepEqual(reloads, []);
+        } finally { page.off('request', observe); }
         await dismissViewTools(page);
         catalogue = { instances: entries.length, sharedMesh: true, unresolved: scene.unresolvedB3dFasteners, highlight: true };
       }
