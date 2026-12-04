@@ -8,6 +8,7 @@ use std::{
 
 const EPS: f64 = 1e-10;
 const M_PER_INCH: f64 = 0.0254;
+const MAX_PLANAR_STRIP_M: f64 = 2.54e-5;
 const MAX_FACE_CORNERS: usize = 8_192;
 const MIN_ABS_TEXTURE_Q: f32 = 1e-6;
 const MAX_ABS_TEXTURE_Q: f32 = 1e6;
@@ -397,6 +398,7 @@ pub fn triangulate(mesh: &Mesh, face: &MeshFace, budget: &mut usize) -> Result<F
     let mut vertex_ids = Vec::with_capacity(corners);
     let mut projected = Vec::with_capacity(corners);
     let mut ranges = Vec::with_capacity(face.holes.len() + 1);
+    let (mut min_offset, mut max_offset) = (f64::INFINITY, f64::NEG_INFINITY);
     for ring in rings {
         let start = local.len();
         for &index in ring {
@@ -406,18 +408,22 @@ pub fn triangulate(mesh: &Mesh, face: &MeshFace, budget: &mut usize) -> Result<F
                     .get(index as usize)
                     .ok_or("Некорректный индекс вершины SKP.")?,
             );
-            let offset = point - origin;
-            if !point.is_finite()
-                || point.abs().max_element() > 1e6
-                || offset.dot(normal).abs() > 1e-5
-            {
+            if !point.is_finite() || point.abs().max_element() > 1e6 {
                 return Err("Некорректная или неплоская грань SKP.");
             }
+            let signed_offset = point.dot(normal);
+            min_offset = min_offset.min(signed_offset);
+            max_offset = max_offset.max(signed_offset);
             local.push(point);
             vertex_ids.push(index);
+            let offset = point - origin;
             projected.push(DVec2::new(offset.dot(u), offset.dot(v)));
         }
         ranges.push(start..local.len());
+    }
+    // Ширина полосы по сохранённой нормали не зависит от начала обхода контура.
+    if max_offset - min_offset > MAX_PLANAR_STRIP_M {
+        return Err("Некорректная или неплоская грань SKP.");
     }
     check_rings(&projected, &ranges, budget)?;
     let area = ring_area(&projected[ranges[0].clone()]).abs()
@@ -630,6 +636,225 @@ mod test_support;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn warped_quad(strip_m: f64) -> (Mesh, MeshFace) {
+        let half = strip_m * 0.5;
+        let mesh = Mesh {
+            vertices: vec![
+                [0., 0., -half],
+                [0.4, 0., half],
+                [0.4, 0.3, -half],
+                [0., 0.3, half],
+            ],
+            ..Default::default()
+        };
+        let face = MeshFace {
+            outer: vec![0, 1, 2, 3],
+            normal: [0., 0., 1.],
+            ..Default::default()
+        };
+        (mesh, face)
+    }
+
+    fn assert_original_vertices(mesh: &Mesh, face: &MeshFace, shape: &FaceMesh) {
+        assert_eq!(shape.vertex_ids, face.outer);
+        let original: Vec<_> = face
+            .outer
+            .iter()
+            .map(|&id| mesh.vertices[id as usize])
+            .collect();
+        let preserved: Vec<_> = shape.local.iter().map(|point| point.to_array()).collect();
+        assert_eq!(preserved, original);
+        assert!(
+            shape
+                .normal
+                .abs_diff_eq(DVec3::from_array(face.normal).normalize(), 1e-15)
+        );
+    }
+
+    #[test]
+    fn admits_planar_strip_up_to_inclusive_limit_without_moving_vertices() {
+        for width in [2.54e-5 - 1e-9, 2.54e-5] {
+            let (mesh, mut face) = warped_quad(width);
+            for _ in 0..face.outer.len() {
+                let shape = triangulate(&mesh, &face, &mut 2_000).unwrap();
+                assert_original_vertices(&mesh, &face, &shape);
+                assert_eq!(shape.triangle_count(), 2);
+                assert!((ring_area(&shape.projected) - 0.12).abs() <= 1e-12);
+                face.outer.rotate_left(1);
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_planar_strip_over_limit_even_when_both_sides_are_within_limit() {
+        for width in [2.54e-5 + 1e-9, 4e-5] {
+            let (mesh, face) = warped_quad(width);
+            assert_eq!(
+                triangulate(&mesh, &face, &mut 2_000).err(),
+                Some("Некорректная или неплоская грань SKP.")
+            );
+        }
+    }
+
+    #[test]
+    fn counts_strip_width_across_disjoint_holes() {
+        let inside = 1.2e-5;
+        let mut mesh = Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [1., 1., 0.],
+                [0., 1., 0.],
+                [0.12, 0.2, -inside],
+                [0.12, 0.4, -inside],
+                [0.32, 0.4, -inside],
+                [0.32, 0.2, -inside],
+                [0.58, 0.5, inside],
+                [0.58, 0.7, inside],
+                [0.78, 0.7, inside],
+                [0.78, 0.5, inside],
+            ],
+            ..Default::default()
+        };
+        let face = MeshFace {
+            outer: vec![0, 1, 2, 3],
+            holes: vec![vec![4, 5, 6, 7], vec![8, 9, 10, 11]],
+            ..Default::default()
+        };
+        let accepted = triangulate(&mesh, &face, &mut 2_000).unwrap();
+        assert_eq!(accepted.triangle_count(), 14);
+
+        for vertex in &mut mesh.vertices[4..8] {
+            vertex[2] = -2e-5;
+        }
+        for vertex in &mut mesh.vertices[8..12] {
+            vertex[2] = 2e-5;
+        }
+        assert_eq!(
+            triangulate(&mesh, &face, &mut 2_000).err(),
+            Some("Некорректная или неплоская грань SKP.")
+        );
+    }
+
+    #[test]
+    fn keeps_tilted_strip_decision_when_the_first_vertex_changes() {
+        let mesh = Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [0.2, 0., -0.19996407897551574],
+                [0.2, 1., -0.2],
+                [0., 1., 0.000035921024484276616],
+            ],
+            ..Default::default()
+        };
+        let mut face = MeshFace {
+            outer: vec![0, 1, 2, 3],
+            normal: [1., 0., 1.],
+            ..Default::default()
+        };
+        let decisions: Vec<_> = (0..face.outer.len())
+            .map(|_| {
+                let result = triangulate(&mesh, &face, &mut 2_000);
+                if let Ok(ref shape) = result {
+                    assert_original_vertices(&mesh, &face, shape);
+                }
+                face.outer.rotate_left(1);
+                result.err()
+            })
+            .collect();
+        assert!(
+            decisions.iter().all(|decision| *decision == decisions[0]),
+            "{decisions:?}"
+        );
+        assert!(
+            decisions[0].is_none() || decisions[0] == Some("Некорректная или неплоская грань SKP.")
+        );
+    }
+
+    #[test]
+    fn rejects_crossing_contour_inside_planar_strip() {
+        let (mesh, mut face) = warped_quad(2.54e-5);
+        face.outer = vec![0, 2, 1, 3];
+        assert_eq!(
+            triangulate(&mesh, &face, &mut 2_000).err(),
+            Some("Контуры грани SKP пересекаются.")
+        );
+    }
+
+    #[test]
+    fn preserves_vertices_and_collada_uv_of_native_theater_faces() {
+        let model =
+            crate::source::decode(&test_support::fixture("third-party", "theater-2017.skp"))
+                .unwrap();
+        let visibility = Visibility::from_model(&model).unwrap();
+        // Лицевые UV из COLLADA с учётом порядка соответствующих вершин SKP.
+        let faces = [
+            (
+                40617,
+                [
+                    [-0.6426201, -0.5586554],
+                    [-0.6426201, -0.5386901],
+                    [-0.6426573, -0.5386901],
+                    [-1.2185653, -0.5386901],
+                    [-1.2185653, -0.5586554],
+                ],
+            ),
+            (
+                45162,
+                [
+                    [-12.1091448, 8.6142377],
+                    [-12.1100279, 8.6142327],
+                    [-12.1100281, 8.6140446],
+                    [-12.1085355, 8.4673984],
+                    [-12.1076529, 8.4674074],
+                ],
+            ),
+            (
+                45276,
+                [
+                    [10.7839119, 8.3945585],
+                    [10.7847948, 8.3945385],
+                    [10.7848003, 8.3947265],
+                    [10.7874795, 8.5413558],
+                    [10.7865969, 8.5413719],
+                ],
+            ),
+        ];
+        for (pid, expected_uvs) in faces {
+            let (mesh, face) = model
+                .geometry
+                .iter()
+                .find_map(|run| {
+                    run.mesh
+                        .faces
+                        .iter()
+                        .find(|face| face.pid == pid)
+                        .map(|face| (&run.mesh, face))
+                })
+                .expect("Грань сохранённого нативного исходника");
+            assert!(
+                visibility
+                    .visible(face.hidden, face.pid, face.layer)
+                    .unwrap()
+            );
+            let shape = triangulate(mesh, face, &mut 10_000).unwrap();
+            assert_original_vertices(mesh, face, &shape);
+            let size = model.applied_size_of(face.front_material.unwrap()).unwrap();
+            let uv = FaceUv::new(face, Side::Front, Some(size), false)
+                .unwrap()
+                .transform
+                .unwrap();
+            assert_eq!(shape.local.len(), expected_uvs.len());
+            for (point, expected) in shape.local.iter().zip(expected_uvs) {
+                let actual = DVec2::from_array(uv.apply(point.to_array()));
+                assert!(
+                    actual.abs_diff_eq(DVec2::from_array(expected), 1e-7),
+                    "Расхождение UV у грани {pid}"
+                );
+            }
+        }
+    }
 
     fn vertical_texture(tilt: f64, texture_scale: f64) -> (Mesh, MeshFace) {
         let mesh = Mesh {
