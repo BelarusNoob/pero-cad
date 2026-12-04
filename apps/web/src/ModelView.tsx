@@ -1,9 +1,10 @@
-import { ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, SimpleGrid, Stack, Tabs, Text, UnstyledButton } from '@mantine/core';
+import { ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, SimpleGrid, Stack, Switch, Tabs, Text, UnstyledButton } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Focus, Layers3, ListFilter,
   LoaderCircle, Menu as MenuIcon, Minus, Mouse, Plus, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { DecorPanel } from './DecorPanel';
 import { Dialog } from './Dialog';
 import { api } from './api';
@@ -12,6 +13,7 @@ import { bounds, displayRoomWalls, floorY, groupHierarchy, partGroup, sceneParts
 import type { View } from './geometry';
 import { PartActions } from './PartActions';
 import { PartTree } from './PartTree';
+import { useModelDisplayHost } from './ModelWorkspaceLayout';
 import { fastenerPartIds } from './part-tree';
 import type { PlacementEditor, PlacementHint } from './planner-placement-editor-types';
 import { placementKey } from './planner-placement-overlay';
@@ -20,8 +22,8 @@ import { sceneMotions } from './motions';
 import type { ReviewCamera } from './review-camera';
 import { editableReviewParts } from './review-materials';
 import type { ReviewSurfaceTexture } from './review-materials';
-import { createViewer } from './three-viewer';
-import type { DisplayOptions, PanelStyle, ViewerContext, ViewerDimensions, ViewerPick, ViewerState } from './three-viewer';
+import { createViewer, viewerDisplayDefaults } from './three-viewer';
+import type { DisplayOptions, PanelStyle, ViewerContext, ViewerDimensions, ViewerDisplayPreferences, ViewerPick, ViewerState } from './three-viewer';
 import type { CameraAngle } from './three-assets';
 import type { DecorItem, Motion, Part, Revision, Scene } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
@@ -47,6 +49,13 @@ const panelStyles: { id: PanelStyle; label: string }[] = [
   { id: 'color', label: 'Закрашенные панели' },
   { id: 'xray', label: 'Рентген' },
 ];
+const presentationSwitches = [
+  ['shadows', 'Тени'],
+  ['outlines', 'Контуры деталей'],
+  ['grid', 'Сетка основания'],
+  ['textures', 'Текстуры'],
+  ['partNumbers', 'Номера деталей'],
+] as const satisfies readonly [keyof ViewerDisplayPreferences, string][];
 const panelTitles = { groups: 'Видимость групп', parts: 'Детали редакции', tools: 'Инструменты 3D' };
 const noFastenerHighlight: readonly string[] = [];
 const noRulerPoints: readonly ViewerMeasurementPoint[] = [];
@@ -94,6 +103,8 @@ export default function ModelView({
   compactActions?: CompactWorkspaceActions;
 }) {
   const glbUrl = revision.glb?.url;
+  const displayHost = useModelDisplayHost();
+  const [presentation, setPresentation] = useState<ViewerDisplayPreferences>(viewerDisplayDefaults);
   const hasScene = Boolean(revision.scene);
   const canDrawWalls = Boolean(wallEditor);
   const canShowEmpty = canDrawWalls || allowEmptyScene;
@@ -214,7 +225,8 @@ export default function ModelView({
     for (const [partId, owner] of placementEditor.byPartId) if (staged.has(placementKey(owner))) hidden.add(partId);
     return hidden;
   }, [roomHidden, placementEditor?.byPartId, placementEditor?.pending]);
-  const options: DisplayOptions = { groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets };
+  const options: DisplayOptions = { groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark,
+    panelStyle, motionTargets, presentation };
   const settings = useRef(options);
   settings.current = options;
   // Правый клик по модели: при открытой панели декоров просто меняем целевую деталь.
@@ -367,7 +379,7 @@ export default function ModelView({
   }, [wallActive]);
 
   useEffect(() => { controller.current?.setOptions(settings.current); },
-    [groups, hiddenGroups, displayHidden, showDimensions, dark, panelStyle, motionTargets]);
+    [groups, hiddenGroups, displayHidden, showDimensions, dark, panelStyle, motionTargets, presentation]);
   useEffect(() => { controller.current?.setSelected(selected); }, [selected]);
 
   useEffect(() => {
@@ -672,6 +684,15 @@ export default function ModelView({
     <ActionIcon type="button" variant="subtle" className="fit-view" title="Вписать модель" aria-label="Вписать модель"
       onClick={fitView}><Focus size={16} aria-hidden="true" /></ActionIcon>
   </MantineGroup>;
+  const presentationControls = <Stack component="section" gap={4} className="viewer-presentation"
+    aria-labelledby={`${panelId}-presentation`}>
+    <Text component="h2" size="sm" fw={650} id={`${panelId}-presentation`}>Отображение</Text>
+    {presentationSwitches.map(([key, label]) => <Switch key={key} label={label} labelPosition="left" checked={presentation[key]}
+      onChange={event => {
+        const checked = event.currentTarget.checked;
+        setPresentation(previous => ({ ...previous, [key]: checked }));
+      }} />)}
+  </Stack>;
   const viewTools = compactWorkspace && panel === 'tools' ? <Stack gap="sm">
     <Stack component="section" gap={6} aria-labelledby={`${panelId}-views`}>
       <Text component="h4" size="sm" fw={650} id={`${panelId}-views`}>Ракурс</Text>
@@ -689,6 +710,7 @@ export default function ModelView({
           aria-pressed={style.id === panelStyle} onClick={() => changePanelStyle(style.id)}>{style.label}</Button>)}
       </SimpleGrid>
     </Stack>
+    {presentationControls}
     {(canShowDimensions || canToggleWalls || fasteners.length > 0 || credits.length > 0) &&
       <Stack component="section" gap={6} aria-labelledby={`${panelId}-model`}>
         <Text component="h4" size="sm" fw={650} id={`${panelId}-model`}>Модель</Text>
@@ -738,9 +760,10 @@ export default function ModelView({
     {compactActions?.drawings && <Tabs.Panel value="drawings" pt="sm">{compactActions.drawings(closePanel, getToolsTrigger)}</Tabs.Panel>}
     {compactActions?.project && <Tabs.Panel value="project" pt="sm">{compactActions.project(closePanel, getToolsTrigger)}</Tabs.Panel>}
     {compactActions?.analysis && <Tabs.Panel value="analysis" pt="sm">{compactActions.analysis(closePanel, getToolsTrigger)}</Tabs.Panel>}
-  </Tabs> : renderTools() : null;
+  </Tabs> : <Stack gap="md">{renderTools()}{!displayHost && presentationControls}</Stack> : null;
 
   return <div className={compactWorkspace ? 'model-body model-body-compact' : 'model-body'}>
+    {!compactWorkspace && displayHost && createPortal(presentationControls, displayHost)}
     {arRevision === revision.id && arContext && <Suspense fallback={<div className="cad-status" role="status">Загружаем примерку AR…</div>}>
       <ArPlacementDialog key={revision.id} context={arContext}
         number={revision.number} onClose={() => setArRevision(undefined)} focusAfterClose={getToolsTrigger} />

@@ -492,9 +492,8 @@ function ReviewViewer({ page, draft, setDraft, dark, opening }: {
       <button className="button small secondary" type="button" onClick={appearance.retryImages}>Повторить</button>
     </div>}
   </>;
-  const sidebar = !compact && !embedded && <ModelToolsAside>
+  const sidebar = !compact && !embedded && <ModelToolsAside heading={heading}>
     <Stack ref={toolsHost} gap="md" p="sm" className="cad-review-tools-content">
-      {heading}
       {stages}
       {original}
       {documentActions()}

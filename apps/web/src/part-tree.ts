@@ -11,6 +11,10 @@ type Branch = {
 type Leaf = { kind: 'part'; value: string; label: string; number: string; ordinal: number; part: Part; children?: undefined };
 export type PartTreeNode = Branch | Leaf;
 
+export function displayPartNumber(part: Pick<Part, 'sourcePartNumber'>, ordinal: number): string {
+  return part.sourcePartNumber?.trim() || String(ordinal);
+}
+
 export function buildPartTree(scene: Scene): PartTreeNode[] {
   const modules = new Map<string, Branch>(scene.modules.map(module => [
     module.id, { kind: 'module', value: 'module:' + module.id, label: module.name, children: [] },
@@ -29,10 +33,9 @@ export function buildPartTree(scene: Scene): PartTreeNode[] {
   }
   for (const [index, part] of sceneParts(scene).entries()) {
     const ordinal = index + 1;
-    const source = part.sourcePartNumber?.trim();
     const group = part.groupId && groups.get(part.groupId)?.moduleId === part.moduleId ? groupNodes.get(part.groupId) : undefined;
     (group ?? modules.get(part.moduleId) ?? legacy).children.push({
-      kind: 'part', value: 'part:' + part.id, label: part.name, part, ordinal, number: source || String(ordinal),
+      kind: 'part', value: 'part:' + part.id, label: part.name, part, ordinal, number: displayPartNumber(part, ordinal),
     });
   }
   return [...modules.values(), legacy].filter(module => module.children.length);

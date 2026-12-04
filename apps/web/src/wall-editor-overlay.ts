@@ -190,8 +190,13 @@ export function createWallEditorOverlay() {
     floor.material.color.set(dark ? pero[8] : pero[2]);
   }
 
+  function setGridVisible(visible: boolean) {
+    grid.visible = visible;
+    majors.visible = visible;
+  }
+
   setDark(false);
-  return { group, update, setDark, bounds: () => group.visible ? graphBounds : undefined, close() {
+  return { group, update, setDark, setGridVisible, bounds: () => group.visible ? graphBounds : undefined, close() {
     group.removeFromParent();
     grid.dispose(); majors.dispose();
     wallGeometry.dispose(); outlineGeometry.dispose();

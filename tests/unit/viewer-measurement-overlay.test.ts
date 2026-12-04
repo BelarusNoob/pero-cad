@@ -11,7 +11,7 @@ function dimension(id: string, y: number, anchor: Vec3): AuthoredDimension {
 }
 
 function paint(authored: readonly AuthoredDimension[], points: readonly ViewerMeasurementPoint[] = [],
-  obstacles: readonly ScreenRect[] = []) {
+  obstacles: readonly ScreenRect[] = [], labelObstacles?: ScreenRect[]) {
   const captions = new Map<string, ScreenRect>();
   const leaders: [number, number][] = [];
   const measureText = vi.fn((text: string) => ({ width: text.length * 5 }));
@@ -30,7 +30,7 @@ function paint(authored: readonly AuthoredDimension[], points: readonly ViewerMe
   };
   const project = vi.fn(([x, y]: Vec3) => [x, y] as const);
   drawViewerMeasurements(context as unknown as CanvasRenderingContext2D,
-    { authored, points, project, width: 320, height: 390, dark: false, obstacles });
+    { authored, points, project, width: 320, height: 390, dark: false, obstacles, labelObstacles });
   return { captions, leaders, project, measureText, lines };
 }
 
@@ -62,6 +62,15 @@ it('даёт активной линейке приоритет при совп�
   const { captions } = paint([dimension('Размер автора', 110, [145, 148, 0])], points);
   expect(captions.get('60 мм')).toMatchObject({ top: 139, bottom: 157 });
   expect(overlap(captions.get('60 мм')!, captions.get('Размер автора')!)).toBe(false);
+});
+
+it('передаёт занятые области нарисованных размеров для номеров деталей', () => {
+  const labelObstacles: ScreenRect[] = [];
+  const points: ViewerMeasurementPoint[] = [{ partId: 'p', snap: 'surface', point: [115, 160, 0] },
+    { partId: 'p', snap: 'surface', point: [175, 160, 0] }];
+  const { captions } = paint([dimension('Размер автора', 110, [145, 148, 0])], points, [], labelObstacles);
+  expect(captions.size).toBe(2);
+  expect(labelObstacles).toEqual([...captions.values()]);
 });
 
 it('ограничивает подбор подписей насыщенного SKP, сохраняя все линии', () => {

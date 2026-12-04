@@ -22,6 +22,7 @@ interface OverlayOptions {
   dark: boolean;
   obstacles: readonly ScreenRect[];
   fixedStrokes?: readonly ScreenSegment[];
+  labelObstacles?: ScreenRect[];
 }
 
 const labelHalfHeight = 9;
@@ -177,7 +178,7 @@ interface PlacedCaption {
 }
 
 export function drawViewerMeasurements(ctx: CanvasRenderingContext2D, options: OverlayOptions) {
-  const { authored, points, project, width, height, dark, obstacles, fixedStrokes = [] } = options;
+  const { authored, points, project, width, height, dark, obstacles, fixedStrokes = [], labelObstacles } = options;
   if ((!authored.length && !points.length) || width < 24 || height < 24) return;
   const screen = { left: 0, top: 0, right: width, bottom: height };
   const grid = new ScreenOccupancy(width, height);
@@ -332,5 +333,6 @@ export function drawViewerMeasurements(ctx: CanvasRenderingContext2D, options: O
     addCaption(guide);
   }
   for (const placed of captions) drawCaption(placed);
+  if (labelObstacles) for (const { box } of captions) labelObstacles.push(box);
   ctx.restore();
 }

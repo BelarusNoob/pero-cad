@@ -5,6 +5,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { cadAcceptanceOrigin } from './cad-import.mjs';
+import { pixelDifference } from './viewer-pixels.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
@@ -58,17 +59,19 @@ try {
   const prior = project.revisions[0];
   const priorPath = projectPath + '/revisions/' + prior.id;
   const scene = await json(await owner.request.get(priorPath + '/scene'), 200);
-  const selected = scene.materials.find(material => ['board', 'front'].includes(material.kind) && material.unit === 'м²' &&
+  const selected = scene.materials.filter(material => ['board', 'front'].includes(material.kind) && material.unit === 'м²' &&
     !/стекл|зеркал|\bglass\b|\bmirror\b/iu.test(material.name) && scene.panels.some(part => part.materialId === material.id));
-  assert.ok(selected);
-  const partIds = scene.panels.filter(part => part.materialId === selected.id).map(part => part.id).sort();
+  assert.ok(selected.length > 0);
+  const materials = new Set(selected.map(material => material.id));
+  const partIds = scene.panels.filter(part => materials.has(part.materialId)).map(part => part.id).sort();
   const glbBefore = await owner.request.get(priorPath + '/glb');
   assert.equal(glbBefore.status(), 200);
   const request = {
     headers: { 'Idempotency-Key': randomUUID() },
     multipart: {
       baseRevisionId: prior.id, modelSha256,
-      mappings: JSON.stringify([{ materialId: selected.id, fileId: 'oak', scaleMm: 450, scaleMmY: 300, rotationDeg: 90 }]),
+      mappings: JSON.stringify(selected.map(({ id }) => ({ materialId: id, fileId: 'oak',
+        scaleMm: 450, scaleMmY: 300, rotationDeg: 90 }))),
       'texture:oak': { name: 'дуб.png', mimeType: 'image/png', buffer: texture },
     },
   };
@@ -103,12 +106,65 @@ try {
     assert.equal(hash(await frozen.body()), textureSha256);
     assert.equal((await guest.request.get(imagePath, { maxRedirects: 0 })).status(), 404);
     const page = await guest.newPage();
-    await page.goto(base + '/#review=' + token);
-    await page.locator('[data-rendered-parts="80"]').waitFor({ timeout: 40_000 });
+    await page.addInitScript(({ width, height }) => {
+      for (const Constructor of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
+        if (!Constructor) continue;
+        const gl = Constructor.prototype;
+        for (const name of ['texImage2D', 'texSubImage2D']) {
+          const upload = gl[name];
+          const widthIndex = name === 'texImage2D' ? 3 : 4;
+          gl[name] = function(...args) {
+            if (this.canvas?.closest?.('.viewport-host') &&
+                ((args[widthIndex] === width && args[widthIndex + 1] === height) ||
+                 args.some(source => source?.width === width && source.height === height))) {
+              window.peroArchivedTextureUploaded = true;
+            }
+            return upload.apply(this, args);
+          };
+        }
+      }
+    }, { width: texture.readUInt32BE(16), height: texture.readUInt32BE(20) });
+    const reads = { glb: 0, image: 0 };
+    page.on('request', request => {
+      if (request.url() === prefix + '/review/glb') reads.glb++;
+      if (request.url() === imagePath) reads.image++;
+    });
+    await Promise.all([
+      page.waitForResponse(response => response.url() === imagePath && response.ok()),
+      page.goto(base + '/#review=' + token),
+    ]);
+    const model = page.locator('[data-model-phase="ready"][data-rendered-parts="80"]');
+    await model.waitFor({ timeout: 40_000 });
+    await page.waitForFunction(() => window.peroArchivedTextureUploaded === true);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    const canvas = model.locator('canvas');
+    const original = await canvas.elementHandle();
+    await page.getByRole('button', { name: 'Меню инструментов 3D', exact: true }).click();
+    const tools = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
+    const toggle = tools.getByRole('switch', { name: 'Текстуры', exact: true });
+    const snapshot = async () => {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const [capture] = await Promise.all([
+        page.waitForEvent('download'),
+        tools.getByRole('button', { name: 'Сохранить снимок PNG', exact: true }).click(),
+      ]);
+      return readFile(await capture.path());
+    };
+    assert.ok(await toggle.isChecked());
+    const decorated = await snapshot();
+    await toggle.press('Space');
+    assert.equal(await toggle.isChecked(), false);
+    const withoutTexture = await pixelDifference(page, decorated, await snapshot());
+    assert.ok(withoutTexture.strong > 16, `Без текстуры видимый кадр отличается (${JSON.stringify(withoutTexture)}).`);
+    await toggle.press('Space');
+    const restored = await pixelDifference(page, decorated, await snapshot());
+    assert.ok(restored.changed <= restored.pixels * .001 && restored.meanRgbDelta <= .015,
+      'Включение восстанавливает кадр с выбранным декором.');
+    assert.ok(await canvas.evaluate((current, initial) => current === initial, original));
+    assert.deepEqual(reads, { glb: 1, image: 1 });
     console.log(JSON.stringify({ scenario: 'cad-texture-folder', status: 'passed', project: submitted.id,
       prior: prior.id, current: derived.id, sourceSha256: modelSha256, textureSha256,
-      texturedParts: partIds.length, unchangedGlb: true, width: 390 }));
+      texturedParts: partIds.length, unchangedGlb: true, textureToggleRestoredFrame: true, width: 390 }));
   } finally {
     await owner.request.delete(projectPath + '/review/' + review.id);
   }
