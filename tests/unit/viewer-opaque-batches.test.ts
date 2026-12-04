@@ -2,16 +2,22 @@ import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { createViewerOpaqueBatches, opaqueBatchSourceLayer } from '../../apps/web/src/viewer-opaque-batches.js';
 
-function fixture() {
+function fixture(large = false) {
   const parent = new T.Group();
   const originals = new T.Group();
+  if (large) originals.matrixAutoUpdate = false;
   parent.add(originals);
   const material = new T.MeshStandardMaterial({ color: '#b98a53' });
-  const geometry = new T.BoxGeometry(1, 1, 1).toNonIndexed();
+  const segments = large ? 3 : 1;
+  const geometry = new T.BoxGeometry(1, 1, 1, segments, segments, segments).toNonIndexed();
   geometry.clearGroups();
   const meshes = Array.from({ length: 10 }, (_, index) => {
     const mesh = new T.Mesh(geometry, material);
     mesh.position.x = index * 3;
+    if (large) {
+      mesh.updateMatrix();
+      mesh.matrixAutoUpdate = false;
+    }
     originals.add(mesh);
     return mesh;
   });
@@ -93,6 +99,99 @@ it('оставляет зеркальные, индексированные и �
   expect(copies()[0].geometry.drawRange.count).toBe(7 * geometry.getAttribute('position').count);
   expect(meshes.slice(0, 3).every(mesh => mesh.layers.test(camera.layers))).toBe(true);
   expect(meshes.slice(3).every(mesh => !mesh.layers.test(camera.layers))).toBe(true);
+  batches.close();
+});
+
+it('рисует крупные копии общей геометрии, сохраняя исходные меши для выбора', () => {
+  const { parent, material, geometry, meshes, copies } = fixture(true);
+  const batches = createViewerOpaqueBatches(parent, meshes);
+  if (!batches) throw Error('Крупные копии общей геометрии не объединены.');
+  const [instanced] = copies();
+  if (!(instanced instanceof T.InstancedMesh)) throw Error('Ожидался InstancedMesh.');
+  const disposeBatch = vi.spyOn(instanced, 'dispose');
+  const disposeGeometry = vi.spyOn(geometry, 'dispose');
+  const disposeMaterial = vi.spyOn(material, 'dispose');
+  expect(copies()).toHaveLength(1);
+  expect(instanced.geometry).toBe(geometry);
+  expect(instanced.material).toBe(material);
+  batches.setEnabled(true);
+  batches.flush();
+  expect(instanced.count).toBe(10);
+  expect(meshes.every(mesh => mesh.visible && mesh.layers.mask === 1 << opaqueBatchSourceLayer)).toBe(true);
+
+  const ray = new T.Raycaster(new T.Vector3(3, 0, 3), new T.Vector3(0, 0, -1));
+  ray.layers.enable(opaqueBatchSourceLayer);
+  expect(ray.intersectObjects(meshes, false)[0]?.object).toBe(meshes[1]);
+
+  meshes[0].visible = false;
+  meshes[1].material = material.clone();
+  batches.update(meshes[0]);
+  batches.update(meshes[1]);
+  batches.flush();
+  expect(instanced.count).toBe(8);
+  expect(meshes[0].visible).toBe(false);
+  expect(meshes[1].layers.mask).toBe(1);
+
+  batches.setEnabled(false);
+  expect(instanced.visible).toBe(false);
+  expect(meshes.every(mesh => mesh.layers.mask === 1)).toBe(true);
+  batches.setEnabled(true);
+  batches.flush();
+  expect(instanced.count).toBe(8);
+  batches.close();
+  expect(copies()).toHaveLength(0);
+  expect(meshes.every(mesh => mesh.layers.mask === 1)).toBe(true);
+  expect(disposeBatch).toHaveBeenCalledOnce();
+  expect(disposeGeometry).not.toHaveBeenCalled();
+  expect(disposeMaterial).not.toHaveBeenCalled();
+});
+
+it('отсекает крупные копии при приближении камеры и не записывает прежний состав экземпляров заново', () => {
+  const { parent, meshes, copies } = fixture(true);
+  const batches = createViewerOpaqueBatches(parent, meshes);
+  if (!batches) throw Error('Крупные копии общей геометрии не объединены.');
+  const [instanced] = copies();
+  if (!(instanced instanceof T.InstancedMesh)) throw Error('Ожидался InstancedMesh.');
+  const camera = new T.OrthographicCamera(-14, 14, 14, -14, .1, 20);
+  camera.position.set(12, 0, 3);
+  batches.setEnabled(true);
+  batches.flush(camera);
+  expect(instanced.count).toBe(9);
+
+  camera.zoom = 14;
+  camera.updateProjectionMatrix();
+  batches.flush(camera);
+  expect(instanced.count).toBe(1);
+  const matrix = new T.Matrix4();
+  instanced.getMatrixAt(0, matrix);
+  expect(new T.Vector3().setFromMatrixPosition(matrix).x).toBe(12);
+  const visibleVersion = instanced.instanceMatrix.version;
+  camera.position.x += .1;
+  batches.flush(camera);
+  expect(instanced.instanceMatrix.version).toBe(visibleVersion);
+  camera.position.x = 15;
+  batches.flush(camera);
+  expect(instanced.instanceMatrix.version).toBeGreaterThan(visibleVersion);
+  instanced.getMatrixAt(0, matrix);
+  expect(new T.Vector3().setFromMatrixPosition(matrix).x).toBe(15);
+  batches.close();
+});
+
+it('оставляет крупные копии с зеркалом, сдвигом осей или отдельным ресурсом исходными мешами', () => {
+  const { parent, material, geometry, meshes, copies } = fixture(true);
+  meshes[0].scale.x = -1;
+  meshes[0].updateMatrix();
+  meshes[1].matrix.elements[4] = .25;
+  meshes[2].geometry = geometry.clone();
+  meshes[3].material = material.clone();
+  const batches = createViewerOpaqueBatches(parent, meshes);
+  if (!batches) throw Error('Крупные совместимые копии не объединены.');
+  const [instanced] = copies();
+  if (!(instanced instanceof T.InstancedMesh)) throw Error('Ожидался InstancedMesh.');
+  batches.setEnabled(true);
+  batches.flush();
+  expect(instanced.count).toBe(6);
+  expect(meshes.slice(0, 4).every(mesh => mesh.layers.mask === 1)).toBe(true);
   batches.close();
 });
 
