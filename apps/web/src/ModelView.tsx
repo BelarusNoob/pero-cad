@@ -156,7 +156,9 @@ export default function ModelView({
   const compact = compactWorkspace || narrow;
   const desktopChrome = !compact && Boolean(desktopTools?.hosts.view);
   const sharedDesktopTools = desktopChrome && !fullscreen.active;
+  const canBatchHide = (compactWorkspace || desktopChrome) && !plannerEditing;
   const panel = typeof menu === 'string' && (menu !== 'tools' || !plannerEditing && !sharedDesktopTools) ? menu : undefined;
+  const panelTitle = panel === 'groups' && canBatchHide ? 'Скрыть' : panel && panelTitles[panel];
   const panelId = useId();
   // В истории обзоров панель открывается внутри диалога Mantine. Escape обрабатывает верхняя панель.
   const drawerEscape = compact ? { 'data-mantine-stop-propagation': 'true' } : undefined;
@@ -170,6 +172,7 @@ export default function ModelView({
   const dimensionsOverlay = useRef<HTMLCanvasElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
   const layersButton = useRef<HTMLButtonElement>(null);
+  const choosePartsButton = useRef<HTMLButtonElement>(null);
   const toolsButton = useRef<HTMLButtonElement>(null);
   const defaultToolsTab = useRef<HTMLButtonElement>(null);
   const arOrigin = useRef<HTMLButtonElement>(null);
@@ -651,16 +654,19 @@ export default function ModelView({
       const ids = partsToHide;
       setHidden(previous => new Set([...previous, ...ids]));
     }
-    setPartsToHide(undefined);
-    focusViewport();
+    cancelHideSelection();
   }
 
-  function toggleHideSelection() {
-    if (partsToHide) { confirmHideParts(); return; }
+  function startHideSelection() {
     if (rulerActive) closeRuler();
     setSelected(undefined);
     setMenu(undefined);
-    setPartsToHide(new Set());
+    setPartsToHide(previous => previous ?? new Set());
+    focusViewport();
+  }
+
+  function cancelHideSelection() {
+    setPartsToHide(undefined);
     focusViewport();
   }
 
@@ -679,8 +685,7 @@ export default function ModelView({
     if (event.key === 'Escape' && !menu && !rulerActive && !creditsOpen && !decorTarget && !shortcutHelp) {
       if (partsToHide) {
         event.preventDefault();
-        setPartsToHide(undefined);
-        focusViewport();
+        cancelHideSelection();
       } else if (fullscreen.active) {
         event.preventDefault();
         fullscreen.exit();
@@ -695,7 +700,10 @@ export default function ModelView({
     switch (action) {
       case 'xray': toggleXray(); break;
       case 'ruler': if (!rulerActive) toggleRuler(cameraHost.current); break;
-      case 'hide': toggleHideSelection(); break;
+      case 'hide':
+        if (partsToHide) confirmHideParts();
+        else startHideSelection();
+        break;
       case 'fronts': showCategory('front', false); break;
       case 'backs': showCategory('back', false); break;
       case 'restore':
@@ -790,7 +798,7 @@ export default function ModelView({
   </span>;
   function restoreHidden() {
     setHidden(new Set());
-    if (compactWorkspace && panel) closePanel();
+    if (compactWorkspace && panel === 'parts') closePanel();
   }
   const modelDimensions = <>
     {suspension > 1 && <span className="floor-level">Низ от пола {millimetres(suspension)} мм</span>}
@@ -882,6 +890,14 @@ export default function ModelView({
   </Stack>;
   const activeToolsTab = removedToolsTab ? 'view' : toolsTab;
   const panelContents = panel === 'groups' ? <div className="layer-options scrollable">
+    {canBatchHide && <Stack gap={6} mb={6}>
+      <Text size="xs" c="dimmed">Касайтесь деталей на модели. Повторное касание снимает отметку.</Text>
+      <Button ref={choosePartsButton} type="button" variant="default" onClick={startHideSelection}>Несколько деталей</Button>
+      <Button type="button" variant="default" disabled={!hidden.size} onClick={() => {
+        choosePartsButton.current?.focus({ preventScroll: true });
+        restoreHidden();
+      }}>Показать скрытое</Button>
+    </Stack>}
     {presentGroups.map(group => <Checkbox key={group} className="layer-option" size={compact ? 'sm' : 'xs'}
       label={groupNames[group]} checked={groups[group]} {...drawerEscape} onChange={event => showCategory(group, event.currentTarget.checked)} />)}
     {!!scene.groups?.length && <div className="assembly-layers">{scene.groups.map(group => <Checkbox key={group.id}
@@ -919,6 +935,21 @@ export default function ModelView({
     </Button>}
     {desktopChrome && fullscreen.active && <Button type="button" variant="subtle" onClick={openShortcutHelp}>Все клавиши</Button>}
   </Stack> : null;
+
+  const hideActions = partsToHide ? <Stack className="viewer-hide-selection" gap={6} role="group"
+    aria-label="Выбор деталей для скрытия" data-viewport-obstacle>
+    {!compactWorkspace && <Text size="xs">Отметьте детали на модели. Повторное нажатие снимает отметку.</Text>}
+    <MantineGroup gap={6} justify="space-between">
+      <Text size="sm" role="status">Выбрано: {partsToHide.size}</Text>
+      <MantineGroup gap={6}>
+        <Button type="button" size="sm" disabled={!partsToHide.size} onClick={confirmHideParts}>Скрыть</Button>
+        <Button type="button" size="sm" variant="default" onClick={cancelHideSelection}>Отмена</Button>
+      </MantineGroup>
+    </MantineGroup>
+  </Stack> : canBatchHide && hidden.size > 0 ? <Button type="button" size="sm" variant="default" className="viewer-restore-hidden"
+    data-viewport-obstacle onClick={() => { restoreHidden(); focusViewport(); }}>
+    Показать скрытое · {hidden.size}
+  </Button> : null;
 
   return <div className={`model-body${compactWorkspace ? ' model-body-compact' : ''}${desktopChrome ? ' model-body-desktop-tools' : ''}${fullscreen.active ? ' model-body-fullscreen' : ''}`}
     onKeyDown={handleViewerKey}>
@@ -997,9 +1028,12 @@ export default function ModelView({
           aria-controls={panel === 'parts' ? panelId : undefined}
           onClick={() => setMenu(panel === 'parts' ? undefined : 'parts')}><Search size={18} aria-hidden="true" /></ActionIcon>}
         <ActionIcon ref={layersButton} className="layers-button" type="button" size={edgeSize} variant="default"
-          aria-label="Группы деталей" title="Видимость объектов" aria-haspopup={compactWorkspace ? 'dialog' : undefined} aria-expanded={panel === 'groups'}
+          aria-label={canBatchHide ? 'Скрыть' : 'Группы деталей'} title={canBatchHide ? 'Скрыть' : 'Видимость объектов'}
+          aria-haspopup={compactWorkspace ? 'dialog' : undefined} aria-expanded={panel === 'groups'}
           aria-controls={panel === 'groups' ? panelId : undefined}
-          onClick={() => setMenu(panel === 'groups' ? undefined : 'groups')}><Layers3 size={18} aria-hidden="true" /></ActionIcon>
+          onClick={() => setMenu(panel === 'groups' ? undefined : 'groups')}>
+          {canBatchHide ? <EyeOff size={18} aria-hidden="true" /> : <Layers3 size={18} aria-hidden="true" />}
+        </ActionIcon>
         {desktopChrome && !plannerEditing && <ActionIcon ref={toolsButton} className="viewer-tools-trigger" type="button" size={edgeSize}
           variant={panel === 'tools' ? 'filled' : 'default'} aria-label="Инструменты 3D" title="Инструменты 3D"
           aria-expanded={fullscreen.active ? panel === 'tools' : undefined} aria-controls={panel === 'tools' ? panelId : undefined}
@@ -1074,7 +1108,7 @@ export default function ModelView({
         projectId={projectId} baseRevisionId={revision.id} onPick={item => pickDecor(decorPart.id, item)}
         onDiscard={closeDecor} onSubmitted={commitDecor} />}
       {activeWarnings.length > 0 && <div className="movement-warnings scrollable" role="status">{activeWarnings.map(motion => <div className="movement-warning" key={motion.id}><TriangleAlert size={15} /><span>{warnings.get(motion.id)}</span></div>)}</div>}
-      {panel && (compact ? <Drawer opened position="bottom" title={panelTitles[panel]} onClose={closePanel}
+      {panel && (compact ? <Drawer opened position="bottom" title={panelTitle} onClose={closePanel}
         closeOnEscape={false} returnFocus={false} closeButtonProps={{ 'aria-label': 'Закрыть', ...drawerEscape }}
         overlayProps={{ backgroundOpacity: .48 }}
         classNames={{ content: `viewer-panel-drawer scrollable${compactWorkspace ? ' viewer-compact-panel' : ''}` }}
@@ -1087,15 +1121,11 @@ export default function ModelView({
         {panelContents}
       </Drawer> : <div ref={panelPopover} id={panelId} role="group" aria-labelledby={`${panelId}-title`} data-viewport-obstacle={desktopChrome || undefined}
         className={`viewer-popover ${panel === 'parts' ? 'part-popover' : panel === 'tools' ? 'viewer-tools-popover scrollable' : ''}`}>
-        <h3 id={`${panelId}-title`}>{panelTitles[panel]}</h3>
+        <h3 id={`${panelId}-title`}>{panelTitle}</h3>
         {panelContents}
       </div>)}
       <div className="viewport-footer">
-        {partsToHide && <MantineGroup className="viewer-hide-selection" gap={8} data-viewport-obstacle>
-          <Text size="sm" role="status">Выбрано {partsToHide.size}</Text>
-          <Button type="button" variant="default" disabled={!partsToHide.size} leftSection={<EyeOff size={16} aria-hidden="true" />}
-            onClick={confirmHideParts}>Скрыть</Button>
-        </MantineGroup>}
+        {!compactWorkspace && hideActions}
         {!cameraInToolbar && cameraPresets}
         {part && <div className="selected-part" aria-live="polite">
           <div className="selected-label"><i style={{ background: material?.color }} /><div>
@@ -1116,6 +1146,7 @@ export default function ModelView({
     {rulerActive && <ViewerMeasurement points={points} focusRef={rulerFeedback}
       onClear={() => setMeasurement(undefined)} onClose={closeRuler} />}
     {parts.length > 0 && (compactWorkspace ? <div className="viewer-compact-actions">
+      {hideActions}
       <Button ref={toolsButton} className="viewer-tools-trigger" type="button" variant="default" fullWidth
         aria-label="Меню инструментов 3D" aria-haspopup="dialog" leftSection={<MenuIcon size={17} aria-hidden="true" />}
         disabled={plannerEditing} aria-expanded={panel === 'tools'} aria-controls={panel === 'tools' ? panelId : undefined}

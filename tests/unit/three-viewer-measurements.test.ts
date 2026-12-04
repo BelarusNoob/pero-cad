@@ -137,21 +137,21 @@ function fixture(reducedMotion = true, width = 650, source = scene, controls?: r
     reject(new Error('Не удалось загрузить GLB редакции.'));
     await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'limited', parts: 2 }));
   }
-  function tap(mesh: T.Object3D, point: Vec3, options?: { touch?: boolean; drag?: boolean; deferClick?: boolean }) {
+  function tap(mesh: T.Object3D, point: Vec3, options?: { touch?: boolean; drag?: boolean; deferClick?: boolean; pointerId?: number }) {
     const camera = hooks.render.mock.lastCall![0];
     const projected = mesh.localToWorld(new T.Vector3(...point)).project(camera);
     const canvas = hooks.dom.mock.lastCall![0];
     const mouse = { clientX: rect.left + (projected.x + 1) * rect.width / 2,
-      clientY: rect.top + (1 - projected.y) * rect.height / 2, button: 0, isPrimary: true, pointerId: 1,
+      clientY: rect.top + (1 - projected.y) * rect.height / 2, button: 0, isPrimary: true, pointerId: options?.pointerId ?? 1,
       pointerType: options?.touch ? 'touch' : 'mouse' };
     window.dispatchEvent(Object.assign(new Event('pointerdown'), mouse));
     canvas.dispatchEvent(Object.assign(new Event('pointerdown'), mouse));
     if (options?.drag) canvas.dispatchEvent(Object.assign(new Event('pointermove'), { ...mouse, clientX: mouse.clientX + 30 }));
     canvas.dispatchEvent(Object.assign(new Event('pointerup'), mouse));
-    const click = (legacy = false) => {
+    const click = (legacy = false, overrides?: Partial<PointerEvent>) => {
       const { pointerId, pointerType, ...coordinates } = mouse;
       const event = Object.assign(new Event('click', { cancelable: true }), coordinates,
-        legacy ? { detail: 1 } : { detail: 1, pointerId, pointerType });
+        legacy ? { detail: 1 } : { detail: 1, pointerId, pointerType }, overrides);
       window.dispatchEvent(event);
       return event;
     };
@@ -456,6 +456,21 @@ it('открывает меню детали при click тача, которы
   expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'board', touch: true }));
   expect(click().defaultPrevented).toBe(false);
   expect(f.onSelect).toHaveBeenCalledOnce();
+});
+
+it('принимает совместимый click WebKit в той же точке касания', async () => {
+  const f = fixture(true, 390);
+  await f.attach();
+  f.viewer.setOptions({ ...initial, hidden: new Set(['front']) });
+  const tap = { touch: true, deferClick: true, pointerId: 0 };
+  const mouse = { pointerType: 'mouse', pointerId: 1 };
+  const distant = f.tap(f.full.board, [0, -.25, -.02], tap);
+  expect(distant(false, { ...mouse, clientX: -50 }).defaultPrevented).toBe(false);
+  expect(f.onSelect).not.toHaveBeenCalled();
+  const nearby = f.tap(f.full.board, [0, -.25, -.02], tap);
+  expect(nearby(false, mouse).defaultPrevented).toBe(true);
+  expect(nearby(false, mouse).defaultPrevented).toBe(false);
+  expect(f.onSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'board', touch: true }));
 });
 
 it('перетаскивание очищает отложенный выбор, следующий тап принимает обычный MouseEvent', async () => {

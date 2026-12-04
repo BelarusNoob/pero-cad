@@ -318,7 +318,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await page.keyboard.press('x');
     assert.equal(await xray.getAttribute('aria-pressed'), 'false');
     await page.keyboard.press('h');
-    const hide = page.getByRole('button', { name: 'Скрыть', exact: true });
+    const hide = page.getByRole('button', { name: 'Скрыть', exact: true }).filter({ hasText: /^Скрыть$/u });
     assert.ok(await hide.isDisabled());
     const frontal = await canvas.boundingBox();
     await page.mouse.click(frontal.x + frontal.width * .32, frontal.y + frontal.height * .5);
@@ -504,6 +504,10 @@ try {
   const page = await context.newPage();
   page.setDefaultTimeout(13_000);
   const errors = [];
+  let modelReads = 0;
+  page.on('request', request => {
+    if (request.method() === 'GET' && new URL(request.url()).pathname === revisionPath + '/glb') modelReads++;
+  });
   page.on('pageerror', failure => errors.push(failure.message));
   const capture = name => screenshotDir && page.screenshot({ path: join(screenshotDir, `${name}.png`), animations: 'disabled' });
 
@@ -713,6 +717,85 @@ try {
   await details.waitFor({ state: 'hidden' });
   await detailsTrigger.and(page.locator(':focus')).waitFor();
   await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fitPage(page, 390);
+  await (await revealViewButton(page, 'Спереди')).tap();
+  await model.and(page.locator('[data-camera-view="front"]')).waitFor();
+  await toolPanel.waitFor({ state: 'hidden' });
+  const quickHide = quickActions.getByRole('button', { name: 'Скрыть', exact: true });
+  assert.equal(await quickHide.count(), 1, 'Скрытие нескольких деталей доступно касанием у холста.');
+  const hideTools = page.getByRole('dialog', { name: 'Скрыть', exact: true });
+  const hideSelection = count => page.getByRole('status').filter({ hasText: new RegExp(`^Выбрано: ${count}$`, 'u') });
+  const confirmHide = page.getByRole('button', { name: 'Скрыть', exact: true }).filter({ hasText: /^Скрыть$/u });
+
+  async function tapPanel(position) {
+    const box = await canvas.boundingBox();
+    assert.ok(box);
+    // В ракурсе спереди панели расположены по разные стороны середины холста.
+    const x = Math.round(box.x + box.width * position);
+    const y = Math.round(box.y + box.height * .5);
+    assert.equal(await canvas.evaluate((element, [screenX, screenY]) =>
+      element.ownerDocument.elementFromPoint(screenX, screenY) === element, [x, y]), true,
+    'Точка касания находится на холсте.');
+    await page.touchscreen.tap(x, y);
+  }
+
+  async function choosePanelsToHide() {
+    const before = await canvas.boundingBox();
+    await quickHide.tap();
+    await hideTools.getByRole('button', { name: 'Несколько деталей', exact: true }).tap();
+    await hideTools.waitFor({ state: 'hidden' });
+    await hideSelection(0).waitFor();
+    assert.deepEqual(await canvas.boundingBox(), before, 'Нижняя панель выбора сохраняет размер и положение холста.');
+    assert.equal(await confirmHide.isDisabled(), true);
+    await tapPanel(.32);
+    await hideSelection(1).waitFor();
+    await tapPanel(.68);
+    await hideSelection(2).waitFor();
+    assert.equal(await confirmHide.isEnabled(), true);
+    await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+  }
+
+  await choosePanelsToHide();
+  await capture('multi-hide-selected-390');
+  await tapPanel(.68);
+  await hideSelection(1).waitFor();
+  await page.getByRole('button', { name: 'Отмена', exact: true }).tap();
+  await hideSelection(1).waitFor({ state: 'hidden' });
+  await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+
+  await choosePanelsToHide();
+  await tapPanel(.68);
+  await hideSelection(1).waitFor();
+  await confirmHide.tap();
+  await model.and(page.locator('[data-filter-visible-parts="1"]')).waitFor();
+  await quickHide.tap();
+  const restoreFromMenu = hideTools.getByRole('button', { name: 'Показать скрытое', exact: true });
+  await restoreFromMenu.tap({ trial: true });
+  await restoreFromMenu.press('Enter');
+  await hideTools.getByRole('button', { name: 'Несколько деталей', exact: true }).and(page.locator(':focus')).waitFor();
+  await page.keyboard.press('Escape');
+  await hideTools.waitFor({ state: 'hidden' });
+  await quickHide.and(page.locator(':focus')).waitFor();
+  await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+
+  await choosePanelsToHide();
+  await confirmHide.tap();
+  await hideSelection(2).waitFor({ state: 'hidden' });
+  await model.and(page.locator('[data-filter-visible-parts="0"]')).waitFor();
+  const restoreParts = page.getByRole('button', { name: 'Показать скрытое · 2', exact: true });
+  await restoreParts.waitFor();
+  await capture('multi-hide-hidden-390');
+  await restoreParts.tap();
+  await restoreParts.waitFor({ state: 'hidden' });
+  await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+  await capture('multi-hide-restored-390');
+  assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas),
+    'Выбор, скрытие и восстановление деталей сохраняют исходный холст.');
+  assert.equal(modelReads, 1, 'Мобильный просмотр загружает GLB один раз.');
+
+  await page.setViewportSize({ width: 844, height: 390 });
   const documentStart = await page.evaluate(() => performance.timeOrigin);
   await mainMenu.tap();
   await menu.waitFor();
@@ -734,7 +817,7 @@ try {
   const failedRevision = await checkFailedRevision(browser, base, screenshotDir);
   console.log(JSON.stringify({ scenario: 'cad-mobile-chrome', status: 'passed', data: 'synthetic', widths: [320, 390, 844],
     landscapeHeight: 390, scrolled, help, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true,
-    selection: { light: selectedLight, dark: selectedDark, landscape: selectedLandscape, hideWorks: true },
+    selection: { light: selectedLight, dark: selectedDark, landscape: selectedLandscape, hideWorks: true, multiHideTouch: true },
     portraitCanvas, largerPortraitCanvas, firstLandscapeCanvas,
     failedRevision, desktop }));
 } finally {

@@ -148,6 +148,8 @@
   background: var(--surface);
   pointer-events: auto;
 }
+.viewer-restore-hidden { pointer-events: auto; }
+.model-body-compact :is(.viewer-hide-selection button, .viewer-restore-hidden) { min-block-size: 44px; }
 .viewer-tools-heading, .viewer-motion-row {
   display: flex;
   justify-content: space-between;
@@ -162,7 +164,11 @@
 .viewer-motion-row button { flex-shrink: 0; }
 
 .model-body.model-body-compact { padding-block: 0 max(4px, env(safe-area-inset-bottom, 0px)); gap: 4px; }
-.viewer-compact-actions { flex: 0 0 auto; }
+.viewer-compact-actions { display: flex; flex: 0 0 auto; flex-direction: column; gap: 4px; }
+.viewer-compact-actions > .viewer-hide-selection { align-self: stretch; padding-block: 0; border-block-width: 0; }
+.viewer-compact-actions:has(> .viewer-hide-selection) > .viewer-tools-trigger { display: none; }
+.viewer-compact-actions:has(> .viewer-restore-hidden) { flex-direction: row; }
+.viewer-compact-actions:has(> .viewer-restore-hidden) > button { flex: 1 1 auto; width: auto; }
 .viewer-compact-actions .mantine-Button-root { min-height: 44px; }
 .viewer-compact-top-actions {
   position: absolute;
