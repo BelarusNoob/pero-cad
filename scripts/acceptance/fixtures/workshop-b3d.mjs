@@ -136,7 +136,7 @@ export function makeExpandedTreeB3dFixture() {
   return nativeDocument(23, 15, node('Model', root));
 }
 
-function nativeMeshFixtureData(legacyEdgeCount, openRing = false) {
+function nativeMeshFixtureData(legacyEdgeCount, openRing = false, referencePointCount = 0) {
   const matrix = doubles([.001, 0, 0, 0, 0, -.001, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   const vertices = [[0, 0, 0], [100, 0, 0], [0, 60, 0], [0, 0, 20]];
   const faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
@@ -158,8 +158,10 @@ function nativeMeshFixtureData(legacyEdgeCount, openRing = false) {
   const triData = Buffer.concat([integer(surfaces.length), ...surfaces]);
   const firstLine = legacyEdgeCount === undefined ? [vertices[0], vertices[1]] : [vertices[1], vertices[0]];
   const secondEdgeHeader = openRing ? [integer(3), doubles([0, 0, 0, 0, 0, 1])] : [integer(4)];
+  const referencePoint = Buffer.concat([integer(0), integer(1), doubles(vertices[3])]);
   const edgeData = Buffer.concat([integer(legacyEdgeCount ?? 2), integer(1), integer(2), doubles(firstLine.flat()),
-    ...secondEdgeHeader, integer(3), doubles([...vertices[1], ...vertices[2], ...vertices[3]])]);
+    ...secondEdgeHeader, integer(3), doubles([...vertices[1], ...vertices[2], ...vertices[3]]),
+    ...Array(referencePointCount).fill(referencePoint)]);
   return { triData, edgeData };
 }
 
@@ -176,9 +178,10 @@ export function makeNativeMeshB3dFixture() {
 }
 
 export function makeCatalogMeshB3dFixture({
-  missingEntry = false, root = false, legacy = false, legacyEdgeCount = 3, openRing = false,
+  missingEntry = false, root = false, legacy = false, openRing = false,
+  legacyReferencePointCount = 0, legacyEdgeCount = 3 + legacyReferencePointCount,
 } = {}) {
-  const { triData, edgeData } = nativeMeshFixtureData(legacy ? legacyEdgeCount : undefined, openRing);
+  const { triData, edgeData } = nativeMeshFixtureData(legacy ? legacyEdgeCount : undefined, openRing, legacy ? legacyReferencePointCount : 0);
   const fitting = node('F800', ...fields([['FastID', 800], ['Name', 'Контрольный крепёж'], ['DatumMode', 1], ['ParamOffset', 0],
     ['MinX', 0], ['MinY', 0], ['MinZ', 0], ['MaxX', 100], ['MaxY', 60], ['MaxZ', 20],
     ['RotTriIndex', 2], ['RotEdgeIndex', 2], ['RotHoleIndex', legacy ? -1 : 1]]),

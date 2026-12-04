@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import { makeCatalogMeshB3dFixture } from '../../../scripts/acceptance/fixtures/workshop-b3d.mjs';
 import { importB3dWithNativeMeshes } from '../src/b3d-import.js';
+import { readB3dCatalogMeshGeometry } from '../src/b3d-triangle-mesh.js';
+import { nativeChild, readNativePreviewModel } from '../src/native-artifact.js';
 
 it('показывает два экземпляра каталожной сетки с общими данными и отдельными положениями', () => {
   const { scene, nativeMeshes } = importB3dWithNativeMeshes(makeCatalogMeshB3dFixture(), 'Крепёж');
@@ -26,8 +28,14 @@ it('отклоняет ссылку 3001 при отсутствии её FastID
     .toThrow(/FastID.*FurnList/iu);
 });
 
-it.each([['23.15', false], ['10.13', true]] as const)('показывает корневой крепёж профиля %s после пересохранения', (_profile, legacy) => {
-  const { scene, nativeMeshes } = importB3dWithNativeMeshes(makeCatalogMeshB3dFixture({ root: true, legacy }), 'Крепёж');
+it.each([
+  { profile: '23.15', referencePointCount: 0 },
+  { profile: '10.13', referencePointCount: 0 },
+  { profile: '10.13', referencePointCount: 4 },
+])('показывает корневой крепёж $profile (число опорных точек $referencePointCount)', ({ profile, referencePointCount }) => {
+  const legacy = profile === '10.13';
+  const fixture = makeCatalogMeshB3dFixture({ root: true, legacy, legacyReferencePointCount: referencePointCount });
+  const { scene, nativeMeshes } = importB3dWithNativeMeshes(fixture, 'Крепёж');
   expect(scene.panels.map(panel => panel.id)).toEqual(['b3d-400']);
   expect(scene.previewParts).toMatchObject([
     { id: 'b3d-702', role: 'fastener', min: [0, 0, 0] },
@@ -44,9 +52,20 @@ it.each([['23.15', false], ['10.13', true]] as const)('показывает ко
   expect(nativeMeshes[0].edges).toEqual(new Float32Array([...(legacy ? b : a), ...(legacy ? a : b), ...b, ...c, ...c, ...d]));
 });
 
-it('проверяет число отрезков каталога 10.13 в полностью прочитанном Edges', () => {
-  expect(() => importB3dWithNativeMeshes(makeCatalogMeshB3dFixture({ legacy: true, legacyEdgeCount: 2 }), 'Крепёж'))
-    .toThrow(/число отрезков Edges/iu);
+it.each([[0, 2], [4, 6]])('проверяет счётчик Edges каталога 10.13 с %s опорными точками', (legacyReferencePointCount, legacyEdgeCount) => {
+  const fixture = makeCatalogMeshB3dFixture({ legacy: true, legacyReferencePointCount, legacyEdgeCount });
+  expect(() => importB3dWithNativeMeshes(fixture, 'Крепёж')).toThrow(/число отрезков и опорных точек Edges/iu);
+});
+
+it('расходует геометрический бюджет каталога 10.13 на отрезки при наличии опорных точек', () => {
+  const fixture = makeCatalogMeshB3dFixture({ legacy: true, legacyReferencePointCount: 4 });
+  const entry = nativeChild(readNativePreviewModel(fixture).furnitureList, 'F800')!;
+  const budget = { triangles: 4, edgeSegments: 3, bytes: 4 * 96 + 3 * 24 };
+  expect(() => readB3dCatalogMeshGeometry(entry, { ...budget, edgeSegments: 2 }, '10.13')).toThrow(/лимит сегментов/u);
+
+  const { edges } = readB3dCatalogMeshGeometry(entry, budget, '10.13');
+  expect(edges).toHaveLength(18);
+  expect(budget).toEqual({ triangles: 0, edgeSegments: 0, bytes: 0 });
 });
 
 it('отклоняет незамкнутое кольцевое ребро каталога 10.13 при наличии корректного отрезка', () => {
