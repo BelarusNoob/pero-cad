@@ -840,7 +840,7 @@ export default function ModelView({
   };
   const shadingSettings = <Stack component="section" gap={6} role="group" aria-labelledby={`${panelId}-surfaces`}>
     <Text component="h4" size="sm" fw={650} id={`${panelId}-surfaces`}>Отображение панелей</Text>
-    <SimpleGrid cols={2} spacing={6} className="viewer-surface-options">
+    <SimpleGrid type="container" cols={{ base: 1, '18rem': 2 }} spacing={6} className="viewer-surface-options">
       {panelStyles.map(style => <Button key={style.id} type="button" variant={style.id === panelStyle ? 'filled' : 'default'}
         aria-pressed={style.id === panelStyle} onClick={() => changePanelStyle(style.id)}>{style.label}</Button>)}
     </SimpleGrid>

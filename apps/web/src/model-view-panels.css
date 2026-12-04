@@ -119,8 +119,19 @@
 }
 
 .viewer-tools-panel { min-width: 0; }
-.viewer-surface-options .mantine-Button-root { padding-inline: 8px; }
-.viewer-surface-options .mantine-Button-label { white-space: normal; line-height: 1.15; text-align: center; }
+.viewer-surface-options .mantine-Button-root {
+  block-size: auto;
+  min-block-size: var(--button-height);
+  padding: 5px 8px;
+}
+.viewer-surface-options .mantine-Button-label {
+  display: block;
+  block-size: auto;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+}
 .viewer-presentation .mantine-Switch-body {
   align-items: center;
   justify-content: space-between;
