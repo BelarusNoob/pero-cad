@@ -4,7 +4,7 @@ import { basename } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { revealDesktopSection } from './cad-import.mjs';
+import { revealDesktopSection, revealPartTree } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
@@ -45,8 +45,8 @@ async function openModel(page) {
 }
 
 async function selectPart(page, name) {
-  await page.locator('.details-button').click();
-  await page.locator('.part-options').getByRole('button', { name, exact: true }).first().click();
+  const parts = await revealPartTree(page);
+  await parts.getByRole('button', { name, exact: true }).first().click();
 }
 
 async function waitForComparison(canvas, baseline, equal) {

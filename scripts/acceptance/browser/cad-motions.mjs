@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { revealDesktopSection } from './cad-import.mjs';
+import { revealDesktopSection, revealPartTree } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
@@ -40,8 +40,7 @@ const motionCount = (page, open, total) => page.getByText('Открыто ' + op
   .waitFor({ state: 'attached' });
 
 async function menu(page, partName, partId) {
-  await page.locator('.details-button').click();
-  const options = page.locator('.part-options');
+  const options = await revealPartTree(page);
   if (partId) {
     await options.getByRole('textbox', { name: 'Поиск деталей', exact: true }).fill(partName);
     const selector = '[data-value=' + JSON.stringify('part:' + partId) + ']';

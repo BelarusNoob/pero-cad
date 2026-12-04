@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { revealDesktopSection } from './cad-import.mjs';
+import { revealDesktopSection, revealPartTree } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
@@ -65,8 +65,8 @@ async function verifySharedAppearance(desktopPage, mobilePage) {
   const panel = desktopPage.getByRole('dialog', { name: 'Декор детали' });
   const canvas = mobilePage.locator(modelSelector + ' canvas').first();
   const baseline = await canvas.screenshot();
-  await desktopPage.locator('.details-button').click();
-  await desktopPage.locator('.part-options').getByRole('button', { name: partName, exact: true }).first().click();
+  const parts = await revealPartTree(desktopPage);
+  await parts.getByRole('button', { name: partName, exact: true }).first().click();
   await desktopPage.getByRole('menuitem', { name: 'Материал…', exact: true }).click();
   await panel.waitFor();
   const saving = desktopPage.waitForResponse(response => response.request().method() === 'POST' &&
@@ -93,8 +93,8 @@ async function verifySharedAppearance(desktopPage, mobilePage) {
 async function verifySharedComment(desktopPage, mobilePage) {
   async function sendComment(view, text) {
     await desktopPage.getByRole('button', { name: view, exact: true }).click();
-    await desktopPage.locator('.details-button').click();
-    await desktopPage.locator('.part-options').getByRole('button', { name: partName, exact: true }).first().click();
+    const parts = await revealPartTree(desktopPage);
+    await parts.getByRole('button', { name: partName, exact: true }).first().click();
     await desktopPage.getByRole('menuitem', { name: 'Комментировать…', exact: true }).click();
     const panel = desktopPage.getByRole('dialog', { name: 'Комментарии' });
     await panel.getByRole('textbox', { name: 'Комментарий к детали' }).fill(text);
