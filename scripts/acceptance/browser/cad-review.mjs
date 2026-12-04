@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
+import { revealDesktopSection } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
@@ -43,6 +44,7 @@ async function verifyMachiningNotice(page) {
   const trigger = page.getByRole('button', { name: 'Предупреждения модели', exact: true });
   const compact = await trigger.isVisible();
   if (compact) await trigger.click();
+  else if (!await revealDesktopSection(page, 'Проверка модели')) await revealDesktopSection(page, 'Вид');
   const notice = page.getByRole('complementary', { name: 'Пропущенные обработки в 3D', exact: true });
   await notice.getByRole('listitem').filter({ hasText: partName }).waitFor();
   if (compact) {
@@ -124,6 +126,7 @@ async function verifySharedComment(desktopPage, mobilePage) {
 }
 
 async function verifyEmbed(owner, desktopPage, revision) {
+  await revealDesktopSection(desktopPage, 'Проект');
   const download = desktopPage.getByRole('button', { name: 'Скачать исходник', exact: true });
   assert.equal(await download.count(), 0);
   await owner.getByText('Доступ к документам', { exact: true }).click();
@@ -186,6 +189,7 @@ try {
   const revision = await owner.locator(modelSelector).getAttribute('data-model-revision');
   assert.match(project ?? '', /^[a-f0-9-]{36}$/u);
   ownerRoute = base + '/api/web/cad/projects/' + project + '/review';
+  await revealDesktopSection(owner, 'Проект');
   if (values.appearance) await owner.getByRole('checkbox', { name: 'Разрешить менять декоры' }).check();
   if (values.comments) await owner.getByRole('checkbox', { name: 'Разрешить комментарии' }).check();
   await owner.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
@@ -268,9 +272,12 @@ try {
     await owner.getByRole('button', { name: 'Отозвать встраивание', exact: true }).click();
     await embedded.frame.getByRole('heading', { name: 'Встроенный обзор недоступен', exact: true }).waitFor({ timeout: 12_000 });
     assert.equal(await desktopPage.locator(modelSelector).getAttribute('data-model-revision'), latestRevision);
+    await revealDesktopSection(desktopPage, 'Проект');
+    await embedded.download.focus();
     await embedded.allowOriginal.uncheck();
     await embedded.save.click();
     await embedded.download.waitFor({ state: 'hidden', timeout: 12_000 });
+    await desktopPage.getByRole('tab', { name: 'Проект', exact: true }).and(desktopPage.locator(':focus')).waitFor();
   }
 
   await owner.getByRole('button', { name: 'Отключить обзор', exact: true }).click();
@@ -285,6 +292,7 @@ try {
   await mobilePage.reload();
   await mobilePage.getByRole('heading', { name: unavailable }).waitFor();
   if (values.comments) {
+    await revealDesktopSection(owner, 'Проект');
     if (values.republish) await owner.getByRole('combobox', { name: 'Редакция', exact: true }).selectOption(revision);
     await owner.getByRole('button', { name: 'Комментарии', exact: true }).click();
     await owner.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();

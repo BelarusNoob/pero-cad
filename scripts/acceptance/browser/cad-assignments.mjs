@@ -273,6 +273,8 @@ try {
   const initialCanvas = await assignmentCanvas.elementHandle();
   await page.setViewportSize({ width: 1280, height: 800 });
   const sidebar = page.getByRole('complementary', { name: 'Инструменты модели', exact: true });
+  await sidebar.getByRole('tab', { name: 'Чертежи', exact: true }).waitFor();
+  await selectViewerTab(sidebar, 'Чертежи');
   await sidebar.getByRole('button', { name: 'Чертежи деталей', exact: true }).tap();
   const drawingDialog = page.getByRole('dialog', { name: 'Чертежи деталей', exact: true });
   const drawingImage = drawingDialog.getByRole('img', { name: 'Чертёж детали', exact: true });

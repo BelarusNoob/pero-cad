@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
+import { revealDesktopSection } from './cad-import.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -338,6 +339,7 @@ async function runPlannerReview(page, context, project, revision) {
     await comments.getByRole('button', { name: 'Отправить комментарий' }).click();
     assert.equal((await sent).status(), 200);
     await comments.getByRole('button', { name: comment, exact: true }).waitFor();
+    await revealDesktopSection(second, 'Проект');
     await second.getByRole('button', { name: 'Комментарии', exact: true }).click();
     await second.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: comment, exact: true }).click();
     await second.locator('.selected-part').getByText(part.name, { exact: true }).waitFor();
