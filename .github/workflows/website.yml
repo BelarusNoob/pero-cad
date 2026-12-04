@@ -66,6 +66,7 @@ jobs:
           echo "write=type=gha,version=2,scope=pero-cad-staging-web-linux-amd64-v1,mode=max,timeout=60s,ignore-error=true" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
         with:
+          cleanup: false
           driver-opts: image=moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
       - name: Build and push the amd64 OCI candidate by digest
         id: build
