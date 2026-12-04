@@ -6,7 +6,8 @@ import { ApiError, request } from './api';
 import { assemblyFeedbackApi } from './assembly-feedback-api';
 import { syncAssemblyFeedback } from './assembly-feedback-sync';
 import {
-  createOfflineAssemblySvgDecoder, isOfflineAssignment, offlineContentLength, readVerifiedOfflineBundle, sameOfflineAssignment,
+  createOfflineAssemblySvgDecoder, isOfflineAssignment, offlineContentLength, offlineNetworkTimeout, offlineNetworkWaitMs,
+  readVerifiedOfflineBundle, sameOfflineAssignment,
 } from './offline-assembly-bundle';
 import {
   claimOfflineSync, clearDeniedOfflineOwner, discardOfflinePackage, listOfflinePackages, pendingOfflineAssemblyFeedback, promoteOfflinePackage,
@@ -41,6 +42,26 @@ function accessDenied(error: unknown): error is ApiError {
   return error instanceof ApiError && (error.status === 401 || error.status === 403);
 }
 
+async function withOfflineRequestTimeout<T>(signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  const deadline = new AbortController();
+  const requestSignal = AbortSignal.any([signal, deadline.signal]);
+  const timer = setTimeout(() => deadline.abort(offlineNetworkTimeout()), offlineNetworkWaitMs);
+  try {
+    const value = await read(requestSignal);
+    requestSignal.throwIfAborted();
+    return value;
+  } catch (error) {
+    signal.throwIfAborted();
+    // Подтверждённый отказ имеет приоритет над таймаутом чтения его тела.
+    if (!accessDenied(error)) requestSignal.throwIfAborted();
+    deadline.abort(error);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function currentAssignments(signal: AbortSignal) {
   const response = await fetch(`/api/web${assignmentsPath}`, { signal, ...requestPolicy });
   if (response.status !== 200 || response.headers.has('Content-Range')) throw new ApiError(response.status, 'Список назначений недоступен.');
@@ -58,6 +79,7 @@ type Lease = NonNullable<Awaited<ReturnType<typeof claimOfflineSync>>>;
 async function download(assignment: OfflineAssignment, lease: Lease, signal: AbortSignal, progress: (value: OfflinePackageProgress) => void) {
   const id = await startOfflinePackage(lease, assignment, signal);
   if (!id) return;
+  let response: Response | undefined;
   try {
     signal.throwIfAborted();
     let totalBytes: number | undefined;
@@ -67,8 +89,9 @@ async function download(assignment: OfflineAssignment, lease: Lease, signal: Abo
     const decoder = createOfflineAssemblySvgDecoder();
     const archive = decoder ? { headers: { [offlineArchiveFormatHeader]: offlineGzipAssemblySvg } } : undefined;
     if (decoder) void decoder.readable.cancel().catch(() => undefined);
-    const response = await fetch(`/api/web${path}/revisions/${encodeURIComponent(assignment.revision.id)}/offline`,
-      { signal, ...requestPolicy, ...archive });
+    response = await withOfflineRequestTimeout(signal, active =>
+      fetch(`/api/web${path}/revisions/${encodeURIComponent(assignment.revision.id)}/offline`,
+        { signal: active, ...requestPolicy, ...archive }));
     if (!response.ok) throw new ApiError(response.status, 'Не удалось скачать комплект.');
     totalBytes = offlineContentLength(response);
     if (totalBytes !== undefined) report(0);
@@ -80,12 +103,13 @@ async function download(assignment: OfflineAssignment, lease: Lease, signal: Abo
       const now = performance.now();
       if (now - updated >= 200 || received === totalBytes) { updated = now; report(received); }
     });
-    const live = await request<{ assignment: unknown }>(path, { signal, ...requestPolicy });
+    const live = await withOfflineRequestTimeout(signal, active => request<{ assignment: unknown }>(path, { signal: active, ...requestPolicy }));
     if (!isOfflineAssignment(live.assignment) || !sameOfflineAssignment(live.assignment, manifest.assignment)) {
       throw new ApiError(409, 'Редакция назначения уже сменилась.');
     }
     await promoteOfflinePackage(lease, id, manifest, signal);
   } catch (error) {
+    void response?.body?.cancel(error).catch(() => undefined);
     // Завершение аренды также очищает незавершённый пакет, если первый вызов не удался.
     await discardOfflinePackage(lease, id).catch(() => undefined);
     throw error;
@@ -115,12 +139,12 @@ async function syncWithLease(accountKey: string, browserLock: boolean, signal: A
   const timer = setInterval(() => { void renewOfflineSync(lease).catch(error => work.abort(error)); }, 30_000);
   try {
     work.signal.throwIfAborted();
-    const { assignments, present } = await currentAssignments(work.signal);
+    const { assignments, present } = await withOfflineRequestTimeout(work.signal, currentAssignments);
     await reconcileOfflinePackages(lease, present, work.signal);
     const feedback = await pendingOfflineAssemblyFeedback(lease, work.signal);
     try {
       await syncAssemblyFeedback(feedback, work.signal, {
-        send: assemblyFeedbackApi.send,
+        send: (entry, signal) => withOfflineRequestTimeout(signal, active => assemblyFeedbackApi.send(entry, active)),
         settle: (entry, state, signal) => settleOfflineAssemblyFeedback(lease, entry.operationId, state, signal),
       });
     } catch (error) {

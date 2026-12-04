@@ -31,12 +31,13 @@ function saved(id: string, assignment: OfflineAssignment): OfflinePackageRecord 
 
 function start() {
   storage.claimOfflineSync.mockResolvedValue(claim);
+  storage.renewOfflineSync.mockResolvedValue(undefined);
   storage.releaseOfflineSync.mockResolvedValue(undefined);
   storage.startOfflinePackage.mockResolvedValue('новый ид');
   storage.discardOfflinePackage.mockResolvedValue(undefined);
   if (!storage.pendingOfflineAssemblyFeedback.getMockImplementation()) storage.pendingOfflineAssemblyFeedback.mockResolvedValue([]);
   const denied = vi.fn();
-  return { denied, run: () => synchronizeOfflineAssemblies(account, new AbortController().signal, vi.fn(), denied) };
+  return { denied, run: (signal = new AbortController().signal) => synchronizeOfflineAssemblies(account, signal, vi.fn(), denied) };
 }
 
 function verifiedResponse(assignment: OfflineAssignment) {
@@ -54,11 +55,123 @@ function verifiedResponse(assignment: OfflineAssignment) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('Онлайн-сверка проверенных комплектов', () => {
+  it('освобождает аренду при зависшей сверке списка и сохраняет проверенные комплекты', async () => {
+    vi.useFakeTimers();
+    let activeSignal!: AbortSignal;
+    const fetch = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      activeSignal = init!.signal!;
+      activeSignal.addEventListener('abort', () => reject(activeSignal.reason), { once: true });
+    }));
+    vi.stubGlobal('navigator', {});
+    vi.stubGlobal('fetch', fetch);
+    const { run, denied } = start();
+    const controller = new AbortController();
+    const result = run(controller.signal).catch(error => error);
+
+    try {
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(activeSignal.aborted).toBe(true);
+      await expect(result).resolves.toHaveProperty('name', 'TimeoutError');
+      expect(storage.reconcileOfflinePackages).not.toHaveBeenCalled();
+      expect(storage.clearDeniedOfflineOwner).not.toHaveBeenCalled();
+      expect(storage.releaseOfflineSync).toHaveBeenCalledExactlyOnceWith(claim);
+      expect(denied).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      await result;
+    }
+  });
+
+  it('отбрасывает зависшую загрузку, сохраняет предыдущую редакцию и проверяет следующий комплект', async () => {
+    vi.useFakeTimers();
+    const archive = verifiedResponse(changed);
+    const bytes = new Uint8Array(await archive.arrayBuffer());
+    const firstEntryEnd = 30 + Buffer.byteLength(offlineCoreFiles[0]) + Buffer.byteLength('{}');
+    let reads = 0;
+    const cancel = vi.fn();
+    const stalled = new Response(new ReadableStream<Uint8Array>({
+      pull(stream) {
+        if (++reads === 1) stream.enqueue(bytes.subarray(0, firstEntryEnd + 1));
+      },
+      cancel,
+    }, { highWaterMark: 0 }), { headers: archive.headers });
+    storage.listOfflinePackages.mockResolvedValue([saved('прежний комплект', oldAssignment)]);
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ assignments: [changed, withdrawn] }))
+      .mockResolvedValueOnce(stalled)
+      .mockResolvedValueOnce(verifiedResponse(withdrawn))
+      .mockResolvedValueOnce(Response.json({ assignment: withdrawn }));
+    vi.stubGlobal('navigator', {});
+    vi.stubGlobal('fetch', fetch);
+    const { run } = start();
+    storage.startOfflinePackage.mockResolvedValueOnce('незавершённый комплект').mockResolvedValueOnce('следующий комплект');
+    const controller = new AbortController();
+    const result = run(controller.signal);
+    void result.catch(() => undefined);
+
+    try {
+      await vi.waitFor(() => expect(reads).toBe(2));
+      expect(storage.writeOfflineBlock).toHaveBeenCalledWith(claim, 'незавершённый комплект', offlineCoreFiles[0], 0, expect.any(Blob));
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(cancel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'TimeoutError' }));
+      await expect(result).resolves.toBe(false);
+      expect(storage.discardOfflinePackage).toHaveBeenCalledExactlyOnceWith(claim, 'незавершённый комплект');
+      expect(storage.promoteOfflinePackage).toHaveBeenCalledExactlyOnceWith(claim, 'следующий комплект',
+        expect.objectContaining({ assignment: withdrawn }), expect.any(AbortSignal));
+      expect(storage.clearDeniedOfflineOwner).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      await result.catch(() => undefined);
+    }
+  });
+
+  it('проверяет комплект при передаче дольше срока ожидания очередной порции', async () => {
+    vi.useFakeTimers();
+    const archive = verifiedResponse(changed);
+    const bytes = new Uint8Array(await archive.arrayBuffer());
+    let input!: ReadableStreamDefaultController<Uint8Array>;
+    const pull = vi.fn();
+    const cancel = vi.fn();
+    const slow = new Response(new ReadableStream<Uint8Array>({
+      start(controller) { input = controller; },
+      pull,
+      cancel,
+    }, { highWaterMark: 0 }), { headers: archive.headers });
+    storage.listOfflinePackages.mockResolvedValue([]);
+    vi.stubGlobal('navigator', {});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ assignments: [changed] }))
+      .mockResolvedValueOnce(slow).mockResolvedValueOnce(Response.json({ assignment: changed })));
+    const { run } = start();
+    const controller = new AbortController();
+    const result = run(controller.signal);
+    void result.catch(() => undefined);
+
+    try {
+      const step = Math.ceil(bytes.length / 3);
+      for (let index = 0; index < 3; index++) {
+        await vi.waitFor(() => expect(pull).toHaveBeenCalledTimes(index + 1));
+        await vi.advanceTimersByTimeAsync(20_000);
+        input.enqueue(bytes.subarray(index * step, (index + 1) * step));
+      }
+      input.close();
+
+      await expect(result).resolves.toBe(false);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(storage.promoteOfflinePackage).toHaveBeenCalledOnce();
+    } finally {
+      controller.abort();
+      await result.catch(() => undefined);
+    }
+  });
+
   it.each(['gzip', 'нет API', 'формат недоступен'])('согласовывает gzip только при наличии декодера (%s)', async support => {
     if (support === 'нет API') vi.stubGlobal('DecompressionStream', undefined);
     if (support === 'формат недоступен') {
@@ -284,5 +397,46 @@ describe('Онлайн-сверка проверенных комплектов'
     expect(storage.discardOfflinePackage).toHaveBeenCalledTimes(2);
     expect(storage.clearDeniedOfflineOwner).toHaveBeenCalledTimes(2);
     expect(denied).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 401 }));
+  });
+
+  it.each([false, true])('обрабатывает подтверждённый отказ с зависшим телом при внешней отмене %s', async cancelled => {
+    vi.useFakeTimers();
+    vi.stubGlobal('navigator', {});
+    storage.listOfflinePackages.mockResolvedValue([]);
+    storage.clearDeniedOfflineOwner.mockResolvedValue(true);
+    const refusal = new Response(null, { status: 403 });
+    const read = vi.spyOn(refusal, 'json');
+    const fetch = vi.fn<(_url: string, _init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ assignments: [changed] }))
+      .mockResolvedValueOnce(verifiedResponse(changed))
+      .mockImplementationOnce(async (_url, init) => {
+        read.mockImplementation(() => new Promise((_, reject) => {
+          init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true });
+        }));
+        return refusal;
+      });
+    vi.stubGlobal('fetch', fetch);
+    const { run, denied } = start();
+    const controller = new AbortController();
+    const result = run(controller.signal).catch(error => error);
+
+    try {
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      if (cancelled) {
+        controller.abort();
+        await expect(result).resolves.toHaveProperty('name', 'AbortError');
+        expect(storage.clearDeniedOfflineOwner).not.toHaveBeenCalled();
+        expect(denied).not.toHaveBeenCalled();
+      } else {
+        await vi.advanceTimersByTimeAsync(30_000);
+        await expect(result).resolves.toHaveProperty('status', 403);
+        expect(storage.clearDeniedOfflineOwner).toHaveBeenCalledExactlyOnceWith(claim, expect.any(AbortSignal));
+        expect(denied).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 403 }));
+      }
+      expect(storage.promoteOfflinePackage).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      await result;
+    }
   });
 });
