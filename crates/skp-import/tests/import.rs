@@ -196,10 +196,16 @@ fn check_native_bounds(version: &str, name: &str, min_mm: [f64; 3], max_mm: [f64
     }
 }
 
-const LEGACY_STREAMS: [&str; 4] = ["2013", "2014", "2015", "2016"];
+const LEGACY_STREAMS: [&str; 10] = ["3", "4", "5", "6", "7", "8", "2013", "2014", "2015", "2016"];
 
 fn legacy_preview(version: &str, name: &str) -> pero_skp_import::Converted {
-    convert(&fixture(version, name), "Нативная модель SketchUp")
+    let bytes = fixture(version, name);
+    assert_eq!(
+        detect_container(&bytes),
+        Container::Stream,
+        "{version}/{name}"
+    );
+    convert(&bytes, "Нативная модель SketchUp")
         .unwrap_or_else(|error| panic!("{version}/{name}: {error}"))
 }
 
@@ -272,20 +278,15 @@ fn check_legacy_boxes(version: &str, name: &str, expected: &[([f32; 3], [f32; 3]
 }
 
 #[test]
-fn opens_all_legacy_native_stream_fixtures() {
-    // Нативные сохранения SketchUp Make 2017 с выбором предыдущих форматов.
+fn opens_legacy_native_metadata_fixtures() {
+    // Остальные сохранения SketchUp Make 2017 проверяются по геометрии ниже.
     for version in LEGACY_STREAMS {
         for name in [
             "annotation-order.skp",
-            "box.skp",
-            "face-with-hole.skp",
             "geo-located.skp",
-            "instance-scaled.skp",
-            "layers.skp",
             "long-name.skp",
             "match-photo.skp",
             "render-aa-off.skp",
-            "single-line.skp",
         ] {
             legacy_preview(version, name);
         }
@@ -294,10 +295,11 @@ fn opens_all_legacy_native_stream_fixtures() {
 
 #[test]
 fn legacy_support_respects_the_stream_version_and_container() {
-    let earlier = fixture("8", "box.skp");
-    assert_eq!(detect_container(&earlier), Container::Stream);
+    // В контрольном ZIP ревизия meta равна 0 при внешней ревизии 17.
+    let revision_mismatch = fixture("2027", "rev-r74-0-box.skp");
+    assert_eq!(detect_container(&revision_mismatch), Container::Zip);
     assert_eq!(
-        convert(&earlier, "Куб SketchUp 8").err(),
+        convert(&revision_mismatch, "Контроль ревизии ZIP").err(),
         Some("Эта версия документа SKP пока не поддерживается.")
     );
 
@@ -326,8 +328,12 @@ fn legacy_support_respects_the_stream_version_and_container() {
 #[test]
 fn reads_legacy_native_cube_with_one_meter_sides() {
     // corpus/model/box.dae: нативный экспорт куба со стороной 1000 мм.
+    let expected = [([0., 0., -1.], [1., 1., 0.])];
     for version in LEGACY_STREAMS {
-        check_legacy_boxes(version, "box.skp", &[([0., 0., -1.], [1., 1., 0.])]);
+        check_legacy_boxes(version, "box.skp", &expected);
+    }
+    for file in ["style-wm-pos-9-7.skp", "style-wm-pos-9-8.skp"] {
+        check_legacy_boxes("pairs/make2017-older", file, &expected);
     }
 }
 
