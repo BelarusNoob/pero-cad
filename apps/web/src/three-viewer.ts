@@ -131,6 +131,30 @@ function fixLocalMatrix(node: T.Object3D) {
   node.matrixAutoUpdate = false;
 }
 
+function releaseViewerContext(context: WebGL2RenderingContext) {
+  if (context.isContextLost()) return;
+  const extension = context.getExtension('WEBGL_lose_context');
+  if (!extension) return;
+  // Очистка отсоединённого холста даёт WebKit кадр, для которого он сигнализирует завершение команд.
+  context.clear(context.COLOR_BUFFER_BIT);
+  const fence = context.fenceSync(context.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!fence) return;
+
+  // Сброс контекста в SwiftShader может синхронно ждать уже отправленные кадры.
+  context.flush();
+  const deadline = performance.now() + 12_000;
+  const check = () => {
+    const status = context.clientWaitSync(fence, 0, 0);
+    if (status === context.TIMEOUT_EXPIRED && performance.now() < deadline) {
+      setTimeout(check, 50);
+      return;
+    }
+    context.deleteSync(fence);
+    if (status === context.ALREADY_SIGNALED || status === context.CONDITION_SATISFIED) extension.loseContext();
+  };
+  setTimeout(check, 0);
+}
+
 export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, scene: Scene, url: string | undefined,
   motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => void,
   onDimensions: (dimensions: ViewerDimensions) => void, onState: (state: ViewerState) => void,
@@ -252,18 +276,25 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const reviewMaterials = createReviewMaterials(editableParts, loadReviewTexture, refreshMaterialDisplay);
   let reviewMode = false;
   // Предпросмотр декоров: partId → клон материала с подменённой картой.
-  const previews = new Map<string, { material: T.MeshStandardMaterial; texture: T.Texture; sharedTexture?: boolean }>();
+  const previews = new Map<string, T.MeshStandardMaterial>();
   const textureLoader = new T.TextureLoader();
   // Кеш загруженных превью-текстур: переключение декоров не должно тянуть сеть повторно.
   const previewTextures = new Map<string, Promise<T.Texture | undefined>>();
+  const loadedPreviewTextures = new Set<T.Texture>();
   const loadPreviewTexture = (url: string): Promise<T.Texture | undefined> => {
     const cached = previewTextures.get(url);
     if (cached) return cached;
     const promise = new Promise<T.Texture | undefined>(resolve => {
       textureLoader.load(url, loaded => {
+        if (abort.signal.aborted) {
+          loaded.dispose();
+          resolve(undefined);
+          return;
+        }
         loaded.colorSpace = T.SRGBColorSpace;
         loaded.wrapS = T.RepeatWrapping;
         loaded.wrapT = T.RepeatWrapping;
+        loadedPreviewTextures.add(loaded);
         resolve(loaded);
       }, undefined, () => resolve(undefined));
     });
@@ -826,7 +857,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const selected = partHighlighted(part.id);
     const wire = options.panelStyle === 'wire';
     // Предпросмотр декора сохраняет видимость текстуры выбранной детали.
-    const preview = reviewMode ? reviewMaterials.materialFor(part) : previews.get(part.id)?.material;
+    const preview = reviewMode ? reviewMaterials.materialFor(part) : previews.get(part.id);
     const shaded = options.panelStyle === 'white' ? white : selected && !reviewMode ? selection : part.original;
     const hasOutline = part.nativeOutline === undefined ? !!part.edges : !!part.nativeOutline;
     const base = preview ?? shaded;
@@ -1061,45 +1092,38 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     onDimensions({ size: dimensions, bottom: box.min.y * 1000 });
   }
 
-  function disposePreview(preview: { material: T.MeshStandardMaterial; texture: T.Texture; sharedTexture?: boolean }) {
-    // Текстуры из кеша живут между переключениями декоров и не освобождаются.
-    if (!preview.sharedTexture) preview.texture.dispose();
-    preview.material.dispose();
-  }
-
   // Мгновенная подмена текстуры одной детали. UV в GLB запечены под родной раппорт
   // материала, поэтому повтор и поворот берем из настроек предпросмотра (обычно 1 и 0) —
   // точный вид придёт с новой редакцией GLB после сохранения. Полная текстура декора
   // может грузиться по сети заметное время, поэтому сначала показываем миниатюру.
   function setPartPreview(partId: string, texture: PartPreviewTexture) {
+    if (abort.signal.aborted) return;
     const targets = records.filter(record => record.id === partId);
     if (!targets.length) return;
     const originals = Array.isArray(targets[0].original) ? targets[0].original : [targets[0].original];
     const base = originals.find((item): item is T.MeshStandardMaterial => (item as T.MeshStandardMaterial).isMeshStandardMaterial === true);
     if (!base) return;
     const token = ++previewToken;
-    const apply = (loaded: T.Texture, shared: boolean) => {
-      if (abort.signal.aborted || token !== previewToken) return false;
+    const apply = (loaded: T.Texture) => {
+      if (abort.signal.aborted || token !== previewToken) return;
       loaded.center.set(.5, .5);
       loaded.rotation = (texture.rotationDeg ?? 0) * Math.PI / 180;
       loaded.repeat.set(texture.repeatX ?? 1, texture.repeatY ?? 1);
       const material = base.clone();
       material.map = loaded;
       material.needsUpdate = true;
-      const previous = previews.get(partId);
-      if (previous) disposePreview(previous);
-      previews.set(partId, { material, texture: loaded, sharedTexture: shared });
+      previews.get(partId)?.dispose();
+      previews.set(partId, material);
       for (const record of records) if (record.id === partId) applyDisplay(record);
       renderNow();
-      return true;
     };
     if (texture.thumbUrl) {
       void loadPreviewTexture(texture.thumbUrl).then(loaded => {
-        if (loaded) apply(loaded, true);
+        if (loaded) apply(loaded);
       });
     }
     void loadPreviewTexture(texture.url).then(loaded => {
-      if (loaded) apply(loaded, true);
+      if (loaded) apply(loaded);
     });
   }
 
@@ -1107,7 +1131,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (!previews.size) return;
     previewToken++;
     const touched = new Set(previews.keys());
-    for (const preview of previews.values()) disposePreview(preview);
+    for (const preview of previews.values()) preview.dispose();
     previews.clear();
     for (const record of records) if (touched.has(record.id)) applyDisplay(record);
     renderNow();
@@ -1727,10 +1751,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       outlineBatches?.close();
       outlineBatches = undefined;
       rayCandidates = undefined;
-      for (const preview of previews.values()) disposePreview(preview);
+      for (const preview of previews.values()) preview.dispose();
       previews.clear();
       restoreMaterials();
       clearXrayMaterials();
+      for (const texture of loadedPreviewTextures) texture.dispose();
+      loadedPreviewTextures.clear();
+      previewTextures.clear();
       surfaceTextures.close();
       wallLayer?.close();
       placementLayer?.close();
@@ -1740,8 +1767,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       for (const material of sharedMaterials) material.dispose();
       reflection?.dispose();
       renderer.dispose();
-      renderer.forceContextLoss();
       renderer.domElement.remove();
+      const context = renderer.getContext();
+      if ('fenceSync' in context) setTimeout(() => releaseViewerContext(context), 0);
     },
   };
 }

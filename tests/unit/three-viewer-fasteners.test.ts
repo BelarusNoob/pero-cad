@@ -25,7 +25,7 @@ vi.mock('three', async importOriginal => {
     setSize() {}
     render() {}
     dispose() {}
-    forceContextLoss() {}
+    getContext() { return { isContextLost: () => false, getExtension: () => null }; }
   }
   return { ...actual, WebGLRenderer: Renderer };
 });
