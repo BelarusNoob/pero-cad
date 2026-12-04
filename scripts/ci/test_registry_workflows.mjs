@@ -65,6 +65,17 @@ test('проверяет текущий коммит до входа в GHCR и 
   assert.match(job, /BUILT_WEB_DIGEST: \$\{\{ steps\.build\.outputs\.digest \}\}\s+run: \|\s+node scripts\/ci\/registry\.mjs prepare-web "\$GITHUB_SHA" --channel "\$CHANNEL" --digest "\$BUILT_WEB_DIGEST"/u);
 });
 
+test('Отключает удаление билдера только при сборке OCI на GitHub-hosted Ubuntu', async () => {
+  const source = (await readFile(new URL('../../.github/workflows/website.yml', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
+  const image = source.split(/^  image:$/mu)[1]?.split(/^  [\w-]+:$/mu)[0] ?? '';
+  assert.match(image, /^    runs-on: ubuntu-24\.04$/mu);
+
+  const buildx = image.split(/^      - /mu).find(step => /^uses: docker\/setup-buildx-action@[a-f0-9]{40}\b/u.test(step));
+  const inputs = buildx?.split(/^        with:\n/mu)[1]?.split(/^        \S/mu)[0] ?? '';
+  assert.match(inputs, /^          cleanup: false$/mu, 'В параметрах Buildx для OCI должна быть явная настройка cleanup: false');
+  assert.equal((source.match(/^ +cleanup:.*$/gmu) ?? []).length, 1, 'Настройка cleanup относится только к сборке OCI');
+});
+
 
 test('Устанавливает Skopeo только при отсутствии проверенного OpenCode', async () => {
   const source = await readFile(new URL('../../.github/workflows/publish.yml', import.meta.url), 'utf8');
