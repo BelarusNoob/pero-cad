@@ -28,8 +28,8 @@ const graphite: MantineColorsTuple = [
   '#383633', '#282725', '#242321', '#202223', '#171615',
 ];
 const theme = createTheme({
-  fontFamily: "system-ui, 'Segoe UI', sans-serif",
-  fontFamilyMonospace: "'Cascadia Mono', 'SFMono-Regular', Consolas, monospace",
+  fontFamily: "'Aeonik Pro', Arial, sans-serif",
+  fontFamilyMonospace: "'Aeonik Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace",
   headings: { fontWeight: '650', sizes: { h3: { fontSize: '1.1875rem', lineHeight: '1.25' } } },
   radius: { xs: '2px', sm: '4px', md: '6px', lg: '8px', xl: '10px' },
   white: '#F5F3F0',

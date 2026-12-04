@@ -1,0 +1,22 @@
+[
+  {
+    "file": "aeonik-bold.buN39yU4.woff2",
+    "bytes": 52408,
+    "sha256": "7db3b431a34b659fefec564dda911a29172ea381abc7259ab775d30eba6f739f"
+  },
+  {
+    "file": "aeonik-regular.CDaMS559.woff2",
+    "bytes": 50160,
+    "sha256": "c60056a8b2cba615613898368c4e3f464b6a998b05accc16dbfd411b5f0f2af8"
+  },
+  {
+    "file": "AeonikMono-Medium.B8FFAu_e.woff2",
+    "bytes": 38260,
+    "sha256": "44bb98c82c139eca5eef8a3d23199672f364536fe1b6f04c0d675dba1f20337d"
+  },
+  {
+    "file": "AeonikMono-SemiBold.BiKJGQBT.woff2",
+    "bytes": 39016,
+    "sha256": "4196dfa073e09c209b6ccb20fd13178753e1d518252a591fc46734300907c183"
+  }
+]

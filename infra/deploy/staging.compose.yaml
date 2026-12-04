@@ -14,6 +14,10 @@ services:
       timeout: 3s
       retries: 15
   web:
+    environment:
+      BAZIS_WEB_BRAND_FONTS_ROOT: /run/pero-brand-fonts
     ports: !override
       - "10.203.0.116:8787:8787"
       - "127.0.0.1:8787:8787"
+    volumes:
+      - ./brand-fonts:/run/pero-brand-fonts:ro

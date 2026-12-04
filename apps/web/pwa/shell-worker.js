@@ -2,7 +2,11 @@
 const origin = self.location.origin;
 const shellCache = 'pero-cad-shell-' + PERO_SHELL.revision;
 const ownCache = /^pero-cad-shell-[0-9a-f]{64}$/u;
+const brandFontCache = 'pero-cad-brand-fonts-' + PERO_SHELL.fontRevision;
+const ownFontCache = /^pero-cad-brand-fonts-[0-9a-f]{64}$/u;
 const files = new Set(PERO_SHELL.files.map(file => file.path));
+const brandFonts = new Map(PERO_SHELL.fonts.map(file => [file.path, file]));
+const pendingFonts = new Map();
 const canonicalUrl = path => new URL(path, origin).href;
 
 async function completeShell(cache) {
@@ -54,7 +58,8 @@ function shellPath(request) {
   if (request.mode === 'navigate') {
     return address.pathname === '/' && request.destination === 'document' ? '/' : undefined;
   }
-  if (address.pathname !== '/' && !address.search && !address.hash && files.has(address.pathname)) return address.pathname;
+  if (address.pathname !== '/' && !address.search && !address.hash && (files.has(address.pathname) || brandFonts.has(address.pathname)))
+    return address.pathname;
 }
 
 async function loadShellResource(request, path) {
@@ -72,9 +77,61 @@ async function loadShellResource(request, path) {
   return fetch(request);
 }
 
+async function fetchBrandFont({ path, bytes, integrity }) {
+  const url = canonicalUrl(path);
+  let cache;
+  try {
+    if (await caches.has(brandFontCache)) {
+      cache = await caches.open(brandFontCache);
+      const cached = await cache.match(url);
+      if (cached) return cached;
+    }
+  } catch { /* Шрифт остаётся доступен по сети. */ }
+
+  const response = await fetch(new Request(url, {
+    credentials: 'omit', mode: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
+    cache: 'force-cache', integrity,
+  }));
+  if (response.status !== 200) return response;
+  if ((await response.clone().arrayBuffer()).byteLength !== bytes) return Response.error();
+  try {
+    cache ??= await caches.open(brandFontCache);
+    await cache.put(url, response.clone());
+  }
+  catch { /* Подтверждённый шрифт можно отдать и при сбое записи. */ }
+  return response;
+}
+
+function loadBrandFont(path) {
+  let pending = pendingFonts.get(path);
+  if (!pending) {
+    pending = fetchBrandFont(brandFonts.get(path)).finally(() => pendingFonts.delete(path));
+    pendingFonts.set(path, pending);
+  }
+  return pending;
+}
+
+async function warmBrandFontCache() {
+  await Promise.allSettled([...brandFonts.keys()].map(loadBrandFont));
+  try {
+    const obsolete = (await caches.keys()).filter(name => name !== brandFontCache && ownFontCache.test(name));
+    await Promise.all(obsolete.map(name => caches.delete(name)));
+  } catch { /* Очистка версий шрифтов необязательна. */ }
+}
+
+self.addEventListener('message', event => {
+  const { data, source } = event;
+  if (!data || typeof data !== 'object' || data.type !== 'warm-brand-fonts' || Object.keys(data).length !== 1 ||
+      source?.type !== 'window' || source.frameType === 'nested') return;
+  const address = new URL(source.url);
+  if (address.origin !== origin || address.pathname !== '/') return;
+  event.waitUntil(warmBrandFontCache());
+});
+
 self.addEventListener('fetch', event => {
   const path = shellPath(event.request);
-  if (path) event.respondWith(loadShellResource(event.request, path));
+  if (!path) return;
+  event.respondWith(brandFonts.has(path) ? loadBrandFont(path).then(response => response.clone()) : loadShellResource(event.request, path));
 });
 
 const assignmentNotice = 'pero-assembly-assignment';
