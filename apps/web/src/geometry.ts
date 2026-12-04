@@ -1,13 +1,16 @@
 import type { Panel, Part, PreviewPart, Scene, Segment, Solid, Vec3 } from './types';
 
-export type View = 'iso' | 'front' | 'left' | 'side' | 'top';
+export type View = 'iso' | 'perspective' | 'front' | 'back' | 'left' | 'side' | 'top' | 'bottom';
 
 export const views: { id: View; label: string }[] = [
-  { id: 'iso', label: 'Изометрия' },
+  { id: 'perspective', label: 'Перспектива' },
   { id: 'front', label: 'Спереди' },
+  { id: 'back', label: 'Сзади' },
   { id: 'left', label: 'Слева' },
   { id: 'side', label: 'Справа' },
   { id: 'top', label: 'Сверху' },
+  { id: 'bottom', label: 'Снизу' },
+  { id: 'iso', label: 'Изометрия' },
 ];
 
 type ScenePart = Panel | Solid | PreviewPart;
@@ -50,9 +53,12 @@ export function cameraDirection(scene: Scene, view: View): Vec3 {
   const depthSign = viewerDepthSign(scene);
   const front = -depthSign;
   if (view === 'front') return [0, 0, front];
+  if (view === 'back') return [0, 0, -front];
   if (view === 'left') return [-1, 0, 0];
   if (view === 'side') return [1, 0, 0];
+  // Полюс OrbitControls требует направления, немного отклонённого от оси вверх.
   if (view === 'top') return [0, 1, front * .00001];
+  if (view === 'bottom') return [0, -1, front * .00001];
   if (scene.referenceView) {
     const [x,y,z] = scene.referenceView.direction;
     return [x,y,z * depthSign];

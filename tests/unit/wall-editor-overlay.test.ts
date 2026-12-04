@@ -1,4 +1,4 @@
-import { Box3, Mesh, MeshBasicMaterial, OrthographicCamera, Raycaster } from 'three';
+import { Box3, Mesh, MeshBasicMaterial, OrthographicCamera, PerspectiveCamera, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { createWallEditorOverlay, floorPointAt, readWallLengthMm } from '../../apps/web/src/wall-editor-overlay.js';
 import type { WallEditor } from '../../apps/web/src/planner-wall-editor-types.js';
@@ -33,6 +33,20 @@ describe('Слой рисования стен в 3D', () => {
     expect(mirrored.point.zMm).toBeCloseTo(-2500, 8);
     expect(mirrored.toleranceMm).toBeCloseTo(40);
     expect(floorPointAt(ray, camera, rect, 9, 320, 1)).toBeUndefined();
+  });
+
+  it('масштабирует допуск пола по глубине луча в перспективе', () => {
+    const camera = new PerspectiveCamera(45, 1, .01, 100);
+    camera.position.set(1, 8, 2);
+    camera.up.set(0, 0, -1);
+    camera.lookAt(1, 0, 2);
+    camera.updateMatrixWorld();
+    const ray = new Raycaster(), rect = { width: 400, height: 400, left: 10, top: 20 };
+    const ndc = new Vector3(2, 0, 3).project(camera);
+    const hit = floorPointAt(ray, camera, rect, 10 + (1 + ndc.x) * 200, 20 + (1 - ndc.y) * 200, -1)!;
+    expect(hit.point.xMm).toBeCloseTo(2000, 8);
+    expect(hit.point.zMm).toBeCloseTo(-3000, 8);
+    expect(hit.toleranceMm).toBeCloseTo(16_000 * Math.tan(Math.PI / 8) * 8 / 400);
   });
 
   it('держит сетку на полу, рисует стены снаружи внутренних граней и добавляет пол при замыкании', () => {

@@ -11,7 +11,7 @@ import type { PlacementEditor, PlacementHint } from './planner-placement-editor-
 import { createPlacementGesture } from './planner-placement-gesture';
 import { createPlacementOverlay, placementKey } from './planner-placement-overlay';
 import type { WallEditor } from './planner-wall-editor-types';
-import { effectiveReviewZoom, frameHalfHeight, restoreReviewFraming, reviewCameraFitsModel } from './review-camera';
+import { effectiveReviewZoom, frameHalfHeight, restoreReviewFraming, reviewCameraFitsModel, reviewPerspectiveFov } from './review-camera';
 import type { ProjectionFrame, ReviewCamera } from './review-camera';
 import { createReviewMaterials, editableReviewParts, meshTextureSpace, panelTextureSpace } from './review-materials';
 import type { ReviewMesh, ReviewSurfaceTexture } from './review-materials';
@@ -20,7 +20,7 @@ import type { Motion, Part, Scene, Vec2, Vec3 } from './types';
 import { bindExplosion, planExplosion } from './viewer-explosion';
 import { drawViewerMeasurements, nearestLabelCenter } from './viewer-measurement-overlay';
 import type { ScreenRect, ScreenSegment } from './viewer-measurement-overlay';
-import { snapLineMeasurement, snapMeasurement } from './viewer-measurements';
+import { perspectiveLinePoint, snapLineMeasurement, snapMeasurement } from './viewer-measurements';
 import type { ViewerMeasurementOptions } from './viewer-measurements';
 import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
@@ -122,7 +122,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   renderer.setClearColor(0x000000, 0);
   renderer.domElement.setAttribute('aria-hidden', 'true');
   host.append(renderer.domElement);
-  const camera = new T.OrthographicCamera(-1, 1, 1, -1, .001, 100);
+  const orthographicCamera = new T.OrthographicCamera(-1, 1, 1, -1, .001, 100);
+  const perspectiveCamera = new T.PerspectiveCamera(reviewPerspectiveFov, 1, .001, 100);
+  let camera: T.OrthographicCamera | T.PerspectiveCamera = orthographicCamera;
   const controls = new OrbitControls(camera, renderer.domElement);
   const coarsePointer = window.matchMedia('(pointer: coarse)').matches;
   controls.enableDamping = !coarsePointer;
@@ -295,6 +297,16 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     return [(p.x + 1) * cssWidth / 2, (1 - p.y) * cssHeight / 2] as const;
   };
 
+  function cameraDepth(point: T.Vector3) {
+    const matrix = camera.matrixWorldInverse.elements;
+    return -(matrix[2] * point.x + matrix[6] * point.y + matrix[10] * point.z + matrix[14]);
+  }
+
+  function perspectivePointVisible(point: T.Vector3) {
+    const depth = cameraDepth(point);
+    return depth >= camera.near && depth <= camera.far;
+  }
+
   function projectMeasurement(point: Vec3): Vec2 | undefined {
     const projected = new T.Vector3(...point).multiplyScalar(.001).applyMatrix4(modelFrame.matrixWorld).project(camera);
     if (![projected.x, projected.y, projected.z].every(Number.isFinite) || Math.abs(projected.z) > 1) return;
@@ -320,6 +332,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function measure(context: CanvasRenderingContext2D, p: T.Vector3, q: T.Vector3, offset: number, label: string,
     fixed: FixedMeasurements) {
+    if (camera instanceof T.PerspectiveCamera && (!perspectivePointVisible(p) || !perspectivePointVisible(q))) return;
     const [x, y] = asPixel(p);
     const [x2, y2] = asPixel(q);
     const len = Math.hypot(x2 - x, y2 - y);
@@ -427,12 +440,15 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     measure(context, pt(left, bottom, front), pt(right, bottom, front), 27, label(dimensions[0]), fixed);
     const heightStart = [pt(left, bottom, front), pt(left, bottom, back), pt(right, bottom, front), pt(right, bottom, back)]
       .reduce((edge, point) => asPixel(point)[0] < asPixel(edge)[0] ? point : edge);
-    if (currentView !== 'top') measure(context, heightStart, pt(heightStart.x, top, heightStart.z), -28, label(dimensions[1]), fixed);
-    if (currentView !== 'front') measure(context, pt(right, bottom, front), pt(right, bottom, back), 26, label(dimensions[2]), fixed);
-    if (currentView !== 'top' && bottom - floor > .001) {
+    const verticalView = currentView === 'top' || currentView === 'bottom';
+    if (!verticalView) measure(context, heightStart, pt(heightStart.x, top, heightStart.z), -28, label(dimensions[1]), fixed);
+    if (currentView !== 'front' && currentView !== 'back') measure(context, pt(right, bottom, front), pt(right, bottom, back), 26, label(dimensions[2]), fixed);
+    if (!verticalView && bottom - floor > .001) {
+      const start = pt(left, floor, heightStart.z), end = pt(right, floor, heightStart.z);
+      if (camera instanceof T.PerspectiveCamera && (!perspectivePointVisible(start) || !perspectivePointVisible(end))) return;
       context.setLineDash([4, 4]);
-      const [x1, y1] = asPixel(pt(left, floor, heightStart.z));
-      const [x2, y2] = asPixel(pt(right, floor, heightStart.z));
+      const [x1, y1] = asPixel(start);
+      const [x2, y2] = asPixel(end);
       context.beginPath();
       context.moveTo(x1, y1);
       context.lineTo(x2, y2);
@@ -504,12 +520,16 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function frustum() {
     const aspect = cssWidth / cssHeight;
-    const padding = explosionPlan.reach * explosionAmount;
-    const halfHeight = frameHalfHeight({ halfWidth: projection.halfWidth + padding, halfHeight: projection.halfHeight + padding }, aspect);
-    camera.left = -halfHeight * aspect;
-    camera.right = halfHeight * aspect;
-    camera.top = halfHeight;
-    camera.bottom = -halfHeight;
+    if (camera instanceof T.PerspectiveCamera) {
+      camera.aspect = aspect;
+    } else {
+      const padding = explosionPlan.reach * explosionAmount;
+      const halfHeight = frameHalfHeight({ halfWidth: projection.halfWidth + padding, halfHeight: projection.halfHeight + padding }, aspect);
+      camera.left = -halfHeight * aspect;
+      camera.right = halfHeight * aspect;
+      camera.top = halfHeight;
+      camera.bottom = -halfHeight;
+    }
     camera.updateProjectionMatrix();
   }
 
@@ -522,37 +542,93 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     markCameraDirty();
   }
 
+  function stopCameraInertia() {
+    const damping = controls.enableDamping;
+    controls.enableDamping = false;
+    controls.update();
+    controls.enableDamping = damping;
+  }
+
+  function switchCamera(perspective: boolean) {
+    const next = perspective ? perspectiveCamera : orthographicCamera;
+    if (camera === next) return;
+    camera = next;
+    controls.object = next;
+    controls.minDistance = 0;
+    controls.maxDistance = Infinity;
+  }
+
+  function perspectiveDistanceLimits(distance: number, diagonal: number) {
+    const near = perspectiveCamera.near;
+    const minDistance = Math.min(distance, Math.max(near * 2, diagonal / 512));
+    const maxDistance = Math.max(distance, Math.max(diagonal * 2, 1) * 4);
+    return { near, far: Math.max(maxDistance + diagonal * 2, 20), minDistance, maxDistance };
+  }
+
+  function setPerspectiveDistanceLimits(distance: number, diagonal: number) {
+    const { far, minDistance, maxDistance } = perspectiveDistanceLimits(distance, diagonal);
+    controls.minDistance = minDistance;
+    controls.maxDistance = maxDistance;
+    perspectiveCamera.far = far;
+  }
+
+  function frameCamera(direction: T.Vector3) {
+    const graph = wallLayer?.bounds();
+    const baseFrame = graph ? fitBox.clone().union(viewerBox(graph)) : fitBox;
+    const perspective = camera instanceof T.PerspectiveCamera;
+    const frame = perspective && explosionAmount ? baseFrame.clone().expandByScalar(explosionPlan.reach * explosionAmount) : baseFrame;
+    const focus = graph ? frame.getCenter(new T.Vector3()) : center;
+    const diagonal = graph || frame !== baseFrame ? frame.getSize(new T.Vector3()).length() : fitDiagonal;
+    const distance = Math.max(diagonal * 2, 1);
+    camera.position.copy(focus).addScaledVector(direction, distance);
+    camera.zoom = 1;
+    camera.far = Math.max(distance * 4, 20);
+    controls.target.copy(focus);
+    if (perspective) setPerspectiveDistanceLimits(distance, diagonal);
+    controls.update();
+    camera.updateMatrixWorld();
+    const aspect = cssWidth / cssHeight;
+    const tangent = Math.tan(reviewPerspectiveFov * Math.PI / 360);
+    const appliedDistance = camera.position.distanceTo(focus);
+    let halfWidth = 0, halfHeight = 0, perspectiveDistance = camera.near * 2;
+    for (const x of [frame.min.x, frame.max.x]) for (const y of [frame.min.y, frame.max.y]) for (const z of [frame.min.z, frame.max.z]) {
+      const point = new T.Vector3(x, y, z).applyMatrix4(camera.matrixWorldInverse);
+      if (perspective) {
+        const height = frameHalfHeight({ halfWidth: Math.abs(point.x), halfHeight: Math.abs(point.y) }, aspect);
+        // Ближняя вершина и ширина окна могут ограничивать вписывание сильнее центра модели.
+        perspectiveDistance = Math.max(perspectiveDistance, appliedDistance + point.z + Math.max(camera.near * 2, height / tangent));
+      } else {
+        halfWidth = Math.max(halfWidth, Math.abs(point.x));
+        halfHeight = Math.max(halfHeight, Math.abs(point.y));
+      }
+    }
+    if (perspective) {
+      camera.position.copy(focus).addScaledVector(direction, perspectiveDistance);
+      setPerspectiveDistanceLimits(perspectiveDistance, diagonal);
+      controls.update();
+    } else {
+      projection = { halfWidth, halfHeight };
+    }
+    frustum();
+    renderNow();
+  }
+
   function setView(view: View) {
     stopPlacementFrame();
     placementGesture.reset();
     currentView = view;
     updatePointerControls();
-    const damping = controls.enableDamping;
-    controls.enableDamping = false;
-    controls.update();
-    controls.enableDamping = damping;
-    const direction = new T.Vector3(...cameraDirection(scene, view)).normalize();
-    const graph = wallLayer?.bounds();
-    const frame = graph ? fitBox.clone().union(viewerBox(graph)) : fitBox;
-    const focus = graph ? frame.getCenter(new T.Vector3()) : center;
-    const diagonal = graph ? frame.getSize(new T.Vector3()).length() : fitDiagonal;
-    const distance = Math.max(diagonal * 2, 1);
+    stopCameraInertia();
+    switchCamera(view === 'perspective');
     camera.up.set(0, 1, 0);
-    camera.position.copy(focus).addScaledVector(direction, distance);
-    camera.zoom = 1;
-    camera.far = Math.max(distance * 4, 20);
-    controls.target.copy(focus);
-    controls.update();
-    camera.updateMatrixWorld();
-    let halfWidth = 0, halfHeight = 0;
-    for (const x of [frame.min.x, frame.max.x]) for (const y of [frame.min.y, frame.max.y]) for (const z of [frame.min.z, frame.max.z]) {
-      const point = new T.Vector3(x, y, z).applyMatrix4(camera.matrixWorldInverse);
-      halfWidth = Math.max(halfWidth, Math.abs(point.x));
-      halfHeight = Math.max(halfHeight, Math.abs(point.y));
-    }
-    projection = { halfWidth, halfHeight };
-    frustum();
-    renderNow();
+    frameCamera(new T.Vector3(...cameraDirection(scene, view)).normalize());
+  }
+
+  function fitView() {
+    if (abort.signal.aborted) return;
+    const direction = camera.position.clone().sub(controls.target).normalize();
+    stopCameraInertia();
+    frameCamera(direction);
   }
 
   function settleReviewMotion(targets: MotionTargets) {
@@ -565,12 +641,14 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function reviewCamera(): ReviewCamera {
     settleReviewMotion(options.motionTargets);
+    const perspective = camera instanceof T.PerspectiveCamera;
     const view: ReviewCamera = {
       position: camera.position.toArray(),
       target: controls.target.toArray(),
       up: camera.up.toArray(),
-      zoom: effectiveReviewZoom(camera.zoom, projection, reviewProjection, cssWidth / cssHeight),
+      zoom: perspective ? camera.zoom : effectiveReviewZoom(camera.zoom, projection, reviewProjection, cssWidth / cssHeight),
     };
+    if (perspective) view.projection = 'perspective';
     if (scene.motions?.length) view.openMotionIds = motionPlayer.openMotionIds;
     // Убираем оставшуюся инерцию, сохраняя позу, которая была в момент клика.
     const rawZoom = camera.zoom;
@@ -587,12 +665,21 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function partInReviewView(part: Part, view: ReviewCamera, isoHalfHeight: number, aspect: number) {
-    const halfHeight = isoHalfHeight / view.zoom;
-    const probe = new T.OrthographicCamera(-halfHeight * aspect, halfHeight * aspect, halfHeight, -halfHeight, camera.near, 20);
+    const position = new T.Vector3(...view.position);
     const target = new T.Vector3(...view.target);
-    probe.position.fromArray(view.position);
+    const distance = position.distanceTo(target);
+    let probe: T.PerspectiveCamera | T.OrthographicCamera;
+    if (view.projection === 'perspective') {
+      const { near, far } = perspectiveDistanceLimits(distance, fitDiagonal);
+      probe = new T.PerspectiveCamera(reviewPerspectiveFov, aspect, near, far);
+      probe.zoom = view.zoom;
+    } else {
+      const halfHeight = isoHalfHeight / view.zoom;
+      probe = new T.OrthographicCamera(-halfHeight * aspect, halfHeight * aspect, halfHeight, -halfHeight,
+        orthographicCamera.near, Math.max(distance * 4, 20));
+    }
+    probe.position.copy(position);
     probe.up.fromArray(view.up).normalize();
-    probe.far = Math.max(probe.position.distanceTo(target) * 4, 20);
     probe.lookAt(target);
     probe.updateMatrixWorld();
     probe.updateProjectionMatrix();
@@ -617,21 +704,26 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       setView('iso');
       return 'iso';
     }
-    const restored = restoreReviewFraming(view.zoom, reviewProjection, controls.minZoom, controls.maxZoom);
     // Убираем остаток инерции перед переходом к сохранённому ракурсу.
-    const damping = controls.enableDamping;
-    controls.enableDamping = false;
-    controls.update();
+    stopCameraInertia();
+    switchCamera(view.projection === 'perspective');
     currentView = undefined;
     camera.position.fromArray(view.position);
     camera.up.fromArray(view.up).normalize();
     controls.target.fromArray(view.target);
-    camera.zoom = restored.zoom;
-    camera.far = Math.max(camera.position.distanceTo(controls.target) * 4, 20);
-    projection = restored.frame;
+    const distance = camera.position.distanceTo(controls.target);
+    if (camera instanceof T.PerspectiveCamera) {
+      camera.zoom = view.zoom;
+      setPerspectiveDistanceLimits(distance, fitDiagonal);
+    } else {
+      const restored = restoreReviewFraming(view.zoom, reviewProjection, controls.minZoom, controls.maxZoom);
+      camera.zoom = restored.zoom;
+      camera.far = Math.max(distance * 4, 20);
+      projection = restored.frame;
+    }
     frustum();
     controls.update();
-    controls.enableDamping = damping;
+    updatePointerControls();
     renderNow();
     return 'bookmark';
   }
@@ -1180,17 +1272,50 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (!rect.width || !rect.height) return;
     const point: Vec2 = [clientX - rect.left, clientY - rect.top];
     const screen = new T.Vector2(point[0] / rect.width * 2 - 1, 1 - point[1] / rect.height * 2);
-    ray.params.Line = { threshold: pixels * (camera.top - camera.bottom) / (rect.height * camera.zoom) };
+    if (camera instanceof T.PerspectiveCamera) {
+      camera.updateMatrixWorld();
+      // Raycaster принимает один допуск на все глубины. Экранный допуск проверяем у каждого попадания.
+      const height = camera.getViewSize(camera.far, new T.Vector2()).y;
+      ray.params.Line = { threshold: pixels * height / rect.height };
+    } else {
+      ray.params.Line = { threshold: pixels * (camera.top - camera.bottom) / (rect.height * camera.zoom) };
+    }
     ray.setFromCamera(screen, camera);
     return point;
   }
 
+  function containsHit(point: T.Vector3, object: T.Object3D) {
+    return (camera instanceof T.OrthographicCamera || perspectivePointVisible(point)) &&
+      (!section || section.contains(point, partRecord(object)?.id));
+  }
+
+  function pointerHits(point: Vec2, tolerance: number) {
+    const hits = ray.intersectObjects<T.Mesh | T.LineSegments>(visibleGeometryOnRay(), false);
+    if (!(camera instanceof T.PerspectiveCamera)) return hits;
+    const range = { near: camera.near, far: camera.far, depth: cameraDepth };
+    let adjusted = false;
+    const visible = hits.filter(hit => {
+      const line = recordsByLine.get(hit.object)?.line;
+      if (!line) return perspectivePointVisible(hit.point);
+      if (hit.index === undefined) return false;
+      const closest = perspectiveLinePoint(line, hit.index, point, tolerance, asPixel, range);
+      if (!closest) return false;
+      hit.point = closest;
+      hit.distance = closest.clone().sub(ray.ray.origin).dot(ray.ray.direction);
+      adjusted = true;
+      return true;
+    });
+    if (adjusted) visible.sort((a, b) => a.distance - b.distance);
+    return visible;
+  }
+
   // Общий луч для выбора кликом и для контекстного меню; координаты — внутри вьювера.
   const pickAt = (clientX: number, clientY: number) => {
-    const point = pointerRay(clientX, clientY);
+    const tolerance = 6;
+    const point = pointerRay(clientX, clientY, tolerance);
     if (!point) return;
-    const hits = ray.intersectObjects(visibleGeometryOnRay(), false);
-    const touched = section ? hits.find(hit => section.contains(hit.point, partRecord(hit.object)?.id)) : hits[0];
+    const hits = pointerHits(point, tolerance);
+    const touched = section ? hits.find(hit => containsHit(hit.point, hit.object)) : hits[0];
     const part = touched && partRecord(touched.object);
     return part ? { id: part.id, point } : undefined;
   };
@@ -1231,15 +1356,15 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const tolerance = event.pointerType === 'touch' ? 14 : 8;
     const point = pointerRay(event.clientX, event.clientY, tolerance);
     if (!point) return;
-    const hit = ray.intersectObjects<T.Mesh | T.LineSegments>(visibleGeometryOnRay(), false).find(intersection => {
-      if (section && !section.contains(intersection.point, partRecord(intersection.object)?.id)) return false;
+    const hit = pointerHits(point, tolerance).find(intersection => {
+      if (section && !containsHit(intersection.point, intersection.object)) return false;
       const paint = intersection.object.material;
       const material = Array.isArray(paint) ? paint[intersection.face?.materialIndex ?? 0] : paint;
       return material?.visible && (!material.transparent || material.opacity > 0);
     });
     if (!hit) return;
-    const partId = partRecord(hit.object)?.id;
-    const contains = section && ((point: T.Vector3) => section.contains(point, partId));
+    const perspective = camera instanceof T.PerspectiveCamera ? { near: camera.near, far: camera.far, depth: cameraDepth } : undefined;
+    const contains = section || perspective ? (point: T.Vector3) => containsHit(point, hit.object) : undefined;
     const line = recordsByLine.get(hit.object);
     if (line) {
       measurements.onPick(snapLineMeasurement(line.id, hit, line.line, point, tolerance, asPixel, modelFrame, contains));
@@ -1248,7 +1373,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const part = recordsByMesh.get(hit.object);
     if (!part) return;
     measurements.onPick(snapMeasurement(part.id, { ...hit, object: part.mesh }, point, tolerance,
-      asPixel, modelFrame, () => ensureOutline(part), contains));
+      asPixel, modelFrame, () => ensureOutline(part), contains, perspective));
   }
   const placementGesture = createPlacementGesture({
     editor: () => wallEditor?.active ? undefined : placementEditor,
@@ -1410,6 +1535,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   return {
     setView,
+    fitView,
     zoomBy,
     setSelected,
     setOptions,

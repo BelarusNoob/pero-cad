@@ -5,8 +5,9 @@ import type { DisplayOptions, ViewerDimensions, ViewerState } from '../../apps/w
 import type { Motion, Panel, Scene, Vec3 } from '../../apps/web/src/types.js';
 import { bindExplosion, planExplosion } from '../../apps/web/src/viewer-explosion.js';
 
+type Camera = T.OrthographicCamera | T.PerspectiveCamera;
 const hooks = vi.hoisted(() => ({
-  load: vi.fn(), preview: vi.fn(), render: vi.fn<(world: T.Scene, camera: T.OrthographicCamera) => void>(),
+  load: vi.fn(), preview: vi.fn(), render: vi.fn<(world: T.Scene, camera: Camera) => void>(),
   createRenderer: vi.fn<(options: T.WebGLRendererParameters, canvas: HTMLCanvasElement) => void>(),
   animate: vi.fn<(frame: ((time: number) => void) | null) => void>(),
   cameraChanged: vi.fn<() => void>(),
@@ -28,7 +29,7 @@ vi.mock('three', async importOriginal => {
       this.domElement.height = height * this.pixelRatio;
     }
     setAnimationLoop = hooks.animate;
-    render(world: T.Scene, camera: T.OrthographicCamera) {
+    render(world: T.Scene, camera: Camera) {
       world.updateMatrixWorld();
       camera.updateMatrixWorld();
       hooks.render(world, camera);
@@ -46,12 +47,12 @@ vi.mock('three/addons/controls/OrbitControls.js', async () => {
     mouseButtons = {};
     touches = {};
     enableDamping = true;
-    constructor(private readonly camera: T.OrthographicCamera) {
+    constructor(public object: Camera) {
       super();
       hooks.cameraChanged.mockImplementation(() => this.dispatchEvent({ type: 'change' }));
       hooks.damping.mockImplementation(() => this.enableDamping);
     }
-    update() { this.camera.lookAt(this.target); return false; }
+    update() { this.object.lookAt(this.target); return false; }
     dispose() {}
   }
   return { OrbitControls: Controls };
@@ -227,6 +228,71 @@ it('сохраняет прямой отклик сенсорного управ
   expect(hooks.damping()).toBe(false);
 });
 
+it('сохраняет холст при переключении перспективы, вписывании модели и восстановлении закладки', () => {
+  const f = fixture();
+  const original = hooks.render.mock.lastCall![1];
+  const legacyView = f.viewer.reviewCamera();
+  expect(legacyView).not.toHaveProperty('projection');
+
+  f.viewer.setView('perspective');
+  const camera = hooks.render.mock.lastCall![1];
+  expect(camera).toBeInstanceOf(T.PerspectiveCamera);
+  if (!(camera instanceof T.PerspectiveCamera)) throw Error('Нет перспективной камеры.');
+  expect(camera.fov).toBe(45);
+  expect(camera.aspect).toBeCloseTo(620 / 480);
+  const direction = new T.Vector3(...f.viewer.angle().direction);
+  f.viewer.zoomBy(1.6);
+  const bookmark = f.viewer.reviewCamera();
+  expect(bookmark).toMatchObject({ projection: 'perspective', zoom: 1.6 });
+
+  f.viewer.fitView();
+  expect(camera.zoom).toBe(1);
+  sameVector(new T.Vector3(...f.viewer.angle().direction), direction);
+  for (const x of [-1, 1]) for (const y of [0, 1.2]) for (const z of [-.45, 1]) {
+    const ndc = new T.Vector3(x, y, z).project(camera);
+    expect(Math.max(Math.abs(ndc.x), Math.abs(ndc.y), Math.abs(ndc.z))).toBeLessThan(1);
+  }
+
+  expect(f.viewer.setReviewCamera(legacyView, 'door')).toBe('bookmark');
+  expect(hooks.render.mock.lastCall![1]).toBe(original);
+  expect(f.viewer.setReviewCamera(bookmark, 'door')).toBe('bookmark');
+  expect(hooks.render.mock.lastCall![1]).toBe(camera);
+  expect(f.viewer.reviewCamera()).toMatchObject(bookmark);
+  expect(hooks.createRenderer).toHaveBeenCalledTimes(1);
+  expect(hooks.load).toHaveBeenCalledTimes(1);
+});
+
+it('устанавливает шесть ортогональных направлений просмотра', () => {
+  const f = fixture();
+  for (const [view, direction] of [
+    ['front', [0, 0, 1]], ['back', [0, 0, -1]], ['left', [-1, 0, 0]], ['side', [1, 0, 0]],
+    ['top', [0, 1, 0]], ['bottom', [0, -1, 0]],
+  ] as const) {
+    f.viewer.setView(view);
+    const camera = hooks.render.mock.lastCall![1];
+    expect(camera).toBeInstanceOf(T.OrthographicCamera);
+    expect(new T.Vector3(...f.viewer.angle().direction).dot(new T.Vector3(...direction))).toBeCloseTo(1, 9);
+  }
+});
+
+it('восстанавливает перспективный комментарий к детали за дистанцией отсечения прежнего ортографического ракурса', async () => {
+  const distant = createPart('distant', 'module', [-100, -100, 29_900], [100, 100, 30_100]);
+  const f = fixture(false, true, false, { ...scene, motions: [], panels: [distant],
+    bounds: { min: [-1_000, -100, 0], max: [1_000, 100, 40_000] } });
+  const part = new T.Mesh(new T.BoxGeometry(.2, .2, .2), new T.MeshStandardMaterial());
+  part.userData.partId = distant.id;
+  part.position.z = 30;
+  await f.attach(new T.Group().add(part));
+
+  const pose = { position: [0, 0, 2] as Vec3, target: [0, 0, 0] as Vec3, up: [0, 1, 0] as Vec3, zoom: 1 };
+  expect(f.viewer.setReviewCamera(pose, distant.id)).toBe('iso');
+  expect(f.viewer.setReviewCamera({ ...pose, projection: 'perspective' }, distant.id)).toBe('bookmark');
+  const camera = hooks.render.mock.lastCall![1];
+  expect(camera).toBeInstanceOf(T.PerspectiveCamera);
+  expect(position(part).project(camera).z).toBeLessThan(1);
+  expect(f.viewer.reviewCamera()).toMatchObject({ ...pose, projection: 'perspective' });
+});
+
 it('вращает камеру без перерасчёта статичных деталей и обновляет подвижные детали', async () => {
   const f = fixture(false, true);
   await f.attach();
@@ -341,6 +407,7 @@ it('разносит примитивы одной детали вместе и 
   const f = fixture();
   const base = { door: position(f.preview.door), bolt: position(f.preview.bolt), drawer: position(f.preview.drawer), wall: position(f.preview.wall) };
   const camera = hooks.render.mock.lastCall![1];
+  if (!(camera instanceof T.OrthographicCamera)) throw Error('Нет ортографической камеры.');
   const baseZoom = camera.zoom;
   const baseProjection = camera.right;
   f.viewer.setExplosion(1);

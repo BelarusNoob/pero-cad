@@ -12,6 +12,7 @@
   flex-direction: column;
   min-inline-size: 0;
   min-block-size: 0;
+  container-type: inline-size;
 }
 
 .model-workspace-desktop .viewport {
@@ -37,6 +38,12 @@
 }
 
 .model-workspace-desktop .viewport-load { align-self: flex-start; }
+.model-workspace-desktop .viewer-popover.part-popover { top: 11px; bottom: auto; }
+
+@container (max-width: 34rem) {
+  .model-workspace-desktop .viewport-footer .view-segment { gap: 2px; }
+  .model-workspace-desktop .viewport-footer .view-segment button:not(.fit-view) { padding-inline: 3px; font-size: 11px; }
+}
 
 .model-workspace-tools {
   display: flex;

@@ -89,21 +89,38 @@ async function verifySharedAppearance(desktopPage, mobilePage) {
 }
 
 async function verifySharedComment(desktopPage, mobilePage) {
-  await desktopPage.getByRole('button', { name: 'Сверху', exact: true }).click();
-  await desktopPage.locator('.details-button').click();
-  await desktopPage.locator('.part-options').getByRole('button', { name: partName, exact: true }).first().click();
-  await desktopPage.getByRole('menuitem', { name: 'Комментировать…', exact: true }).click();
-  const panel = desktopPage.getByRole('dialog', { name: 'Комментарии' });
-  await panel.getByRole('textbox', { name: 'Комментарий к детали' }).fill(commentText);
-  await panel.getByRole('button', { name: 'Отправить комментарий' }).click();
-  await mobilePage.getByRole('button', { name: 'Комментарии', exact: true }).click();
-  await mobilePage.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();
-  await mobilePage.locator('.selected-part').getByText(partName, { exact: true }).waitFor();
+  async function sendComment(view, text) {
+    await desktopPage.getByRole('button', { name: view, exact: true }).click();
+    await desktopPage.locator('.details-button').click();
+    await desktopPage.locator('.part-options').getByRole('button', { name: partName, exact: true }).first().click();
+    await desktopPage.getByRole('menuitem', { name: 'Комментировать…', exact: true }).click();
+    const panel = desktopPage.getByRole('dialog', { name: 'Комментарии' });
+    await panel.getByRole('textbox', { name: 'Комментарий к детали' }).fill(text);
+    const [response] = await Promise.all([
+      desktopPage.waitForResponse(reply => reply.request().method() === 'POST' &&
+        new URL(reply.url()).pathname === '/api/web/cad/review/comments'),
+      panel.getByRole('button', { name: 'Отправить комментарий' }).click(),
+    ]);
+    assert.equal(response.status(), 200);
+    return response.request().postDataJSON().view;
+  }
+  async function openComment(text) {
+    await mobilePage.getByRole('button', { name: 'Комментарии', exact: true }).click();
+    await mobilePage.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: text, exact: true }).click();
+    await mobilePage.locator('.selected-part').getByText(partName, { exact: true }).waitFor();
+  }
+  assert.equal((await sendComment('Сверху', commentText)).projection, undefined);
+  await openComment(commentText);
   await mobilePage.reload();
   await mobilePage.locator(modelSelector).waitFor();
-  await mobilePage.getByRole('button', { name: 'Комментарии', exact: true }).click();
-  await mobilePage.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();
-  await mobilePage.locator('.selected-part').getByText(partName, { exact: true }).waitFor();
+  await openComment(commentText);
+
+  const perspectiveComment = 'Проверить стык в перспективе';
+  assert.equal((await sendComment('Перспектива', perspectiveComment)).projection, 'perspective');
+  await mobilePage.reload();
+  await mobilePage.locator(modelSelector).waitFor();
+  await openComment(perspectiveComment);
+  await mobilePage.locator(`${modelSelector}[data-camera-view="perspective"]`).waitFor();
 }
 
 async function verifyEmbed(owner, desktopPage, revision) {

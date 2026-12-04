@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { effectiveReviewZoom, frameHalfHeight, restoreReviewFraming, reviewCameraFitsModel,
+import { effectiveReviewZoom, frameHalfHeight, restoreReviewFraming, reviewCameraFitsModel, reviewPerspectiveFov,
   validReviewCamera } from '../../apps/web/src/review-camera.js';
 import type { ReviewCamera } from '../../apps/web/src/review-camera.js';
 
@@ -46,5 +46,31 @@ describe('Камера комментария к детали', () => {
     expect(reviewCameraFitsModel({ ...camera, zoom: 9000 }, center, 1, .55)).toBe(false);
     expect(reviewCameraFitsModel({ ...camera, zoom: .0001 }, center, 1, .55)).toBe(false);
     expect(reviewCameraFitsModel({ ...camera, zoom: 6 }, center, 1, .55)).toBe(true);
+  });
+
+  it('проверяет масштаб перспективы по расстоянию до цели и исходному zoom', () => {
+    const center = [0, 0, 0] as const;
+    const perspective: ReviewCamera = { ...camera, position: [0, 0, 1.6], target: [0, 0, 0],
+      zoom: .2, projection: 'perspective' };
+    expect(reviewCameraFitsModel(perspective, center, 1, 10)).toBe(true);
+    expect(reviewPerspectiveFov).toBe(45);
+    expect(reviewCameraFitsModel({ ...perspective, position: [0, 0, .001], zoom: 1 }, center, 1, .55)).toBe(false);
+    expect(reviewCameraFitsModel({ ...perspective, zoom: .01 }, center, 1, .55)).toBe(false);
+  });
+
+  it('восстанавливает предел перспективного отдаления после смещения цели', () => {
+    const center = [0, 0, 0] as const;
+    const panned: ReviewCamera = { ...camera, position: [.1, 0, 8], target: [.1, 0, 0], zoom: 1 };
+    expect(reviewCameraFitsModel(panned, center, 1, .55)).toBe(false);
+    expect(reviewCameraFitsModel({ ...panned, projection: 'perspective' }, center, 1, .55)).toBe(true);
+  });
+
+  it('отклоняет неизвестную проекцию и перспективу за допустимыми границами модели', () => {
+    const center = [0, 0, 0] as const;
+    const perspective: ReviewCamera = { ...camera, projection: 'perspective' };
+    expect(validReviewCamera({ ...perspective, projection: 'unknown' } as unknown as ReviewCamera)).toBe(false);
+    expect(reviewCameraFitsModel({ ...perspective, position: [0, 0, 9] }, center, 1, .55)).toBe(false);
+    expect(reviewCameraFitsModel({ ...perspective, position: [0, 0, -7], target: [0, 0, -9] }, center, 1, .55)).toBe(false);
+    expect(reviewCameraFitsModel({ ...perspective, position: [0, 0, 5], target: [0, 0, -5] }, center, 1, .55)).toBe(false);
   });
 });

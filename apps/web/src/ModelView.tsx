@@ -1,7 +1,7 @@
 import { ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, SimpleGrid, Stack, Tabs, Text, UnstyledButton } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Layers3, ListFilter,
-  LoaderCircle, Menu as MenuIcon, Minus, Mouse, Plus, RotateCcw, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
+import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Focus, Layers3, ListFilter,
+  LoaderCircle, Menu as MenuIcon, Minus, Mouse, Plus, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { DecorPanel } from './DecorPanel';
@@ -399,7 +399,7 @@ export default function ModelView({
     if (!focused) return;
     appliedComment.current = { key: activeComment.key, viewer: instance };
     if (targets) setMotionTargets(targets);
-    setView(focused === 'iso' ? 'iso' : undefined);
+    setView(focused === 'iso' ? 'iso' : activeComment.view.projection);
     setMenu(undefined);
     setSelected(activeComment.partId);
     setGroups(previous => previous[layer.category] ? previous : { ...previous, [layer.category]: true });
@@ -424,7 +424,7 @@ export default function ModelView({
     }
     function outside(event: PointerEvent) {
       if (!(event.target instanceof Element) ||
-        !event.target.closest('.viewer-popover, .viewport-toolbar, .viewer-compact-actions, .viewer-quick-actions, .details-button')) setMenu(undefined);
+        !event.target.closest('.viewer-popover, .viewport-toolbar, .view-segment, .viewer-compact-actions, .viewer-quick-actions, .details-button')) setMenu(undefined);
     }
     window.addEventListener('keydown', close);
     window.addEventListener('pointerdown', outside, true);
@@ -490,6 +490,11 @@ export default function ModelView({
     if (next !== 'top') setWallLengthInput(undefined);
     setView(next);
     controller.current?.setView(next);
+  }
+
+  function fitView() {
+    dismissMenu();
+    controller.current?.fitView();
   }
 
   function changePanelStyle(next: PanelStyle) {
@@ -659,14 +664,22 @@ export default function ModelView({
     rulerEnabled={rulerActive} rulerAvailable={rulerAvailable} rulerExplanation={rulerExplanation} onRuler={toggleRuler} authored={showAuthored}
     authoredDimensions={scene.authoredDimensions} onAuthored={hasAuthored ? setAuthoredShown : undefined}
     onAr={canOpenAr ? () => { setMenu(undefined); setArRevision(revision.id); } : undefined} />;
+  const cameraInToolbar = canDrawWalls || placementEditor !== undefined;
+  const cameraPresets = !compactWorkspace && <MantineGroup gap={3} justify="center" className="view-segment"
+    role="group" aria-label="Ракурсы модели" data-viewport-obstacle>
+    {views.map(option => <UnstyledButton key={option.id} type="button" aria-label={option.label} aria-pressed={view === option.id}
+      onClick={() => changeView(option.id)}>{option.id === 'perspective' ? '3D' : option.label}</UnstyledButton>)}
+    <ActionIcon type="button" variant="subtle" className="fit-view" title="Вписать модель" aria-label="Вписать модель"
+      onClick={fitView}><Focus size={16} aria-hidden="true" /></ActionIcon>
+  </MantineGroup>;
   const viewTools = compactWorkspace && panel === 'tools' ? <Stack gap="sm">
     <Stack component="section" gap={6} aria-labelledby={`${panelId}-views`}>
       <Text component="h4" size="sm" fw={650} id={`${panelId}-views`}>Ракурс</Text>
       <SimpleGrid cols={2} spacing={6}>
         {views.map(option => <Button key={option.id} type="button" variant={view === option.id ? 'filled' : 'default'}
           aria-pressed={view === option.id} onClick={() => changeView(option.id)}>{option.label}</Button>)}
-        <Button type="button" variant="default" leftSection={<RotateCcw size={15} aria-hidden="true" />}
-          onClick={() => changeView('iso')}>Сбросить вид</Button>
+        <Button type="button" variant="default" leftSection={<Focus size={16} aria-hidden="true" />}
+          onClick={fitView}>Вписать модель</Button>
       </SimpleGrid>
     </Stack>
     <Stack component="section" gap={6} role="group" aria-labelledby={`${panelId}-surfaces`}>
@@ -782,10 +795,7 @@ export default function ModelView({
           onClick={() => setMenu(panel === 'groups' ? undefined : 'groups')}><Layers3 size={18} aria-hidden="true" /></ActionIcon>
       </div>}
       {!compactWorkspace && <div className="viewport-toolbar">
-        <div className="view-segment" aria-label="Виды модели">
-          {views.map(option => <button key={option.id} type="button" aria-pressed={view === option.id} onClick={() => changeView(option.id)}>{option.label}</button>)}
-          <button type="button" className="icon-button reset-view" title="Сбросить вид" aria-label="Сбросить вид" onClick={() => changeView('iso')}><RotateCcw size={15} /></button>
-        </div>
+        {cameraInToolbar && cameraPresets}
         {parts.length > 0 && <div className="view-tools">
           {credits.length > 0 && <button className="viewer-tool" type="button" aria-label="Модели и лицензии" title="Модели и лицензии"
             onClick={() => setCreditsOpen(true)}><BookOpen size={16} aria-hidden="true" /></button>}
@@ -867,6 +877,7 @@ export default function ModelView({
         {panelContents}
       </div>)}
       <div className="viewport-footer">
+        {!cameraInToolbar && cameraPresets}
         {part && <div className="selected-part" aria-live="polite">
           <div className="selected-label"><i style={{ background: material?.color }} /><div>
             <strong>{part.name}</strong><span>{[module?.name, groupName, material?.name].filter(Boolean).join(' · ')}</span>
