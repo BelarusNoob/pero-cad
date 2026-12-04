@@ -2,7 +2,7 @@ use crate::{Result, material::MAX_TEXTURE_DIMENSION, source::Visibility};
 use glam::{DMat3, DMat4, DVec2, DVec3};
 use skpwright::{Mesh, MeshEdge, MeshFace, Side, UvXform};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
 };
 
@@ -371,6 +371,66 @@ fn check_rings(points: &[DVec2], rings: &[Range<usize>], budget: &mut usize) -> 
     Ok(())
 }
 
+fn split_single_bridge(mesh: &Mesh, ring: &[u32], normal: DVec3) -> Option<(Vec<u32>, Vec<u32>)> {
+    if ring.len() < 8 {
+        return None;
+    }
+    // У одного шва повторяются ровно две вершины.
+    let original_ids: HashSet<_> = ring.iter().copied().collect();
+    if original_ids.len() != ring.len() - 2 {
+        return None;
+    }
+
+    let mut edges = HashMap::with_capacity(ring.len());
+    let mut bridge = None;
+    for (index, (&from, &to)) in ring.iter().zip(ring.iter().cycle().skip(1)).enumerate() {
+        if from == to || edges.insert((from, to), index).is_some() {
+            return None;
+        }
+        if let Some(&reversed) = edges.get(&(to, from))
+            && bridge.replace((reversed, index)).is_some()
+        {
+            return None;
+        }
+    }
+    let (from, to) = bridge?;
+    let first = ring[from + 1..to].to_vec();
+    let second: Vec<_> = ring[to + 1..]
+        .iter()
+        .chain(&ring[..from])
+        .copied()
+        .collect();
+    let split_ids: HashSet<_> = first.iter().chain(&second).copied().collect();
+    if first.len() < 3 || second.len() < 3 || split_ids != original_ids {
+        return None;
+    }
+
+    let signed_area = |ids: &[u32]| -> Option<f64> {
+        let origin = DVec3::from_array(*mesh.vertices.get(ids[0] as usize)?);
+        let area =
+            ids.iter()
+                .zip(ids.iter().cycle().skip(1))
+                .try_fold(0., |sum, (&from, &to)| {
+                    let a = DVec3::from_array(*mesh.vertices.get(from as usize)?) - origin;
+                    let b = DVec3::from_array(*mesh.vertices.get(to as usize)?) - origin;
+                    Some(sum + normal.dot(a.cross(b)))
+                })?;
+        (area.is_finite() && area != 0.).then_some(area)
+    };
+    let first_area = signed_area(&first)?;
+    let second_area = signed_area(&second)?;
+    if first_area.is_sign_positive() == second_area.is_sign_positive()
+        || first_area.abs() == second_area.abs()
+    {
+        return None;
+    }
+    Some(if first_area.abs() > second_area.abs() {
+        (first, second)
+    } else {
+        (second, first)
+    })
+}
+
 pub fn triangulate(mesh: &Mesh, face: &MeshFace, budget: &mut usize) -> Result<FaceMesh> {
     let rings = std::iter::once(&face.outer).chain(&face.holes);
     let corners = rings.clone().map(Vec::len).sum::<usize>();
@@ -381,6 +441,14 @@ pub fn triangulate(mesh: &Mesh, face: &MeshFace, budget: &mut usize) -> Result<F
         .try_normalize()
         .filter(|n| n.is_finite())
         .ok_or("Некорректная нормаль грани SKP.")?;
+    let bridge = split_single_bridge(mesh, &face.outer, normal);
+    let outer = bridge
+        .as_ref()
+        .map_or(face.outer.as_slice(), |(outer, _)| outer);
+    let hole = bridge.as_ref().map(|(_, hole)| hole.as_slice());
+    let rings = std::iter::once(outer)
+        .chain(face.holes.iter().map(Vec::as_slice))
+        .chain(hole);
     let axis = if normal.z.abs() < 0.9 {
         DVec3::Z
     } else {
@@ -391,13 +459,13 @@ pub fn triangulate(mesh: &Mesh, face: &MeshFace, budget: &mut usize) -> Result<F
     let origin = DVec3::from_array(
         *mesh
             .vertices
-            .get(face.outer[0] as usize)
+            .get(outer[0] as usize)
             .ok_or("Некорректный индекс вершины SKP.")?,
     );
     let mut local = Vec::with_capacity(corners);
     let mut vertex_ids = Vec::with_capacity(corners);
     let mut projected = Vec::with_capacity(corners);
-    let mut ranges = Vec::with_capacity(face.holes.len() + 1);
+    let mut ranges = Vec::with_capacity(face.holes.len() + 1 + usize::from(bridge.is_some()));
     let (mut min_offset, mut max_offset) = (f64::INFINITY, f64::NEG_INFINITY);
     for ring in rings {
         let start = local.len();
@@ -632,6 +700,9 @@ pub fn standalone_edges<'a>(mesh: &'a Mesh, visible: &Visibility) -> Result<Vec<
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod test_support;
+
+#[cfg(test)]
+mod bridge_tests;
 
 #[cfg(test)]
 mod tests {
