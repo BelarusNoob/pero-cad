@@ -16,6 +16,7 @@ import { CadPlanner } from './CadPlanner';
 import { Chat } from './Chat';
 import { clearTabChatDrafts, loadChatDraft, removeChatDraft, saveChatDraft } from './chat-draft';
 import { Dialog } from './Dialog';
+import { useCompactWorkspace } from './ModelWorkspaceLayout';
 import { readOfflineIdentity, setOfflineIdentity, useOfflineAssemblies } from './offline-assembly';
 import { forgetAssemblyPushBinding } from './pwa-assembly-push';
 import { readOfflinePartLabel } from './offline-label';
@@ -27,6 +28,14 @@ import type { WorkspaceTab } from './Workspace';
 import type { ChatSubmission, FailedTurn, Project, Session, UnconfirmedSend } from './types';
 
 type Theme = ReturnType<typeof usePeroAppearance>['theme'];
+type CompactAccountMenu = {
+  theme: Theme;
+  onTheme: (theme: Theme) => void;
+  helpOpen: boolean;
+  onHelp: () => void;
+  accountBusy: boolean;
+  onSignOut: () => void;
+};
 type MobilePane = 'workspace' | 'chat';
 type ShellMode = 'home' | 'cad' | 'planner' | 'assemblers';
 type Route = { project?: string; cad?: string; planner?: string; assemblers?: boolean;
@@ -50,6 +59,20 @@ const themes = [
   { id: 'light', name: 'Светлая', icon: Sun },
   { id: 'system', name: 'Системная', icon: Monitor },
 ] as const;
+const themeCheck = <Check size={14} aria-hidden="true" />;
+
+function themeItems(theme: Theme, onTheme: (theme: Theme) => void) {
+  return <Menu.RadioGroup value={theme}>
+    {themes.map(({ id, name, icon: ModeIcon }) => <Menu.RadioItem key={id} value={id} closeMenuOnClick
+      onChange={() => onTheme(id)} rightSection={<ModeIcon size={15} aria-hidden="true" />}>{name}</Menu.RadioItem>)}
+  </Menu.RadioGroup>;
+}
+
+function followShellLink(event: MouseEvent, navigate: () => void) {
+  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  navigate();
+}
 
 const shellLinks = [
   { id: 'home', title: 'Главная', label: 'Главная', href: '/', icon: Home },
@@ -96,24 +119,17 @@ function AccountControls({ authenticated, accountBusy, showAccount, theme, onThe
 }) {
   const Icon = themes.find(mode => mode.id === theme)?.icon ?? Moon;
   const label = authenticated ? 'Выйти' : 'Войти';
-  function openHelp(event: MouseEvent<HTMLAnchorElement>) {
-    if (!onHelp || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    onHelp();
-  }
 
   return <div className="pero-shell-account">
     {onHelp && <ActionIcon component="a" href="/?help=1" size={44} variant="default" className="pwa-help-header-link"
-      title="Справка и установка" aria-label="Справка и установка" onClick={openHelp}><CircleHelp size={18} aria-hidden="true" /></ActionIcon>}
-    <Menu position="bottom-end" width={180} offset={8} shadow="md" radius="md" checkIcon={<Check size={14} aria-hidden="true" />}>
+      title="Справка и установка" aria-label="Справка и установка"
+      onClick={event => followShellLink(event, onHelp)}><CircleHelp size={18} aria-hidden="true" /></ActionIcon>}
+    <Menu position="bottom-end" width={180} offset={8} shadow="md" radius="md" checkIcon={themeCheck}>
       <Menu.Target>
         <ActionIcon type="button" size={42} variant="default" title="Тема оформления" aria-label="Тема оформления"><Icon size={18} aria-hidden="true" /></ActionIcon>
       </Menu.Target>
       <Menu.Dropdown className="pero-theme-menu" aria-label="Тема оформления">
-        <Menu.RadioGroup value={theme}>
-          {themes.map(({ id, name, icon: ModeIcon }) => <Menu.RadioItem key={id} value={id} closeMenuOnClick
-            onChange={() => onTheme(id)} rightSection={<ModeIcon size={15} aria-hidden="true" />}>{name}</Menu.RadioItem>)}
-        </Menu.RadioGroup>
+        {themeItems(theme, onTheme)}
       </Menu.Dropdown>
     </Menu>
     {showAccount && <Button type="button" variant={authenticated ? 'default' : 'filled'} className="pero-account-button"
@@ -122,25 +138,25 @@ function AccountControls({ authenticated, accountBusy, showAccount, theme, onThe
   </div>;
 }
 
-export function ShellNavigation({ current, master, sysadmin, compact, onNavigate }: {
+export function ShellNavigation({ current, master, sysadmin, compact, account, onNavigate }: {
   current?: ShellMode;
   master: boolean;
   sysadmin: boolean;
   compact: boolean;
+  account?: CompactAccountMenu;
   onNavigate: (mode: ShellMode) => void;
 }) {
-  const navigateFromLink = (event: MouseEvent, mode: ShellMode) => {
-    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    onNavigate(mode);
-  };
+  const [returnMenuFocus, setReturnMenuFocus] = useState(true);
   const links = shellLinks.filter(({ id }) => id !== 'assemblers' || master);
-  if (compact) return <Menu position="bottom-end" width={220} offset={8} shadow="md" radius="md">
+  if (compact) return <Menu position="bottom-end" width={account ? 240 : 220} offset={8} shadow="md" radius="md"
+    checkIcon={account ? themeCheck : undefined} returnFocus={returnMenuFocus} onOpen={() => setReturnMenuFocus(true)}>
     <Menu.Target>
-      <ActionIcon type="button" size={44} variant="default" className="pero-model-menu-trigger"
-        aria-label="Меню PERO CAD" title="Меню PERO CAD"><MenuIcon size={18} aria-hidden="true" /></ActionIcon>
+      {account ? <Button type="button" variant="default" size="sm" className="pero-model-menu-trigger" aria-label="Меню PERO CAD"
+        leftSection={<MenuIcon size={18} aria-hidden="true" />}>Меню</Button> :
+        <ActionIcon type="button" size={44} variant="default" className="pero-model-menu-trigger"
+          aria-label="Меню PERO CAD" title="Меню PERO CAD"><MenuIcon size={18} aria-hidden="true" /></ActionIcon>}
     </Menu.Target>
-    <Menu.Dropdown className="pero-shell-menu" aria-label="Основная навигация">
+    <Menu.Dropdown className="pero-shell-menu" data-mobile-menu={account ? true : undefined} aria-label="Основная навигация">
       {links.map(({ id, title, href, icon: Icon }) => {
         const icon = <Icon size={16} aria-hidden="true" />;
         if (!sysadmin && id === 'planner') return <Menu.Item key={id} disabled leftSection={icon}>
@@ -149,12 +165,28 @@ export function ShellNavigation({ current, master, sysadmin, compact, onNavigate
         return <Menu.Item key={id} component="a" href={href} leftSection={icon} aria-label={title}
           aria-current={current === id ? 'page' : undefined}
           aria-describedby={id === 'planner' ? 'planner-nav-status' : undefined}
-          onClick={event => navigateFromLink(event, id)}>
+          onClick={event => followShellLink(event, () => onNavigate(id))}>
           {title}{id === 'planner' && <Text component="span" id="planner-nav-status" size="xs" c="dimmed" display="block">
             В разработке
           </Text>}
         </Menu.Item>;
       })}
+      {account && <>
+        <Menu.Divider />
+        <Menu.Label>Тема оформления</Menu.Label>
+        {themeItems(account.theme, account.onTheme)}
+        <Menu.Divider />
+        <Menu.Item component="a" href="/?help=1" aria-current={account.helpOpen ? 'page' : undefined}
+          leftSection={<CircleHelp size={16} aria-hidden="true" />} onClick={event => followShellLink(event, () => {
+            if (account.helpOpen) return;
+            setReturnMenuFocus(false);
+            account.onHelp();
+          })}>
+          Справка и установка
+        </Menu.Item>
+        <Menu.Item type="button" disabled={account.accountBusy} leftSection={<LogOut size={16} aria-hidden="true" />}
+          onClick={account.onSignOut}>Выйти</Menu.Item>
+      </>}
     </Menu.Dropdown>
   </Menu>;
   return <nav className="pero-shell-nav" aria-label="Основная навигация">
@@ -169,7 +201,7 @@ export function ShellNavigation({ current, master, sysadmin, compact, onNavigate
         leftSection={<Icon size={16} aria-hidden="true" />}
         label={<><span className="pero-shell-link-full">{title}</span><span className="pero-shell-link-compact">{label}</span>
           {id === 'planner' && <span className="pero-shell-link-status" id="planner-nav-status">В разработке</span>}</>}
-        onClick={event => navigateFromLink(event, id)} />;
+        onClick={event => followShellLink(event, () => onNavigate(id))} />;
     })}
   </nav>;
 }
@@ -234,8 +266,10 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const teamLogin = !starting && !assembler && (cadOpen || route.assemblers || assignmentOpen || labelOpen ? !signedIn :
     legacyOpen && !session?.authenticated);
   const compactHeader = confirming || assembler || starting && !session;
+  const compactWorkspace = useCompactWorkspace();
   const narrowNavigation = useMediaQuery('(max-width: 60em)', undefined, { getInitialValueInEffect: false });
-  const compactModelHeader = !compactHeader && narrowNavigation && signedIn && (master || sysadmin) &&
+  const mobileMenu = !compactHeader && compactWorkspace && signedIn && (master || sysadmin);
+  const compactModelHeader = !mobileMenu && !compactHeader && narrowNavigation && signedIn && (master || sysadmin) &&
     route.cad !== undefined && route.cad !== 'list';
 
   const selectRoute = useCallback((next: Route) => {
@@ -860,16 +894,19 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   }
 
   const showAccount = assembler || !compactHeader && (homeOpen || !teamLogin && (!starting || !!session));
-  return <AppShell mode="static" header={{ height: { base: compactHeader || compactModelHeader ? 52 : 104, sm: 64 } }}
+  const headerHeight = mobileMenu ? 52 : { base: compactHeader || compactModelHeader ? 52 : 104, sm: 64 };
+  const onSignOut = () => { void signOut(); };
+  return <AppShell mode="static" header={{ height: headerHeight }}
     className="pero-shell" transitionDuration={0}>
     <AppShell.Header className="pero-shell-header" data-compact={compactHeader || undefined}
-      data-compact-model={compactModelHeader || undefined}>
+      data-compact-model={compactModelHeader || undefined} data-mobile-menu={mobileMenu || undefined}>
       <Brand />
-      {!compactHeader && <ShellNavigation current={shellMode} master={master} sysadmin={sysadmin} compact={compactModelHeader}
+      {!compactHeader && <ShellNavigation current={shellMode} master={master} sysadmin={sysadmin} compact={mobileMenu || compactModelHeader}
+        account={mobileMenu ? { theme, onTheme: setTheme, helpOpen, onHelp: openHelp, accountBusy, onSignOut } : undefined}
         onNavigate={navigateShell} />}
-      <AccountControls authenticated={signedIn} accountBusy={accountBusy} showAccount={showAccount} theme={theme} onTheme={setTheme}
+      {!mobileMenu && <AccountControls authenticated={signedIn} accountBusy={accountBusy} showAccount={showAccount} theme={theme} onTheme={setTheme}
         onHelp={!helpOpen && (!homeOpen || compactHeader) ? openHelp : undefined}
-        onSignIn={openSignIn} onSignOut={() => { void signOut(); }} />
+        onSignIn={openSignIn} onSignOut={onSignOut} />}
     </AppShell.Header>
     <AppShell.Section className="pero-shell-body">{!confirming && !helpOpen && notice}{content}</AppShell.Section>
     {popup}

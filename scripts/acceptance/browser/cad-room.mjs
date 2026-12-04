@@ -504,6 +504,17 @@ try {
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await readyModel(page, checkedRevision).waitFor({ timeout: 45_000 });
+  const header = page.locator('.pero-shell-header');
+  const mainMenu = header.getByRole('button', { name: 'Меню PERO CAD', exact: true });
+  await mainMenu.waitFor();
+  assert.deepEqual(await header.getByRole('button').allTextContents(), ['Меню'], 'У конструктора та же мобильная шапка.');
+  await mainMenu.click();
+  const menu = page.getByRole('menu').and(page.locator('.pero-shell-menu'));
+  assert.equal(await menu.getByRole('menuitem', { name: 'Конструктор', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await menu.getByRole('menuitem', { name: 'Сборщики', exact: true }).count(), 0);
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  await mainMenu.and(page.locator(':focus')).waitFor();
   const mobileParameters = await openContext(page, 'Параметры помещения');
   const sheet = await mobileParameters.boundingBox();
   assert.ok(sheet && sheet.y > 0 && Math.abs(sheet.y + sheet.height - 844) < 3,

@@ -510,12 +510,17 @@ try {
   assert.equal(await page.locator('.viewer-compact-actions').getByRole('button').count(), 1,
     'Под холстом одна кнопка меню инструментов модели.');
   const help = await expectViewportHelpClear(canvas);
-  const mainMenu = page.getByRole('button', { name: 'Меню PERO CAD', exact: true });
+  const header = page.locator('.pero-shell-header');
+  const mainMenu = header.getByRole('button', { name: 'Меню PERO CAD', exact: true });
+  assert.deepEqual(await header.getByRole('button').allTextContents(), ['Меню'], 'В шапке одна кнопка общего меню.');
   await mainMenu.tap();
   const menu = page.getByRole('menu').and(page.locator('.pero-shell-menu'));
   await menu.getByRole('menuitem', { name: 'Просмотр', exact: true }).waitFor();
   await menu.getByRole('menuitem', { name: 'Сборщики', exact: true }).waitFor();
   assert.equal(await menu.getByRole('menuitem', { name: 'Конструктор · В разработке', exact: true }).isDisabled(), true);
+  assert.equal(await menu.getByRole('menuitem', { name: 'Справка и установка', exact: true }).getAttribute('href'), '/?help=1');
+  assert.ok(await menu.getByRole('menuitem', { name: 'Выйти', exact: true }).isEnabled());
+  assert.equal(await menu.getByRole('menuitemradio', { name: 'Светлая', exact: true }).getAttribute('aria-checked'), 'true');
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'hidden' });
   await mainMenu.and(page.locator(':focus')).waitFor();
@@ -596,9 +601,10 @@ try {
   await hidePart.tap({ trial: true });
   await capture('selection-320-light');
 
-  await page.getByRole('button', { name: 'Тема оформления', exact: true }).tap();
-  await page.getByRole('menuitemradio', { name: 'Тёмная', exact: true }).tap();
+  await mainMenu.tap();
+  await menu.getByRole('menuitemradio', { name: 'Тёмная', exact: true }).tap();
   await page.locator('html[data-theme="dark"]').waitFor({ state: 'attached' });
+  await menu.waitFor({ state: 'hidden' });
   const selectedDark = await expectViewportHelpClear(canvas, true);
   await hidePart.tap({ trial: true });
   await capture('selection-320-dark');
@@ -674,6 +680,19 @@ try {
   await details.waitFor({ state: 'hidden' });
   await detailsTrigger.and(page.locator(':focus')).waitFor();
   await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+  const documentStart = await page.evaluate(() => performance.timeOrigin);
+  await mainMenu.tap();
+  await menu.waitFor();
+  const menuBounds = await menu.boundingBox();
+  assert.ok(menuBounds && menuBounds.y >= 0 && menuBounds.y + menuBounds.height <= 390,
+    'В альбомной ориентации меню помещается на экране.');
+  await menu.getByRole('menuitem', { name: 'Выйти', exact: true }).tap({ trial: true });
+  assert.ok(await menu.evaluate(element => element.scrollTop > 0), 'Последний пункт доступен прокруткой.');
+  await menu.getByRole('menuitem', { name: 'Справка и установка', exact: true }).press('Enter');
+  await menu.waitFor({ state: 'hidden' });
+  const helpTitle = page.getByRole('heading', { name: 'Справка и установка', exact: true });
+  await helpTitle.and(page.locator(':focus')).waitFor();
+  assert.equal(await page.evaluate(() => performance.timeOrigin), documentStart, 'Справка открылась в том же документе.');
   assert.ok(drawingReads.some(([part, face]) => part === 'right' && face === 'face-b'));
   assert.deepEqual(writes, [], 'Синтетическая проверка не отправляет изменяющих запросов.');
   assert.deepEqual(unexpectedReads, [], 'Все запросы сценария обслуживает синтетический набор.');
