@@ -61,6 +61,7 @@ it('возвращает отдельный вход после смены па�
   expect(signIn).toContain('Войти');
   const workspace = renderToStaticMarkup(createElement(MantineProvider, null, createElement(AssemblerWorkspace, {
     dark: false, trackRequest: () => () => true, onExpired: () => {}, onAssignment: () => {}, onAssignments: () => {},
+    access: { mayRead: () => true, onListRead: vi.fn(), onAccessRead: vi.fn(), onAssetDenied: vi.fn() },
   })));
   expect(workspace).toContain('Рабочее место сборщика');
   expect(workspace).toContain('Загрузка назначений…');

@@ -6,7 +6,7 @@ import { listOfflinePackages, readOfflineFile, touchOfflinePackage } from './off
 import type { Scene } from './types';
 
 export async function readOfflinePartLabel(key: string, accountKey: string | undefined, origin: string,
-  signal: AbortSignal): Promise<CadLabelLookup> {
+  signal: AbortSignal, mayRead?: (id: string, revisionId: string) => boolean): Promise<CadLabelLookup> {
   signal.throwIfAborted();
   const reference = parseCadLabelKey(key);
   if (!reference) throw new ApiError(404, 'Адрес бирки не распознан.');
@@ -15,7 +15,8 @@ export async function readOfflinePartLabel(key: string, accountKey: string | und
   const packages = await listOfflinePackages(accountKey);
   signal.throwIfAborted();
   const record = packages.find(item => item.manifest.assignment.projectId === reference.projectId &&
-    item.manifest.assignment.revision.id === reference.revisionId);
+    item.manifest.assignment.revision.id === reference.revisionId &&
+    (mayRead?.(item.manifest.assignment.id, reference.revisionId) ?? true));
   if (!record) throw new ApiError(404, 'Редакция этой бирки не скачана.');
   const asset = await readOfflineFile(record, 'scene.json', signal);
   const scene = JSON.parse(await asset.text()) as Scene;

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   offlineArchiveFormatHeader, offlineGzipAssemblySvg, type OfflineAssignment, type OfflinePackageRecord,
 } from '../../../packages/web-model/src/assembly-offline-contract';
-import { ApiError, request } from './api';
+import { ApiError, request, unconfirmedResponse } from './api';
 import { assemblyFeedbackApi } from './assembly-feedback-api';
 import { syncAssemblyFeedback } from './assembly-feedback-sync';
 import {
@@ -54,8 +54,8 @@ export async function withOfflineRequestTimeout<T>(signal: AbortSignal, read: (s
     return value;
   } catch (error) {
     signal.throwIfAborted();
-    // Подтверждённый отказ имеет приоритет над таймаутом чтения его тела.
-    if (!accessDenied(error)) requestSignal.throwIfAborted();
+    // Подтверждённый ответ сервера имеет приоритет над таймаутом чтения его тела.
+    if (unconfirmedResponse(error)) requestSignal.throwIfAborted();
     deadline.abort(error);
     throw error;
   } finally {

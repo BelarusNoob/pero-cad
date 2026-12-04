@@ -345,6 +345,50 @@ try {
     if (values['encoded-assembly']) assert.equal(encodings.get(`/api/web/assembly/assignments/${assignment.id}/revisions/${revisionId}/offline`),
       'gzip-assembly-svg', 'Клиент запросил сжатые сборочные SVG для доступного офлайн-комплекта.');
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 45_000 });
+
+    phase = 'потеря доступа к серверу в открытой модели';
+    await model.waitFor();
+    const listUrl = api + 'assembly/assignments';
+    const detailUrl = listUrl + '/' + encodeURIComponent(assignment.id);
+    const blockedReads = new Set([detailUrl]);
+    const blockedRoute = url => blockedReads.has(url.href);
+    const abortRead = route => route.abort('failed');
+    const focus = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    async function failWorkspaceRead(url) {
+      const failed = page.waitForEvent('requestfailed', {
+        predicate: request => request.url() === url && request.method() === 'GET',
+      });
+      await focus();
+      await failed;
+      assert.equal(await page.evaluate(() => navigator.onLine), true, 'Браузер по-прежнему сообщает о доступной сети.');
+    }
+    const offlineStatus = page.getByText('Работа без сети', { exact: true });
+    await page.route(blockedRoute, abortRead);
+    try {
+      await failWorkspaceRead(detailUrl);
+      await page.locator(`main[data-offline-active="${revisionId}"]`).waitFor();
+      await offlineStatus.waitFor();
+      await model.waitFor();
+      assert.equal(Number(await model.getAttribute('data-rendered-parts')), parts);
+
+      phase = 'потеря доступа к серверу в открытом списке';
+      await page.getByRole('button', { name: 'К назначениям', exact: true }).tap();
+      await assignmentLink.waitFor();
+      await offlineStatus.waitFor({ state: 'hidden' });
+      blockedReads.add(listUrl);
+      await failWorkspaceRead(listUrl);
+      await offlineStatus.waitFor();
+      await assignmentLink.waitFor();
+      await ready.waitFor();
+    } finally { await page.unroute(blockedRoute, abortRead); }
+
+    phase = 'возврат доступа к серверу без смены состояния браузера';
+    const listRestored = page.waitForResponse(response => response.url() === listUrl && response.ok() && response.request().method() === 'GET');
+    await focus();
+    await listRestored;
+    await offlineStatus.waitFor({ state: 'hidden' });
+    await assignmentLink.waitFor();
+
     phase = 'холодный запуск при зависшей проверке сеанса';
     const coldStart = await assembler.newPage();
     try {
@@ -664,7 +708,11 @@ try {
     response.url() === assignedUrl + '/' + assignment.id && response.request().method() === 'DELETE');
   await dialog.getByRole('button', { name: 'Отозвать назначение для ' + worker, exact: true }).tap();
   assert.equal((await revoked).status(), 204);
-  await model.waitFor({ state: 'detached', timeout: 36_000 });
+  phase = 'закрытие модели после подтверждённого отзыва';
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.getByRole('alert').getByText('Назначение недоступно.', { exact: true }).waitFor({ timeout: 36_000 });
+  await page.locator('.viewport-host').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('main[data-offline-active]').count(), 0, 'Отозванное назначение не открывается из сохранённой копии.');
   assert.equal((await assembler.request.get(api + 'assembly/assignments/' + assignment.id)).status(), 404);
   assert.equal((await assembler.request.get(productionUrl)).status(), 404);
   assert.equal((await assembler.request.get(partDrawingUrl)).status(), 404);
@@ -683,6 +731,7 @@ try {
     pinnedLabel: values['pinned-labels'] || undefined,
     scannedLabel: values['scan-labels'] || undefined,
     offlinePackage: values['offline-package'] || undefined,
+    liveOfflineFallback: values['offline-package'] || undefined,
     assemblyFeedback: values['assembly-feedback'] || undefined,
     offlineRetention: values['offline-retention'] || undefined,
     assemblyPush: values['assembly-push'] || undefined,

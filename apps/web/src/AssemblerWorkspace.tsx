@@ -3,7 +3,7 @@ import { Download, Trash2 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent } from 'react';
 import type { OfflinePackageRecord } from '../../../packages/web-model/src/assembly-offline-contract';
-import { ApiError, errorText } from './api';
+import { ApiError, errorText, unconfirmedResponse } from './api';
 import { AssignedAssembly, OfflineAssignmentStatus, readAssignments } from './AssignedAssembly';
 import { AssemblyPushSettings } from './AssemblyPushSettings';
 import type { AssemblyAssignment, TrackAssignmentRequest } from './AssignedAssembly';
@@ -11,6 +11,7 @@ import { AccountPasswordInput, accountPasswordLengthError, authError, minAccount
 import { dateLabel, revisionNumber } from './format';
 import { removeOfflinePackage, requestOfflinePackage } from './offline-assembly';
 import type { OfflineAssemblyState as StoredOfflineAssemblyState } from './offline-assembly';
+import type { OfflineAssemblyAccess } from './offline-session';
 import type { SessionExpired } from './use-cad-read';
 
 export type OfflineAssemblyState = StoredOfflineAssemblyState & { active: boolean };
@@ -101,40 +102,53 @@ function OfflineCopyAction({ assignment, accountKey, record, suppressed, offline
   </>;
 }
 
-function AssignmentList({ trackRequest, onExpired, onAssignment, offline, accountKey }: WorkspaceNavigation & {
+function AssignmentList({ trackRequest, onExpired, onAssignment, offline, accountKey, onListRead }: WorkspaceNavigation & {
   offline?: OfflineAssemblyState; accountKey?: string;
+  onListRead: (assignments: readonly AssemblyAssignment[]) => void;
 }) {
   const [assignments, setAssignments] = useState<AssemblyAssignment[]>();
   const [denied, setDenied] = useState(false);
+  const [unreachable, setUnreachable] = useState(false);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const offlineOnly = offline?.active === true;
+  const networkOffline = offline?.active === true;
+  const offlineOnly = networkOffline || unreachable;
 
   useLayoutEffect(() => {
-    if (offlineOnly) return;
+    if (networkOffline) return;
     const abort = new AbortController();
     const current = trackRequest(abort.signal);
     let loading = false;
+    let retry: number | undefined;
     async function refresh() {
       if (!current() || loading) return;
+      window.clearTimeout(retry);
       loading = true;
       try {
         const result = await readAssignments(abort.signal);
         if (current()) {
+          onListRead(result.assignments);
           setAssignments(result.assignments);
           setError('');
           setDenied(false);
+          setUnreachable(false);
         }
       } catch (failure) {
         if (!current()) return;
         if (failure instanceof ApiError && failure.status === 401) {
           setDenied(true);
           onExpired(failure);
-        }
-        else {
-          if (failure instanceof ApiError && [403, 404, 410].includes(failure.status)) setDenied(true);
+        } else if (unconfirmedResponse(failure)) {
+          setUnreachable(true);
+          retry = window.setTimeout(focused, 45_000);
+        } else {
+          if (failure instanceof ApiError && [403, 404, 410].includes(failure.status)) {
+            setDenied(true);
+            onListRead([]);
+          }
           setAssignments(undefined);
           setError(errorText(failure));
+          setUnreachable(false);
         }
       } finally {
         loading = false;
@@ -143,8 +157,14 @@ function AssignmentList({ trackRequest, onExpired, onAssignment, offline, accoun
     const focused = () => { void refresh(); };
     focused();
     window.addEventListener('focus', focused);
-    return () => { abort.abort(); window.removeEventListener('focus', focused); };
-  }, [attempt, onExpired, trackRequest, offlineOnly]);
+    window.addEventListener('online', focused);
+    return () => {
+      abort.abort();
+      window.clearTimeout(retry);
+      window.removeEventListener('focus', focused);
+      window.removeEventListener('online', focused);
+    };
+  }, [attempt, onExpired, onListRead, trackRequest, networkOffline]);
 
   function open(event: MouseEvent, id: string) {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -152,7 +172,7 @@ function AssignmentList({ trackRequest, onExpired, onAssignment, offline, accoun
     onAssignment(id);
   }
 
-  const visible = offlineOnly ? offline.packages.map(record => record.manifest.assignment) : assignments;
+  const visible = offlineOnly ? (offline?.packages ?? []).map(record => record.manifest.assignment) : assignments;
   const message = offlineOnly ? (denied ? 'Назначения недоступны.' : '') : error;
 
   return <main className="pero-assemblers" aria-labelledby="assembler-workplace-title">
@@ -202,7 +222,7 @@ function AssignmentList({ trackRequest, onExpired, onAssignment, offline, accoun
 }
 
 export function AssemblerWorkspace({ assignmentId, dark, trackRequest, onExpired, onAssignment, onAssignments,
-  expectedRevisionId, focusPartId, offline, feedbackAccountKey }: WorkspaceNavigation & {
+  expectedRevisionId, focusPartId, offline, feedbackAccountKey, access }: WorkspaceNavigation & {
   assignmentId?: string;
   expectedRevisionId?: string;
   focusPartId?: string;
@@ -210,11 +230,17 @@ export function AssemblerWorkspace({ assignmentId, dark, trackRequest, onExpired
   onAssignments: () => void;
   offline?: OfflineAssemblyState;
   feedbackAccountKey?: string;
+  access: OfflineAssemblyAccess;
 }) {
-  const record = offline?.packages.find(record => record.manifest.assignment.id === assignmentId);
+  const cached = offline && { ...offline, packages: offline.packages.filter(record => {
+    const { id, revision } = record.manifest.assignment;
+    return access.mayRead(id, revision.id);
+  }) };
+  const record = cached?.packages.find(record => record.manifest.assignment.id === assignmentId);
   return assignmentId === undefined
-    ? <AssignmentList trackRequest={trackRequest} onExpired={onExpired} onAssignment={onAssignment} offline={offline} accountKey={feedbackAccountKey} />
+    ? <AssignmentList trackRequest={trackRequest} onExpired={onExpired} onAssignment={onAssignment}
+      offline={cached} accountKey={feedbackAccountKey} onListRead={access.onListRead} />
     : <AssignedAssembly key={assignmentId} assignmentId={assignmentId} dark={dark} trackRequest={trackRequest}
-      onExpired={onExpired} onAssignments={onAssignments} expectedRevisionId={expectedRevisionId} focusPartId={focusPartId}
-      offline={offline && { active: offline.active, record, progress: offline.progress }} feedbackAccountKey={feedbackAccountKey} />;
+      onExpired={onExpired} onAssignments={onAssignments} onAccessRead={access.onAccessRead} onAssetDenied={access.onAssetDenied} expectedRevisionId={expectedRevisionId}
+      focusPartId={focusPartId} offline={cached && { active: cached.active, record, progress: cached.progress }} feedbackAccountKey={feedbackAccountKey} />;
 }

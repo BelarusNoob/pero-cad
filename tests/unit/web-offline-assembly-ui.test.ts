@@ -86,14 +86,16 @@ it('проверяет назначение и закреплённую реда
 it('показывает сохранённую редакцию и закрывает другую закреплённую ссылку', async () => {
   setShellState('ready');
   const { AssemblerWorkspace } = await import('../../apps/web/src/AssemblerWorkspace.js');
-  const render = (expectedRevisionId: string) => renderToStaticMarkup(createElement(MantineProvider, null,
+  const render = (expectedRevisionId: string, mayRead = () => true) => renderToStaticMarkup(createElement(MantineProvider, null,
     createElement(AssemblerWorkspace, {
       assignmentId: 'a', expectedRevisionId, dark: false, trackRequest: () => () => true,
       onExpired: vi.fn(), onAssignment: vi.fn(), onAssignments: vi.fn(), offline: { active: true, packages: [record], suppressed: [] },
+      access: { mayRead, onListRead: vi.fn(), onAccessRead: vi.fn(), onAssetDenied: vi.fn() },
     })));
   const exact = render('r');
   expect(exact).toContain('data-offline-active="r"');
   expect(exact).toContain('data-offline-ready="r"');
+  expect(render('r', () => false)).not.toContain('data-offline-active');
   expect(exact).toContain('Офлайн-редакция 02');
   expect(exact).toContain('Чертежи деталей');
   const other = render('r-later');
