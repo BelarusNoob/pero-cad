@@ -262,8 +262,10 @@
   .model-body-compact .movement-warnings { inset-inline-end: 11px; max-inline-size: calc(50% - 12px); }
 }
 
-@media (orientation: portrait) and (max-height: 640px) {
-  .model-body-compact:not(.model-body-fullscreen) > .viewport .viewport-footer { inset-inline-end: 60px; }
+@media (orientation: portrait) {
+  .model-body.model-body-compact > .viewport .viewport-footer {
+    inset-inline-end: calc(var(--viewer-fullscreen-right, 8px) + 52px);
+  }
 }
 
 @media (max-width: 47.99375em) {
