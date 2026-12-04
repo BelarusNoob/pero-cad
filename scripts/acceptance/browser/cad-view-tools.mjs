@@ -79,7 +79,7 @@ async function snapshot(page, dialog) {
   await dialog.getByRole('button', { name: 'Сохранить снимок PNG', exact: true }).click();
   const download = await taking;
   assert.match(download.url(), /^blob:/u, 'Снимок создаётся из текущей сцены в браузере');
-  assert.match(download.suggestedFilename(), /\.png$/iu);
+  assert.equal(download.suggestedFilename(), 'PERO-CAD.png');
   const png = await readFile(await download.path());
   assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], expectedSize, 'Снимок содержит всю видимую сцену');

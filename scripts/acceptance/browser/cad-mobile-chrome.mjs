@@ -110,6 +110,23 @@ async function fitPage(page, width) {
   assert.deepEqual(measure, [width, width], `Нет горизонтального переполнения при ширине ${width} px.`);
 }
 
+async function snapshotBesideFit(scope) {
+  const views = scope.getByRole('group', { name: 'Ракурсы модели', exact: true });
+  const fit = views.getByRole('button', { name: 'Вписать модель', exact: true });
+  const snapshot = views.getByRole('button', { name: 'Сохранить снимок PNG', exact: true });
+  await fit.waitFor();
+  assert.equal(await snapshot.count(), 1, 'В ракурсах доступна одна команда «Сохранить снимок PNG».');
+  const [fitBox, snapshotBox, snapshotNode] = await Promise.all([fit.boundingBox(), snapshot.boundingBox(), snapshot.elementHandle()]);
+  assert.ok(await fit.evaluate((button, next) => {
+    const buttons = Array.from(button.closest('[role="group"]').querySelectorAll('button'));
+    return buttons[buttons.indexOf(button) + 1] === next;
+  }, snapshotNode), 'В порядке кнопок снимок следует сразу после подгонки.');
+  assert.ok(fitBox && snapshotBox && snapshotBox.x >= fitBox.x + fitBox.width - 1 &&
+    Math.abs(fitBox.y + fitBox.height / 2 - snapshotBox.y - snapshotBox.height / 2) <= 2,
+  'Снимок расположен на одной высоте с подгонкой.');
+  return { fit, snapshot };
+}
+
 async function trapFocus(page, first, last) {
   await first.focus();
   await page.keyboard.press('Shift+Tab');
@@ -301,7 +318,11 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
       await preset.click();
       await model.and(page.locator(`[data-camera-view="${view}"]`)).waitFor();
     }
-    await page.getByRole('button', { name: 'Вписать модель', exact: true }).click();
+    const snapshotControls = await snapshotBesideFit(page);
+    await snapshotControls.fit.focus();
+    await page.keyboard.press('Tab');
+    await snapshotControls.snapshot.and(page.locator(':focus')).waitFor();
+    await snapshotControls.fit.click();
     await model.and(page.locator('[data-camera-view="bottom"]')).waitFor();
     await page.getByRole('button', { name: 'Изометрия', exact: true }).click();
     const fullscreen = page.getByRole('button', { name: 'На весь экран', exact: true });
@@ -444,6 +465,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     const largerFont = await page.addStyleTag({ content: '.viewer-surface-options { --mantine-font-size-sm: 1.125rem; }' });
     assert.deepEqual(await clippedShadingLabels(), [], 'Подписи помещаются и при увеличенном шрифте.');
     await largerFont.evaluate(style => style.remove());
+    await snapshotBesideFit(page);
     await fitPage(page, 768);
     const modelReadsDuringResize = modelReads;
     assert.equal(modelReadsDuringResize, 1, 'После смены ширины не нужно повторно скачивать модель.');
@@ -591,7 +613,9 @@ try {
   await model.and(page.locator('[data-camera-view="iso"]')).waitFor();
   await (await revealViewButton(page, 'Перспектива')).tap();
   await model.and(page.locator('[data-camera-view="perspective"]')).waitFor();
-  await (await revealViewButton(page, 'Вписать модель')).tap();
+  await revealViewButton(page, 'Вписать модель');
+  const mobileSnapshotControls = await snapshotBesideFit(toolPanel);
+  await mobileSnapshotControls.fit.tap();
   await toolPanel.waitFor({ state: 'hidden' });
   await model.and(page.locator('[data-camera-view="perspective"]')).waitFor();
   await (await revealViewButton(page, 'Изометрия')).tap();
@@ -950,7 +974,7 @@ try {
   console.log(JSON.stringify({ scenario: 'cad-mobile-chrome', status: 'passed', data: 'synthetic', widths: [320, 390, 844],
     landscapeHeight: 390, scrolled, help, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true,
     selection: { light: selectedLight, dark: selectedDark, landscape: selectedLandscape, hideWorks: true, multiHideTouch: true, groupHideTouch: true },
-    panelAreaTouch: true, portraitCanvas, largerPortraitCanvas, firstLandscapeCanvas,
+    panelAreaTouch: true, snapshotBesideFit: true, portraitCanvas, largerPortraitCanvas, firstLandscapeCanvas,
     failedRevision, desktop }));
 } finally {
   await browser.close();

@@ -1,5 +1,5 @@
-import { Button, Checkbox, Loader, Slider, Stack, Text } from '@mantine/core';
-import { Camera, RotateCcw, Scan } from 'lucide-react';
+import { Button, Checkbox, Slider, Stack, Text } from '@mantine/core';
+import { RotateCcw, Scan } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { millimetres } from './format';
 import type { AuthoredDimension, Motion } from './types';
@@ -8,12 +8,58 @@ import type { MotionGroup } from './viewer-tools';
 
 export type ViewerToolsSection = 'ruler' | 'view' | 'motion';
 
-export function ViewerTools({ explosion, onExplosion, canCapture, capture, motions, groups, targets, onMotion,
+export function useViewerSnapshot(canCapture: boolean, capture: (signal: AbortSignal) => Promise<Blob | undefined>) {
+  const [snapshot, setSnapshot] = useState<'idle' | 'capturing' | 'ready' | 'failed'>('idle');
+  const pending = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
+
+  async function saveSnapshot(source: HTMLButtonElement) {
+    if (!canCapture || pending.current) return;
+    const abort = new AbortController();
+    pending.current = abort;
+    setSnapshot('capturing');
+    try {
+      const blob = await capture(abort.signal);
+      if (abort.signal.aborted) return;
+      if (!blob?.size || blob.type !== 'image/png') {
+        setSnapshot('failed');
+        return;
+      }
+      const address = URL.createObjectURL(blob);
+      const doc = source.ownerDocument;
+      const link = doc.createElement('a');
+      link.href = address;
+      link.download = 'PERO-CAD.png';
+      try {
+        doc.body.append(link);
+        link.click();
+      } finally {
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(address), 1000);
+      }
+      const restoreFocus = () => {
+        const dialog = source.closest('[role="dialog"][aria-modal="true"]');
+        const atContainer = doc.activeElement === doc.body || (dialog !== null && doc.activeElement === dialog);
+        if (atContainer && source.isConnected && !source.closest('[inert], [aria-hidden="true"]') && source.getClientRects().length) {
+          source.focus({ preventScroll: true });
+        }
+      };
+      restoreFocus();
+      doc.defaultView?.requestAnimationFrame(restoreFocus);
+      setSnapshot('ready');
+    } catch {
+      if (!abort.signal.aborted) setSnapshot('failed');
+    } finally {
+      if (pending.current === abort) pending.current = null;
+    }
+  }
+  return { snapshot, saveSnapshot };
+}
+
+export function ViewerTools({ explosion, onExplosion, motions, groups, targets, onMotion,
   rulerEnabled, rulerAvailable, rulerExplanation, onRuler, authored, authoredDimensions, onAuthored, onAr, section }: {
   explosion: number;
   onExplosion: (value: number) => void;
-  canCapture: boolean;
-  capture: (signal: AbortSignal) => Promise<Blob | undefined>;
   motions: readonly Motion[];
   groups: readonly MotionGroup[];
   targets: MotionTargets;
@@ -29,41 +75,6 @@ export function ViewerTools({ explosion, onExplosion, canCapture, capture, motio
   section?: ViewerToolsSection;
 }) {
   const id = useId();
-  const [snapshot, setSnapshot] = useState<'idle' | 'capturing' | 'ready' | 'failed'>('idle');
-  const pending = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => pending.current?.abort(), []);
-
-  async function saveSnapshot() {
-    if (!canCapture || pending.current) return;
-    const abort = new AbortController();
-    pending.current = abort;
-    setSnapshot('capturing');
-    try {
-      const blob = await capture(abort.signal);
-      if (abort.signal.aborted) return;
-      if (!blob?.size || blob.type !== 'image/png') {
-        setSnapshot('failed');
-        return;
-      }
-      const address = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = address;
-      link.download = 'PERO-CAD.png';
-      try {
-        document.body.append(link);
-        link.click();
-      } finally {
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(address), 1000);
-      }
-      setSnapshot('ready');
-    } catch {
-      if (!abort.signal.aborted) setSnapshot('failed');
-    } finally {
-      if (pending.current === abort) pending.current = null;
-    }
-  }
-
   const showRuler = !section || section === 'ruler';
   const showView = !section || section === 'view';
   const showMotion = !section || section === 'motion';
@@ -92,15 +103,6 @@ export function ViewerTools({ explosion, onExplosion, canCapture, capture, motio
         thumbLabel="Разнесение деталей" thumbValueText={value => `${value}%`} label={value => `${value}%`} />
       <Button type="button" size="compact-sm" variant="subtle" aria-disabled={rulerEnabled} onClick={() => { if (!rulerEnabled) onExplosion(0); }}
         leftSection={<RotateCcw size={14} aria-hidden="true" />}>Сбросить разнесение</Button>
-    </section>}
-    {showView && <section>
-      <Button type="button" variant="default" aria-disabled={!canCapture || snapshot === 'capturing'}
-        aria-busy={snapshot === 'capturing'}
-        leftSection={snapshot === 'capturing' ? <Loader size="xs" aria-hidden="true" /> : <Camera size={16} aria-hidden="true" />}
-        onClick={() => { void saveSnapshot(); }}>Сохранить снимок PNG</Button>
-      {snapshot === 'capturing' && <Text size="sm" role="status">Готовим снимок PNG…</Text>}
-      {snapshot === 'ready' && <Text size="sm" role="status">Снимок PNG готов.</Text>}
-      {snapshot === 'failed' && <Text size="sm" role="alert" className="form-error">Не удалось сохранить снимок PNG.</Text>}
     </section>}
     {showView && onAr && <Button type="button" variant="default" aria-haspopup="dialog" onClick={onAr}
       leftSection={<Scan size={16} aria-hidden="true" />}>Примерить в AR</Button>}
