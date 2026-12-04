@@ -569,8 +569,8 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       await page.setViewportSize({ width: 1440, height: 900 });
     }
 
-    await revealPartTree(page);
-    await page.locator('.part-options button').first().click();
+    const desktopTree = page.getByRole('group', { name: 'Детали редакции', exact: true });
+    await desktopTree.locator('.part-options button').first().click();
     await page.locator('.selected-part').waitFor();
     await revealDesktopSection(page, 'Проект');
     const downloading = page.waitForEvent('download');
