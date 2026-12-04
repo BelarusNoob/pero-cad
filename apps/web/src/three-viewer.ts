@@ -391,8 +391,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (!context) return;
     context.clearRect(0, 0, cssWidth, cssHeight);
     drawAxes(context);
-    const accent = selectionColors(options.dark).accent;
-    context.strokeStyle = accent + 'c7';
+    const { accent, dimensionStroke } = selectionColors(options.dark);
+    context.strokeStyle = dimensionStroke;
     context.font = '11px ui-monospace, Consolas, monospace';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
