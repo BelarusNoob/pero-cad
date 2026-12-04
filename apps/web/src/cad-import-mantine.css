@@ -34,62 +34,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cad-import-model { display: contents; }
-.cad-workspace > .workspace-panel.cad-import-view-desktop {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(17rem, 26vw, 22rem);
-  grid-template-rows: minmax(0, 1fr);
-  min-block-size: 0;
-}
-.cad-import-view-desktop > .cad-import-model {
-  display: flex;
-  flex-direction: column;
-  min-inline-size: 0;
-  min-block-size: 0;
-}
-.cad-import-view-desktop .viewport {
-  display: flex;
-  flex-direction: column;
-}
-.cad-import-view-desktop .viewport-toolbar {
-  position: relative;
-  inset: auto;
-  order: -1;
-  flex-wrap: wrap;
-  margin: 11px 11px 0;
-}
-.cad-import-view-desktop .viewport-load,
-.cad-import-view-desktop .movement-warnings,
-.cad-import-view-desktop .viewer-popover:not(.part-popover, .part-context) {
-  position: relative;
-  inset: auto;
-  margin: 6px 11px 0;
-  align-self: flex-end;
-}
-.cad-import-view-desktop .viewport-load { align-self: flex-start; }
-.cad-import-sidebar {
-  display: flex;
-  flex-direction: column;
-  min-inline-size: 0;
-  min-block-size: 0;
-  border-inline-start: 1px solid var(--line);
-  background: var(--sidebar);
-}
-.cad-import-sidebar > .mantine-ScrollArea-root { flex: 1; min-block-size: 0; }
-.cad-import-sidebar .cad-actions > :is(.button, .cad-revision, .mantine-Button-root) { max-inline-size: 100%; }
-.cad-import-sidebar .cad-share { padding: 0; border-bottom: 0; }
+.cad-import-view .model-workspace-tools .cad-share { padding: 0; border-bottom: 0; }
 .cad-import-sidebar-notices { display: flex; flex-direction: column; gap: 8px; }
 .cad-import-sidebar-notices:empty { display: none; }
 .cad-import-sidebar-notices :is(.cad-status, .cad-import-warning) { padding: 0; }
 .cad-import-sidebar-notices .cad-import-warning-list { max-block-size: none; }
 .cad-import-sidebar-notices .review-comments-panel { position: static; width: 100%; }
-.cad-import-view .viewport .cad-viewport-utilities {
-  position: absolute;
-  z-index: 3;
-  inset-block-start: 8px;
-  inset-inline-end: 8px;
-}
-.cad-import-view .cad-viewport-warning { color: var(--warning); }
 .viewer-compact-panel .cad-actions :is(.button, .cad-revision) { min-height: 44px; }
 
 .cad-import-tools.mantine-Drawer-content {

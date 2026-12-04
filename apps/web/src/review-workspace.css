@@ -1,0 +1,5 @@
+.cad-review-layout.model-workspace-desktop .model-workspace-scene { position: relative; }
+.cad-review-heading { min-inline-size: 0; overflow-wrap: anywhere; }
+.cad-review-tools-content .cad-status { padding: 0; }
+.cad-review-tools-content .cad-review-stage-bar { padding-inline: 0; flex-wrap: wrap; }
+.cad-review-tools-content .review-comments-panel { position: static; width: 100%; box-shadow: none; }

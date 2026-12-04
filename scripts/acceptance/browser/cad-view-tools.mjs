@@ -244,6 +244,7 @@ try {
   assert.equal(await modelOf(guestPage).getAttribute('data-model-revision'), revision);
   const guestTools = await toolsPanel(guestPage);
   const guestClosed = await snapshot(guestPage, guestTools);
+  await selectViewerTab(guestTools, 'Анимации');
   await guestTools.getByRole('slider', { name: 'Разнесение деталей', exact: true }).press('End');
   const guestSpread = await snapshot(guestPage, guestTools);
   const guestDiff = await pixelDifference(guestPage, guestClosed, guestSpread);
