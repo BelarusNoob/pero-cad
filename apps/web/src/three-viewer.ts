@@ -383,7 +383,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (opaqueBatches) {
       opaqueBatches.setEnabled(options.panelStyle === 'color' && !explosionAmount && motionPlayer.settled &&
         motionPlayer.atBase && !wallEditor?.active && !placementEditor);
-      opaqueBatches.flush();
+      opaqueBatches.flush(camera);
     }
     section?.renderOutline();
     renderer.render(world, camera);
