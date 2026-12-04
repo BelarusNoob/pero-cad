@@ -149,6 +149,16 @@
   pointer-events: auto;
 }
 .viewer-restore-hidden { pointer-events: auto; }
+.viewer-panel-area-actions {
+  align-self: center;
+  max-inline-size: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--mantine-radius-md);
+  background: var(--surface);
+  pointer-events: auto;
+}
+.viewer-panel-area-actions > .mantine-Text-root { min-inline-size: 0; }
 .viewer-hide-group-path {
   max-inline-size: 100%;
   overflow-wrap: anywhere;
@@ -176,6 +186,25 @@
 .viewer-compact-actions:has(> .viewer-hide-selection) > .viewer-tools-trigger { display: none; }
 .viewer-compact-actions:has(> .viewer-restore-hidden) { flex-direction: row; }
 .viewer-compact-actions:has(> .viewer-restore-hidden) > button { flex: 1 1 auto; width: auto; }
+.viewer-compact-actions:has(> .viewer-panel-area-actions) { flex-direction: row; }
+.viewer-compact-actions > .viewer-panel-area-actions {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  padding-block: 0;
+  border-block-width: 0;
+}
+.viewer-compact-actions > .viewer-panel-area-actions > .mantine-Text-root {
+  flex: 1 1 auto;
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1.2;
+}
+.viewer-compact-actions .viewer-panel-area-separator { display: none; }
+.viewer-compact-actions .viewer-panel-area-count { display: block; white-space: nowrap; }
+.viewer-compact-actions:has(> .viewer-panel-area-actions) > .viewer-tools-trigger {
+  flex: 0 0 44px;
+  width: 44px;
+  padding-inline: 0;
+}
 .viewer-compact-actions .mantine-Button-root { min-height: 44px; }
 .viewer-compact-top-actions {
   position: absolute;

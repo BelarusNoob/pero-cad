@@ -861,6 +861,72 @@ try {
     'Выбор, скрытие и восстановление групп сохраняют исходный холст.');
   assert.equal(modelReads, 1, 'Мобильный просмотр загружает GLB один раз.');
 
+  const startArea = toolPanel.getByRole('button', { name: 'Расчёт площади панелей', exact: true });
+  const areaTotal = text => page.getByRole('status').and(page.getByText(text, { exact: true }));
+  const emptyArea = areaTotal('0 м² · панелей: 0');
+  const onePanel = areaTotal('0,248 м² · панелей: 1');
+  const twoPanels = areaTotal('0,496 м² · панелей: 2');
+  const finishArea = page.getByRole('button', { name: 'Готово', exact: true });
+  const resetArea = page.getByRole('button', { name: 'Сбросить', exact: true });
+  const areaCanvas = await canvas.boundingBox();
+  await toolsTrigger.tap();
+  await selectViewerTab(toolPanel, 'Вид');
+  assert.equal(await startArea.count(), 1, 'Расчёт площади панелей доступен во вкладке «Вид».');
+  await startArea.tap();
+  await toolPanel.waitFor({ state: 'hidden' });
+  await emptyArea.waitFor();
+  assert.deepEqual(await canvas.boundingBox(), areaCanvas, 'Панель площади сохраняет размеры холста.');
+  assert.equal(await resetArea.isDisabled(), true);
+  await tapPanel(.32);
+  await onePanel.waitFor();
+  await tapPanel(.68);
+  await twoPanels.waitFor();
+  await capture('panel-area-two-selected-390');
+  await tapPanel(.68);
+  await onePanel.waitFor();
+
+  await toolsTrigger.tap();
+  await selectViewerTab(toolPanel, 'Вид');
+  const areaList = toolPanel.getByRole('combobox', { name: 'Выбрать панель из списка', exact: true });
+  assert.equal(await areaList.evaluate(element => element.tagName), 'SELECT');
+  const areaOption = name => areaList.locator('option').filter({ hasText: name });
+  assert.match(await areaOption(parts[0].name).textContent(), /^✓/u);
+  assert.doesNotMatch(await areaOption(parts[1].name).textContent(), /^✓/u);
+  await areaList.selectOption(await areaOption(parts[1].name).getAttribute('value'));
+  await toolPanel.getByRole('button', { name: 'Выбрать / снять выбор', exact: true }).tap();
+  assert.match(await areaOption(parts[0].name).textContent(), /^✓/u);
+  assert.match(await areaOption(parts[1].name).textContent(), /^✓/u);
+  await page.keyboard.press('Escape');
+  await toolPanel.waitFor({ state: 'hidden' });
+  await twoPanels.waitFor();
+  await finishArea.tap();
+  await twoPanels.waitFor({ state: 'hidden' });
+
+  await toolsTrigger.tap();
+  await selectViewerTab(toolPanel, 'Вид');
+  await toolPanel.getByText('Последний расчёт: 0,496 м² · панелей: 2', { exact: true }).waitFor();
+  await startArea.tap();
+  await toolPanel.waitFor({ state: 'hidden' });
+  await emptyArea.waitFor();
+  await tapPanel(.32);
+  await onePanel.waitFor();
+  await resetArea.tap();
+  await emptyArea.waitFor();
+  assert.equal(await resetArea.isDisabled(), true);
+  await model.and(page.locator(':focus')).waitFor();
+  await tapPanel(.32);
+  await onePanel.waitFor();
+  await toolsTrigger.tap();
+  await selectViewerTab(toolPanel, 'Линейка');
+  await selectViewerTab(toolPanel, 'Вид');
+  await toolPanel.getByText('Последний расчёт: 0,248 м² · панелей: 1', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await toolPanel.waitFor({ state: 'hidden' });
+  await onePanel.waitFor({ state: 'hidden' });
+  assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas),
+    'Расчёт площади сохраняет исходный холст.');
+  assert.equal(modelReads, 1, 'Расчёт площади сохраняет одну загрузку GLB.');
+
   await page.setViewportSize({ width: 844, height: 390 });
   const documentStart = await page.evaluate(() => performance.timeOrigin);
   await mainMenu.tap();
@@ -884,7 +950,7 @@ try {
   console.log(JSON.stringify({ scenario: 'cad-mobile-chrome', status: 'passed', data: 'synthetic', widths: [320, 390, 844],
     landscapeHeight: 390, scrolled, help, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true,
     selection: { light: selectedLight, dark: selectedDark, landscape: selectedLandscape, hideWorks: true, multiHideTouch: true, groupHideTouch: true },
-    portraitCanvas, largerPortraitCanvas, firstLandscapeCanvas,
+    panelAreaTouch: true, portraitCanvas, largerPortraitCanvas, firstLandscapeCanvas,
     failedRevision, desktop }));
 } finally {
   await browser.close();

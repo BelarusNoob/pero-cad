@@ -49,7 +49,7 @@
   max-inline-size: calc(100% - var(--viewer-fullscreen-left) - var(--viewer-fullscreen-right) - 74px);
 }
 
-.model-body-fullscreen > .viewer-compact-actions:has(> :is(.viewer-hide-selection, .viewer-restore-hidden)) {
+.model-body-fullscreen > .viewer-compact-actions:has(> :is(.viewer-hide-selection, .viewer-restore-hidden, .viewer-panel-area-actions)) {
   inset-inline-start: var(--viewer-fullscreen-left);
   max-inline-size: none;
 }

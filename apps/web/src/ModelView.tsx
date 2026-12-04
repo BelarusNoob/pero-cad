@@ -1,14 +1,14 @@
 import { ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, Kbd, NativeSelect, SimpleGrid, Stack, Switch, Tabs, Text, UnstyledButton } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Focus, Hash, Keyboard, Layers3, ListFilter, ListTree,
-  LoaderCircle, Maximize, Menu as MenuIcon, Minimize, Minus, Mouse, Plus, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
+  LoaderCircle, Maximize, Menu as MenuIcon, Minimize, Minus, Mouse, Plus, RotateCcw, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { DecorPanel } from './DecorPanel';
 import { Dialog } from './Dialog';
 import { api } from './api';
-import { millimetres, count } from './format';
+import { millimetres, count, quantity } from './format';
 import { bounds, displayRoomWalls, floorY, groupHierarchy, partGroup, sceneParts, views } from './geometry';
 import type { View } from './geometry';
 import { PartActions } from './PartActions';
@@ -28,6 +28,7 @@ import type { CameraAngle } from './three-assets';
 import type { DecorItem, Motion, Part, Revision, Scene } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
 import { hideGroupLabel, toggleHideGroup } from './viewer-hide-groups';
+import { collectPanelAreas, summarizePanelArea } from './viewer-panel-area';
 import { useViewerFullscreen } from './useViewerFullscreen';
 import { ViewerTools } from './ViewerTools';
 import type { ViewerToolsSection } from './ViewerTools';
@@ -65,12 +66,15 @@ const noRulerPoints: readonly ViewerMeasurementPoint[] = [];
 const noMarkedParts: ReadonlySet<string> = new Set();
 type Menu = keyof typeof panelTitles | ViewerPick;
 type HideSelection = { kind: 'parts' | 'groups'; ids: Set<string> };
+type PanelAreaTotal = ReturnType<typeof summarizePanelArea>;
 type PlacementStatus = Pick<PlacementHint, 'valid' | 'wallId'> & { label: string };
 type RulerScope = { revisionId: string; pose: MotionTargets };
 const emptyRoom: Scene = { name: 'Помещение', units: 'mm', panels: [], modules: [], materials: [],
   referenceView: { direction: [1.05, 2.2, -1.4], flipDepth: false } };
 
 const centimetreInput = (lengthMm: number) => String(Math.round(lengthMm * 10) / 100).replace('.', ',');
+const squareMetres = (areaMm2: number) => `${quantity(areaMm2 / 1_000_000)} м²`;
+const panelAreaText = ({ count, areaMm2 }: PanelAreaTotal) => `${squareMetres(areaMm2)} · панелей: ${count}`;
 
 function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
   if (!ids.some(id => previous.has(id))) return previous;
@@ -114,6 +118,10 @@ export default function ModelView({
   const [shortcutHelp, setShortcutHelp] = useState(false);
   const [hideSelection, setHideSelection] = useState<HideSelection>();
   const [showGroupChoices, setShowGroupChoices] = useState(false);
+  const [areaSelection, setAreaSelection] = useState<Set<string>>();
+  const [lastArea, setLastArea] = useState<PanelAreaTotal>();
+  const [areaListId, setAreaListId] = useState<string>();
+  const areaActive = areaSelection !== undefined;
   const hasScene = Boolean(revision.scene);
   const canDrawWalls = Boolean(wallEditor);
   const canShowEmpty = canDrawWalls || allowEmptyScene;
@@ -212,6 +220,20 @@ export default function ModelView({
   const currentDraftLength = useRef(draftLength);
   currentDraftLength.current = draftLength;
   const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
+  const panelAreas = useMemo(() => collectPanelAreas(scene), [scene]);
+  const areaPickIds = useMemo(() => areaActive ? new Set(panelAreas.keys()) : undefined, [areaActive, panelAreas]);
+  const currentAreaPickIds = useRef(areaPickIds);
+  currentAreaPickIds.current = areaPickIds;
+  const areaTotal = useMemo(() => areaSelection && summarizePanelArea(areaSelection, panelAreas), [areaSelection, panelAreas]);
+  const areaListVisible = sharedDesktopTools || panel === 'tools';
+  const areaBaseOptions = useMemo(() => areaActive && areaListVisible ? [...panelAreas.values()].map(({ id, name, number, widthMm, heightMm }) => ({
+    value: id,
+    label: `№${number} · ${name} · ${millimetres(widthMm)} × ${millimetres(heightMm)} мм`,
+  })) : [], [areaActive, areaListVisible, panelAreas]);
+  const areaOptions = useMemo(() => areaSelection && areaListVisible ? areaBaseOptions.map(option =>
+    areaSelection.has(option.value) ? { ...option, label: `✓ ${option.label}` } : option) : [],
+  [areaSelection, areaListVisible, areaBaseOptions]);
+  const listedPanel = areaListId && panelAreas.has(areaListId) ? areaListId : areaOptions[0]?.value;
   const hasAuthored = !!scene?.authoredDimensions?.length;
   const showAuthored = authoredShown && hasAuthored;
   const rulerAvailable = !plannerEditing && panelStyle !== 'wire' && viewer.parts > 0 && viewer.phase === 'ready';
@@ -256,7 +278,7 @@ export default function ModelView({
   // Правый клик по модели: при открытой панели декоров просто меняем целевую деталь.
   const contextPick = useRef<(pick?: ViewerContext) => void>(() => undefined);
   contextPick.current = pick => {
-    if (!pick || rulerActive || hideSelection) return;
+    if (!pick || rulerActive || hideSelection || areaActive) return;
     if (decorTarget) {
       setDecorTarget(pick.id);
       setMenu(undefined);
@@ -269,6 +291,10 @@ export default function ModelView({
   const selectPick = useRef<(pick?: ViewerPick) => void>(() => undefined);
   selectPick.current = pick => {
     if (rulerActive) return;
+    if (areaActive) {
+      if (pick) togglePanelArea(pick.id);
+      return;
+    }
     if (decorTarget) {
       if (pick) setDecorTarget(pick.id);
       return;
@@ -313,10 +339,11 @@ export default function ModelView({
     groups[layer.category] && !displayHidden.has(id) && !layer.hierarchy.some(group => hiddenGroups.has(group)) ? [id] : [])),
   [classification, groups, displayHidden, hiddenGroups]);
   const markedParts = useMemo(() => {
+    if (areaSelection) return areaSelection;
     if (!hideSelection) return noMarkedParts;
     if (hideSelection.kind === 'parts') return hideSelection.ids;
     return new Set([...visibleParts].filter(id => classification.get(id)?.hierarchy.some(group => hideSelection.ids.has(group))));
-  }, [hideSelection, visibleParts, classification]);
+  }, [areaSelection, hideSelection, visibleParts, classification]);
   const selectedGroupPaths = hideSelection?.kind === 'groups'
     ? [...hideSelection.ids].map(id => hideGroupLabel(id, groupParents, groupNamesById)).join('; ') : '';
   const hiddenCount = hidden.size + (canHideGroups ? hiddenGroups.size : 0);
@@ -358,6 +385,7 @@ export default function ModelView({
       instance.setFastenerHighlight(currentFastenerHighlight.current);
       instance.setExplosion(currentExplosion.current / 100);
       instance.setMeasurementOptions(currentMeasurements.current);
+      instance.setPickFilter(currentAreaPickIds.current);
       return () => {
         onAngle?.(revision.id, instance.angle());
         controller.current = null;
@@ -373,7 +401,19 @@ export default function ModelView({
   useEffect(() => { controller.current?.setFastenerHighlight(highlightedFasteners); }, [highlightedFasteners]);
   useEffect(() => { controller.current?.setMeasurementOptions(measurementOptions); }, [measurementOptions]);
   useEffect(() => { controller.current?.setMarkedParts(markedParts); }, [markedParts]);
-  useEffect(() => { setHideSelection(undefined); }, [revision.id]);
+  useEffect(() => { controller.current?.setPickFilter(areaPickIds); }, [areaPickIds]);
+  useEffect(() => {
+    if (areaTotal && sharedDesktopTools && desktopTools?.section !== 'view') {
+      setLastArea(areaTotal);
+      setAreaSelection(undefined);
+    }
+  }, [areaTotal, sharedDesktopTools, desktopTools?.section]);
+  useEffect(() => {
+    setHideSelection(undefined);
+    setAreaSelection(undefined);
+    setLastArea(undefined);
+    setAreaListId(undefined);
+  }, [revision.id]);
   useEffect(() => {
     if (unavailable && fullscreen.active) fullscreen.exit();
   }, [unavailable, fullscreen.active, fullscreen.exit]);
@@ -626,6 +666,7 @@ export default function ModelView({
     setMenu(undefined);
     setSelected(undefined);
     setHideSelection(undefined);
+    finishPanelArea();
     setMeasurement(undefined);
     setRulerEnabled(true);
   }
@@ -683,6 +724,7 @@ export default function ModelView({
     if (rulerActive) closeRuler();
     setSelected(undefined);
     setMenu(undefined);
+    finishPanelArea();
     setHideSelection(previous => {
       const ids = previous?.kind === kind ? previous.ids : new Set<string>();
       return { kind, ids: groupId && !ids.has(groupId) ? toggleHideGroup(ids, groupId, groupParents) : ids };
@@ -693,6 +735,36 @@ export default function ModelView({
   function cancelHideSelection() {
     setHideSelection(undefined);
     focusViewport();
+  }
+
+  function startPanelArea() {
+    if (rulerActive) closeRuler();
+    setSelected(undefined);
+    setMenu(undefined);
+    setHideSelection(undefined);
+    setAreaListId(undefined);
+    setAreaSelection(new Set());
+    focusViewport();
+  }
+
+  function togglePanelArea(id: string) {
+    if (!panelAreas.has(id)) return;
+    setAreaSelection(previous => {
+      if (!previous) return previous;
+      const next = new Set(previous);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
+
+  function resetPanelArea() {
+    focusViewport();
+    setAreaSelection(new Set());
+  }
+
+  function finishPanelArea() {
+    if (areaTotal) setLastArea(areaTotal);
+    setAreaSelection(undefined);
   }
 
   function handleViewerKey(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -708,7 +780,11 @@ export default function ModelView({
       return;
     }
     if (event.key === 'Escape' && !menu && !rulerActive && !creditsOpen && !decorTarget && !shortcutHelp) {
-      if (hideSelection) {
+      if (areaActive) {
+        event.preventDefault();
+        finishPanelArea();
+        focusViewport();
+      } else if (hideSelection) {
         event.preventDefault();
         cancelHideSelection();
       } else if (fullscreen.active) {
@@ -758,6 +834,7 @@ export default function ModelView({
 
   function selectTreePart(item: Part) {
     if (!visibleParts.has(item.id)) return;
+    if (areaActive) { togglePanelArea(item.id); return; }
     if (hideSelection) { markForHiding(item.id); return; }
     setSelected(item.id);
     onPartPick?.(item);
@@ -884,6 +961,20 @@ export default function ModelView({
         aria-pressed={style.id === panelStyle} onClick={() => changePanelStyle(style.id)}>{style.label}</Button>)}
     </SimpleGrid>
   </Stack>;
+  const areaTools = panelAreas.size > 0 && !plannerEditing && <Stack component="section" gap={6}
+    aria-labelledby={`${panelId}-panel-area`}>
+    <Text component="h4" size="sm" fw={650} id={`${panelId}-panel-area`}>Площадь панелей</Text>
+    {!areaActive && <Button type="button" variant="default" onClick={startPanelArea}>Расчёт площади панелей</Button>}
+    <Text size="xs" c="dimmed">Площадь одной пласти равна ширине × высоте без вычета отверстий и вырезов.</Text>
+    {areaActive && <>
+      <Text size="xs" c="dimmed">Касайтесь панелей на модели, чтобы отметить их или снять отметку.</Text>
+      <NativeSelect label="Выбрать панель из списка" data={areaOptions} value={listedPanel}
+        onChange={event => setAreaListId(event.currentTarget.value)} />
+      <Button type="button" variant="default" disabled={!listedPanel}
+        onClick={() => { if (listedPanel) togglePanelArea(listedPanel); }}>Выбрать / снять выбор</Button>
+    </>}
+    {!areaActive && lastArea && <Text size="sm">Последний расчёт: {panelAreaText(lastArea)}</Text>}
+  </Stack>;
   const renderViewTools = (host?: HTMLElement) => <Stack gap="sm">
     {!host && <Stack component="section" gap={6} aria-labelledby={`${panelId}-views`}>
       <Text component="h4" size="sm" fw={650} id={`${panelId}-views`}>Ракурс</Text>
@@ -896,6 +987,7 @@ export default function ModelView({
     </Stack>}
     {shadingSettings}
     {presentationControls}
+    {areaTools}
     {(canShowDimensions || canToggleWalls || fasteners.length > 0 || credits.length > 0) &&
       <Stack component="section" gap={6} aria-labelledby={`${panelId}-model`}>
         <Text component="h4" size="sm" fw={650} id={`${panelId}-model`}>Модель</Text>
@@ -955,7 +1047,10 @@ export default function ModelView({
     </Stack>}
     <PartTree scene={scene} compact={compact} selected={selected} visible={visibleParts} hiddenParts={hidden}
       hiddenGroups={hiddenGroups} onSelect={selectTreePart} onPartVisibility={showPart} onGroupVisibility={showGroup} />
-  </div> : panel === 'tools' ? compactWorkspace ? <Tabs value={activeToolsTab} onChange={setToolsTab} keepMounted={false} className="viewer-compact-tabs">
+  </div> : panel === 'tools' ? compactWorkspace ? <Tabs value={activeToolsTab} onChange={value => {
+    setToolsTab(value);
+    if (value !== 'view') finishPanelArea();
+  }} keepMounted={false} className="viewer-compact-tabs">
     <Tabs.List aria-label="Разделы инструментов 3D">
       <Tabs.Tab value="ruler">Линейка</Tabs.Tab>
       <Tabs.Tab ref={defaultToolsTab} value="view">Вид</Tabs.Tab>
@@ -974,6 +1069,7 @@ export default function ModelView({
     {fullscreen.active && shadingSettings}
     {renderTools()}
     {presentationControls}
+    {areaTools}
     {fullscreen.active && motions.length > 0 && <Button type="button" variant="default" onClick={toggleAllMotions}>
       {allOpen ? 'Закрыть всё' : 'Открыть всё'}
     </Button>}
@@ -993,10 +1089,23 @@ export default function ModelView({
         <Button type="button" size="sm" variant="default" onClick={cancelHideSelection}>Отмена</Button>
       </MantineGroup>
     </MantineGroup>
-  </Stack> : canBatchHide && hiddenCount > 0 ? <Button type="button" size="sm" variant="default" className="viewer-restore-hidden"
+  </Stack> : !areaActive && canBatchHide && hiddenCount > 0 ? <Button type="button" size="sm" variant="default" className="viewer-restore-hidden"
     data-viewport-obstacle onClick={() => { restoreHideTools(); focusViewport(); }}>
     Показать скрытое · {hiddenCount}
   </Button> : null;
+
+  const areaActions = areaTotal && <MantineGroup className="viewer-panel-area-actions" gap={6} wrap="nowrap"
+    role="group" aria-label="Расчёт площади панелей" data-viewport-obstacle>
+    <Text size="sm" role="status">
+      {squareMetres(areaTotal.areaMm2)}<span className="viewer-panel-area-separator"> · </span>
+      <span className="viewer-panel-area-count">панелей: {areaTotal.count}</span>
+    </Text>
+    {compactWorkspace ? <ActionIcon type="button" size={44} variant="default" aria-label="Сбросить" title="Сбросить"
+      disabled={!areaTotal.count} onClick={resetPanelArea}><RotateCcw size={17} aria-hidden="true" /></ActionIcon>
+      : <Button type="button" size="sm" variant="default" disabled={!areaTotal.count} onClick={resetPanelArea}>Сбросить</Button>}
+    <Button type="button" size="sm" onClick={() => { finishPanelArea(); focusViewport(); }}>Готово</Button>
+  </MantineGroup>;
+  const compactToolsIcon = <MenuIcon size={17} aria-hidden="true" />;
 
   return <div className={`model-body${compactWorkspace ? ' model-body-compact' : ''}${desktopChrome ? ' model-body-desktop-tools' : ''}${fullscreen.active ? ' model-body-fullscreen' : ''}`}
     onKeyDown={handleViewerKey}>
@@ -1174,6 +1283,7 @@ export default function ModelView({
       <div className="viewport-footer">
         {compactWorkspace && selectedGroupLabels}
         {!compactWorkspace && hideActions}
+        {!compactWorkspace && areaActions}
         {!cameraInToolbar && cameraPresets}
         {part && <div className="selected-part" aria-live="polite">
           <div className="selected-label"><i style={{ background: material?.color }} /><div>
@@ -1195,10 +1305,11 @@ export default function ModelView({
       onClear={() => setMeasurement(undefined)} onClose={closeRuler} />}
     {parts.length > 0 && (compactWorkspace ? <div className="viewer-compact-actions">
       {hideActions}
+      {areaActions}
       <Button ref={toolsButton} className="viewer-tools-trigger" type="button" variant="default" fullWidth
-        aria-label="Меню инструментов 3D" aria-haspopup="dialog" leftSection={<MenuIcon size={17} aria-hidden="true" />}
+        aria-label="Меню инструментов 3D" aria-haspopup="dialog" leftSection={areaActive ? undefined : compactToolsIcon}
         disabled={plannerEditing} aria-expanded={panel === 'tools'} aria-controls={panel === 'tools' ? panelId : undefined}
-        onClick={toggleTools}>Меню</Button>
+        onClick={toggleTools}>{areaActive ? compactToolsIcon : 'Меню'}</Button>
     </div> : (!desktopChrome || hidden.size > 0 || suspension > 1 || showOverallDimensions && size) && <div className="model-info">
       <div className="model-stats">
         {!desktopChrome && <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={panel === 'parts'}

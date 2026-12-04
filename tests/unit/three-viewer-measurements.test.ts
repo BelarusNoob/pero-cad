@@ -473,6 +473,22 @@ it('принимает совместимый click WebKit в той же точ
   expect(f.onSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'board', touch: true }));
 });
 
+it('выбирает для площади панель за исключённым объектом и восстанавливает обычный выбор', async () => {
+  const f = fixture(true, 390);
+  await f.attach();
+  f.viewer.setView('front');
+  f.tap(f.full.front, [0, .1, -.02], { touch: true });
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'front' }));
+
+  f.viewer.setPickFilter(new Set(['board']));
+  f.tap(f.full.front, [0, .1, -.02], { touch: true });
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'board' }));
+
+  f.viewer.setPickFilter(undefined);
+  f.tap(f.full.front, [0, .1, -.02], { touch: true });
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'front' }));
+});
+
 it('перетаскивание очищает отложенный выбор, следующий тап принимает обычный MouseEvent', async () => {
   const f = fixture(true, 390);
   await f.attach();

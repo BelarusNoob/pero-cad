@@ -1,10 +1,9 @@
 import { parseCadLabelKey, type ParsedCadLabelKey } from '../../../packages/web-model/src/cad-label-key.js';
-import { arcAngles, panelAxes, sceneParts } from './geometry';
+import { arcAngles, maxGeometryMm, panelLocalSize, sceneParts } from './geometry';
 import type { PartLabelCandidate, PartLabelSearchResult, PartLabelSearchScope } from './label-scan-types';
-import type { Panel, Part, Scene, Segment, Vec2, Vec3 } from './types';
+import type { Panel, Part, Scene, Segment, Vec2 } from './types';
 
 const maxCodeLength = 512;
-const maxGeometryMm = 2_000_000;
 const maxContourSegments = 4096;
 const qrBatchSize = 32;
 const reservedQr = /^[po]\.(?:[0-9a-f]{8}-|[^.]{36}\.[^.]{36}\.)/iu;
@@ -23,21 +22,6 @@ function sourceNumber(part: Part): string | undefined {
   const number = part.sourcePartNumber;
   if (typeof number !== 'string' || number.length > 120 || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(number)) return;
   return number.trim() || undefined;
-}
-
-function localSize(panel: Panel): Vec3 | undefined {
-  let size: Vec3;
-  if (panel.bend) {
-    size = [panel.bend.outerRadius * Math.abs(panel.bend.arcDegrees) * Math.PI / 180,
-      panel.max[1] - panel.min[1], panel.bend.thickness];
-  } else if (panel.frame) {
-    size = [panel.frame.width, panel.frame.height, panel.frame.thickness];
-  } else {
-    if (panel.plane !== 'xy' && panel.plane !== 'xz' && panel.plane !== 'yz') return;
-    const [u, v, t] = panelAxes(panel.plane);
-    size = [panel.max[u] - panel.min[u], panel.max[v] - panel.min[v], panel.max[t] - panel.min[t]];
-  }
-  return size.every(value => Number.isFinite(value) && value > 0 && value <= maxGeometryMm) ? size : undefined;
 }
 
 const validPoint = (point: Vec2) => Array.isArray(point) && point.length === 2 &&
@@ -144,7 +128,7 @@ export function createPartLabelSearch(scene: Scene, scope: PartLabelSearchScope)
         part.role === 'room-wall' || part.role === 'room-floor') continue;
     const panel = panels.get(part.id);
     const group = part.groupId ? groups.get(part.groupId) : undefined;
-    const number = sourceNumber(part), sizeMm = panel && localSize(panel);
+    const number = sourceNumber(part), sizeMm = panel && panelLocalSize(panel);
     const candidate: PartLabelCandidate = {
       partId: part.id, name: part.name, modelIndex: index + 1, ...(number && { number }),
       ...(group?.moduleId === part.moduleId && { groupName: group.name }),

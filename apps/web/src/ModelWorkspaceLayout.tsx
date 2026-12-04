@@ -8,9 +8,8 @@ import './model-workspace.css';
 type ViewerSection = 'ruler' | 'view' | 'motion';
 export type ModelToolSection = ViewerSection | 'drawings' | 'project' | 'analysis';
 type SectionHosts = Record<ViewerSection, HTMLDivElement | null>;
-type DesktopViewerTools = { hosts: SectionHosts; setSection: (section: ModelToolSection) => void };
+type DesktopViewerTools = { hosts: SectionHosts; section: ModelToolSection; setSection: (section: ModelToolSection) => void };
 type ModelTools = DesktopViewerTools & {
-  section: ModelToolSection;
   attach: Record<ViewerSection, (host: HTMLDivElement | null) => void>;
 };
 
