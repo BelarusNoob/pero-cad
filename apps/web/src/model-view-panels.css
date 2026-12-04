@@ -164,10 +164,17 @@
 .model-body.model-body-compact { padding-block: 0 max(4px, env(safe-area-inset-bottom, 0px)); gap: 4px; }
 .viewer-compact-actions { flex: 0 0 auto; }
 .viewer-compact-actions .mantine-Button-root { min-height: 44px; }
+.viewer-compact-top-actions {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: var(--viewer-fullscreen-top, 8px);
+  inset-inline-end: var(--viewer-fullscreen-right, 8px);
+}
+.model-workspace .viewport .viewer-compact-top-actions > .cad-viewport-utilities { position: static; }
 .viewer-quick-actions {
   position: absolute;
   z-index: 3;
-  inset-block-start: 56px;
+  inset-block-start: calc(var(--viewer-fullscreen-top, 8px) + 48px);
   inset-inline-end: 8px;
   display: flex;
   flex-direction: column;
@@ -253,6 +260,10 @@
     max-inline-size: calc(50% - 12px);
   }
   .model-body-compact .movement-warnings { inset-inline-end: 11px; max-inline-size: calc(50% - 12px); }
+}
+
+@media (orientation: portrait) and (max-height: 640px) {
+  .model-body-compact:not(.model-body-fullscreen) > .viewport .viewport-footer { inset-inline-end: 60px; }
 }
 
 @media (max-width: 47.99375em) {
