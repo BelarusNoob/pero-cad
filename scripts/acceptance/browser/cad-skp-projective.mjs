@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { cadAcceptanceOrigin } from './cad-import.mjs';
+import { cadAcceptanceOrigin, revealViewButton } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' }, file: { type: 'string' }, version: { type: 'string' }, kind: { type: 'string' },
@@ -81,9 +81,8 @@ async function topFrame(page, url) {
   await page.goto(url);
   const view = page.locator('[data-model-phase="ready"]');
   await view.waitFor({ timeout: 45_000 });
-  const top = page.getByRole('button', { name: 'Сверху', exact: true });
-  await top.tap();
-  await top.and(page.locator('[aria-pressed="true"]')).waitFor();
+  await (await revealViewButton(page, 'Сверху')).tap();
+  await view.and(page.locator('[data-camera-view="top"]')).waitFor();
   await page.evaluate(() => new Promise(ready => requestAnimationFrame(() => requestAnimationFrame(ready))));
   return view.locator('canvas').first().screenshot({ animations: 'disabled' });
 }

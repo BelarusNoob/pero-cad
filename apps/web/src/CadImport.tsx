@@ -1,4 +1,4 @@
-import { Alert, Box as MantineBox, Button, Divider, Drawer, FileButton, Group, Progress, Stack, Text, Title } from '@mantine/core';
+import { ActionIcon, Alert, Box as MantineBox, Button, Divider, Drawer, FileButton, Group, Progress, Stack, Text, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FilePenLine, FolderOpen, Layers, LoaderCircle, QrCode, ScanLine, Scissors, Upload, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -37,6 +37,7 @@ import { revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import type { Part, Scene } from './types';
 import { loadModelView } from './Workspace';
+import type { CompactWorkspaceActions } from './ModelView';
 import { useCadMutation } from './use-cad-mutation';
 import { useCadRead } from './use-cad-read';
 import type { SessionExpired } from './use-cad-read';
@@ -347,9 +348,11 @@ type TextureEditor = {
 };
 
 function CadRevisionView({ projectId, revision, dark, appearance, motions, textureEditor, checks, onExpired, focusPartId,
-  focusPartKey, scan, shortTouchLandscape }: {
+  focusPartKey, scan, scanAction, compactWorkspace, compactActions }: {
   projectId: string; revision: CadRevision; dark: boolean; onExpired: SessionExpired;
-  shortTouchLandscape: boolean;
+  compactWorkspace: boolean;
+  compactActions?: CompactWorkspaceActions;
+  scanAction?: ReactNode;
   focusPartId?: string;
   focusPartKey?: number;
   scan?: { onPick: (part: PartLabelCandidate) => void; onClose: () => void; focusAfterClose: () => HTMLButtonElement | null };
@@ -375,12 +378,14 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
   const loading = <div className="empty-state" role="status"><LoaderCircle size={26} className="spin" />Открываем 3D…</div>;
   if (model.error) return <>{checksPanel}<CadReadError message={model.error} onRetry={() => model.refresh()} /></>;
   if (!model.data) return <>{checksPanel}{loading}</>;
+  const notices = <>
+    <OwnerReviewComments projectId={projectId} revisionId={revision.id} onFocus={commentView.focus} onExpired={onExpired}
+      compactTrigger={compactWorkspace} />
+    <ImportMachiningNotice scene={model.data} iconOnly={compactWorkspace} />
+  </>;
   return <>
     {checksPanel}
-    <div className="cad-import-review-tools">
-      <OwnerReviewComments projectId={projectId} revisionId={revision.id} onFocus={commentView.focus} onExpired={onExpired} />
-      <ImportMachiningNotice scene={model.data} forceCompact={shortTouchLandscape} />
-    </div>
+    {!compactWorkspace && notices}
     {archive.error && <CadReadError message={archive.error} onRetry={() => archive.refresh()} />}
     {base.failed && <CadReadError message="Не удалось показать сохранённые декоры." onRetry={base.retry} />}
     {scan && <Suspense fallback={<div className="cad-status" role="status">Загружаем считывание бирок…</div>}>
@@ -389,7 +394,10 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
     <Suspense fallback={loading}>
       <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
         dark={dark} allowLegacyMaterials={false} reviewAppearance={editor.reviewAppearance} focusPartId={focusPartId}
-        focusPartKey={focusPartKey}
+        focusPartKey={focusPartKey} compactWorkspace={compactWorkspace} compactActions={compactActions}
+        viewportActions={compactWorkspace && <Group gap={6} className="cad-viewport-utilities" data-viewport-obstacle>
+          {notices}{scanAction}
+        </Group>}
         onMotionSettings={motions?.editable && !motions.busy && !editor.panel ? setMotionPart : undefined}
         reviewComment={{ active: commentView.active }} />
     </Suspense>
@@ -403,9 +411,9 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
 
 function noPoll() { return false; }
 
-function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
+function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActions, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
   incomingTextures, onTexturesClosed, onModels, onRevision, onExpired, onSketch }: {
-  id: string; revisionId?: string; dark: boolean; compact: boolean; assignmentsEnabled: boolean;
+  id: string; revisionId?: string; dark: boolean; compact: boolean; compactActions: boolean; assignmentsEnabled: boolean;
   focusPartId?: string;
   trackAssignmentRequest: (signal: AbortSignal) => () => boolean;
   trackReviewRequest: (signal: AbortSignal) => () => boolean;
@@ -415,38 +423,39 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsE
   onRevision: (revisionId?: string) => void; onExpired: SessionExpired;
   onSketch: (revisionId: string) => void;
 }) {
-  const shortTouchLandscape = useMediaQuery('(pointer: coarse) and (orientation: landscape) and (max-height: 480px)',
-    undefined, { getInitialValueInEffect: false });
-  const compactActions = compact || shortTouchLandscape;
   const read = useCallback(async (signal: AbortSignal) =>
     (await request<{ project: CadProject }>(projectPath(id), { signal })).project, [id]);
   const info = useCadRead(read, pending, onExpired);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsTrigger = useRef<HTMLButtonElement>(null);
+  const actionOrigin = useRef<(() => HTMLButtonElement | null) | null>(null);
+  const focusAfterAction = useCallback((fallback: HTMLButtonElement | null) =>
+    actionOrigin.current?.() ?? toolsTrigger.current ?? fallback, []);
   const [assignmentOpenFor, setAssignmentOpenFor] = useState<string>();
   const [sheetOpenFor, setSheetOpenFor] = useState<string>();
   const sheetTrigger = useRef<HTMLButtonElement>(null);
-  const focusAfterSheet = useCallback(() => toolsTrigger.current ?? sheetTrigger.current, []);
+  const focusAfterSheet = useCallback(() => focusAfterAction(sheetTrigger.current), [focusAfterAction]);
   const [checksOpenFor, setChecksOpenFor] = useState<string>();
   const checksTrigger = useRef<HTMLButtonElement>(null);
-  const focusAfterChecks = useCallback(() => toolsTrigger.current ?? checksTrigger.current, []);
+  const focusAfterChecks = useCallback(() => focusAfterAction(checksTrigger.current), [focusAfterAction]);
   const [cuttingOpenFor, setCuttingOpenFor] = useState<string>();
   const cuttingTrigger = useRef<HTMLButtonElement>(null);
-  const focusAfterCutting = useCallback(() => toolsTrigger.current ?? cuttingTrigger.current, []);
+  const focusAfterCutting = useCallback(() => focusAfterAction(cuttingTrigger.current), [focusAfterAction]);
   const [labelsOpenFor, setLabelsOpenFor] = useState<string>();
   const labelsTrigger = useRef<HTMLButtonElement>(null);
-  const focusAfterLabels = useCallback(() => toolsTrigger.current ?? labelsTrigger.current, []);
+  const focusAfterLabels = useCallback(() => focusAfterAction(labelsTrigger.current), [focusAfterAction]);
   const [scanOpenFor, setScanOpenFor] = useState<string>();
   const [scannedPart, setScannedPart] = useState<{ scope: string; partId: string; key: number }>();
   const scanKey = useRef(0);
   const scanTrigger = useRef<HTMLButtonElement>(null);
-  const focusAfterScan = useCallback(() => toolsTrigger.current ?? scanTrigger.current, []);
+  const viewportScanTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterScan = useCallback(() => focusAfterAction(scanTrigger.current), [focusAfterAction]);
   const [drawingOpen, setDrawingOpen] = useState<{ scope: string; kind: 'part' | 'assembly'; initialPartId?: string }>();
   const drawingTrigger = useRef<HTMLButtonElement>(null);
   const assemblyTrigger = useRef<HTMLButtonElement>(null);
-  const focusAfterDrawing = useCallback(() => toolsTrigger.current ?? drawingTrigger.current, []);
-  const focusAfterAssembly = useCallback(() => toolsTrigger.current ?? assemblyTrigger.current, []);
+  const focusAfterDrawing = useCallback(() => focusAfterAction(drawingTrigger.current), [focusAfterAction]);
+  const focusAfterAssembly = useCallback(() => focusAfterAction(assemblyTrigger.current), [focusAfterAction]);
   const drawingFailure = useCallback((failure: ApiError) => { if (failure.status === 401) onExpired(failure); }, [onExpired]);
   const [textureScope, setTextureScope] = useState<{ revisionId: string; folder?: TextureFolder }>();
   const [savedRevision, setSavedRevision] = useState<{ kind: CadRevisionEdit['kind'] | 'texture-folder'; number: number }>();
@@ -500,7 +509,7 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsE
   function closeTextures() {
     setTextureScope(undefined);
     onTexturesClosed();
-    toolsTrigger.current?.focus({ preventScroll: true });
+    focusAfterAction(null)?.focus({ preventScroll: true });
   }
 
   function saveTextures(next: CadProject) {
@@ -533,10 +542,19 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsE
       throw failure;
     }
   }
-  const actions = <div className="cad-actions">
+  function closeOwnerActions() {
+    actionOrigin.current = null;
+    setToolsOpen(false);
+  }
+
+  function closeFromModelMenu(close: () => void, menuTrigger: () => HTMLButtonElement | null) {
+    return () => { actionOrigin.current = menuTrigger; close(); };
+  }
+
+  const revisionActions = (close: () => void) => <>
     {revision && <>
       <select className="cad-revision" aria-label="Редакция" disabled={mutation.busy} value={revision.id} onChange={event => {
-        setToolsOpen(false);
+        close();
         onRevision(event.target.value === latest?.id ? undefined : event.target.value);
       }}>
         {project.revisions.map(item => <option key={item.id} value={item.id}>Редакция {revisionNumber(item.number)}</option>)}
@@ -545,63 +563,89 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsE
         <Download size={16} />Скачать исходник
       </a>
     </>}
+  </>;
+
+  const productionActions = (close: () => void) => <>
     {reportScope && <Button ref={sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
       aria-haspopup="dialog" leftSection={<ClipboardList size={16} aria-hidden="true" />} onClick={() => {
-        setToolsOpen(false);
+        close();
         setSheetOpenFor(reportScope);
       }}>Ведомость деталей</Button>}
     {reportScope && <Button ref={checksTrigger} type="button" variant="default" className="production-sheet-trigger"
       aria-haspopup="dialog" leftSection={<ClipboardCheck size={16} aria-hidden="true" />} onClick={() => {
-        setToolsOpen(false);
+        close();
         setChecksOpenFor(reportScope);
       }}>Проверки модели</Button>}
+    {cuttingScope && <Button ref={cuttingTrigger} type="button" variant="default" className="production-sheet-trigger"
+      aria-haspopup="dialog" leftSection={<Scissors size={16} aria-hidden="true" />} onClick={() => {
+        close();
+        setCuttingOpenFor(cuttingScope);
+      }}>Раскрой</Button>}
+  </>;
+
+  const drawingActions = (close: () => void) => <>
     {reportScope && <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger"
       aria-haspopup="dialog" leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => {
-        setToolsOpen(false);
+        close();
         setDrawingOpen({ scope: reportScope, kind: 'part' });
       }}>Чертежи деталей</Button>}
     {reportScope && <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger"
       aria-haspopup="dialog" leftSection={<Layers size={16} aria-hidden="true" />} onClick={() => {
-        setToolsOpen(false);
+        close();
         setDrawingOpen({ scope: reportScope, kind: 'assembly' });
       }}>Сборочные виды</Button>}
-    {cuttingScope && <Button ref={cuttingTrigger} type="button" variant="default" className="production-sheet-trigger"
-      aria-haspopup="dialog" leftSection={<Scissors size={16} aria-hidden="true" />} onClick={() => {
-        setToolsOpen(false);
-        setCuttingOpenFor(cuttingScope);
-      }}>Раскрой</Button>}
     {reportScope && <Button ref={labelsTrigger} type="button" variant="default" className="production-sheet-trigger"
       aria-haspopup="dialog" leftSection={<QrCode size={16} aria-hidden="true" />} onClick={() => {
-        setToolsOpen(false);
+        close();
         setLabelsOpenFor(reportScope);
       }}>Бирки</Button>}
     {reportScope && <Button ref={scanTrigger} type="button" variant="default" className="production-sheet-trigger"
       aria-haspopup="dialog" leftSection={<ScanLine size={16} aria-hidden="true" />} onClick={() => {
-        setToolsOpen(false);
+        close();
         setScanOpenFor(reportScope);
       }}>Считать бирку</Button>}
+  </>;
+
+  const projectActions = (close: () => void) => <>
     {selectedRevision && <Button type="button" variant="default" className="production-sheet-trigger"
-      leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => onSketch(selectedRevision.id)}>Создать эскиз</Button>}
+      leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => { close(); onSketch(selectedRevision.id); }}>Создать эскиз</Button>}
     {!uploadOpen && <Button variant="default" type="button" disabled={pending(project) || mutation.busy}
-      leftSection={<Upload size={16} aria-hidden="true" />} onClick={() => { setToolsOpen(false); setUploadOpen(true); }}>
+      leftSection={<Upload size={16} aria-hidden="true" />} onClick={() => { close(); setUploadOpen(true); }}>
       Загрузить редакцию
     </Button>}
     {editable && revision && <Button type="button" variant="default" disabled={mutation.busy}
       leftSection={<FolderOpen size={16} aria-hidden="true" />} onClick={() => {
-        setToolsOpen(false);
+        close();
         setTextureScope({ revisionId: revision.id });
       }}>Текстуры из папки</Button>}
     {assignmentRevision && <Button variant="default" type="button" className="cad-assignment-open"
       leftSection={<Users size={16} aria-hidden="true" />} onClick={() => {
-        setToolsOpen(false);
+        close();
         setAssignmentOpenFor(assignmentScope);
       }}>Назначения сборщиков</Button>}
+  </>;
+
+  const actions = <div className="cad-actions">
+    {revisionActions(closeOwnerActions)}
+    {productionActions(closeOwnerActions)}
+    {drawingActions(closeOwnerActions)}
+    {projectActions(closeOwnerActions)}
   </div>;
+  const compactModelActions: CompactWorkspaceActions = {
+    drawings: (close, trigger) => <div className="cad-actions">{drawingActions(closeFromModelMenu(close, trigger))}</div>,
+    project: (close, trigger) => <div className="cad-actions">
+      {revisionActions(closeFromModelMenu(close, trigger))}
+      <Button type="button" variant="default" onClick={() => { close(); setToolsOpen(true); }}>Публикация обзора</Button>
+      {projectActions(closeFromModelMenu(close, trigger))}
+    </div>,
+    analysis: (close, trigger) => <div className="cad-actions">{productionActions(closeFromModelMenu(close, trigger))}</div>,
+  };
   const mobileActions = (share: ReactNode) => <Drawer opened={toolsOpen} onClose={() => setToolsOpen(false)}
     title="Действия модели" position="bottom" keepMounted radius="lg"
     returnFocus={!sheetOpenFor && !checksOpenFor && !drawingOpen && !cuttingOpenFor && !labelsOpenFor && !scanOpenFor}
     classNames={{ content: 'cad-import-tools' }}
     closeButtonProps={{ 'aria-label': 'Закрыть' }}>
+    {revision && <Text size="sm" c="dimmed" className="cad-import-source-name">{revision.sourceName}</Text>}
     {actions}
     {share}
     <Button variant="subtle" type="button" leftSection={<FolderOpen size={16} aria-hidden="true" />} onClick={onModels}>
@@ -610,9 +654,13 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsE
   </Drawer>;
   return <main className="cad-workspace workspace">
     <div className={compactActions ? 'cad-project-heading cad-import-compact-heading' : 'cad-project-heading'}>
-      <Stack gap={4}>
-        <Title order={1} size="h3">{project.name}</Title>
-        {revision && <Text c="dimmed" size="sm">{revision.sourceName}</Text>}
+      {compactActions && <ActionIcon size={44} type="button" variant="default" aria-label="К загруженным моделям"
+        title="К загруженным моделям" onClick={onModels}><ArrowLeft size={17} aria-hidden="true" /></ActionIcon>}
+      <Stack gap={compactActions ? 0 : 4} className="cad-import-project-title">
+        <Title order={1} size="h3" title={compactActions ? project.name : undefined}>{project.name}</Title>
+        {revision && <Text c="dimmed" size={compactActions ? 'xs' : 'sm'}>
+          {compactActions ? `Редакция ${revisionNumber(revision.number)}` : revision.sourceName}
+        </Text>}
       </Stack>
       {compactActions ? <Button ref={toolsTrigger} variant="default" size="sm" type="button" aria-label="Действия модели" onClick={() => setToolsOpen(true)}>
         Действия
@@ -649,7 +697,7 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsE
       <ModelAssignments key={assignmentScope} projectId={id} revision={assignmentRevision} trackRequest={trackAssignmentRequest}
         onExpired={onExpired} onClose={() => {
           setAssignmentOpenFor(undefined);
-          toolsTrigger.current?.focus({ preventScroll: true });
+          focusAfterAction(null)?.focus({ preventScroll: true });
         }} />}
     {pending(project) && <div className="cad-status" role="status"><LoaderCircle size={15} className="spin" />{statusLabels[project.status]}</div>}
     {project.status === 'failed' && <p className="cad-status cad-import-error" role="alert">{project.error || 'Не удалось подготовить 3D-модель.'}</p>}
@@ -663,7 +711,14 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsE
       onQueued={next => { info.refresh(next); setUploadOpen(false); onRevision(); }} />}
     <section className="workspace-panel cad-review-view cad-import-view" aria-label="Просмотр модели">
       {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
-        shortTouchLandscape={shortTouchLandscape}
+        compactWorkspace={compactActions} compactActions={compactActions ? compactModelActions : undefined}
+        scanAction={compactActions && reportScope && <ActionIcon ref={viewportScanTrigger} size={44} type="button" variant="default"
+          title="Считать бирку" aria-label="Считать бирку" aria-haspopup="dialog" onClick={() => {
+            actionOrigin.current = () => viewportScanTrigger.current;
+            setScanOpenFor(reportScope);
+          }}>
+          <ScanLine size={18} aria-hidden="true" />
+        </ActionIcon>}
         focusPartId={scanned?.partId ?? (revisionId === revision.id ? focusPartId : undefined)} focusPartKey={scanned?.key} scan={openScan}
         checks={checksOpenFor && checksOpenFor === reportScope ? {
           trackRequest: trackAssignmentRequest, onClose: () => setChecksOpenFor(undefined), focusAfterClose: focusAfterChecks,
@@ -697,6 +752,9 @@ export function CadImport({ projectId, revisionId, focusPartId, account, dark, a
   onSketch: (projectId: string, revisionId: string) => void;
 }) {
   const compact = useMediaQuery('(max-width: 47.99375em)', undefined, { getInitialValueInEffect: false });
+  const shortTouchLandscape = useMediaQuery('(pointer: coarse) and (orientation: landscape) and (max-height: 480px)',
+    undefined, { getInitialValueInEffect: false });
+  const compactActions = compact || shortTouchLandscape;
   const [incoming, setIncoming] = useState<{ projectId: string; textures: TextureFolder }>();
   const previousProject = useRef(projectId);
   useLayoutEffect(() => {
@@ -704,7 +762,7 @@ export function CadImport({ projectId, revisionId, focusPartId, account, dark, a
     previousProject.current = projectId;
   }, [incoming, projectId]);
   return <div className="app-shell cad-shell">
-    {(!compact || !projectId) && <header className="cad-header">
+    {(!compactActions || !projectId) && <header className="cad-header">
       <Brand />
       <Button variant="default" type="button" size="compact-sm" onClick={projectId ? onModels : onHome}
         leftSection={projectId ? <FolderOpen size={16} aria-hidden="true" /> : <ArrowLeft size={16} aria-hidden="true" />}>
@@ -712,7 +770,8 @@ export function CadImport({ projectId, revisionId, focusPartId, account, dark, a
       </Button>
       {account}
     </header>}
-    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} focusPartId={focusPartId} dark={dark} compact={compact}
+    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} focusPartId={focusPartId} dark={dark}
+      compact={compact} compactActions={compactActions}
       assignmentsEnabled={assignmentsEnabled} trackAssignmentRequest={trackAssignmentRequest} onModels={onModels}
       incomingTextures={incoming?.projectId === projectId ? incoming.textures : undefined} onTexturesClosed={() => {
         setIncoming(current => current?.projectId === projectId ? undefined : current);

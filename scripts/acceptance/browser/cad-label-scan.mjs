@@ -96,14 +96,21 @@ try {
   const model = page.locator(`[data-model-phase="ready"][data-model-revision="${revision}"]`);
   await model.waitFor({ timeout: 45_000 });
   const actions = page.getByRole('button', { name: 'Действия модели', exact: true });
+  const viewportScan = page.locator('.cad-viewport-utilities').getByRole('button', { name: 'Считать бирку', exact: true });
   const scanner = page.getByRole('dialog', { name: 'Считать бирку', exact: true });
   activeScanner = scanner;
   const candidates = scanner.getByRole('radiogroup', { name: 'Найденные детали', exact: true }).getByRole('radio');
   const drawing = page.getByRole('dialog', { name: 'Чертежи деталей', exact: true });
 
-  async function openScan(tab) {
-    await actions.tap();
-    await page.getByRole('button', { name: 'Считать бирку', exact: true }).tap();
+  let returnToScan = actions;
+  async function openScan(tab, fromViewport = false) {
+    returnToScan = fromViewport ? viewportScan : actions;
+    if (fromViewport) await viewportScan.tap();
+    else {
+      await actions.tap();
+      await page.getByRole('dialog', { name: 'Действия модели', exact: true })
+        .getByRole('button', { name: 'Считать бирку', exact: true }).tap();
+    }
     await scanner.getByRole('tab', { name: tab, exact: true }).tap();
   }
 
@@ -123,11 +130,11 @@ try {
     await model.and(page.locator(`[data-selected-part="${selected}"]`)).waitFor();
     await page.keyboard.press('Escape');
     await drawing.waitFor({ state: 'hidden' });
-    await actions.and(page.locator(':focus')).waitFor();
+    await returnToScan.and(page.locator(':focus')).waitFor();
   }
 
   step = 'ручной ввод';
-  await openScan('Ввод');
+  await openScan('Ввод', true);
   const tabBoxes = await Promise.all(['Камера', 'Фото', 'Ввод'].map(name => scanner.getByRole('tab', { name, exact: true }).boundingBox()));
   assert.ok(tabBoxes.every(box => box && Math.abs(box.y - tabBoxes[0].y) < 1), 'Все способы считывания помещаются в одной строке.');
   const input = scanner.getByLabel('Позиция или название', { exact: true });

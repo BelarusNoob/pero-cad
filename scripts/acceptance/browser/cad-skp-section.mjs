@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { cadAcceptanceOrigin } from './cad-import.mjs';
+import { cadAcceptanceOrigin, revealViewButton } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' }, file: { type: 'string' }, version: { type: 'string' },
@@ -44,9 +44,9 @@ const paint = page => page.evaluate(() => new Promise(resolve => requestAnimatio
 async function showModel(page, url, viewName = 'Спереди') {
   await page.goto(url);
   await readyModel(page).waitFor({ timeout: 45_000 });
-  const view = page.getByRole('button', { name: viewName, exact: true });
-  await view.tap();
-  await view.and(page.locator('[aria-pressed="true"]')).waitFor();
+  await (await revealViewButton(page, viewName)).tap();
+  const camera = viewName === 'Изометрия' ? 'iso' : 'front';
+  await readyModel(page).and(page.locator(`[data-camera-view="${camera}"]`)).waitFor();
   await modelCanvas(page).scrollIntoViewIfNeeded();
   await paint(page);
 }
@@ -170,9 +170,8 @@ try {
   await tapModel(page, .62);
   assert.equal(await page.getByRole('button', { name: /Вернуть скрытые/u }).count(), 0, 'Касание не скрывает выбранную деталь.');
   await readyModel(page).and(page.locator('[data-selected-part]')).waitFor({ timeout: 8000 });
-  await page.getByRole('button', { name: 'Инструменты 3D', exact: true }).tap();
   const tools = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
-  await tools.getByRole('button', { name: 'Линейка', exact: true }).tap();
+  await (await revealViewButton(page, 'Линейка', 'Линейка')).tap();
   await tools.waitFor({ state: 'hidden' });
   const ruler = page.getByRole('region', { name: 'Линейка', exact: true });
   await tapModel(page, .38);

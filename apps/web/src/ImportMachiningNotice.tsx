@@ -1,4 +1,4 @@
-import { Button, Drawer } from '@mantine/core';
+import { ActionIcon, Button, Drawer } from '@mantine/core';
 import { useDisclosure, useMediaQuery } from '@mantine/hooks';
 import { TriangleAlert } from 'lucide-react';
 import { count } from './format';
@@ -13,7 +13,7 @@ const sectionsTitle = 'Сечения тел показаны контурами
 const warningsTitle = 'Предупреждения модели';
 const materialNotice = 'Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.';
 
-export function ImportMachiningNotice({ scene, forceCompact = false }: { scene: Scene; forceCompact?: boolean }) {
+export function ImportMachiningNotice({ scene, iconOnly = false }: { scene: Scene; iconOnly?: boolean }) {
   const compact = useMediaQuery('(max-width: 47.99375em)', undefined, { getInitialValueInEffect: false });
   const [opened, { open, close }] = useDisclosure(false);
   const skippedByPart = new Map<string, { machining: number; edges: number }>();
@@ -67,13 +67,16 @@ export function ImportMachiningNotice({ scene, forceCompact = false }: { scene: 
     {estimatedMaterials && <p className="cad-status" role="status">{materialNotice}</p>}
   </>;
 
-  if (!compact && !forceCompact) return notices;
+  if (!compact && !iconOnly) return notices;
 
   return <>
-    <div className="cad-import-warning-trigger">
+    {iconOnly ? <ActionIcon type="button" size={44} variant="default" className="cad-viewport-warning"
+      title={warningsTitle} aria-label={warningsTitle} aria-haspopup="dialog" aria-expanded={opened} onClick={open}>
+      <TriangleAlert size={18} aria-hidden="true" />
+    </ActionIcon> : <div className="cad-import-warning-trigger">
       <Button variant="default" size="compact-sm" leftSection={<TriangleAlert size={15} aria-hidden="true" />}
         aria-haspopup="dialog" aria-expanded={opened} onClick={open}>{warningsTitle}</Button>
-    </div>
+    </div>}
     <Drawer opened={opened} onClose={close} title={warningsTitle} position="bottom" size="auto"
       classNames={{ content: 'cad-import-tools' }} closeButtonProps={{ 'aria-label': 'Закрыть' }}>
       {notices}

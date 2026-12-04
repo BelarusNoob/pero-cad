@@ -6,8 +6,10 @@ import type { AuthoredDimension, Motion } from './types';
 import type { MotionTargets } from './viewer-motion';
 import type { MotionGroup } from './viewer-tools';
 
+export type ViewerToolsSection = 'ruler' | 'view' | 'motion';
+
 export function ViewerTools({ explosion, onExplosion, canCapture, capture, motions, groups, targets, onMotion,
-  rulerEnabled, rulerAvailable, rulerExplanation, onRuler, authored, authoredDimensions, onAuthored, onAr }: {
+  rulerEnabled, rulerAvailable, rulerExplanation, onRuler, authored, authoredDimensions, onAuthored, onAr, section }: {
   explosion: number;
   onExplosion: (value: number) => void;
   canCapture: boolean;
@@ -24,6 +26,7 @@ export function ViewerTools({ explosion, onExplosion, canCapture, capture, motio
   authoredDimensions?: readonly AuthoredDimension[];
   onAuthored?: (shown: boolean) => void;
   onAr?: () => void;
+  section?: ViewerToolsSection;
 }) {
   const id = useId();
   const [snapshot, setSnapshot] = useState<'idle' | 'capturing' | 'ready' | 'failed'>('idle');
@@ -61,22 +64,26 @@ export function ViewerTools({ explosion, onExplosion, canCapture, capture, motio
     }
   }
 
-  const openIds = new Set(motions.filter(motion => (targets.get(motion.id) ?? motion.base) === 1).map(motion => motion.id));
+  const showRuler = !section || section === 'ruler';
+  const showView = !section || section === 'view';
+  const showMotion = !section || section === 'motion';
+  const showAuthored = showView && (onAuthored !== undefined || authored && Boolean(authoredDimensions?.length));
+  const openIds = new Set((showMotion ? motions : []).filter(motion => (targets.get(motion.id) ?? motion.base) === 1).map(motion => motion.id));
   return <Stack gap={12} className="viewer-tools-panel">
-    <div className="viewer-measurement-toggle">
-      <Button type="button" variant="default" disabled={!rulerAvailable} aria-pressed={rulerEnabled}
-        aria-describedby={rulerExplanation ? id + '-ruler-explanation' : undefined} onClick={onRuler}>Линейка</Button>
-      {rulerExplanation && <Text id={id + '-ruler-explanation'} size="xs" className="muted">{rulerExplanation}</Text>}
-      {onAuthored && <Checkbox label="Авторские размеры" checked={authored} onChange={event => onAuthored(event.currentTarget.checked)} />}
-      {authored && !!authoredDimensions?.length && <ul className="viewer-authored-values scrollable" aria-label="Значения авторских размеров">
+    {(showRuler || showAuthored) && <div className="viewer-measurement-toggle">
+      {showRuler && <Button type="button" variant="default" disabled={!rulerAvailable} aria-pressed={rulerEnabled}
+        aria-describedby={rulerExplanation ? id + '-ruler-explanation' : undefined} onClick={onRuler}>Линейка</Button>}
+      {showRuler && rulerExplanation && <Text id={id + '-ruler-explanation'} size="xs" className="muted">{rulerExplanation}</Text>}
+      {showView && onAuthored && <Checkbox label="Авторские размеры" checked={authored} onChange={event => onAuthored(event.currentTarget.checked)} />}
+      {showView && authored && !!authoredDimensions?.length && <ul className="viewer-authored-values scrollable" aria-label="Значения авторских размеров">
         {authoredDimensions.map(dimension => {
           const value = `${millimetres(dimension.valueMm)} мм`;
           const label = dimension.label?.trim();
           return <li key={dimension.id}><Text size="sm">{label && label !== value ? `${label} · ${value}` : value}</Text></li>;
         })}
       </ul>}
-    </div>
-    <section aria-labelledby={id + '-explosion'}>
+    </div>}
+    {showMotion && <section aria-labelledby={id + '-explosion'}>
       <div className="viewer-tools-heading">
         <Text component="h4" size="sm" fw={650} id={id + '-explosion'}>Разнесение деталей</Text>
         <Text size="sm" className="muted">{explosion}%</Text>
@@ -85,8 +92,8 @@ export function ViewerTools({ explosion, onExplosion, canCapture, capture, motio
         thumbLabel="Разнесение деталей" thumbValueText={value => `${value}%`} label={value => `${value}%`} />
       <Button type="button" size="compact-sm" variant="subtle" aria-disabled={rulerEnabled} onClick={() => { if (!rulerEnabled) onExplosion(0); }}
         leftSection={<RotateCcw size={14} aria-hidden="true" />}>Сбросить разнесение</Button>
-    </section>
-    <section>
+    </section>}
+    {showView && <section>
       <Button type="button" variant="default" aria-disabled={!canCapture || snapshot === 'capturing'}
         aria-busy={snapshot === 'capturing'}
         leftSection={snapshot === 'capturing' ? <Loader size="xs" aria-hidden="true" /> : <Camera size={16} aria-hidden="true" />}
@@ -94,10 +101,10 @@ export function ViewerTools({ explosion, onExplosion, canCapture, capture, motio
       {snapshot === 'capturing' && <Text size="sm" role="status">Готовим снимок PNG…</Text>}
       {snapshot === 'ready' && <Text size="sm" role="status">Снимок PNG готов.</Text>}
       {snapshot === 'failed' && <Text size="sm" role="alert" className="form-error">Не удалось сохранить снимок PNG.</Text>}
-    </section>
-    {onAr && <Button type="button" variant="default" aria-haspopup="dialog" onClick={onAr}
+    </section>}
+    {showView && onAr && <Button type="button" variant="default" aria-haspopup="dialog" onClick={onAr}
       leftSection={<Scan size={16} aria-hidden="true" />}>Примерить в AR</Button>}
-    {motions.length > 0 && <section aria-labelledby={id + '-motions'}>
+    {showMotion && motions.length > 0 && <section aria-labelledby={id + '-motions'}>
       <Text component="h4" size="sm" fw={650} id={id + '-motions'}>Движение блоков</Text>
       <ul className="viewer-motion-list">
         {groups.map(group => {

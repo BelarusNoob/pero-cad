@@ -132,6 +132,46 @@
 .viewer-motion-name { min-width: 0; overflow-wrap: anywhere; }
 .viewer-motion-row button { flex-shrink: 0; }
 
+.model-body.model-body-compact { padding-block: 0 max(4px, env(safe-area-inset-bottom, 0px)); gap: 4px; }
+.viewer-compact-actions { flex: 0 0 auto; }
+.viewer-compact-actions .mantine-Button-root { min-height: 44px; }
+.viewer-quick-actions {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: 56px;
+  inset-inline-end: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+}
+.viewer-quick-actions .mantine-ActionIcon-root { pointer-events: auto; }
+.model-body-compact .movement-warnings { inset-inline-end: 60px; width: min(275px, calc(100% - 72px)); }
+.viewer-compact-details .model-size { margin-inline-start: 0; flex-wrap: wrap; }
+.viewer-compact-panel .mantine-Button-root { min-height: 44px; }
+.viewer-compact-panel .mantine-Button-label { white-space: normal; }
+.viewer-compact-panel .part-tree-visibility { width: 44px; min-height: 44px; }
+.viewer-compact-panel .part-tree-branch { min-height: 44px; }
+.viewer-compact-panel .viewer-explosion-slider { padding-block: 9px; }
+.viewer-compact-tabs .mantine-Tabs-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.viewer-compact-tabs .mantine-Tabs-tab { justify-content: center; min-height: 44px; padding: 5px 6px; }
+.viewer-compact-tabs .mantine-Tabs-tabLabel { white-space: normal; text-align: center; line-height: 1.2; }
+
+@media (min-width: 42em) {
+  .viewer-compact-tabs .mantine-Tabs-list { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
+  .viewer-quick-actions {
+    inset-block-start: 8px;
+    inset-inline: 8px auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    max-inline-size: calc(50% - 12px);
+  }
+  .model-body-compact .movement-warnings { inset-inline-end: 11px; max-inline-size: calc(50% - 12px); }
+}
+
 @media (max-width: 47.99375em) {
   .model-body .viewport-toolbar { flex-wrap: wrap; }
   .model-body .part-context { overflow: auto; overscroll-behavior: contain; }

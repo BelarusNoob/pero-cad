@@ -1,7 +1,9 @@
-import { Checkbox, Drawer, UnstyledButton } from '@mantine/core';
+import { ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, SimpleGrid, Stack, Tabs, Text, UnstyledButton } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
+import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Layers3, ListFilter,
+  LoaderCircle, Menu as MenuIcon, Minus, Mouse, Plus, RotateCcw, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { DecorPanel } from './DecorPanel';
 import { Dialog } from './Dialog';
 import { api } from './api';
@@ -24,6 +26,7 @@ import type { CameraAngle } from './three-assets';
 import type { DecorItem, Motion, Part, Revision, Scene } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
 import { ViewerTools } from './ViewerTools';
+import type { ViewerToolsSection } from './ViewerTools';
 import { ViewerMeasurement } from './ViewerMeasurement';
 import { motionGroups } from './viewer-tools';
 import type { ViewerMeasurementPoint } from './viewer-measurements';
@@ -62,10 +65,16 @@ function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
   return visible;
 }
 
+export type CompactWorkspaceActions = {
+  drawings: (close: () => void, menuTrigger: () => HTMLButtonElement | null) => ReactNode;
+  project: (close: () => void, menuTrigger: () => HTMLButtonElement | null) => ReactNode;
+  analysis: (close: () => void, menuTrigger: () => HTMLButtonElement | null) => ReactNode;
+};
+
 export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
   onMotionSettings, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
-  allowEmptyScene = false, focusPartId, focusPartKey,
+  allowEmptyScene = false, focusPartId, focusPartKey, compactWorkspace = false, viewportActions, compactActions,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
@@ -82,6 +91,9 @@ export default function ModelView({
   plannerPartSettings?: { isEditable(part: Part): boolean; onEdit(part: Part): void };
   wallEditor?: WallEditor;
   placementEditor?: PlacementEditor;
+  compactWorkspace?: boolean;
+  viewportActions?: ReactNode;
+  compactActions?: CompactWorkspaceActions;
 }) {
   const glbUrl = revision.glb?.url;
   const hasScene = Boolean(revision.scene);
@@ -105,8 +117,10 @@ export default function ModelView({
   const draftLength = draft && wallLengthMm(draft.start, draft.end);
   const manualLength = wallLengthInput !== undefined ? readWallLengthMm(wallLengthInput) : undefined;
   const [dimensions, setDimensions] = useState(true);
-  const showDimensions = dimensions && showOverallDimensions && !wallActive && !replaceRoom;
+  const canShowDimensions = showOverallDimensions && !wallActive && !replaceRoom;
+  const showDimensions = dimensions && canShowDimensions;
   const [panelStyle, setPanelStyle] = useState<PanelStyle>('color');
+  const lastNonXrayPanelStyle = useRef<Exclude<PanelStyle, 'xray'>>('color');
   const [groups, setGroups] = useState(shown);
   const [hiddenGroups, setHiddenGroups] = useState(new Set<string>());
   const [selected, setSelected] = useState<string>();
@@ -120,7 +134,8 @@ export default function ModelView({
   const [measurement, setMeasurement] = useState<{ scope: RulerScope; points: readonly ViewerMeasurementPoint[] }>();
   const [wallVisibility, setWallVisibility] = useState<{ revisionId: string; visible: boolean }>();
   const [menu, setMenu] = useState<Menu>();
-  const compact = useMediaQuery('(max-width: 47.99375em)');
+  const narrow = useMediaQuery('(max-width: 47.99375em)');
+  const compact = compactWorkspace || narrow;
   const panel = typeof menu === 'string' && (menu !== 'tools' || !plannerEditing) ? menu : undefined;
   const panelId = useId();
   // В истории обзоров панель открывается внутри диалога Mantine. Escape обрабатывает верхняя панель.
@@ -136,7 +151,7 @@ export default function ModelView({
   const detailsButton = useRef<HTMLButtonElement>(null);
   const layersButton = useRef<HTMLButtonElement>(null);
   const toolsButton = useRef<HTMLButtonElement>(null);
-  const focusAfterAr = useCallback(() => toolsButton.current, []);
+  const getToolsTrigger = useCallback(() => toolsButton.current, []);
   const rulerFeedback = useRef<HTMLElement>(null);
   const panelPopover = useRef<HTMLDivElement>(null);
   const controller = useRef<ReturnType<typeof createViewer> | null>(null);
@@ -400,7 +415,8 @@ export default function ModelView({
       if (menu === 'parts' || (typeof menu === 'object' && !menu.touch)) detailsButton.current?.focus({ preventScroll: true });
     }
     function outside(event: PointerEvent) {
-      if (!(event.target instanceof Element) || !event.target.closest('.viewer-popover, .viewport-toolbar, .details-button')) setMenu(undefined);
+      if (!(event.target instanceof Element) ||
+        !event.target.closest('.viewer-popover, .viewport-toolbar, .viewer-compact-actions, .viewer-quick-actions, .details-button')) setMenu(undefined);
     }
     window.addEventListener('keydown', close);
     window.addEventListener('pointerdown', outside, true);
@@ -411,6 +427,9 @@ export default function ModelView({
     if (!rulerActive || menu || creditsOpen || decorTarget) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      const modelDialog = cameraHost.current?.closest('[role="dialog"]');
+      if (event.composedPath().some(node => node instanceof Element && node !== modelDialog &&
+        node.matches('[role="dialog"], [role="menu"]'))) return;
       event.preventDefault();
       closeRuler();
     };
@@ -459,16 +478,26 @@ export default function ModelView({
   }, [decorTarget]);
 
   function changeView(next: View) {
-    setMenu(undefined);
+    dismissMenu();
     if (next !== 'top') setWallLengthInput(undefined);
     setView(next);
     controller.current?.setView(next);
+  }
+
+  function changePanelStyle(next: PanelStyle) {
+    if (next !== 'xray') lastNonXrayPanelStyle.current = next;
+    setPanelStyle(next);
   }
 
   function closePanel() {
     setMenu(undefined);
     const trigger = panel === 'groups' ? layersButton : panel === 'tools' ? toolsButton : detailsButton;
     trigger.current?.focus({ preventScroll: true });
+  }
+
+  function dismissMenu() {
+    if (compactWorkspace && panel === 'tools') closePanel();
+    else setMenu(undefined);
   }
 
   function resetExplosion(instance: typeof controller.current) {
@@ -513,6 +542,11 @@ export default function ModelView({
     setMotionTargets(previous => ids.reduce((next, id) => setMechanismOpen(motions, next, id, open ? 1 : 0), previous));
   }
 
+  function toggleAllMotions() {
+    setMotionTargets(new Map(motions.map(motion => [motion.id, allOpen ? 0 : 1])));
+    dismissMenu();
+  }
+
   function hidePart(id: string) {
     setHidden(previous => new Set([...previous, id]));
     setSelected(undefined);
@@ -544,7 +578,7 @@ export default function ModelView({
   function toggleWalls() {
     setWallVisibility({ revisionId: revision.id, visible: !wallsVisible });
     if (wallsVisible && selected && wallIds.has(selected)) setSelected(undefined);
-    setMenu(undefined);
+    dismissMenu();
   }
 
   function editMaterial(target: Part) {
@@ -578,14 +612,69 @@ export default function ModelView({
     setMenu(undefined);
   }
 
-  if (!scene || (!parts.length && !canShowEmpty)) return <div className="empty-state"><Box size={32} /><h2>Модель ещё не создана</h2><p>Опишите изделие в переписке, чтобы собрать первую редакцию.</p></div>;
+  if (!scene || (!parts.length && !canShowEmpty)) return <div className="empty-state">
+    <Box size={32} /><h2>Модель ещё не создана</h2><p>Опишите изделие в переписке, чтобы собрать первую редакцию.</p>
+    {viewportActions && <MantineGroup gap="xs">{viewportActions}</MantineGroup>}
+  </div>;
   if (unavailable) return <div className="empty-state"><Box size={29} /><h2>{viewer.phase === 'failed' ? '3D-модель не загрузилась' : '3D недоступно в браузере'}</h2>
     {size && <p>Габариты Ш × В × Г {size.map(millimetres).join(' × ')} мм</p>}
     {onExport && revision.bazis?.status === 'ready' && <button type="button" className="button secondary" onClick={onExport}><Download size={16} /> В Базис</button>}
+    {viewportActions && <MantineGroup gap="xs">{viewportActions}</MantineGroup>}
   </div>;
 
   const canOpenAr = viewer.phase === 'ready' && !!arContext && parts.some(item => item.moduleId !== 'room-context' &&
     !('primitive' in item && item.primitive === 'lines'));
+  const canToggleWalls = !replaceRoom && wallIds.size > 0;
+  const motionStatus = motions.length > 0 && <span className="sr-only" role="status" aria-live="polite">
+    Открыто {openCount} из {motions.length}
+  </span>;
+  function restoreHidden() {
+    setHidden(new Set());
+    if (compactWorkspace) closePanel();
+  }
+  const modelDimensions = <>
+    {suspension > 1 && <span className="floor-level">Низ от пола {millimetres(suspension)} мм</span>}
+    {showOverallDimensions && size && <div className="model-size" aria-label={`Ширина ${millimetres(size[0])}, высота ${millimetres(size[1])}, глубина ${millimetres(size[2])} миллиметров`}>
+      <span><i>Ш</i>{millimetres(size[0])}</span><span><i>В</i>{millimetres(size[1])}</span><span><i>Г</i>{millimetres(size[2])}</span><small>мм</small>
+    </div>}
+  </>;
+  const renderTools = (section?: ViewerToolsSection) => <ViewerTools section={section} explosion={explosion} onExplosion={spreadParts} capture={captureView}
+    canCapture={viewer.phase === 'ready' || viewer.phase === 'preview' || viewer.phase === 'limited'}
+    motions={motions} groups={relatedMotions} targets={motionTargets} onMotion={moveBlocks}
+    rulerEnabled={rulerActive} rulerAvailable={rulerAvailable} rulerExplanation={rulerExplanation} onRuler={toggleRuler} authored={showAuthored}
+    authoredDimensions={scene.authoredDimensions} onAuthored={hasAuthored ? setAuthoredShown : undefined}
+    onAr={canOpenAr ? () => { setMenu(undefined); setArRevision(revision.id); } : undefined} />;
+  const viewTools = compactWorkspace && panel === 'tools' ? <Stack gap="sm">
+    <Stack component="section" gap={6} aria-labelledby={`${panelId}-views`}>
+      <Text component="h4" size="sm" fw={650} id={`${panelId}-views`}>Ракурс</Text>
+      <SimpleGrid cols={2} spacing={6}>
+        {views.map(option => <Button key={option.id} type="button" variant={view === option.id ? 'filled' : 'default'}
+          aria-pressed={view === option.id} onClick={() => changeView(option.id)}>{option.label}</Button>)}
+        <Button type="button" variant="default" leftSection={<RotateCcw size={15} aria-hidden="true" />}
+          onClick={() => changeView('iso')}>Сбросить вид</Button>
+      </SimpleGrid>
+    </Stack>
+    <Stack component="section" gap={6} role="group" aria-labelledby={`${panelId}-surfaces`}>
+      <Text component="h4" size="sm" fw={650} id={`${panelId}-surfaces`}>Отображение панелей</Text>
+      <SimpleGrid cols={2} spacing={6}>
+        {panelStyles.map(style => <Button key={style.id} type="button" variant={style.id === panelStyle ? 'filled' : 'default'}
+          aria-pressed={style.id === panelStyle} onClick={() => changePanelStyle(style.id)}>{style.label}</Button>)}
+      </SimpleGrid>
+    </Stack>
+    {(canShowDimensions || canToggleWalls || fasteners.length > 0 || credits.length > 0) &&
+      <Stack component="section" gap={6} aria-labelledby={`${panelId}-model`}>
+        <Text component="h4" size="sm" fw={650} id={`${panelId}-model`}>Модель</Text>
+        <MantineGroup gap={6}>
+          {canShowDimensions && <Button type="button" variant={dimensions ? 'filled' : 'default'} aria-pressed={dimensions} title="Размеры"
+            onClick={() => setDimensions(visible => !visible)}>Размеры</Button>}
+          {canToggleWalls && <Button type="button" variant="default" onClick={toggleWalls}>{wallsVisible ? 'Скрыть стены' : 'Показать стены'}</Button>}
+          {fasteners.length > 0 && <Button type="button" className="fastener-highlight-button" variant={highlightFasteners ? 'filled' : 'default'}
+            aria-pressed={highlightFasteners} onClick={() => setHighlightFasteners(value => !value)}>Подсветить крепёж</Button>}
+          {credits.length > 0 && <Button type="button" variant="default" onClick={() => { closePanel(); setCreditsOpen(true); }}>Модели и лицензии</Button>}
+        </MantineGroup>
+      </Stack>}
+    {renderTools('view')}
+  </Stack> : null;
   const panelContents = panel === 'groups' ? <div className="layer-options scrollable">
     {presentGroups.map(group => <Checkbox key={group} className="layer-option" size={compact ? 'sm' : 'xs'}
       label={groupNames[group]} checked={groups[group]} {...drawerEscape} onChange={event => showCategory(group, event.currentTarget.checked)} />)}
@@ -593,37 +682,57 @@ export default function ModelView({
       className="layer-option" size={compact ? 'sm' : 'xs'} label={group.name} checked={!hiddenGroups.has(group.id)}
       {...drawerEscape} onChange={event => showGroup(group.id, event.currentTarget.checked)} />)}</div>}
   </div> : panel === 'parts' ? <div className="part-options scrollable">
+    {compactWorkspace && <Stack gap={4} mb="xs" className="viewer-compact-details">
+      <Text size="sm" c="dimmed">{count(parts.length, 'деталь', 'детали', 'деталей')}</Text>
+      {modelDimensions}
+      {hidden.size > 0 && <Button type="button" variant="default" onClick={restoreHidden}>Вернуть скрытые ({hidden.size})</Button>}
+    </Stack>}
     <PartTree scene={scene} compact={compact} selected={selected} visible={visibleParts} hiddenParts={hidden}
       hiddenGroups={hiddenGroups} onSelect={selectTreePart} onPartVisibility={showPart} onGroupVisibility={showGroup} />
-  </div> : panel === 'tools' ? <ViewerTools explosion={explosion} onExplosion={spreadParts} capture={captureView}
-    canCapture={viewer.phase === 'ready' || viewer.phase === 'preview' || viewer.phase === 'limited'}
-    motions={motions} groups={relatedMotions} targets={motionTargets} onMotion={moveBlocks}
-    rulerEnabled={rulerActive} rulerAvailable={rulerAvailable} rulerExplanation={rulerExplanation} onRuler={toggleRuler} authored={showAuthored}
-    authoredDimensions={scene.authoredDimensions} onAuthored={hasAuthored ? setAuthoredShown : undefined}
-    onAr={canOpenAr ? () => { setMenu(undefined); setArRevision(revision.id); } : undefined} /> : null;
+  </div> : panel === 'tools' ? compactWorkspace ? <Tabs defaultValue="view" keepMounted={false} className="viewer-compact-tabs">
+    <Tabs.List aria-label="Разделы инструментов 3D">
+      <Tabs.Tab value="ruler">Линейка</Tabs.Tab>
+      <Tabs.Tab value="view">Вид</Tabs.Tab>
+      <Tabs.Tab value="motion">Анимации</Tabs.Tab>
+      <Tabs.Tab value="drawings" disabled={!compactActions}>Чертежи</Tabs.Tab>
+      <Tabs.Tab value="project" disabled={!compactActions}>Проект</Tabs.Tab>
+      <Tabs.Tab value="analysis" disabled={!compactActions}>Проверка модели</Tabs.Tab>
+    </Tabs.List>
+    <Tabs.Panel value="ruler" pt="sm">{renderTools('ruler')}</Tabs.Panel>
+    <Tabs.Panel value="view" pt="sm">{viewTools}</Tabs.Panel>
+    <Tabs.Panel value="motion" pt="sm">
+      <Stack gap="sm">
+        {motions.length > 0 && <Button type="button" variant="default" onClick={toggleAllMotions}>{allOpen ? 'Закрыть всё' : 'Открыть всё'}</Button>}
+        {renderTools('motion')}
+      </Stack>
+    </Tabs.Panel>
+    <Tabs.Panel value="drawings" pt="sm">{compactActions?.drawings(closePanel, getToolsTrigger)}</Tabs.Panel>
+    <Tabs.Panel value="project" pt="sm">{compactActions?.project(closePanel, getToolsTrigger)}</Tabs.Panel>
+    <Tabs.Panel value="analysis" pt="sm">{compactActions?.analysis(closePanel, getToolsTrigger)}</Tabs.Panel>
+  </Tabs> : renderTools() : null;
 
-  return <div className="model-body">
+  return <div className={compactWorkspace ? 'model-body model-body-compact' : 'model-body'}>
     {arRevision === revision.id && arContext && <Suspense fallback={<div className="cad-status" role="status">Загружаем примерку AR…</div>}>
       <ArPlacementDialog key={revision.id} context={arContext}
-        number={revision.number} onClose={() => setArRevision(undefined)} focusAfterClose={focusAfterAr} />
+        number={revision.number} onClose={() => setArRevision(undefined)} focusAfterClose={getToolsTrigger} />
     </Suspense>}
-    {parts.length > 0 && <div className="model-commands">
+    {!compactWorkspace && parts.length > 0 && <div className="model-commands">
       <div className="model-shading" role="group" aria-label="Отображение панелей">
         {panelStyles.map(style => <UnstyledButton key={style.id} type="button" aria-pressed={style.id === panelStyle}
-          onClick={() => setPanelStyle(style.id)}>{style.label}</UnstyledButton>)}
+          onClick={() => changePanelStyle(style.id)}>{style.label}</UnstyledButton>)}
       </div>
-      {!replaceRoom && wallIds.size > 0 && <button className="button small secondary" type="button" onClick={toggleWalls}>
+      {canToggleWalls && <button className="button small secondary" type="button" onClick={toggleWalls}>
         <BrickWall size={16} aria-hidden="true" />{wallsVisible ? 'Скрыть стены' : 'Показать стены'}
       </button>}
-      {motions.length > 0 && <><button className="button small secondary motion-all" type="button" onClick={() => {
-        setMotionTargets(new Map(motions.map(motion => [motion.id, allOpen ? 0 : 1])));
-        setMenu(undefined);
-      }}>{allOpen ? <DoorClosed size={16} /> : <DoorOpen size={16} />}{allOpen ? 'Закрыть всё' : 'Открыть всё'}</button>
-      <span className="sr-only" role="status" aria-live="polite">Открыто {openCount} из {motions.length}</span></>}
+      {motions.length > 0 && <button className="button small secondary motion-all" type="button" onClick={toggleAllMotions}>
+        {allOpen ? <DoorClosed size={16} /> : <DoorOpen size={16} />}{allOpen ? 'Закрыть всё' : 'Открыть всё'}
+      </button>}
+      {motionStatus}
     </div>}
+    {compactWorkspace && motionStatus}
     <div className="viewport">
       <div className="viewport-host" ref={cameraHost} aria-label="Интерактивная 3D-модель" data-model-phase={viewer.phase}
-        data-model-revision={revision.id} data-rendered-parts={viewer.parts} data-selected-part={selected}
+        data-model-revision={revision.id} data-rendered-parts={viewer.parts} data-selected-part={selected} data-camera-view={view}
         data-filter-visible-parts={visibleParts.size}
         data-explosion-percent={explosion}
         data-measurement-active={rulerActive}
@@ -635,7 +744,28 @@ export default function ModelView({
         {glbUrl && <button type="button" className="text-action" onClick={() => controller.current?.loadFullModel()}>Повторить загрузку</button>}</div>}
       {!wallActive && placementStatus && <p className="viewer-placement-status" role="status"
         data-placement-valid={placementStatus.valid} data-placement-wall={placementStatus.wallId}>{placementStatus.label}</p>}
-      <div className="viewport-toolbar">
+      {viewportActions}
+      {compactWorkspace && parts.length > 0 && <div className="viewer-quick-actions" role="group" aria-label="Быстрые действия 3D" data-viewport-obstacle="true">
+        <ActionIcon type="button" size={44} variant="default" aria-label="Приблизить" title="Приблизить"
+          onClick={() => controller.current?.zoomBy(1.2)}><Plus size={18} aria-hidden="true" /></ActionIcon>
+        <ActionIcon type="button" size={44} variant="default" aria-label="Отдалить" title="Отдалить"
+          onClick={() => controller.current?.zoomBy(1 / 1.2)}><Minus size={18} aria-hidden="true" /></ActionIcon>
+        {motions.length > 0 && <ActionIcon type="button" size={44} variant="default"
+          aria-label={allOpen ? 'Закрыть все блоки' : 'Открыть все блоки'} title={allOpen ? 'Закрыть все блоки' : 'Открыть все блоки'}
+          onClick={toggleAllMotions}>{allOpen ? <DoorClosed size={18} aria-hidden="true" /> : <DoorOpen size={18} aria-hidden="true" />}</ActionIcon>}
+        <ActionIcon type="button" size={44} variant={panelStyle === 'xray' ? 'filled' : 'default'}
+          aria-label="Рентген" title="Рентген" aria-pressed={panelStyle === 'xray'}
+          onClick={() => changePanelStyle(panelStyle === 'xray' ? lastNonXrayPanelStyle.current : 'xray')}><Eye size={18} aria-hidden="true" /></ActionIcon>
+        <ActionIcon ref={detailsButton} className="details-button" type="button" size={44} variant="default"
+          aria-label="Детали редакции" title="Поиск детали" aria-haspopup="dialog" aria-expanded={panel === 'parts'}
+          aria-controls={panel === 'parts' ? panelId : undefined}
+          onClick={() => setMenu(panel === 'parts' ? undefined : 'parts')}><Search size={18} aria-hidden="true" /></ActionIcon>
+        <ActionIcon ref={layersButton} className="layers-button" type="button" size={44} variant="default"
+          aria-label="Группы деталей" title="Видимость объектов" aria-haspopup="dialog" aria-expanded={panel === 'groups'}
+          aria-controls={panel === 'groups' ? panelId : undefined}
+          onClick={() => setMenu(panel === 'groups' ? undefined : 'groups')}><Layers3 size={18} aria-hidden="true" /></ActionIcon>
+      </div>}
+      {!compactWorkspace && <div className="viewport-toolbar">
         <div className="view-segment" aria-label="Виды модели">
           {views.map(option => <button key={option.id} type="button" aria-pressed={view === option.id} onClick={() => changeView(option.id)}>{option.label}</button>)}
           <button type="button" className="icon-button reset-view" title="Сбросить вид" aria-label="Сбросить вид" onClick={() => changeView('iso')}><RotateCcw size={15} /></button>
@@ -643,7 +773,7 @@ export default function ModelView({
         {parts.length > 0 && <div className="view-tools">
           {credits.length > 0 && <button className="viewer-tool" type="button" aria-label="Модели и лицензии" title="Модели и лицензии"
             onClick={() => setCreditsOpen(true)}><BookOpen size={16} aria-hidden="true" /></button>}
-          {showOverallDimensions && !wallActive && !replaceRoom && <button type="button" className="viewer-tool" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}><Ruler size={16} /><span>Размеры</span></button>}
+          {canShowDimensions && <button type="button" className="viewer-tool" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}><Ruler size={16} /><span>Размеры</span></button>}
           <button ref={layersButton} type="button" className="viewer-tool layers-button" aria-expanded={panel === 'groups'}
             aria-controls={panel === 'groups' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}
             aria-label="Группы деталей" title="Группы деталей" onClick={() => setMenu(panel === 'groups' ? undefined : 'groups')}>
@@ -659,7 +789,7 @@ export default function ModelView({
             <SlidersHorizontal size={16} aria-hidden="true" />
           </button>}
         </div>}
-      </div>
+      </div>}
       {draftLength !== undefined && draftLength > 0 && <div className="wall-editor-length">
         {wallLengthInput !== undefined ? <form onSubmit={event => {
           event.preventDefault();
@@ -706,7 +836,8 @@ export default function ModelView({
       {activeWarnings.length > 0 && <div className="movement-warnings scrollable" role="status">{activeWarnings.map(motion => <div className="movement-warning" key={motion.id}><TriangleAlert size={15} /><span>{warnings.get(motion.id)}</span></div>)}</div>}
       {panel && (compact ? <Drawer opened position="bottom" title={panelTitles[panel]} onClose={closePanel}
         closeOnEscape={false} returnFocus={false} closeButtonProps={{ 'aria-label': 'Закрыть', ...drawerEscape }}
-        overlayProps={{ backgroundOpacity: .48 }} classNames={{ content: 'viewer-panel-drawer scrollable' }}
+        overlayProps={{ backgroundOpacity: .48 }}
+        classNames={{ content: `viewer-panel-drawer scrollable${compactWorkspace ? ' viewer-compact-panel' : ''}` }}
         attributes={{ content: { id: panelId, ...drawerEscape } }} onKeyDown={event => {
           if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
           event.preventDefault();
@@ -738,19 +869,21 @@ export default function ModelView({
     </div>
     {rulerActive && <ViewerMeasurement points={points} focusRef={rulerFeedback}
       onClear={() => setMeasurement(undefined)} onClose={closeRuler} />}
-    {parts.length > 0 && <div className="model-info">
+    {parts.length > 0 && (compactWorkspace ? <div className="viewer-compact-actions">
+      <Button ref={toolsButton} className="viewer-tools-trigger" type="button" variant="default" fullWidth
+        aria-label="Меню инструментов 3D" aria-haspopup="dialog" leftSection={<MenuIcon size={17} aria-hidden="true" />}
+        disabled={plannerEditing} aria-expanded={panel === 'tools'} aria-controls={panel === 'tools' ? panelId : undefined}
+        onClick={() => setMenu(panel === 'tools' ? undefined : 'tools')}>Меню</Button>
+    </div> : <div className="model-info">
       <div className="model-stats">
         <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={panel === 'parts'}
           aria-controls={panel === 'parts' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}
           onClick={() => setMenu(panel === 'parts' ? undefined : 'parts')}>
           <ListFilter size={15} />{count(parts.length, 'деталь', 'детали', 'деталей')}
         </button>
-        {hidden.size > 0 && <button className="button small text-action" type="button" onClick={() => setHidden(new Set())}>Вернуть скрытые ({hidden.size})</button>}
-        {suspension > 1 && <span className="floor-level">Низ от пола {millimetres(suspension)} мм</span>}
-        {showOverallDimensions && size && <div className="model-size" aria-label={`Ширина ${millimetres(size[0])}, высота ${millimetres(size[1])}, глубина ${millimetres(size[2])} миллиметров`}>
-          <span><i>Ш</i>{millimetres(size[0])}</span><span><i>В</i>{millimetres(size[1])}</span><span><i>Г</i>{millimetres(size[2])}</span><small>мм</small>
-        </div>}
+        {hidden.size > 0 && <button className="button small text-action" type="button" onClick={restoreHidden}>Вернуть скрытые ({hidden.size})</button>}
+        {modelDimensions}
       </div>
-    </div>}
+    </div>)}
   </div>;
 }

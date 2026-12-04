@@ -181,6 +181,42 @@ it('объединяет изменения камеры в ближайший �
   expect(hooks.render).toHaveBeenCalledTimes(2);
 });
 
+it('масштабирует в ближайшем кадре с сохранением ракурса и цели камеры', () => {
+  const f = fixture();
+  const frame = hooks.animate.mock.lastCall?.[0];
+  if (!frame) throw Error('Нет цикла отрисовки.');
+  f.viewer.setView('front');
+  frame(0);
+  const camera = hooks.render.mock.lastCall?.[1];
+  if (!camera) throw Error('Нет камеры в отрисованном кадре.');
+  const before = f.viewer.reviewCamera();
+  const angle = f.viewer.angle();
+  const projection = camera.projectionMatrix.elements[0];
+  hooks.render.mockClear();
+
+  f.viewer.zoomBy(1.25);
+  f.viewer.zoomBy(1.6);
+  expect(hooks.render).not.toHaveBeenCalled();
+  frame(16);
+  expect(hooks.render).toHaveBeenCalledTimes(1);
+  expect(camera.zoom).toBeCloseTo(2);
+  expect(camera.projectionMatrix.elements[0]).toBeCloseTo(projection * 2);
+
+  f.viewer.zoomBy(100);
+  frame(32);
+  expect(camera.zoom).toBe(4);
+  hooks.render.mockClear();
+  for (const factor of [2, 1, 0, -1, Infinity, NaN]) f.viewer.zoomBy(factor);
+  frame(48);
+  expect(hooks.render).not.toHaveBeenCalled();
+
+  f.viewer.zoomBy(.01);
+  frame(64);
+  expect(camera.zoom).toBe(.3);
+  expect(f.viewer.angle()).toEqual(angle);
+  expect(f.viewer.reviewCamera()).toMatchObject({ position: before.position, target: before.target, up: before.up });
+});
+
 it('сохраняет прямой отклик сенсорного управления после смены вида', () => {
   const desktop = fixture(true, false);
   expect(hooks.damping()).toBe(true);
