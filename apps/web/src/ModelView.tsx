@@ -154,6 +154,7 @@ export default function ModelView({
   const [selected, setSelected] = useState<string>();
   const appliedPartFocus = useRef<string | undefined>(undefined);
   const [hidden, setHidden] = useState(new Set<string>());
+  const [fastenersVisible, setFastenersVisible] = useState(true);
   const [highlightFasteners, setHighlightFasteners] = useState(false);
   const [explosion, setExplosion] = useState(0);
   const currentExplosion = useRef(0);
@@ -268,13 +269,15 @@ export default function ModelView({
   const roomHidden = useMemo(() => replaceRoom ? new Set([...normalHidden,
     ...parts.filter(part => part.moduleId === 'room-context' && (part.role === 'room-wall' || part.role === 'room-floor')).map(part => part.id),
   ]) : normalHidden, [normalHidden, parts, replaceRoom]);
+  const viewHidden = useMemo(() => fastenersVisible || plannerEditing || !fasteners.length
+    ? roomHidden : new Set([...roomHidden, ...fasteners]), [roomHidden, fasteners, fastenersVisible, plannerEditing]);
   const displayHidden = useMemo(() => {
-    if (!placementEditor?.pending.length) return roomHidden;
+    if (!placementEditor?.pending.length) return viewHidden;
     const staged = new Set(placementEditor.pending.filter(hint => hint.valid).map(hint => placementKey(hint.target)));
-    const hidden = new Set(roomHidden);
+    const hidden = new Set(viewHidden);
     for (const [partId, owner] of placementEditor.byPartId) if (staged.has(placementKey(owner))) hidden.add(partId);
     return hidden;
-  }, [roomHidden, placementEditor?.byPartId, placementEditor?.pending]);
+  }, [viewHidden, placementEditor?.byPartId, placementEditor?.pending]);
   const options: DisplayOptions = { groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark,
     panelStyle, motionTargets, presentation };
   const settings = useRef(options);
@@ -481,10 +484,11 @@ export default function ModelView({
     if (viewer.phase !== 'ready' || !layer || appliedPartFocus.current === key) return;
     appliedPartFocus.current = key;
     setSelected(focusPartId);
+    if (fasteners.includes(focusPartId)) setFastenersVisible(true);
     setGroups(previous => previous[layer.category] ? previous : { ...previous, [layer.category]: true });
     setHidden(previous => reveal(previous, [focusPartId]));
     setHiddenGroups(previous => reveal(previous, layer.hierarchy));
-  }, [focusPartId, focusPartKey, revision.id, classification, viewer.phase]);
+  }, [focusPartId, focusPartKey, revision.id, classification, viewer.phase, fasteners]);
 
   useEffect(() => {
     const instance = controller.current;
@@ -506,11 +510,12 @@ export default function ModelView({
     setView(focused === 'iso' ? 'iso' : activeComment.view.projection);
     setMenu(undefined);
     setSelected(activeComment.partId);
+    if (fasteners.includes(activeComment.partId)) setFastenersVisible(true);
     setGroups(previous => previous[layer.category] ? previous : { ...previous, [layer.category]: true });
     setHidden(previous => reveal(previous, [activeComment.partId]));
     setHiddenGroups(previous => reveal(previous, layer.hierarchy));
     if (wallIds.has(activeComment.partId)) setWallVisibility({ revisionId: revision.id, visible: true });
-  }, [activeComment, classification, motions, viewer, wallIds, revision.id]);
+  }, [activeComment, classification, motions, viewer, wallIds, revision.id, fasteners]);
 
   useEffect(() => {
     if (panel && !compact) panelPopover.current?.querySelector<HTMLElement>('[role="slider"], input:not([type="hidden"]), button:not(:disabled)')
@@ -847,6 +852,13 @@ export default function ModelView({
     if (!shown && selected === id) setSelected(undefined);
   }
 
+  function showFasteners(shown: boolean) {
+    setFastenersVisible(shown);
+    if (shown) return;
+    if (selected && fasteners.includes(selected)) setSelected(undefined);
+    setMenu(previous => typeof previous === 'object' && fasteners.includes(previous.id) ? undefined : previous);
+  }
+
   function selectTreePart(item: Part) {
     if (!visibleParts.has(item.id)) return;
     if (areaActive) { togglePanelArea(item.id); return; }
@@ -961,6 +973,8 @@ export default function ModelView({
   const presentationControls = <Stack component="section" gap={4} className="viewer-presentation"
     aria-labelledby={`${panelId}-presentation`}>
     <Text component="h2" size="sm" fw={650} id={`${panelId}-presentation`}>Отображение</Text>
+    {fasteners.length > 0 && !plannerEditing && <Switch label="Крепёж и фурнитура" labelPosition="left" checked={fastenersVisible}
+      onChange={event => showFasteners(event.currentTarget.checked)} />}
     {presentationSwitches.filter(([key]) => key !== 'partNumbers' || !compactWorkspace && !desktopChrome)
       .map(([key, label]) => <Switch key={key} label={label} labelPosition="left" checked={presentation[key]}
       onChange={event => {
