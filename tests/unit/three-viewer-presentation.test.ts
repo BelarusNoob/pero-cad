@@ -14,6 +14,7 @@ const hooks = vi.hoisted(() => ({
   cameraChanged: vi.fn<() => void>(),
   damping: vi.fn<() => boolean>(),
   shadowFrame: vi.fn<(world: T.Scene) => void>(),
+  transparentSort: vi.fn<(sort: ((a: unknown, b: unknown) => number) | null) => void>(),
 }));
 
 vi.mock('three', async importOriginal => {
@@ -21,6 +22,8 @@ vi.mock('three', async importOriginal => {
   class Renderer {
     private pixelRatio = 1;
     shadowMap = { enabled: false, autoUpdate: true, needsUpdate: false };
+    sortObjects = true;
+    setTransparentSort = hooks.transparentSort;
     domElement = Object.assign(new EventTarget(), { style: {}, setAttribute() {}, remove() {}, width: 0, height: 0,
       ownerDocument: document });
     constructor(options: T.WebGLRendererParameters) { hooks.createRenderer(options, this.domElement as unknown as HTMLCanvasElement); }
@@ -506,6 +509,46 @@ it('рисует номер детали только на 2D-слое и скр
   f.viewer.setOptions({ ...display, hidden: new Set(['door']) });
   expect(f.paint.fillText.mock.calls.map(([text]) => text)).not.toContain('Д-088');
   expect(count()).toBe(objectCount);
+});
+
+it('объединяет перекрывающиеся контуры с сохранением глубины и возвращает оригиналы в рентгене', async () => {
+  const panels = Array.from({ length: 128 }, (_, index) => {
+    const z = 50 * index;
+    return createPart(`outline-${index}`, 'module', [-200, -150, z - 10], [200, 150, z + 10]);
+  });
+  const f = fixture(false, true, true, { ...scene, motions: [], panels });
+  const root = new T.Group();
+  const meshes = panels.map((part, index) => {
+    const mesh = new T.Mesh(new T.BoxGeometry(.4, .3, .02).translate(0, 0, index * .05), new T.MeshStandardMaterial());
+    mesh.userData.partId = part.id;
+    root.add(mesh);
+    return mesh;
+  });
+  await f.attach(root);
+  const frame = hooks.animate.mock.lastCall![0]!;
+  for (let frameNumber = 0; frameNumber < 24; frameNumber++) frame(frameNumber * 16);
+  f.viewer.setView('front');
+
+  const [world, camera] = hooks.render.mock.lastCall!;
+  const batched: T.LineSegments[] = [];
+  world.traverse(node => { if (node instanceof T.LineSegments && node.geometry.groups.length) batched.push(node); });
+  expect(batched).toHaveLength(1);
+  const [batch] = batched;
+  expect(batch.visible).toBe(true);
+  expect(hooks.transparentSort.mock.lastCall?.[0]).toBeTypeOf('function');
+  const original = meshes.map(mesh => mesh.children[0]);
+  expect(original.filter(line => !line.layers.test(camera.layers)).length).toBeGreaterThan(100);
+
+  f.viewer.setSelected(panels[64].id);
+  expect(original[64].layers.test(camera.layers)).toBe(true);
+  expect(batch.geometry.groups.length).toBeGreaterThan(1);
+  f.viewer.setOptions({ ...initial, hidden: new Set([panels[1].id]) });
+  expect(meshes[1].visible).toBe(false);
+  expect(batch.visible).toBe(true);
+  f.viewer.setOptions({ ...initial, panelStyle: 'xray' });
+  expect(batch.visible).toBe(false);
+  expect(original.every(line => line.layers.test(camera.layers))).toBe(true);
+  expect(hooks.transparentSort).toHaveBeenLastCalledWith(null);
 });
 
 it('на большой сенсорной сцене сохраняет выбор и скрытие и отключает объединение для специальных режимов', async () => {

@@ -26,6 +26,8 @@ import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
 import { createViewerOpaqueBatches, opaqueBatchSourceLayer } from './viewer-opaque-batches';
 import type { ViewerOpaqueBatches } from './viewer-opaque-batches';
+import { createViewerOutlineBatches } from './viewer-outline-batches';
+import type { ViewerOutlineBatches } from './viewer-outline-batches';
 import { drawViewerPartNumbers } from './viewer-part-numbers';
 import type { ViewerPartNumberCandidate } from './viewer-part-numbers';
 import { createViewerRayCandidates } from './viewer-ray-candidates';
@@ -283,6 +285,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let recordsByPart = new Map<string, (PartMesh | PartLine)[]>();
   let model: T.Object3D | undefined;
   let opaqueBatches: ViewerOpaqueBatches | undefined;
+  let outlineBatches: ViewerOutlineBatches | undefined;
+  let prepareOutlines = false;
+  const outlineBlockers = new Set<T.Object3D>();
   let rayCandidates: ReturnType<typeof createViewerRayCandidates> | undefined;
   const outlines = new Map<T.BufferGeometry, T.EdgesGeometry>();
   let nextOutline = 0;
@@ -420,6 +425,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
         motionPlayer.atBase && !wallEditor?.active && !placementEditor);
       opaqueBatches.flush(camera);
     }
+    outlineBatches?.flush(camera, outlineBatchesAllowed() && !hasVisibleOutlineBlocker());
     section?.renderOutline();
     renderer.render(world, camera);
     const context = overlay.getContext('2d');
@@ -832,6 +838,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     part.mesh.material = section?.clipMaterials(paint, part.id) ?? paint;
     shadows.updateMesh(part.mesh, previousVisible, previousMaterial);
     opaqueBatches?.update(part.mesh);
+    if (outlineBatches) updateOutlineBlocker(part.mesh);
     const highlighted = part.mesh.visible && highlightedFasteners.has(part.id);
     if (part.edges) {
       part.edges.visible = part.mesh.visible && (options.presentation?.outlines !== false || wire || selected || highlighted);
@@ -847,8 +854,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       else {
         part.fastenerWireframe = new T.Mesh(part.mesh.geometry, wireframePaint);
         part.mesh.add(part.fastenerWireframe);
+        if (outlineBatches) updateOutlineBlocker(part.fastenerWireframe);
       }
     } else if (part.fastenerWireframe) {
+      outlineBlockers.delete(part.fastenerWireframe);
       part.fastenerWireframe.removeFromParent();
       part.fastenerWireframe = undefined;
     }
@@ -979,6 +988,34 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     return added;
   }
 
+  function outlineBatchesAllowed() {
+    return options.panelStyle === 'color' && options.presentation?.outlines !== false && !shadows.enabled &&
+      !explosionAmount && motionPlayer.settled && motionPlayer.atBase && !wallEditor && !placementEditor;
+  }
+
+  function updateOutlineBlocker(object: T.Object3D) {
+    if (!(object instanceof T.Mesh || object instanceof T.Line || object instanceof T.Points || object instanceof T.Sprite)) return;
+    const materials = Array.isArray(object.material) ? object.material : [object.material];
+    if (materials.some(material => material.visible && material.transparent)) outlineBlockers.add(object);
+    else outlineBlockers.delete(object);
+  }
+
+  function hasVisibleOutlineBlocker() {
+    for (const object of outlineBlockers) if (visibleObject(object)) return true;
+    return false;
+  }
+
+  function prepareOutlineBatches() {
+    if (!prepareOutlines || phase !== 'ready' || nextOutline < records.length || !outlineBatchesAllowed()) return;
+    prepareOutlines = false;
+    const inputs: { line: T.LineSegments; generated: boolean }[] = [{ line: grid, generated: false }];
+    for (const part of records) if (part.edges) inputs.push({ line: part.edges, generated: part.nativeOutline === undefined });
+    for (const { line } of lines) inputs.push({ line, generated: false });
+    const known = new Set<T.Object3D>(inputs.map(({ line }) => line));
+    world.traverse(object => { if (!known.has(object)) updateOutlineBlocker(object); });
+    outlineBatches = createViewerOutlineBatches(renderer, modelFrame, standardEdge, inputs);
+  }
+
   function refreshDimensions() {
     if (!model) return;
     // Размеры учитывают положение механизмов. Разнесение и видимость меняют только показ.
@@ -1103,6 +1140,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (model) {
       opaqueBatches?.close();
       opaqueBatches = undefined;
+      outlineBatches?.close();
+      outlineBatches = undefined;
+      outlineBlockers.clear();
       restoreMaterials();
       clearXrayMaterials();
       modelFrame.remove(model);
@@ -1139,6 +1179,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (canBatchOpaqueMeshes && primary && records.length >= 128) {
       opaqueBatches = createViewerOpaqueBatches(modelFrame, records.map(record => record.mesh));
     }
+    prepareOutlines = canBatchOpaqueMeshes && Boolean(primary) && staticGraph && records.length >= 128;
     section?.bind(records.map(record => record.mesh), mesh => recordsByMesh.get(mesh)!.anchor, mesh => recordsByMesh.get(mesh)!.id);
     const anchors = new Map<string, Set<T.Object3D>>();
     for (const { id, anchor } of [...records, ...lines]) {
@@ -1579,7 +1620,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const addedOutlines = addOutlines();
     controls.update();
     if (cameraDirty || moving || addedOutlines || section?.pending()) renderNow();
-    else prepareRayBounds();
+    else {
+      prepareRayBounds();
+      prepareOutlineBatches();
+    }
   });
   setWallEditor(initialWallEditor);
   setPlacementEditor(initialPlacementEditor);
@@ -1646,6 +1690,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       reviewMaterials.close();
       opaqueBatches?.close();
       opaqueBatches = undefined;
+      outlineBatches?.close();
+      outlineBatches = undefined;
       rayCandidates = undefined;
       for (const preview of previews.values()) disposePreview(preview);
       previews.clear();
