@@ -24,7 +24,10 @@ function response(size: number, chunks: { offset: number; size: number; sha256: 
   return Response.json({ upload: { id, size, offset: chunks.reduce((total, chunk) => total + chunk.size, 0), chunkSize, chunks, completed: false } });
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 it('показывает предел 250 МиБ и индикатор подтверждённой передачи в форме импорта', async () => {
   const source = await readFile(new URL('../../apps/web/src/CadImport.tsx', import.meta.url), 'utf8');
@@ -43,7 +46,6 @@ it('после потери ответа сверяет подтверждённ
     if (String(url).endsWith('/complete')) return Response.json({ project }, { status: 202 });
     const offset = Number(new Headers(init?.headers).get('Upload-Offset'));
     offsets.push(offset);
-    expect(init?.body).toBeInstanceOf(Blob);
     if (!offset) throw new TypeError('Ответ потерян после записи.');
     return response(file.size, chunks);
   });
@@ -55,11 +57,109 @@ it('после потери ответа сверяет подтверждённ
 
   expect(result).toEqual(project);
   expect(offsets).toEqual([0, chunkSize]);
+  const sent = fetch.mock.calls.filter(([url]) => String(url).endsWith('/chunks'));
+  for (const [index, [, init]] of sent.entries()) {
+    expect(init?.body).toBeInstanceOf(ArrayBuffer);
+    expect(createHash('sha256').update(new Uint8Array(init!.body as ArrayBuffer)).digest('hex')).toBe(chunks[index].sha256);
+  }
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([
     root, root + '/' + uploadId + '/chunks', root + '/' + uploadId, root + '/' + uploadId + '/chunks',
     root + '/' + uploadId + '/complete',
   ]);
   expect(progress).toHaveBeenLastCalledWith({ phase: 'finalizing', confirmed: file.size, total: file.size });
+});
+
+it('сверяет сохранённую часть при зависшем ответе и отправляет следующую ровно один раз', async () => {
+  const { createCadUploadAttempt, uploadCadFile } = await import('../../apps/web/src/cad-resumable-upload.js');
+  const file = new File([new Uint8Array(chunkSize), 'end'], 'stalled.b3d');
+  const chunks = [await manifest(file.slice(0, chunkSize)), await manifest(file.slice(chunkSize), chunkSize)];
+  const offsets: number[] = [];
+  let firstSignal!: AbortSignal;
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    if (url === root) return response(file.size);
+    if (url === root + '/' + uploadId) return response(file.size, chunks.slice(0, 1));
+    if (String(url).endsWith('/complete')) return Response.json({ project }, { status: 202 });
+    const offset = Number(new Headers(init?.headers).get('Upload-Offset'));
+    offsets.push(offset);
+    if (offset > 0) return response(file.size, chunks);
+    firstSignal = init!.signal!;
+    return new Promise((_resolve, reject) => firstSignal.addEventListener('abort', () => reject(firstSignal.reason), { once: true }));
+  });
+  storage();
+  vi.stubGlobal('fetch', fetch);
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const result = uploadCadFile(createCadUploadAttempt(file), controller.signal, vi.fn());
+  void result.catch(() => undefined);
+
+  try {
+    await vi.waitFor(() => expect(offsets).toEqual([0]));
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    expect(fetch.mock.calls.map(([url]) => url)).toContain(root + '/' + uploadId);
+    await expect(result).resolves.toEqual(project);
+    expect(firstSignal.aborted).toBe(true);
+    expect(offsets).toEqual([0, chunkSize]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    controller.abort();
+    await result.catch(() => undefined);
+  }
+});
+
+it.each(['ответ сервера', 'отмена пользователем'])('сохраняет медленную передачу части до события: %s', async ending => {
+  const { createCadUploadAttempt, uploadCadFile } = await import('../../apps/web/src/cad-resumable-upload.js');
+  const file = new File(['native bytes'], 'slow.skp');
+  const chunks = [await manifest(file)];
+  let acknowledge!: (value: Response) => void;
+  let chunkSignal!: AbortSignal;
+  const receiptSignals: AbortSignal[] = [];
+  let lookups = 0;
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    if (url === root) return response(file.size);
+    if (url === root + '/' + uploadId) {
+      if (++lookups === 2) return response(file.size);
+      const active = init!.signal!;
+      receiptSignals.push(active);
+      return new Promise((_resolve, reject) => active.addEventListener('abort', () => reject(active.reason), { once: true }));
+    }
+    if (String(url).endsWith('/complete')) return Response.json({ project }, { status: 202 });
+    chunkSignal = init!.signal!;
+    return new Promise((resolve, reject) => {
+      acknowledge = resolve;
+      chunkSignal.addEventListener('abort', () => reject(chunkSignal.reason), { once: true });
+    });
+  });
+  storage();
+  vi.stubGlobal('fetch', fetch);
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const result = uploadCadFile(createCadUploadAttempt(file), controller.signal, vi.fn());
+  void result.catch(() => undefined);
+
+  try {
+    await vi.waitFor(() => expect(chunkSignal).toBeDefined());
+    await vi.advanceTimersByTimeAsync(55_000);
+
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      root, root + '/' + uploadId + '/chunks', root + '/' + uploadId, root + '/' + uploadId, root + '/' + uploadId,
+    ]);
+    expect(chunkSignal.aborted).toBe(false);
+    expect(receiptSignals.map(signal => signal.aborted)).toEqual([true, false]);
+    if (ending === 'отмена пользователем') {
+      controller.abort();
+      await expect(result).rejects.toHaveProperty('name', 'AbortError');
+    } else {
+      acknowledge(response(file.size, chunks));
+      await expect(result).resolves.toEqual(project);
+    }
+    expect(chunkSignal.aborted).toBe(true);
+    expect(receiptSignals.map(signal => signal.aborted)).toEqual([true, true]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    controller.abort();
+    await result.catch(() => undefined);
+  }
 });
 
 it('после повторного выбора сверяет локальный SHA и отказывается дописывать другой файл даже с тем же именем и размером', async () => {
