@@ -1,6 +1,6 @@
 import type { B3dMeshPrimitive } from './b3d-view-mesh.js';
 import { framePoint, identity } from './frames.js';
-import { badNative, type NativeNode } from './native-artifact.js';
+import { badNative, type B3dImportProfile, type NativeNode } from './native-artifact.js';
 import type { Frame, Vec3 } from './spec.js';
 
 export type B3dMeshBudget = { triangles: number; edgeSegments: number; bytes: number };
@@ -132,20 +132,24 @@ function readSurfaces(block: MeshBlock, frame: Frame, triangleLimit: number, cat
   return { surfaces, triangles, drawable, boundsMm };
 }
 
-function readEdgePaths(block: MeshBlock | undefined, segmentLimit: number, catalog: boolean): {
+function readEdgePaths(block: MeshBlock | undefined, segmentLimit: number, catalogProfile?: B3dImportProfile): {
   paths: Buffer[]; segments: number; unconfirmed?: true;
 } {
   const paths: Buffer[] = [];
   if (!block) return { paths, segments: 0 };
   const count = block.uint32();
-  if (!catalog && count > segmentLimit) badNative('превышен лимит сегментов рёбер B3D.');
-  if (catalog && count > Math.floor(block.remaining / 4)) badNative('усечённая запись Edges каталога фурнитуры.');
+  const catalog = catalogProfile !== undefined;
+  // БАЗИС 10.6 при сохранении каталога в 10.13 записывает число отрезков всех полилиний.
+  const countSegments = catalogProfile === '10.13';
+  if ((!catalog || countSegments) && count > segmentLimit) badNative('превышен лимит сегментов рёбер B3D.');
+  if (catalog && count > Math.floor(block.remaining / (countSegments ? vectorBytes : 4)))
+    badNative('усечённая запись Edges каталога фурнитуры.');
   let segments = 0;
   let unconfirmed = false;
-  for (let index = 0; index < count; index++) {
+  for (let index = 0; countSegments ? block.remaining > 0 : index < count; index++) {
     const kind = block.uint32();
     if (kind > 4 || (kind === 0 && !catalog)) {
-      if (catalog) return { paths: [], segments: 0, unconfirmed: true };
+      if (catalog && !countSegments) return { paths: [], segments: 0, unconfirmed: true };
       badNative('неизвестный тип ребра сетки 10000.');
     }
     if (kind === 2 || kind === 3) {
@@ -168,7 +172,7 @@ function readEdgePaths(block: MeshBlock | undefined, segmentLimit: number, catal
         ? Math.hypot(first[0] - last[0], first[1] - last[1], first[2] - last[2]) <= catalogClosedEdgeToleranceMm
         : first.every((coordinate, axis) => coordinate === last[axis]);
       if (!closed) {
-        if (!catalog) badNative('незамкнутое кольцевое ребро сетки 10000.');
+        if (!catalog || countSegments) badNative('незамкнутое кольцевое ребро сетки 10000.');
         unconfirmed = true;
       }
     }
@@ -176,6 +180,7 @@ function readEdgePaths(block: MeshBlock | undefined, segmentLimit: number, catal
     if (kind !== 0 && !unconfirmed) paths.push(path);
   }
   block.end();
+  if (countSegments && segments !== count) badNative('некорректное число отрезков Edges каталога фурнитуры.');
   return unconfirmed ? { paths: [], segments: 0, unconfirmed: true } : { paths, segments };
 }
 
@@ -214,7 +219,7 @@ function copyEdges(paths: Buffer[], segments: number) {
 }
 
 function readMeshGeometry(node: NativeNode, frame: Frame, budget: B3dMeshBudget,
-  catalog: boolean): B3dMeshGeometry & { edgesUnconfirmed?: boolean } {
+  catalogProfile?: B3dImportProfile): B3dMeshGeometry & { edgesUnconfirmed?: boolean } {
   const quaternionLength = Math.hypot(...frame.rotation);
   if (!frame.origin.every(validCoordinate) || !Number.isFinite(quaternionLength) || Math.abs(quaternionLength - 1) > 1e-6)
     return badNative('некорректное положение сетки 10000.');
@@ -223,8 +228,8 @@ function readMeshGeometry(node: NativeNode, frame: Frame, budget: B3dMeshBudget,
 
   const triData = meshBlock(node, 'TriData');
   if (!triData) return badNative('отсутствует TriData сетки 10000.');
-  const { surfaces, triangles, drawable, boundsMm } = readSurfaces(triData, frame, budget.triangles, catalog);
-  const { paths, segments, unconfirmed } = readEdgePaths(meshBlock(node, 'Edges'), budget.edgeSegments, catalog);
+  const { surfaces, triangles, drawable, boundsMm } = readSurfaces(triData, frame, budget.triangles, catalogProfile !== undefined);
+  const { paths, segments, unconfirmed } = readEdgePaths(meshBlock(node, 'Edges'), budget.edgeSegments, catalogProfile);
   const outputBytes = drawable * bytesPerOutputTriangle + segments * bytesPerOutputSegment;
   if (outputBytes > budget.bytes) badNative('превышен лимит памяти геометрии сеток B3D.');
   budget.triangles -= triangles;
@@ -238,10 +243,11 @@ export function readB3dMeshGeometry(node: NativeNode, frame: Frame, budget: B3dM
   const [type, duplicate] = node.children.filter(child => child.name === 'Type');
   if (node.name !== 'Obj' || node.value !== undefined || duplicate || type?.value !== 10000 || type.children.length)
     return badNative('некорректная запись сетки 10000.');
-  return readMeshGeometry(node, frame, budget, false);
+  return readMeshGeometry(node, frame, budget);
 }
 
-export function readB3dCatalogMeshGeometry(node: NativeNode, budget: B3dMeshBudget): B3dMeshGeometry & { edgesUnconfirmed?: boolean } {
+export function readB3dCatalogMeshGeometry(node: NativeNode, budget: B3dMeshBudget,
+  profile: B3dImportProfile = '23.15'): B3dMeshGeometry & { edgesUnconfirmed?: boolean } {
   if (node.value !== undefined) return badNative('некорректная запись сетки в каталоге фурнитуры.');
-  return readMeshGeometry(node, { origin: [0, 0, 0], rotation: identity }, budget, true);
+  return readMeshGeometry(node, { origin: [0, 0, 0], rotation: identity }, budget, profile);
 }
