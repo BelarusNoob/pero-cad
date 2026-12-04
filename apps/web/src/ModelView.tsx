@@ -689,7 +689,8 @@ export default function ModelView({
     setMenu(undefined);
     const origin = rulerOrigin.current;
     rulerOrigin.current = null;
-    (origin?.isConnected && origin.getClientRects().length ? origin : toolsButton.current)?.focus({ preventScroll: true });
+    const focusTarget = origin?.isConnected && origin.getClientRects().length ? origin : toolsButton.current ?? cameraHost.current;
+    focusTarget?.focus({ preventScroll: true });
   }
 
   function toggleRuler(origin: HTMLElement | null = toolsButton.current) {
@@ -1206,6 +1207,21 @@ export default function ModelView({
       : <Button type="button" size="sm" variant="default" disabled={!areaTotal.count} onClick={resetPanelArea}>Сбросить</Button>}
     <Button type="button" size="sm" onClick={() => { finishPanelArea(); focusViewport(); }}>Готово</Button>
   </MantineGroup>;
+  const measurementFeedback = rulerActive && <ViewerMeasurement points={points} focusRef={rulerFeedback}
+    onClear={() => setMeasurement(undefined)} onClose={closeRuler} />;
+  const modelInfo = hasParts && (!desktopChrome || !sharedDesktopTools && hidden.size > 0 ||
+    suspension > 1 || showOverallDimensions && size) && <div className="model-info" data-viewport-obstacle>
+    <div className="model-stats">
+      {!desktopChrome && <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={panel === 'parts'}
+        aria-controls={panel === 'parts' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}
+        onClick={() => setMenu(panel === 'parts' ? undefined : 'parts')}>
+        <ListFilter size={15} />{count(parts.length, 'деталь', 'детали', 'деталей')}
+      </button>}
+      {!sharedDesktopTools && hidden.size > 0 &&
+        <button className="button small text-action" type="button" onClick={restoreHidden}>Вернуть скрытые ({hidden.size})</button>}
+      {modelDimensions}
+    </div>
+  </div>;
   const compactToolsIcon = <MenuIcon size={17} aria-hidden="true" />;
 
   return <div className={`model-body${compactWorkspace ? ' model-body-compact' : ''}${desktopChrome ? ' model-body-desktop-tools' : ''}${fullscreen.active ? ' model-body-fullscreen' : ''}`}
@@ -1258,15 +1274,19 @@ export default function ModelView({
       {compactWorkspace && hasSceneObjects ? <MantineGroup className="viewer-compact-top-actions" gap={6} wrap="nowrap">
         {viewportActions}
         {fullscreenControl}
-      </MantineGroup> : viewportActions}
-      {desktopChrome && hasParts && <ActionIcon ref={detailsButton} className="details-button viewer-structure-trigger"
-        type="button" size={edgeSize} variant="default" aria-label="Структура модели" title="Структура модели" aria-expanded={panel === 'parts'}
+      </MantineGroup> : desktopChrome && hasSceneObjects ? <Stack className="viewer-desktop-top-actions" align="flex-end" gap={6}
+        data-viewport-obstacle>
+        {fullscreenControl}
+        {viewportActions}
+      </Stack> : viewportActions}
+      {desktopChrome && hasParts && <Button ref={detailsButton} className="details-button viewer-structure-trigger"
+        type="button" size="compact-sm" variant="default" aria-expanded={panel === 'parts'}
+        leftSection={<ListTree size={16} aria-hidden="true" />}
         aria-controls={panel === 'parts' ? panelId : undefined} data-viewport-obstacle
-        onClick={() => setMenu(panel === 'parts' ? undefined : 'parts')}><ListTree size={18} aria-hidden="true" /></ActionIcon>}
+        onClick={() => setMenu(panel === 'parts' ? undefined : 'parts')}>Структура модели</Button>}
       {(compactWorkspace || desktopChrome) && hasSceneObjects && <div
         className={`viewer-quick-actions${desktopChrome ? ' viewport-toolbar viewer-desktop-actions' : ''}${desktopChrome && viewportActions ? ' viewer-desktop-actions-with-utilities' : ''}`}
         role="group" aria-label="Быстрые действия 3D" data-viewport-obstacle>
-        {!compactWorkspace && fullscreenControl}
         <ActionIcon type="button" size={edgeSize} variant="default" aria-label="Приблизить" title="Приблизить"
           onClick={() => controller.current?.zoomBy(1.2)}><Plus size={18} aria-hidden="true" /></ActionIcon>
         <ActionIcon type="button" size={edgeSize} variant="default" aria-label="Отдалить" title="Отдалить"
@@ -1293,9 +1313,9 @@ export default function ModelView({
           onClick={() => setMenu(panel === 'groups' ? undefined : 'groups')}>
           {canBatchHide ? <EyeOff size={18} aria-hidden="true" /> : <Layers3 size={18} aria-hidden="true" />}
         </ActionIcon>}
-        {desktopChrome && !plannerEditing && <ActionIcon ref={toolsButton} className="viewer-tools-trigger" type="button" size={edgeSize}
+        {desktopChrome && fullscreen.active && !plannerEditing && <ActionIcon ref={toolsButton} className="viewer-tools-trigger" type="button" size={edgeSize}
           variant={panel === 'tools' ? 'filled' : 'default'} aria-label="Инструменты 3D" title="Инструменты 3D"
-          aria-expanded={fullscreen.active ? panel === 'tools' : undefined} aria-controls={panel === 'tools' ? panelId : undefined}
+          aria-expanded={panel === 'tools'} aria-controls={panel === 'tools' ? panelId : undefined}
           onClick={toggleTools}><SlidersHorizontal size={17} aria-hidden="true" /></ActionIcon>}
       </div>}
       {!compactWorkspace && !desktopChrome && <div className="viewport-toolbar">
@@ -1385,6 +1405,7 @@ export default function ModelView({
       </div>)}
       <div className="viewport-footer">
         {snapshot === 'failed' && <Text size="xs" role="alert" className="form-error">Не удалось сохранить снимок PNG.</Text>}
+        {sharedDesktopTools && measurementFeedback}
         {compactWorkspace && selectedGroupLabels}
         {!compactWorkspace && hideActions}
         {!compactWorkspace && areaActions}
@@ -1404,10 +1425,10 @@ export default function ModelView({
           <span>Перетаскивание — перенос · Щелчок — деталь</span><span className="touch-help">Перетащите объект · Два пальца — камера</span>
         </> : auxiliaryOnly ? <><span>Колесо — масштаб</span><span className="touch-help">Перетаскивание — вращение</span></>
           : <><span>Щелчок — деталь · Колесо — масштаб</span><span className="touch-help">Касание — деталь · Перетаскивание — вращение</span></>}</div>
+        {sharedDesktopTools && modelInfo}
       </div>
     </div>
-    {rulerActive && <ViewerMeasurement points={points} focusRef={rulerFeedback}
-      onClear={() => setMeasurement(undefined)} onClose={closeRuler} />}
+    {!sharedDesktopTools && measurementFeedback}
     {hasSceneObjects && (compactWorkspace ? <div className="viewer-compact-actions">
       {hideActions}
       {areaActions}
@@ -1415,16 +1436,6 @@ export default function ModelView({
         aria-label="Меню инструментов 3D" aria-haspopup="dialog" leftSection={areaActive ? undefined : compactToolsIcon}
         disabled={plannerEditing} aria-expanded={panel === 'tools'} aria-controls={panel === 'tools' ? panelId : undefined}
         onClick={toggleTools}>{areaActive ? compactToolsIcon : 'Меню'}</Button>
-    </div> : hasParts && (!desktopChrome || hidden.size > 0 || suspension > 1 || showOverallDimensions && size) && <div className="model-info">
-      <div className="model-stats">
-        {!desktopChrome && <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={panel === 'parts'}
-          aria-controls={panel === 'parts' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}
-          onClick={() => setMenu(panel === 'parts' ? undefined : 'parts')}>
-          <ListFilter size={15} />{count(parts.length, 'деталь', 'детали', 'деталей')}
-        </button>}
-        {hidden.size > 0 && <button className="button small text-action" type="button" onClick={restoreHidden}>Вернуть скрытые ({hidden.size})</button>}
-        {modelDimensions}
-      </div>
-    </div>)}
+    </div> : !sharedDesktopTools && modelInfo)}
   </div>;
 }

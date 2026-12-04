@@ -35,6 +35,20 @@
   white-space: nowrap;
 }
 .cad-import-view .model-workspace-tools .cad-share { padding: 0; border-bottom: 0; }
+.cad-import-view.model-workspace-desktop .model-workspace-scene { position: relative; }
+.cad-import-view .model-workspace-scene > .cad-import-desktop-heading {
+  position: absolute;
+  z-index: 4;
+  inset-block-start: 8px;
+  inset-inline-start: 8px;
+  max-inline-size: min(32rem, calc(100% - 7rem));
+  min-block-size: 44px;
+  padding: 0;
+  border: 0;
+}
+.cad-import-view .model-body-desktop-tools:not(.model-body-fullscreen) {
+  --viewer-tree-top: calc(var(--viewer-edge-top) + 46px);
+}
 .cad-import-sidebar-notices { display: flex; flex-direction: column; gap: 8px; }
 .cad-import-sidebar-notices:empty { display: none; }
 .cad-import-sidebar-notices :is(.cad-status, .cad-import-warning) { padding: 0; }

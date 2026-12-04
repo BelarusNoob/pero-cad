@@ -331,13 +331,16 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await page.getByRole('button', { name: 'Изометрия', exact: true }).click();
     const fullscreen = page.getByRole('button', { name: 'На весь экран', exact: true });
     assert.ok(await fullscreen.isVisible(), 'Модель можно развернуть на весь экран.');
-    await fullscreen.click();
+    const fullscreenButton = await fullscreen.elementHandle();
+    await fullscreen.press('Enter');
     const exitFullscreen = page.getByRole('button', { name: 'Выйти из полноэкранного режима', exact: true });
     await exitFullscreen.waitFor();
+    assert.ok(await exitFullscreen.evaluate((current, original) => current === original, fullscreenButton));
+    await exitFullscreen.and(page.locator(':focus')).waitFor();
     await page.waitForFunction(element => element.getBoundingClientRect().width >= innerWidth - 35, originalCanvas);
     await expectVisibleCanvas(canvas, 775);
     if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'fullscreen-1440x900.png'), animations: 'disabled' });
-    await exitFullscreen.click();
+    await exitFullscreen.press('Enter');
     await fullscreen.and(page.locator(':focus')).waitFor();
     assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas));
     await page.getByRole('button', { name: 'Спереди', exact: true }).click();
@@ -398,6 +401,14 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     const toolsBox = await tools.boundingBox();
     assert.ok(sceneBox && toolsBox && toolsBox.x >= sceneBox.x + sceneBox.width && toolsBox.y <= sceneBox.y + 55,
       'Инструменты находятся рядом с холстом на первом экране.');
+    const workspaceScroll = await page.locator('.cad-workspace').evaluate(({ scrollHeight, clientHeight, scrollTop }) =>
+      ({ scrollTop, remaining: scrollHeight - clientHeight }));
+    assert.deepEqual(workspaceScroll, { scrollTop: 0, remaining: 0 }, 'Настольная модель остаётся на месте при прокрутке инструментов.');
+    const toolsScrollBox = await tools.locator('.mantine-ScrollArea-viewport').boundingBox();
+    assert.ok(toolsScrollBox && toolsScrollBox.y + toolsScrollBox.height <= sceneBox.y + sceneBox.height + 1,
+      'Область прокрутки инструментов заканчивается у нижнего края холста.');
+    assert.ok(sceneBox.y + sceneBox.height >= (page.viewportSize()?.height ?? 900) - 2,
+      'Холст доходит до края рабочего окна.');
     if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'workspace-1440x900.png'), animations: 'disabled' });
     await selectViewerTab(tools, 'Проверка модели');
     await tools.getByText('Пропущенные обработки в 3D', { exact: true }).waitFor();

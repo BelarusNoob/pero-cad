@@ -696,8 +696,7 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
     </>;
   };
   const backLabel = compactActions ? 'К загруженным моделям' : 'Загруженные модели';
-  return <main className="cad-workspace workspace">
-    <div className={`cad-project-heading${compactActions ? ' cad-import-compact-heading' : ' cad-import-desktop-heading'}`}>
+  const projectHeading = <div className={`cad-project-heading${compactActions ? ' cad-import-compact-heading' : ' cad-import-desktop-heading'}`}>
       <ActionIcon size={44} type="button" variant="default" aria-label={backLabel}
         title={backLabel} onClick={onModels}><ArrowLeft size={17} aria-hidden="true" /></ActionIcon>
       <Stack gap={compactActions ? 0 : 4} className="cad-import-project-title">
@@ -709,7 +708,9 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
       {compactActions ? <Button ref={toolsTrigger} variant="default" size="sm" type="button" aria-label="Действия модели" onClick={() => setToolsOpen(true)}>
         Действия
       </Button> : account}
-    </div>
+    </div>;
+  return <main className="cad-workspace workspace">
+    {compactActions && projectHeading}
     {selectedRevision && sheetOpenFor && sheetOpenFor === reportScope &&
       <ProductionSheetDialog key={reportScope} target={{ projectId: id, revisionId: selectedRevision.id }}
         number={selectedRevision.number} trackRequest={trackAssignmentRequest} onExpired={onExpired}
@@ -753,6 +754,7 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
     <ModelWorkspaceLayout compact={compactActions} className="cad-import-view"
       toolsSurface={revision ? <CadShare projectId={id} revisionId={revision.id} selectedRevisionNumber={revision.number} onExpired={onExpired}
         trackReviewRequest={trackReviewRequest} originalDownloadAvailable prefillLibraryPrice renderContainer={renderActions} /> : renderActions(null)}>
+        {!compactActions && projectHeading}
         {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
           compactWorkspace={compactActions} compactActions={compactActions ? compactModelActions : undefined}
           sidebarNotices={sidebarNotices} sidebarComments={sidebarComments}
