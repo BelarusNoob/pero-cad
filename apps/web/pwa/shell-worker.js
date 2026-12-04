@@ -90,7 +90,7 @@ async function appWindows() {
 
 async function showAssignmentNotice() {
   await self.registration.showNotification('PERO CAD', {
-    body: 'Назначения обновились.', tag: assignmentNotice, icon: '/assets/pero-pwa-192.png',
+    body: 'Назначения обновились.', tag: assignmentNotice, icon: '/assets/pero-pwa-v2-192.png',
   });
   for (const window of await appWindows()) window.postMessage(assignmentUpdate);
 }
