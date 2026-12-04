@@ -7,9 +7,12 @@ import type { OfflinePackageRecord } from '../../packages/web-model/src/assembly
 import type { PanelDrawingEntry } from '../../packages/web-model/src/part-drawing-types.js';
 import type { AssemblyDocumentPlan } from '../../packages/web-model/src/assembly-document-types.js';
 import type { ProductionSheet } from '../../packages/web-model/src/production-sheet-types.js';
+import type { PwaInstallSnapshot } from '../../apps/web/src/pwa-install.js';
 
 const local = vi.hoisted(() => ({ readOfflineFile: vi.fn() }));
+const install = vi.hoisted(() => ({ usePwaInstall: vi.fn<() => PwaInstallSnapshot>() }));
 vi.mock('../../apps/web/src/offline-assembly.js', () => local);
+vi.mock('../../apps/web/src/pwa-install.js', () => install);
 
 const record: OfflinePackageRecord = {
   id: 'memory-package', accountKey: 'a'.repeat(64), downloadedAt: 123,
@@ -32,6 +35,10 @@ const sheet: ProductionSheet = { status: 'ready', totals: { panelCount: 2, areaM
 const target = { kind: 'offline' as const, record, assignmentId: 'a', revisionId: 'r' };
 const json = (value: unknown) => new Blob([JSON.stringify(value)], { type: 'application/json' });
 const svg = new Blob(['<svg xmlns="http://www.w3.org/2000/svg"/>'], { type: 'image/svg+xml' });
+
+function setShellState(worker: PwaInstallSnapshot['worker']) {
+  install.usePwaInstall.mockReturnValue({ platform: 'android', installed: false, canPrompt: false, updateReady: false, worker });
+}
 
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
@@ -77,6 +84,7 @@ it('проверяет назначение и закреплённую реда
 });
 
 it('показывает сохранённую редакцию и закрывает другую закреплённую ссылку', async () => {
+  setShellState('ready');
   const { AssemblerWorkspace } = await import('../../apps/web/src/AssemblerWorkspace.js');
   const render = (expectedRevisionId: string) => renderToStaticMarkup(createElement(MantineProvider, null,
     createElement(AssemblerWorkspace, {
@@ -85,10 +93,28 @@ it('показывает сохранённую редакцию и закрыв
     })));
   const exact = render('r');
   expect(exact).toContain('data-offline-active="r"');
+  expect(exact).toContain('data-offline-ready="r"');
   expect(exact).toContain('Офлайн-редакция 02');
   expect(exact).toContain('Чертежи деталей');
   const other = render('r-later');
   expect(other).toContain('Редакция из ссылки недоступна офлайн.');
   expect(other).not.toContain('data-offline-active');
   expect(other).not.toContain('Чертежи деталей');
+});
+
+it.each([
+  ['registering', 'Редакция 02 скачана. Готовим запуск без сети…'],
+  ['error', 'Редакция 02 скачана. Запуск без сети недоступен.'],
+  ['unavailable', 'Редакция 02 скачана. Запуск без сети недоступен.'],
+] as const)('показывает скачанную редакцию и состояние оболочки %s без отметки офлайн-готовности', async (worker, message) => {
+  setShellState(worker);
+  const { OfflineAssignmentStatus } = await import('../../apps/web/src/AssignedAssembly.js');
+  const assignment = { ...record.manifest.assignment, revision: { id: 'r-new', number: 3 } };
+  const html = renderToStaticMarkup(createElement(MantineProvider, null,
+    createElement(OfflineAssignmentStatus, {
+      assignment, record, progress: { assignmentId: assignment.id, revisionId: assignment.revision.id, receivedBytes: 50, totalBytes: 100 },
+    })));
+  expect(html).not.toContain('data-offline-ready');
+  expect(html).toContain(message);
+  expect(html).toContain('50 %');
 });

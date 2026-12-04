@@ -108,6 +108,20 @@ try {
   const mobile = { viewport: { width, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true };
   const owner = await browser.newContext(mobile);
   const assembler = await browser.newContext(mobile);
+  if (values['offline-package']) await assembler.addInitScript(() => {
+    if (typeof ServiceWorkerContainer === 'undefined' || navigator.serviceWorker.controller) return;
+    const registrationContainer = ServiceWorkerContainer.prototype;
+    const register = registrationContainer.register;
+    let resume;
+    const delayed = new Promise(resolve => { resume = resolve; });
+    registrationContainer.register = function (...args) {
+      return delayed.then(() => register.apply(this, args));
+    };
+    window.peroResumeAssemblyShellFixture = () => {
+      registrationContainer.register = register;
+      resume();
+    };
+  });
   const encodings = new Map();
   if (values['encoded-assembly']) assembler.on('request', request => {
     const url = new URL(request.url());
@@ -297,8 +311,21 @@ try {
     assert.equal(labelsReply.status(), 200);
     const partLabel = (await labelsReply.json()).parts[0];
     assert.ok(partLabel?.key);
-    phase = 'автозагрузка первой редакции';
-    await page.locator(`[data-offline-ready="${revisionId}"]`).waitFor({ timeout: 125_000 });
+    phase = 'готовность скачанного комплекта при задержке оболочки';
+    await page.getByRole('button', { name: 'К назначениям', exact: true }).tap();
+    const assignmentLink = page.locator(`a[href="/?assignment=${encodeURIComponent(assignment.id)}"]`);
+    const row = page.getByRole('listitem').filter({ has: assignmentLink });
+    const ready = page.locator(`[data-offline-ready="${revisionId}"]`);
+    const waiting = 'Редакция 01 скачана. Готовим запуск без сети…';
+    await row.getByRole('button', { name: 'Удалить офлайн-копию', exact: true }).waitFor({ timeout: 125_000 });
+    assert.equal(await page.evaluate(() => navigator.serviceWorker.controller === null), true);
+    assert.equal(await ready.count(), 0, 'Скачанная копия не готова к запуску без активной оболочки.');
+    await row.getByText(waiting, { exact: true }).waitFor();
+    await assignmentLink.tap();
+    await page.getByText(waiting, { exact: true }).waitFor();
+    assert.equal(await ready.count(), 0, 'Карточка назначения также ждёт активации оболочки.');
+    await page.evaluate(() => window.peroResumeAssemblyShellFixture());
+    await ready.waitFor({ timeout: 45_000 });
     if (values['encoded-assembly']) assert.equal(encodings.get(`/api/web/assembly/assignments/${assignment.id}/revisions/${revisionId}/offline`),
       'gzip-assembly-svg', 'Клиент запросил сжатые сборочные SVG для доступного офлайн-комплекта.');
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 45_000 });
@@ -310,7 +337,10 @@ try {
     page.on('request', observe);
     try {
       phase = 'чтение первой редакции без сети';
-      await page.reload();
+      await page.goto('about:blank');
+      const coldResponse = await page.goto(base + '/?assignment=' + assignment.id);
+      assert.equal(coldResponse?.status(), 200);
+      assert.equal(coldResponse.fromServiceWorker(), true);
       await page.locator(`main[data-offline-active="${revisionId}"]`).waitFor({ timeout: 30_000 });
       await page.getByText('Работа без сети', { exact: true }).waitFor();
       await model.waitFor({ timeout: 30_000 });

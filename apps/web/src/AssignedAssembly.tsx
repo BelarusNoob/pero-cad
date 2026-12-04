@@ -17,6 +17,7 @@ import type { OfflinePackageProgress } from './offline-assembly';
 import { PartDrawingDialog } from './PartDrawingDialog';
 import type { PartDrawingTarget } from './part-drawing-api';
 import { ProductionSheetDialog } from './ProductionSheetDialog';
+import { usePwaInstall } from './pwa-install';
 import type { Scene } from './types';
 import type { SessionExpired } from './use-cad-read';
 import { useArchivedTextures } from './use-decor-images';
@@ -61,12 +62,17 @@ export function OfflineAssignmentStatus({ assignment, record, progress }: {
   record?: OfflinePackageRecord;
   progress?: OfflinePackageProgress;
 }) {
+  const { worker } = usePwaInstall();
+  const shellReady = worker === 'ready';
+  const shellStatus = worker === 'registering' ? 'Готовим запуск без сети…' : 'Запуск без сети недоступен.';
   const cached = record?.manifest.assignment.id === assignment.id ? record.manifest.assignment.revision : undefined;
   const downloading = progress?.assignmentId === assignment.id && progress.revisionId === assignment.revision.id ? progress : undefined;
   const percent = downloading?.totalBytes && downloading.totalBytes > 0
     ? Math.max(0, Math.min(100, Math.floor(100 * downloading.receivedBytes / downloading.totalBytes))) : undefined;
   return <>
-    {cached && <Text size="sm" className="pero-access-context" data-offline-ready={cached.id}>Офлайн-редакция {revisionNumber(cached.number)}</Text>}
+    {cached && <Text size="sm" className="pero-access-context" role="status" data-offline-ready={shellReady ? cached.id : undefined}>
+      {shellReady ? `Офлайн-редакция ${revisionNumber(cached.number)}` : `Редакция ${revisionNumber(cached.number)} скачана. ${shellStatus}`}
+    </Text>}
     {downloading && <Text size="sm" className="pero-access-context" role="status">
       Загружаем офлайн-редакцию {revisionNumber(assignment.revision.number)} · {percent === undefined
         ? `${quantity(downloading.receivedBytes / 1024 / 1024)} МиБ` : `${percent} %`}
