@@ -199,11 +199,11 @@ export default function ModelView({
   const toolsButton = useRef<HTMLButtonElement>(null);
   const defaultToolsTab = useRef<HTMLButtonElement>(null);
   const arOrigin = useRef<HTMLButtonElement>(null);
-  const getToolsTrigger = useCallback(() => toolsButton.current, []);
+  const getToolsTrigger = useCallback(() => toolsButton.current ?? fullscreen.triggerRef.current, [fullscreen.triggerRef]);
   const getArOrigin = useCallback(() => {
     const origin = arOrigin.current;
-    return origin?.isConnected && origin.getClientRects().length ? origin : toolsButton.current;
-  }, []);
+    return origin?.isConnected && origin.getClientRects().length ? origin : getToolsTrigger();
+  }, [getToolsTrigger]);
   useLayoutEffect(() => {
     if (panel === 'tools' && compactWorkspace && removedToolsTab) {
       setToolsTab('view');
