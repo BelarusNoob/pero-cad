@@ -127,13 +127,15 @@ describe('лимиты дерева B3D по профилям просмотра
     });
   });
 
-  it('не расширяет допустимую распаковку 10.13 и не открывает современный профиль через экспортный читатель', async () => {
+  it('принимает файл 10.13 выше 96 МиБ при прежних пределах буферного просмотра и экспорта', async () => {
     const over = await inflated(legacy, 96 * mib + 1);
     expect(() => readNativePreviewModel(over)).toThrow(/распаковать документ/u);
     expect(() => readNativeArtifact(over)).toThrow(/распаковать документ/u);
     expect(() => readNativeArtifact(withBlob(modern23, 16))).toThrow(/структура документа/u);
     await withNativeSource(over, async (source, scratch) => {
-      await expect(readNativePreviewFile(source, scratch)).rejects.toThrow(/распакованный документ/u);
+      const file = await readNativePreviewFile(source, scratch);
+      expect(file.profile).toBe('10.13');
+      expect(file.model.children).toHaveLength(24);
       await expect(access(scratch)).rejects.toMatchObject({ code: 'ENOENT' });
     });
   });

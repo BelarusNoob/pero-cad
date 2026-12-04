@@ -21,7 +21,7 @@ const mib = 1024 * 1024;
 const maxNativeFileBytes = 250 * mib;
 const legacyInflatedBytes = 96 * mib;
 const modernPreviewInflatedBytes = 160 * mib;
-const modernFileInflatedBytes = 512 * mib;
+const maxFileInflatedBytes = 512 * mib;
 const legacyPreviewNodes = 200_000;
 const modernPreviewNodes = 320_000;
 const modernPreviewBlobBytes = 4 * mib;
@@ -196,7 +196,6 @@ export async function readNativePreviewFile(path: string, scratchFile: string): 
     const budget = { remaining: legacyPreviewNodes };
     const { profile, dataOffset } = readHeader(fileHeaderBytes(source.fd, file.size), budget, true);
     if (dataOffset >= file.size) badNative('не удалось распаковать документ.');
-    const limit = profile.previewOnly ? modernFileInflatedBytes : legacyInflatedBytes;
     const scratch = await open(scratchFile, 'wx+', 0o600).catch((error: unknown) => {
       if (error instanceof Error && 'code' in error && error.code === 'EEXIST') badNative('не удалось создать временный файл.');
       throw error;
@@ -206,7 +205,7 @@ export async function readNativePreviewFile(path: string, scratchFile: string): 
       const output = new Writable({
         write(bytes: Buffer, _, done) { void scratch.writeFile(bytes).then(() => done(), done); },
       });
-      const size = await inflateNativeDocument(input, output, limit);
+      const size = await inflateNativeDocument(input, output, maxFileInflatedBytes);
       return readDocument(readFileSpan(scratch.fd, 0, size), profile, budget);
     } finally {
       try { await scratch.close(); } finally { await rm(scratchFile, { force: true }); }
