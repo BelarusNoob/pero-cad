@@ -635,9 +635,9 @@ export async function verifyViewer(page, base, revision, scene) {
   await page.mouse.click(pointer.x, pointer.y);
   await menu.getByRole('menuitem', { name: 'Открыть', exact: true }).click();
   const expected = scene.motions.length;
-  const status = '.model-commands [role="status"]';
-  const verifyCount = opened => page.waitForFunction(({ status, opened, expected }) =>
-    document.querySelector(status)?.textContent === 'Открыто ' + opened + ' из ' + expected, { status, opened, expected });
+  const status = page.locator('.model-body').getByRole('status');
+  const verifyCount = opened => status.filter({ hasText: new RegExp(`^Открыто ${opened} из ${expected}$`, 'u') })
+    .waitFor({ state: 'attached' });
   await verifyCount(1);
   await delay(430);
   await page.getByRole('button', { name: 'Открыть всё', exact: true }).click();
