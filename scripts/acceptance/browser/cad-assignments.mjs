@@ -345,6 +345,22 @@ try {
     if (values['encoded-assembly']) assert.equal(encodings.get(`/api/web/assembly/assignments/${assignment.id}/revisions/${revisionId}/offline`),
       'gzip-assembly-svg', 'Клиент запросил сжатые сборочные SVG для доступного офлайн-комплекта.');
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 45_000 });
+    phase = 'холодный запуск при зависшей проверке сеанса';
+    const coldStart = await assembler.newPage();
+    try {
+      await coldStart.addInitScript(() => {
+        const wait = window.setTimeout.bind(window);
+        window.setTimeout = (callback, delay, ...args) => wait(callback, delay === 10_000 ? 50 : delay, ...args);
+      });
+      await coldStart.route(api + 'session', () => { /* Ответ намеренно не поступает. */ });
+      const sessionCheck = coldStart.waitForRequest(api + 'session');
+      await coldStart.goto(base + '/?assignment=' + assignment.id);
+      await sessionCheck;
+      await coldStart.locator(`main[data-offline-active="${revisionId}"]`).waitFor();
+      await coldStart.locator('.viewport-host[data-model-phase="ready"]').waitFor();
+    } finally {
+      await coldStart.close();
+    }
     const requests = [];
     const observe = request => {
       if (new URL(request.url()).pathname.startsWith('/api/web/assembly/assignments')) requests.push(request.method());

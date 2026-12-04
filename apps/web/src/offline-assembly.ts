@@ -42,11 +42,12 @@ function accessDenied(error: unknown): error is ApiError {
   return error instanceof ApiError && (error.status === 401 || error.status === 403);
 }
 
-async function withOfflineRequestTimeout<T>(signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function withOfflineRequestTimeout<T>(signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>,
+  waitMs = offlineNetworkWaitMs): Promise<T> {
   signal.throwIfAborted();
   const deadline = new AbortController();
   const requestSignal = AbortSignal.any([signal, deadline.signal]);
-  const timer = setTimeout(() => deadline.abort(offlineNetworkTimeout()), offlineNetworkWaitMs);
+  const timer = setTimeout(() => deadline.abort(offlineNetworkTimeout()), waitMs);
   try {
     const value = await read(requestSignal);
     requestSignal.throwIfAborted();
