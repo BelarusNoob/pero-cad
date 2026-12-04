@@ -4,6 +4,20 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import ModelView from '../../apps/web/src/ModelView.js';
+import { viewerShortcut } from '../../apps/web/src/viewer-shortcuts.js';
+
+it('распознаёт клавиши просмотра при двух раскладках и учитывает Shift', () => {
+  expect(viewerShortcut({ code: 'KeyX', key: 'ч', shiftKey: false })).toBe('xray');
+  expect(viewerShortcut({ code: '', key: 'Ь', shiftKey: false })).toBe('ruler');
+  expect(viewerShortcut({ code: 'KeyH', key: 'h', shiftKey: false })).toBe('hide');
+  expect(viewerShortcut({ code: '', key: 'Р', shiftKey: true })).toBe('restore');
+  expect(viewerShortcut({ code: 'KeyD', key: 'в', shiftKey: false })).toBe('fronts');
+  expect(viewerShortcut({ code: 'KeyB', key: 'и', shiftKey: false })).toBe('backs');
+  expect(viewerShortcut({ code: 'KeyL', key: 'д', shiftKey: false })).toBe('fasteners');
+  expect(viewerShortcut({ code: 'KeyA', key: 'ф', shiftKey: false })).toBe('motions');
+  expect(viewerShortcut({ code: 'KeyX', key: 'X', shiftKey: true })).toBeUndefined();
+  expect(viewerShortcut({ code: '', key: 'Escape', shiftKey: false })).toBeUndefined();
+});
 
 it('добавляет рентген в общую группу кнопок просмотра', () => {
   vi.stubGlobal('window', { location: { search: '' } });

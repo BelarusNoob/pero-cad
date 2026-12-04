@@ -483,6 +483,14 @@ it('показывает отдельный контур, выбирает ег�
   };
   const f = fixture(true, 390, source, undefined, wire);
   await f.attach();
+  const original = wire.material;
+  f.viewer.setMarkedParts(new Set(['reference']));
+  expect(wire.material).not.toBe(original);
+  f.viewer.setSelected('reference');
+  f.viewer.setMarkedParts(new Set());
+  expect(wire.material).not.toBe(original);
+  f.viewer.setSelected(undefined);
+  expect(wire.material).toBe(original);
   f.tap(wire, [0, 0, 0]);
   expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'reference' }));
 

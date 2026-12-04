@@ -1,0 +1,90 @@
+:root:has(.model-body-fullscreen) { overflow: hidden; }
+
+.model-workspace-scene:has(> .model-body-fullscreen) {
+  container-type: normal;
+}
+
+/* Даже нулевая трансформация перехода Mantine ограничивает фиксированный просмотр рамкой диалога. */
+:is(.mantine-Modal-content, .mantine-Drawer-content):has(.model-body-fullscreen) {
+  transition-property: none !important;
+  transform: none !important;
+}
+
+.model-body.model-body-fullscreen,
+.model-body.model-body-compact.model-body-fullscreen {
+  --viewer-fullscreen-top: max(8px, env(safe-area-inset-top, 0px));
+  --viewer-fullscreen-right: max(8px, env(safe-area-inset-right, 0px));
+  --viewer-fullscreen-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  --viewer-fullscreen-left: max(8px, env(safe-area-inset-left, 0px));
+  position: fixed;
+  inset: 0;
+  /* Между оболочкой приложения и диалогами Mantine. */
+  z-index: 150;
+  min-block-size: 0;
+  min-inline-size: 0;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--viewport);
+}
+
+.model-body.model-body-fullscreen > .viewport {
+  min-block-size: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.model-body-fullscreen > .model-commands { display: none; }
+
+.model-body-fullscreen > :is(.model-info, .viewer-compact-actions, .viewer-measurement) {
+  position: absolute;
+  z-index: 4;
+  inset-inline: var(--viewer-fullscreen-left) var(--viewer-fullscreen-right);
+}
+
+.model-body-fullscreen > :is(.model-info, .viewer-compact-actions) {
+  inset-block-end: var(--viewer-fullscreen-bottom);
+  inset-inline-start: auto;
+  max-inline-size: calc(100% - var(--viewer-fullscreen-left) - var(--viewer-fullscreen-right) - 74px);
+}
+
+.model-body-fullscreen > .model-info .model-stats {
+  flex-wrap: wrap;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.model-body-fullscreen > .model-info .model-size { position: static; }
+
+.model-body-fullscreen > .viewer-measurement {
+  inset-block-start: calc(var(--viewer-fullscreen-top) + 52px);
+  inset-inline-end: auto;
+  max-inline-size: min(34rem, calc(100% - var(--viewer-fullscreen-left) - var(--viewer-fullscreen-right) - 48px));
+}
+
+.model-body-fullscreen > .viewport .viewport-footer {
+  inset-inline: var(--viewer-fullscreen-left) var(--viewer-fullscreen-right);
+  inset-block-end: calc(var(--viewer-fullscreen-bottom) + 48px);
+}
+
+.model-body-fullscreen > .viewport .viewport-toolbar {
+  margin-block-start: var(--viewer-fullscreen-top);
+  margin-inline: var(--viewer-fullscreen-left) var(--viewer-fullscreen-right);
+}
+
+.model-body-fullscreen > .viewport .viewer-quick-actions { inset-inline-end: var(--viewer-fullscreen-right); }
+
+.model-body-fullscreen > .viewport .cad-viewport-utilities {
+  inset-block-start: var(--viewer-fullscreen-top);
+  inset-inline-end: var(--viewer-fullscreen-right);
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
+  .model-body-fullscreen > .viewport .viewer-quick-actions {
+    inset-block-start: var(--viewer-fullscreen-top);
+    inset-inline: var(--viewer-fullscreen-left) auto;
+  }
+}

@@ -360,6 +360,51 @@ it('при смене выбора обновляет материалы тол�
   expect(touched).toEqual(['drawer']);
 });
 
+it('отмечает две детали в рентгене и обновляет только изменившиеся отметки', async () => {
+  const f = fixture(false, true, true);
+  await f.attach();
+  f.viewer.setOptions({ ...initial, selected: 'wall', panelStyle: 'xray' });
+  const touched: string[] = [];
+  for (const [label, mesh] of [['door', f.full.door], ['bolt', f.full.bolt], ['drawer', f.full.drawer], ['wall', f.full.wall]] as const) {
+    let material = mesh.material;
+    Object.defineProperty(mesh, 'material', { configurable: true, get: () => material, set: value => {
+      touched.push(label);
+      material = value;
+    } });
+  }
+  const marked = new Set(['door', 'drawer']);
+  f.viewer.setMarkedParts(marked);
+  expect(touched).toEqual(['door', 'bolt', 'drawer']);
+  expect(f.full.door.material.transparent).toBe(false);
+  expect(f.full.drawer.material).toBe(f.full.door.material);
+  expect(f.full.wall.material).toBe(f.full.door.material);
+  const frame = hooks.animate.mock.lastCall![0]!;
+  frame(16);
+  touched.length = 0;
+  marked.delete('door');
+  hooks.cameraChanged();
+  frame(32);
+  expect(touched).toEqual([]);
+  expect(f.full.door.material.transparent).toBe(false);
+
+  f.viewer.setMarkedParts(marked);
+  expect(touched).toEqual(['door', 'bolt']);
+  expect(f.full.door.material.transparent).toBe(true);
+  expect(f.full.drawer.material.transparent).toBe(false);
+  touched.length = 0;
+  const renders = hooks.render.mock.calls.length;
+  f.viewer.setMarkedParts(new Set(['drawer', 'unknown']));
+  expect(touched).toEqual([]);
+  expect(hooks.render).toHaveBeenCalledTimes(renders);
+
+  f.viewer.setSelected('drawer');
+  expect(touched).toEqual(['wall']);
+  touched.length = 0;
+  f.viewer.setMarkedParts(new Set());
+  expect(touched).toEqual([]);
+  expect(f.full.drawer.material.transparent).toBe(false);
+});
+
 it('выделяет выбранную деталь оттенком PERO и обновляет его при смене темы', async () => {
   const f = fixture(false);
   await f.attach();
@@ -540,8 +585,14 @@ it('объединяет перекрывающиеся контуры с сох
   expect(original.filter(line => !line.layers.test(camera.layers)).length).toBeGreaterThan(100);
 
   f.viewer.setSelected(panels[64].id);
+  f.viewer.setMarkedParts(new Set([panels[31].id, panels[96].id]));
   expect(original[64].layers.test(camera.layers)).toBe(true);
+  expect(original[31].layers.test(camera.layers)).toBe(true);
+  expect(original[96].layers.test(camera.layers)).toBe(true);
   expect(batch.geometry.groups.length).toBeGreaterThan(1);
+  f.viewer.setMarkedParts(new Set([panels[31].id]));
+  expect(original[31].layers.test(camera.layers)).toBe(true);
+  expect(original[96].layers.test(camera.layers)).toBe(false);
   f.viewer.setOptions({ ...initial, hidden: new Set([panels[1].id]) });
   expect(meshes[1].visible).toBe(false);
   expect(batch.visible).toBe(true);

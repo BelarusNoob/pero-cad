@@ -126,6 +126,15 @@
 }
 .viewer-presentation .mantine-Switch-labelWrapper { flex: 1; min-inline-size: 0; }
 .viewer-compact-panel .viewer-presentation .mantine-Switch-body { min-block-size: 44px; }
+.viewport-host:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+.viewer-hide-selection {
+  align-self: center;
+  padding: 4px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--mantine-radius-md);
+  background: var(--surface);
+  pointer-events: auto;
+}
 .viewer-tools-heading, .viewer-motion-row {
   display: flex;
   justify-content: space-between;

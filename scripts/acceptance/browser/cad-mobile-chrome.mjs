@@ -294,6 +294,41 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await page.getByRole('button', { name: 'Вписать модель', exact: true }).click();
     await model.and(page.locator('[data-camera-view="bottom"]')).waitFor();
     await page.getByRole('button', { name: 'Изометрия', exact: true }).click();
+    const fullscreen = page.getByRole('button', { name: 'На весь экран', exact: true });
+    assert.ok(await fullscreen.isVisible(), 'Модель можно развернуть на весь экран.');
+    await fullscreen.click();
+    const exitFullscreen = page.getByRole('button', { name: 'Выйти из полноэкранного режима', exact: true });
+    await exitFullscreen.waitFor();
+    await page.waitForFunction(element => element.getBoundingClientRect().width >= innerWidth - 35, originalCanvas);
+    await expectVisibleCanvas(canvas, 775);
+    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'fullscreen-1440x900.png'), animations: 'disabled' });
+    await exitFullscreen.click();
+    await fullscreen.and(page.locator(':focus')).waitFor();
+    assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas));
+    await page.getByRole('button', { name: 'Спереди', exact: true }).click();
+    await model.focus();
+    const shading = page.getByRole('group', { name: 'Отображение панелей', exact: true });
+    const xray = shading.getByRole('button', { name: 'Рентген', exact: true });
+    await page.keyboard.press('x');
+    assert.equal(await xray.getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('x');
+    assert.equal(await xray.getAttribute('aria-pressed'), 'false');
+    await page.keyboard.press('h');
+    const hide = page.getByRole('button', { name: 'Скрыть', exact: true });
+    assert.ok(await hide.isDisabled());
+    const frontal = await canvas.boundingBox();
+    await page.mouse.click(frontal.x + frontal.width * .32, frontal.y + frontal.height * .5);
+    await hide.waitFor();
+    assert.ok(await hide.isEnabled());
+    await page.keyboard.press('h');
+    await model.and(page.locator('[data-filter-visible-parts="1"]')).waitFor();
+    await page.keyboard.press('Shift+h');
+    await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+    await page.locator('.details-button').click();
+    await page.getByLabel('Поиск деталей', { exact: true }).press('x');
+    assert.equal(await xray.getAttribute('aria-pressed'), 'false', 'Ввод в поиске не переключает рентген.');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Изометрия', exact: true }).click();
     const tools = page.getByRole('complementary', { name: 'Инструменты модели', exact: true });
     const outlines = tools.getByRole('switch', { name: 'Контуры деталей', exact: true });
     const grid = tools.getByRole('switch', { name: 'Сетка основания', exact: true });
@@ -404,7 +439,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     assert.deepEqual(unexpectedReads, []);
     assert.deepEqual(errors, []);
     return { ...measured, modelReadsDuringResize, drawingFocusRestored: true, publicationDraftPreserved: true,
-      stageDraftPreserved: true, recoveredGlb: true };
+      stageDraftPreserved: true, recoveredGlb: true, fullscreen: true, shortcuts: true };
   } finally {
     await context.close();
   }
