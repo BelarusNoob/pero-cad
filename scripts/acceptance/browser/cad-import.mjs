@@ -84,6 +84,47 @@ function checkSectionPlane(plane, expected, toleranceMm) {
   return plane;
 }
 
+function capContains(triangles, [x, y, z]) {
+  return triangles.some(triangle => {
+    if (triangle.some(point => Math.abs(point[2] - z) > .001)) return false;
+    const signs = triangle.map(([u, v], i) => {
+      const [a, b] = triangle[(i + 1) % 3];
+      return (a - u) * (y - v) - (b - v) * (x - u);
+    });
+    return signs.every(sign => sign >= 0) || signs.every(sign => sign <= 0);
+  });
+}
+
+function sectionTriangles(asset, binary, node) {
+  assert.equal(node.matrix, undefined);
+  assert.deepEqual(node.rotation ?? [0, 0, 0, 1], [0, 0, 0, 1]);
+  assert.deepEqual(node.scale ?? [1, 1, 1], [1, 1, 1]);
+  const translation = node.translation ?? [0, 0, 0];
+  assert.ok(translation.length === 3 && translation.every(Number.isFinite));
+  const triangles = [];
+  for (const primitive of asset.meshes[node.mesh].primitives) {
+    assert.equal(primitive.mode ?? 4, 4);
+    assert.equal(primitive.indices, undefined);
+    const positions = asset.accessors[primitive.attributes.POSITION];
+    assert.equal(positions.type, 'VEC3');
+    assert.equal(positions.componentType, 5126);
+    assert.ok(Number.isSafeInteger(positions.count) && positions.count > 0 && positions.count % 3 === 0);
+    const view = asset.bufferViews[positions.bufferView];
+    assert.equal(view.buffer, 0);
+    assert.equal(view.byteStride ?? 12, 12);
+    const viewOffset = view.byteOffset ?? 0, offset = positions.byteOffset ?? 0;
+    assert.ok([viewOffset, offset, view.byteLength].every(value => Number.isSafeInteger(value) && value >= 0));
+    assert.ok(offset + positions.count * 12 <= view.byteLength && viewOffset + view.byteLength <= binary.length);
+    for (let vertex = 0; vertex < positions.count; vertex += 3) {
+      const triangle = [0, 1, 2].map(point => translation.map((shift, axis) =>
+        (binary.readFloatLE(viewOffset + offset + (vertex + point) * 12 + axis * 4) + shift) * 1000));
+      assert.ok(triangle.every(point => point.every(Number.isFinite)));
+      triangles.push(triangle);
+    }
+  }
+  return triangles;
+}
+
 export async function runCadImport({ baseUrl, file, fixtureId = basename(file), partCount, dimensions, toleranceMm = .02,
   sha256, bytes: expectedBytes, nativeDetails, embeddedPng, profiledCount, profiledDepth, inspectScene, expectedGroupChain,
   b3dPreviewMesh, b3dCatalogMesh, b3dEdgeTreatment, b3dExtrusion, b3dBendReference, b3dReferenceCurves, skpImageTextureSha,
@@ -227,29 +268,66 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       b3dBodies = { bendSurface: true, thicknessUnconfirmed: true };
     }
     if (b3dReferenceCurves) {
-      assert.deepEqual(scene.previewParts.map(({ id, primitive }) => [id, primitive]), [['b3d-906', 'lines'], ['b3d-907', 'lines']]);
+      assert.deepEqual(scene.previewParts.map(({ id, primitive }) => [id, primitive]), [['b3d-906', 'lines']]);
       assert.equal(scene.panels.length, 1);
-      assert.equal(scene.solids.length, 0);
-      assert.equal(scene.unresolvedB3dSectionFill, 1);
-      assert.ok(scene.previewParts[0].min[2] < scene.bounds.min[2], 'Опорная линия не меняет габарит изделия.');
+      assert.equal(scene.solids.length, 1);
+      assert.equal(scene.unresolvedB3dSectionFill ?? 0, 0);
+      const [section] = scene.solids, [reference] = scene.previewParts;
+      assert.equal(section.id, 'b3d-907');
+      assert.equal(section.geometry.kind, 'extrusion');
+      assert.equal(section.geometry.height, 2);
+      assert.deepEqual(section.geometry.componentStarts, [0, 2]);
+      assert.deepEqual(section.min, [30, 15, -5]);
+      assert.deepEqual(section.max, [80, 65, -3]);
+      assert.equal(scene.materials.find(material => material.id === section.materialId)?.name, 'Контрольный материал');
+      assert.equal(section.groupId, 'b3d-908');
+      assert.equal(reference.groupId, section.groupId);
+      assert.equal(scene.panels[0].groupId, section.groupId);
+      assert.equal(scene.groups.find(group => group.id === section.groupId)?.name, 'Контрольный блок');
+      assert.ok(reference.min[2] < scene.bounds.min[2], 'Опорная линия не меняет габарит изделия.');
       const path = base + `/api/web/cad/projects/${project}/revisions/${revision}`;
       const response = await context.request.get(path + '/glb');
       assert.equal(response.status(), 200);
       const bytes = await response.body();
-      const asset = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString('utf8'));
-      for (const part of scene.previewParts) {
-        const node = asset.nodes.find(node => node.extras?.partId === part.id);
-        const [primitive] = asset.meshes[node.mesh].primitives;
-        assert.equal(primitive.mode, 1);
-        assert.equal(asset.accessors[primitive.attributes.POSITION].count % 2, 0);
+      assert.ok(bytes.length >= 28 && bytes.toString('ascii', 0, 4) === 'glTF');
+      assert.equal(bytes.readUInt32LE(4), 2);
+      assert.equal(bytes.readUInt32LE(8), bytes.length);
+      const jsonEnd = 20 + bytes.readUInt32LE(12);
+      assert.ok(jsonEnd + 8 <= bytes.length && bytes.toString('ascii', 16, 20) === 'JSON');
+      assert.equal(bytes.toString('latin1', jsonEnd + 4, jsonEnd + 8), 'BIN\0');
+      const binary = bytes.subarray(jsonEnd + 8);
+      assert.equal(bytes.readUInt32LE(jsonEnd), binary.length);
+      const asset = JSON.parse(bytes.toString('utf8', 20, jsonEnd));
+      assert.equal(asset.buffers.length, 1);
+      assert.ok(asset.buffers[0].byteLength <= binary.length);
+      const parts = asset.nodes.filter(node => node.mesh !== undefined);
+      assert.ok(asset.nodes.filter(node => node.children?.length).every(node =>
+        !node.matrix && !node.translation && !node.rotation && !node.scale), 'Группы контрольной GLB сохраняют мировые координаты.');
+      const linePart = parts.find(node => node.extras?.partId === reference.id);
+      assert.ok(linePart, 'В GLB сохранён опорный контур.');
+      const [primitive] = asset.meshes[linePart.mesh].primitives;
+      assert.equal(primitive.mode, 1);
+      assert.equal(asset.accessors[primitive.attributes.POSITION].count % 2, 0);
+      const sections = parts.filter(node => node.extras?.partId === section.id);
+      assert.equal(sections.length, 1, 'Обе компоненты сечения сохранены под одним ID.');
+      const [filled] = sections;
+      assert.equal(filled.extras.materialId, section.materialId);
+      assert.ok(asset.meshes[filled.mesh].primitives.every(primitive => asset.materials[primitive.material].extras?.materialId === section.materialId));
+      const triangles = sectionTriangles(asset, binary, filled);
+      const capDepths = [section.min[2], section.max[2]];
+      for (const z of capDepths) {
+        assert.ok(capContains(triangles, [79.5, 40, z]), 'На торце заполнено внешнее кольцо.');
+        assert.ok(!capContains(triangles, [78.5, 40, z]), 'На торце открыт зазор между кольцом и островом.');
+        assert.ok(capContains(triangles, [55.2, 40.3, z]), 'На торце заполнен внутренний остров.');
       }
       const reply = await context.request.get(path + '/assembly-documents');
       assert.equal(reply.status(), 200);
       const { plan } = await reply.json();
-      assert.deepEqual(plan.scopes[0].partIds, [scene.panels[0].id]);
-      assert.match(plan.geometryNotes[0], /неподтверждённой заливкой/iu);
-      await page.getByText('Сечения тел показаны контурами', { exact: true }).waitFor();
-      b3dLines = { curves: 2, displayedParts: partCount, assemblyParts: 1, partialSection: true };
+      assert.deepEqual(plan.scopes[0].partIds, [scene.panels[0].id, section.id]);
+      assert.deepEqual(plan.geometryNotes ?? [], []);
+      assert.equal(await page.getByText('Сечения тел показаны контурами', { exact: true }).count(), 0);
+      b3dLines = { curves: 1, displayedParts: partCount, assemblyParts: plan.scopes[0].partIds.length,
+        partialSection: false, filledSection: { id: section.id, materialId: section.materialId, capDepths } };
     }
     if (nativeDetails) {
       assert.ok(scene.groups.some(group => group.parentId), 'Сохранились вложенные группы');
@@ -348,6 +426,19 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       await page.setViewportSize({ width: 1440, height: 900 });
     }
     if (b3dReferenceCurves) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.getByRole('button', { name: 'Действия модели', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Действия модели', exact: true })
+        .getByRole('button', { name: 'Сборочные виды', exact: true }).click();
+      const assembly = page.getByRole('dialog', { name: 'Сборочные виды', exact: true });
+      await assembly.getByRole('img', { name: 'Сборочный вид', exact: true }).waitFor();
+      assert.equal(await assembly.getByText('Неполная геометрия B3D', { exact: true }).count(), 0);
+      if (screenshots) await page.screenshot({ path: join(screenshots, 'cad-assembly-section-390.png'), animations: 'disabled' });
+      await page.keyboard.press('Escape');
+      await assembly.waitFor({ state: 'hidden' });
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
+    if (b3dBendReference) {
       await page.setViewportSize({ width: 390, height: 844 });
       warningContrast = await checkAssemblyWarningContrast(page, screenshots);
       await page.setViewportSize({ width: 1440, height: 900 });
