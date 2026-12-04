@@ -624,12 +624,14 @@ try {
   await hidePart.tap({ trial: true });
   await capture('selection-320-light');
 
-  await page.setViewportSize({ width: 320, height: 568 });
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  await fitPage(page, 320);
-  await expectViewportHelpClear(canvas, true);
-  await hidePart.tap({ trial: true });
-  await capture('selection-320x568-light');
+  for (const height of [568, 641]) {
+    await page.setViewportSize({ width: 320, height });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await fitPage(page, 320);
+    await expectViewportHelpClear(canvas, true);
+    await hidePart.tap({ trial: true });
+    await capture(`selection-320x${height}-light`);
+  }
   await page.setViewportSize({ width: 320, height: 780 });
 
   await mainMenu.tap();
