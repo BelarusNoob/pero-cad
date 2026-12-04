@@ -6,6 +6,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { cadAcceptanceOrigin, selectViewerTab } from './cad-import.mjs';
+import { pixelDifference } from './viewer-pixels.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
@@ -86,34 +87,6 @@ async function snapshot(page, dialog) {
   return png;
 }
 
-async function pixelDifference(page, before, after) {
-  const size = png => [png.readUInt32BE(16), png.readUInt32BE(20)];
-  assert.deepEqual(size(before), size(after), 'Сравниваемые кадры имеют одинаковый размер');
-  return page.evaluate(async ([first, second]) => {
-    async function decode(data) {
-      const bytes = Uint8Array.from(atob(data), character => character.charCodeAt(0));
-      const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
-      const canvas = new OffscreenCanvas(image.width, image.height);
-      const context = canvas.getContext('2d');
-      context.drawImage(image, 0, 0);
-      image.close();
-      return context.getImageData(0, 0, canvas.width, canvas.height).data;
-    }
-    const [a, b] = await Promise.all([decode(first), decode(second)]);
-    let changed = 0, strong = 0, rgbSum = 0, max = 0, alpha = 0;
-    for (let i = 0; i < a.length; i += 4) {
-      const red = Math.abs(a[i] - b[i]), green = Math.abs(a[i + 1] - b[i + 1]), blue = Math.abs(a[i + 2] - b[i + 2]);
-      const delta = Math.max(red, green, blue);
-      if (a[i + 3] !== b[i + 3]) alpha++;
-      if (delta) changed++;
-      if (delta >= 12) strong++;
-      max = Math.max(max, delta);
-      rgbSum += red + green + blue;
-    }
-    return { pixels: a.length / 4, changed, strong, max, alpha, meanRgbDelta: rgbSum / (a.length / 4 * 3) };
-  }, [before.toString('base64'), after.toString('base64')]);
-}
-
 function visiblyChanged(diff, message) {
   assert.ok(diff.strong >= diff.pixels * .01, `${message} (${JSON.stringify(diff)})`);
 }
@@ -150,6 +123,41 @@ async function checkXray(page, normalFrame) {
   await after.waitFor({ state: 'hidden' });
   assert.equal(await modelOf(page).getAttribute('data-model-revision'), revision);
   return { changed, transparentFrame };
+}
+
+async function checkPresentation(page, normalFrame) {
+  const scene = modelOf(page);
+  const canvas = scene.locator('canvas').first();
+  const original = await canvas.elementHandle();
+  const reloads = [];
+  const observe = request => {
+    if (new URL(request.url()).pathname.endsWith('/glb')) reloads.push(request.url());
+  };
+  page.on('request', observe);
+  try {
+    const tools = await toolsPanel(page);
+    await selectViewerTab(tools, 'Вид');
+    const changed = {};
+    for (const [label, enabled] of [['Контуры деталей', true], ['Сетка основания', true],
+      ['Номера деталей', false], ['Тени', false]]) {
+      const option = tools.getByRole('switch', { name: label, exact: true });
+      assert.equal(await option.isChecked(), enabled);
+      await option.press('Space');
+      assert.equal(await option.isChecked(), !enabled);
+      const diff = await pixelDifference(page, normalFrame, await snapshot(page, tools));
+      assert.ok(diff.changed > 16, `Настройка «${label}» меняет кадр 3D (${JSON.stringify(diff)}).`);
+      changed[label] = diff.changed;
+      await option.press('Space');
+    }
+    const restored = await pixelDifference(page, normalFrame, await snapshot(page, tools));
+    assert.ok(restored.changed <= restored.pixels * .001 && restored.meanRgbDelta <= .015,
+      'Возврат настроек восстанавливает прежнее изображение.');
+    await page.keyboard.press('Escape');
+    await tools.waitFor({ state: 'hidden' });
+    assert.ok(await canvas.evaluate((current, initial) => current === initial, original));
+    assert.deepEqual(reloads, []);
+    return changed;
+  } finally { page.off('request', observe); }
 }
 
 function members(scene, group) {
@@ -231,6 +239,7 @@ try {
   const unchanged = (await json(await owner.request.get(projectPath), 200)).project;
   assert.equal(unchanged.revisions[0].id, revision, 'Инструменты просмотра не создают новую редакцию');
   const ownerXray = await checkXray(page, restored);
+  const presentation = await checkPresentation(page, restored);
 
   const published = await json(await owner.request.post(projectPath + '/review', { data: { revisionId: revision } }), 201);
   token = published.token;
@@ -279,7 +288,7 @@ try {
   const movingParts = block.parts.length;
   console.log(JSON.stringify({ scenario: 'cad-view-tools', status: 'passed', project: project.id, revision,
     movingParts, stationaryParts: totalParts - movingParts, reversible: true, originalStayedPrivate: true,
-    xray: { owner: ownerXray.changed, guest: guestXray.changed },
+    xray: { owner: ownerXray.changed, guest: guestXray.changed }, presentation,
     pixelDifferences: { opening: openingDiff, spread: spreadDiff, restored: restoreDiff, repeated: repeatedDiff, guest: guestDiff },
     snapshotSha256: createHash('sha256').update(spread).digest('hex') }));
 } catch (failure) {

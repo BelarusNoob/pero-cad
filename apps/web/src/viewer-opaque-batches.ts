@@ -22,6 +22,7 @@ type Batch = MergedBatch | InstanceBatch;
 
 export interface ViewerOpaqueBatches {
   setEnabled(enabled: boolean): void;
+  setReceiveShadow(receive: boolean): void;
   update(mesh: T.Mesh): void;
   flush(camera?: T.Camera): void;
   close(): void;
@@ -241,6 +242,7 @@ export function createViewerOpaqueBatches(parent: T.Object3D, meshes: readonly T
   const instanceParentWorld = parent.matrixWorld.clone();
   const sourceWorld = new T.Matrix4();
   let enabled = false;
+  let receiveShadow = false;
   let closed = false;
   function updateSource(source: Source) {
     const { mesh, batch } = source;
@@ -290,6 +292,11 @@ export function createViewerOpaqueBatches(parent: T.Object3D, meshes: readonly T
         if (!enabled) batch.mesh.visible = false;
         for (const source of batch.sources) updateSource(source);
       }
+    },
+    setReceiveShadow(receive) {
+      if (receive === receiveShadow) return;
+      receiveShadow = receive;
+      for (const batch of batches) batch.mesh.receiveShadow = receive;
     },
     update(mesh) {
       const source = sources.get(mesh);

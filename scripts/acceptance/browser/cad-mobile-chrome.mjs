@@ -295,6 +295,21 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await model.and(page.locator('[data-camera-view="bottom"]')).waitFor();
     await page.getByRole('button', { name: 'Изометрия', exact: true }).click();
     const tools = page.getByRole('complementary', { name: 'Инструменты модели', exact: true });
+    const outlines = tools.getByRole('switch', { name: 'Контуры деталей', exact: true });
+    const grid = tools.getByRole('switch', { name: 'Сетка основания', exact: true });
+    const outlineLabel = tools.getByText('Контуры деталей', { exact: true });
+    assert.ok(await outlineLabel.isVisible(), 'Контуры можно переключить в боковой панели.');
+    assert.ok(await tools.getByRole('switch', { name: 'Текстуры', exact: true }).isChecked());
+    assert.equal(await tools.getByRole('switch', { name: 'Тени', exact: true }).isChecked(), false);
+    assert.equal(await tools.getByRole('switch', { name: 'Номера деталей', exact: true }).isChecked(), false);
+    await outlines.click();
+    assert.equal(await outlines.isChecked(), false);
+    assert.ok(await grid.isChecked(), 'Выключение контуров сохраняет сетку.');
+    await grid.click();
+    assert.equal(await grid.isChecked(), false);
+    await grid.click();
+    assert.equal(await grid.isChecked(), true);
+    assert.equal(await outlines.isChecked(), false, 'Переключение сетки сохраняет настройки контуров.');
     const sceneBox = await canvas.boundingBox();
     const toolsBox = await tools.boundingBox();
     assert.ok(sceneBox && toolsBox && toolsBox.x >= sceneBox.x + sceneBox.width && toolsBox.y <= sceneBox.y + 55,
@@ -324,6 +339,14 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await drawingButton.and(page.locator(':focus')).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     await tools.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Меню инструментов 3D', exact: true }).click();
+    const viewTools = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
+    await selectViewerTab(viewTools, 'Вид');
+    const narrowOutlines = viewTools.getByRole('switch', { name: 'Контуры деталей', exact: true });
+    assert.equal(await narrowOutlines.isChecked(), false, 'Мобильный раздел «Вид» сохраняет настройку контуров.');
+    await narrowOutlines.press('Space');
+    await page.keyboard.press('Escape');
+    await viewTools.waitFor({ state: 'hidden' });
     await page.getByRole('button', { name: 'Действия модели', exact: true }).click();
     const mobileActions = page.getByRole('dialog', { name: 'Действия модели', exact: true });
     assert.ok(await mobileActions.getByRole('checkbox', { name: 'Разрешить комментарии', exact: true }).isChecked());
@@ -331,6 +354,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await mobileActions.waitFor({ state: 'hidden' });
     await page.setViewportSize({ width: 1440, height: 900 });
     await tools.waitFor();
+    assert.ok(await outlines.isChecked(), 'Боковая панель отражает мобильную настройку.');
     assert.ok(await permission.isChecked(), 'Настройки публикации сохраняются при смене ширины.');
     assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas),
       'Переход между боковой панелью и выдвижным меню сохраняет исходный холст.');

@@ -4,7 +4,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { millimetres } from './format';
 import { bounds, cameraDirection, floorY, groupHierarchy, partGroup, sceneParts, viewerDepthSign } from './geometry';
 import type { View } from './geometry';
-import { fastenerPartIds } from './part-tree';
+import { displayPartNumber, fastenerPartIds } from './part-tree';
 import { pero, selectionColors } from './pero-colors';
 import { plannerCatalogDragType } from './planner-placement-editor-types';
 import type { PlacementEditor, PlacementHint } from './planner-placement-editor-types';
@@ -26,8 +26,12 @@ import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
 import { createViewerOpaqueBatches, opaqueBatchSourceLayer } from './viewer-opaque-batches';
 import type { ViewerOpaqueBatches } from './viewer-opaque-batches';
+import { drawViewerPartNumbers } from './viewer-part-numbers';
+import type { ViewerPartNumberCandidate } from './viewer-part-numbers';
 import { createViewerRayCandidates } from './viewer-ray-candidates';
 import { createViewerSection } from './viewer-section';
+import { createViewerShadows } from './viewer-shadows';
+import { createViewerSurfaceTextures } from './viewer-surface-textures';
 import { disposeScene, isPrimaryGlbPrimitive, loadLocalGlb, loadReviewTexture, readGlbNativeEdges } from './three-assets';
 import type { CameraAngle, GlbNativeEdges } from './three-assets';
 import { createWallEditorOverlay, floorPointAt, wallCentimetres, wallLengthMm } from './wall-editor-overlay';
@@ -36,6 +40,18 @@ export type { ViewerMeasurementOptions, ViewerMeasurementPoint } from './viewer-
 
 type Group = ReturnType<typeof partGroup>;
 export type PanelStyle = 'wire' | 'white' | 'color' | 'xray';
+
+export interface ViewerDisplayPreferences {
+  outlines: boolean;
+  grid: boolean;
+  textures: boolean;
+  shadows: boolean;
+  partNumbers: boolean;
+}
+
+export const viewerDisplayDefaults: Readonly<ViewerDisplayPreferences> = {
+  outlines: true, grid: true, textures: true, shadows: false, partNumbers: false,
+};
 
 export interface DisplayOptions {
   groups: Record<Group, boolean>;
@@ -46,6 +62,7 @@ export interface DisplayOptions {
   dark: boolean;
   panelStyle: PanelStyle;
   motionTargets: MotionTargets;
+  presentation?: ViewerDisplayPreferences;
 }
 
 interface PartMesh extends ReviewMesh {
@@ -194,6 +211,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   fill.position.set(4, 2, 5);
   world.add(hemisphere, key, rim, fill);
   for (const node of [world, modelFrame, grid, hemisphere, key, rim, fill]) fixLocalMatrix(node);
+  const shadows = createViewerShadows(renderer, world, key, center, floor,
+    Math.max(.05, fitDiagonal / 2 + explosionPlan.reach), coarsePointer);
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
 
@@ -220,6 +239,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const invisible = new T.MeshBasicMaterial({ visible: false });
   const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selectedLine, fastenerEdge, fastenerWire, selection, white, invisible]);
   const xrayMaterials = new Map<T.Material, { material: T.Material; release: () => void }>();
+  const surfaceTextures = createViewerSurfaceTextures();
   const abort = new AbortController();
   const ray = new T.Raycaster();
   const canBatchOpaqueMeshes = coarsePointer && !section;
@@ -250,6 +270,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   };
   let previewToken = 0;
   let options = initial;
+  let numberLabels: Map<string, string> | undefined;
   let explosionAmount = 0;
   let explosionAnchors = new Map<string, Set<T.Object3D>>();
   let moveExplosion: ReturnType<typeof bindExplosion> | undefined;
@@ -394,7 +415,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   function renderNow() {
     cameraDirty = false;
     if (opaqueBatches) {
-      opaqueBatches.setEnabled(options.panelStyle === 'color' && !explosionAmount && motionPlayer.settled &&
+      // Теневая карта видит и исходные сетки вне фрустума пользовательской камеры.
+      opaqueBatches.setEnabled(!shadows.pending && options.panelStyle === 'color' && !explosionAmount && motionPlayer.settled &&
         motionPlayer.atBase && !wallEditor?.active && !placementEditor);
       opaqueBatches.flush(camera);
     }
@@ -411,7 +433,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     context.textBaseline = 'middle';
     const authored = measurements.showAuthored ? scene.authoredDimensions ?? [] : [];
     const points = measurements.enabled && phase === 'ready' && motionPlayer.settled && !explosionAmount ? measurements.points : [];
-    const obstacles = options.dimensions || wallEditor?.active || authored.length || points.length ? measurementObstacles() : [];
+    const showPartNumbers = options.presentation?.partNumbers === true;
+    const obstacles = options.dimensions || wallEditor?.active || authored.length || points.length || showPartNumbers ? measurementObstacles() : [];
     const fixed: FixedMeasurements = { captions: [], strokes: [], obstacles };
     if (wallEditor?.active && wallEditor.draft && currentView === 'top') {
       const { start, end } = wallEditor.draft;
@@ -421,7 +444,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     }
     if (options.dimensions) drawOverallDimensions(context, fixed);
     if (authored.length || points.length) drawViewerMeasurements(context, { authored, points, project: projectMeasurement,
-      width: cssWidth, height: cssHeight, dark: options.dark, fixedStrokes: fixed.strokes, obstacles: fixed.obstacles });
+      width: cssWidth, height: cssHeight, dark: options.dark, fixedStrokes: fixed.strokes, obstacles: fixed.obstacles,
+      labelObstacles: showPartNumbers ? fixed.obstacles : undefined });
     for (const { text, box: { left, top, right, bottom } } of fixed.captions) {
       context.fillStyle = options.dark ? pero[8] : pero[0];
       context.beginPath();
@@ -430,6 +454,31 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       context.fillStyle = accent;
       context.fillText(text, (left + right) / 2, (top + bottom) / 2 + .5);
     }
+    if (showPartNumbers && model) drawNumbers(context, fixed.obstacles);
+  }
+
+  function drawNumbers(context: CanvasRenderingContext2D, obstacles: ScreenRect[]) {
+    numberLabels ??= new Map(sourceParts.map((part, ordinal) => [part.id, displayPartNumber(part, ordinal + 1)]));
+    const candidates: ViewerPartNumberCandidate[] = [];
+    const point = new T.Vector3();
+    for (const [id, number] of numberLabels) {
+      const records = recordsByPart.get(id);
+      const record = records?.find(item => !('mesh' in item) || item.primary) ?? records?.[0];
+      if (!record) continue;
+      const object = 'mesh' in record ? record.mesh : record.line;
+      if (!visibleObject(object)) continue;
+      if (!object.geometry.boundingSphere) object.geometry.computeBoundingSphere();
+      const sphere = object.geometry.boundingSphere;
+      if (!sphere) continue;
+      point.copy(sphere.center).applyMatrix4(object.matrixWorld);
+      if (section && !section.contains(point, id)) continue;
+      point.project(camera);
+      if (!Number.isFinite(point.x + point.y + point.z) || Math.max(Math.abs(point.x), Math.abs(point.y), Math.abs(point.z)) > 1) continue;
+      candidates.push({ id, number, x: (point.x + 1) * cssWidth / 2, y: (1 - point.y) * cssHeight / 2,
+        depth: point.z, selected: id === options.selected });
+    }
+    obstacles.push({ left: 0, right: 68, top: Math.max(0, cssHeight - 64), bottom: cssHeight });
+    drawViewerPartNumbers(context, { candidates, width: cssWidth, height: cssHeight, obstacles, dark: options.dark });
   }
 
   function drawOverallDimensions(context: CanvasRenderingContext2D, fixed: FixedMeasurements) {
@@ -765,6 +814,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function applyDisplay(part: PartMesh) {
+    const previousVisible = part.mesh.visible, previousMaterial = part.mesh.material;
     part.mesh.visible = partVisible(part.id);
     const selected = options.selected === part.id;
     const wire = options.panelStyle === 'wire';
@@ -778,11 +828,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     else if (options.panelStyle === 'xray' && !selected && !opaqueFasteners.has(part.id)) {
       paint = Array.isArray(base) ? base.map(xrayMaterial) : xrayMaterial(base);
     }
+    if (options.presentation?.textures === false) paint = Array.isArray(paint) ? paint.map(surfaceTextures.flat) : surfaceTextures.flat(paint);
     part.mesh.material = section?.clipMaterials(paint, part.id) ?? paint;
+    shadows.updateMesh(part.mesh, previousVisible, previousMaterial);
     opaqueBatches?.update(part.mesh);
     const highlighted = part.mesh.visible && highlightedFasteners.has(part.id);
     if (part.edges) {
-      part.edges.visible = part.mesh.visible;
+      part.edges.visible = part.mesh.visible && (options.presentation?.outlines !== false || wire || selected || highlighted);
       const edge = selected ? selectedEdge : highlighted ? fastenerEdge : wire ? wireEdge : standardEdge;
       part.edges.material = section?.clipMaterial(edge, part.id) ?? edge;
     }
@@ -829,6 +881,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       moveExplosion = bindExplosion(modelFrame, model, explosionAnchors, explosionPlan.offsets);
     moveExplosion?.(explosionAmount);
     section?.moved();
+    shadows.invalidate();
   }
 
   function setExplosion(amount: number) {
@@ -871,6 +924,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const leaveXray = options.panelStyle === 'xray' && next.panelStyle !== 'xray';
     const appearanceChanged = options.dark !== next.dark;
     options = next;
+    shadows.setEnabled(next.presentation?.shadows === true);
+    opaqueBatches?.setReceiveShadow(shadows.enabled);
+    updateGrid();
     section?.setFillOpacity(next.panelStyle === 'wire' ? 0 : next.panelStyle === 'xray' ? xrayOpacity : 1);
     const motionChanged = motionPlayer.setTargets(next.motionTargets, performance.now(), reducedMotion.matches);
     if (motionChanged) updateMotionDisplay();
@@ -1131,6 +1187,12 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     hoverPointer = undefined;
   }
 
+  function updateGrid() {
+    const enabled = options.presentation?.grid !== false;
+    grid.visible = enabled && !wallEditor;
+    wallLayer?.setGridVisible(enabled);
+  }
+
   function setWallEditor(next: WallEditor | undefined, editingLength = false) {
     if (next?.active && !wallEditor?.active) {
       stopPlacementFrame();
@@ -1144,7 +1206,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       modelFrame.add(wallLayer.group);
     }
     wallLayer?.update(next, !savedRoomWalls || next?.replaceWalls === true);
-    grid.visible = !next;
+    updateGrid();
     if (!drawingWalls() || lengthEditing) stopHover();
     updatePointerControls();
     renderNow();
@@ -1589,9 +1651,11 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       previews.clear();
       restoreMaterials();
       clearXrayMaterials();
+      surfaceTextures.close();
       wallLayer?.close();
       placementLayer?.close();
       section?.close();
+      shadows.close();
       disposeScene(world, sharedMaterials);
       for (const material of sharedMaterials) material.dispose();
       reflection?.dispose();

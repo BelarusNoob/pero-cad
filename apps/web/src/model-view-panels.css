@@ -119,6 +119,13 @@
 }
 
 .viewer-tools-panel { min-width: 0; }
+.viewer-presentation .mantine-Switch-body {
+  align-items: center;
+  justify-content: space-between;
+  min-block-size: 40px;
+}
+.viewer-presentation .mantine-Switch-labelWrapper { flex: 1; min-inline-size: 0; }
+.viewer-compact-panel .viewer-presentation .mantine-Switch-body { min-block-size: 44px; }
 .viewer-tools-heading, .viewer-motion-row {
   display: flex;
   justify-content: space-between;

@@ -32,6 +32,14 @@ it('различает совпадающие ID модуля и группы, �
   expect(fallback.nodes[0].children?.[0].children).toMatchObject([{ value: 'part:b', number: '2' }]);
 });
 
+it('использует исходный номер с нулями или порядковый номер для дерева и 3D', async () => {
+  const { displayPartNumber } = await import('../../apps/web/src/part-tree.js');
+  expect(displayPartNumber({ sourcePartNumber: ' 0014 ' }, 3)).toBe('0014');
+  expect(displayPartNumber({ sourcePartNumber: '0' }, 3)).toBe('0');
+  expect(displayPartNumber({ sourcePartNumber: '  ' }, 3)).toBe('3');
+  expect(displayPartNumber({}, 12)).toBe('12');
+});
+
 it('разрывает циклы групп, сохраняет детали старых сцен и выделяет крепёж только по роли', async () => {
   const { buildPartTree, fastenerPartIds } = await import('../../apps/web/src/part-tree.js');
   const panels = [part('f', 'Винт', 'a', undefined, 'fastener'), part('m', 'Крепёж', 'b', undefined, 'component'),

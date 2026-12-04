@@ -2,6 +2,7 @@ import * as T from 'three';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createViewer } from '../../apps/web/src/three-viewer.js';
 import type { DisplayOptions, ViewerDimensions, ViewerState } from '../../apps/web/src/three-viewer.js';
+import { applyGlbProjectiveTextures, hasProjectiveTexture } from '../../apps/web/src/three-projective-texture.js';
 import type { Motion, Panel, Scene, Vec3 } from '../../apps/web/src/types.js';
 import { bindExplosion, planExplosion } from '../../apps/web/src/viewer-explosion.js';
 
@@ -12,12 +13,14 @@ const hooks = vi.hoisted(() => ({
   animate: vi.fn<(frame: ((time: number) => void) | null) => void>(),
   cameraChanged: vi.fn<() => void>(),
   damping: vi.fn<() => boolean>(),
+  shadowFrame: vi.fn<(world: T.Scene) => void>(),
 }));
 
 vi.mock('three', async importOriginal => {
   const actual = await importOriginal<typeof T>();
   class Renderer {
     private pixelRatio = 1;
+    shadowMap = { enabled: false, autoUpdate: true, needsUpdate: false };
     domElement = Object.assign(new EventTarget(), { style: {}, setAttribute() {}, remove() {}, width: 0, height: 0,
       ownerDocument: document });
     constructor(options: T.WebGLRendererParameters) { hooks.createRenderer(options, this.domElement as unknown as HTMLCanvasElement); }
@@ -32,6 +35,10 @@ vi.mock('three', async importOriginal => {
     render(world: T.Scene, camera: Camera) {
       world.updateMatrixWorld();
       camera.updateMatrixWorld();
+      if (this.shadowMap.enabled && (this.shadowMap.autoUpdate || this.shadowMap.needsUpdate)) {
+        hooks.shadowFrame(world);
+        this.shadowMap.needsUpdate = false;
+      }
       hooks.render(world, camera);
     }
     dispose() {}
@@ -67,6 +74,7 @@ const initial: DisplayOptions = {
   groups: { board: true, front: true, back: true, component: true }, hidden: new Set(), hiddenGroups: new Set(),
   dimensions: true, dark: false, panelStyle: 'color', motionTargets: new Map(),
 };
+const presentation = { outlines: true, grid: true, textures: true, shadows: false, partNumbers: false };
 
 const createPart = (id: string, moduleId: string, min: Vec3, max: Vec3): Panel => ({
   id, moduleId, name: id, materialId: 'stock', min, max, plane: 'xy',
@@ -132,7 +140,8 @@ function fixture(withPreview = true, reducedMotion = true, coarsePointer = false
   };
   vi.stubGlobal('document', { createElement: vi.fn(() => snapshot) });
   const paint = { setTransform() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, roundRect() {}, fill() {},
-    setLineDash() {}, clearRect() { output.push('overlay'); }, fillText: vi.fn<(value: string, x: number, y: number) => void>(),
+    setLineDash() {}, save() {}, restore() {}, clearRect() { output.push('overlay'); },
+    fillText: vi.fn<(value: string, x: number, y: number) => void>(),
     measureText(text: string) { return { width: text.length * 5 }; } };
   const overlay = { width: 0, height: 0, getContext: () => paint } as unknown as HTMLCanvasElement;
   hooks.render.mockImplementation(() => { output.push('render'); });
@@ -357,6 +366,146 @@ it('выделяет выбранную деталь оттенком PERO и о
   f.viewer.setOptions({ ...initial, selected: 'door', dark: true });
   expect(f.full.door.material.color.getHexString()).toBe('ada7a1');
   expect(f.full.drawer.material).toBe(original);
+});
+
+it('скрывает обычные контуры и сетку независимо, оставляя выбранный контур, крепёж и каркас', () => {
+  const f = fixture();
+  hooks.animate.mock.lastCall![0]?.(16);
+  const grid = hooks.render.mock.lastCall![0].children.find(node => node instanceof T.GridHelper)!;
+  const outline = f.preview.door.children.find(node => node instanceof T.LineSegments)!;
+  const drawer = f.preview.drawer.children.find(node => node instanceof T.LineSegments)!;
+  expect(grid.visible).toBe(true);
+  expect(outline.visible).toBe(true);
+
+  f.viewer.setOptions({ ...initial, presentation: { ...presentation, outlines: false } });
+  expect(grid.visible).toBe(true);
+  expect(outline.visible).toBe(false);
+  f.viewer.setOptions({ ...initial, presentation: { ...presentation, outlines: false, grid: false } });
+  expect(grid.visible).toBe(false);
+  f.viewer.setSelected('door');
+  f.viewer.setFastenerHighlight(['drawer']);
+  expect(outline.visible).toBe(true);
+  expect(drawer.visible).toBe(true);
+  f.viewer.setFastenerHighlight([]);
+  expect(drawer.visible).toBe(false);
+  f.viewer.setOptions({ ...initial, panelStyle: 'wire', presentation: { ...presentation, outlines: false, grid: false } });
+  expect(outline.visible).toBe(true);
+  expect(drawer.visible).toBe(true);
+  expect(f.preview.door.material.visible).toBe(false);
+});
+
+it('выключает обе сетки редактора стен и сохраняет черновик и оси', () => {
+  const f = fixture();
+  const start = { id: 'a', xMm: 0, zMm: 0 }, end = { id: 'b', xMm: 1000, zMm: 0 };
+  f.viewer.setWallEditor({ active: true, heightMm: 2500, wallThicknessMm: 100,
+    graph: { vertices: [start, end], walls: [{ id: 'a-b', startVertexId: 'a', endVertexId: 'b' }] },
+    draft: { start, end }, onPoint() {}, onHover() {}, onCancel() {}, onSetLength() {} });
+  f.viewer.setView('top');
+  const world = hooks.render.mock.lastCall![0];
+  const editor = world.getObjectByName('wall-editor-grid')!.parent!;
+  const grids = editor.children.filter(node => node instanceof T.GridHelper);
+  expect(grids.map(grid => grid.visible)).toEqual([true, true]);
+
+  f.paint.fillText.mockClear();
+  f.viewer.setOptions({ ...initial, presentation: { ...presentation, grid: false } });
+  expect(grids.map(grid => grid.visible)).toEqual([false, false]);
+  expect(editor.getObjectByName('wall-editor-draft')?.visible).toBe(true);
+  expect(f.paint.fillText.mock.calls.some(([label]) => label === 'X')).toBe(true);
+
+  f.viewer.setOptions(initial);
+  expect(grids.map(grid => grid.visible)).toEqual([true, true]);
+});
+
+it('восстанавливает исходную текстуру без загрузки и сохраняет альфу и шейдер проекции', async () => {
+  const f = fixture(false);
+  const drawer = f.full.drawer.material;
+  const door = f.full.door.material;
+  const mask = f.full.bolt.material;
+  const wood = new T.Texture(), glass = new T.Texture();
+  drawer.map = wood;
+  drawer.color.setHex(0x9a7849);
+  door.map = glass;
+  door.transparent = true;
+  door.opacity = .55;
+  mask.map = glass;
+  mask.alphaTest = .5;
+  for (const { geometry } of [f.full.door, f.full.bolt]) {
+    geometry.setAttribute('_pero_q', new T.Float32BufferAttribute(new Float32Array(geometry.getAttribute('position').count).fill(1), 1));
+  }
+  applyGlbProjectiveTextures([f.full.root]);
+  expect(hasProjectiveTexture(mask)).toBe(true);
+  await f.attach();
+
+  f.viewer.setOptions({ ...initial, presentation: { ...presentation, textures: false, shadows: true } });
+  expect(f.full.drawer.material.map).toBeNull();
+  expect(f.full.drawer.material.color.getHex()).toBe(0x9a7849);
+  expect(drawer.map).toBe(wood);
+  const plainGlass = f.full.door.material;
+  expect(plainGlass).not.toBe(door);
+  expect(plainGlass).toMatchObject({ transparent: true, opacity: .55, map: glass });
+  const shader = { vertexShader: '#include <uv_vertex>', fragmentShader: '#include <map_fragment>' } as
+    Parameters<T.Material['onBeforeCompile']>[0];
+  plainGlass.onBeforeCompile(shader, {} as T.WebGLRenderer);
+  expect(shader.fragmentShader).toContain('peroMapUvQ.xy / peroMapUvQ.z');
+  expect(shader.fragmentShader).toContain('diffuseColor.a *= sampledDiffuseColor.a;');
+  expect(shader.fragmentShader).not.toContain('diffuseColor *= sampledDiffuseColor;');
+  expect(f.full.bolt.material.alphaTest).toBe(.5);
+  expect(hasProjectiveTexture(f.full.bolt.material)).toBe(true);
+  expect(f.full.bolt.castShadow).toBe(false);
+  expect(f.full.drawer.castShadow).toBe(true);
+
+  f.viewer.setOptions(initial);
+  expect(f.full.drawer.material).toBe(drawer);
+  expect(f.full.door.material).toBe(door);
+  expect(hooks.load).toHaveBeenCalledOnce();
+});
+
+it('пересчитывает ограниченную теневую карту при изменении модели и переиспользует её после смены камеры', () => {
+  const f = fixture();
+  expect(hooks.shadowFrame).not.toHaveBeenCalled();
+  const display = { ...initial, presentation: { ...presentation, shadows: true } };
+  f.viewer.setOptions(display);
+  expect(hooks.shadowFrame).toHaveBeenCalledTimes(1);
+  const shadowLight = hooks.shadowFrame.mock.lastCall![0].children.find(node => node instanceof T.DirectionalLight && node.castShadow);
+  if (!(shadowLight instanceof T.DirectionalLight)) throw Error('Нет теневого света.');
+  expect(shadowLight.shadow.mapSize.x).toBe(1024);
+  expect(f.preview.door.castShadow).toBe(true);
+  expect(f.preview.door.receiveShadow).toBe(true);
+
+  f.viewer.setView('front');
+  const frame = hooks.animate.mock.lastCall?.[0];
+  hooks.cameraChanged();
+  frame?.(16);
+  expect(hooks.shadowFrame).toHaveBeenCalledTimes(1);
+  f.viewer.setOptions({ ...display, hidden: new Set(['door']) });
+  expect(hooks.shadowFrame).toHaveBeenCalledTimes(2);
+  expect(f.preview.door.visible).toBe(false);
+  f.viewer.setOptions({ ...display, hidden: new Set(['door']), motionTargets: new Map([['slide', 1]]) });
+  expect(hooks.shadowFrame).toHaveBeenCalledTimes(3);
+  f.viewer.setOptions(initial);
+  f.viewer.setView('left');
+  expect(hooks.shadowFrame).toHaveBeenCalledTimes(3);
+});
+
+it('рисует номер детали только на 2D-слое и скрывает подпись вместе с деталью', () => {
+  const f = fixture(true, true, false, { ...scene, panels: [{ ...scene.panels[0], sourcePartNumber: 'Д-088' }, ...scene.panels.slice(1)] });
+  const world = hooks.render.mock.lastCall![0];
+  const count = () => {
+    let total = 0;
+    world.traverse(() => { total++; });
+    return total;
+  };
+  const objectCount = count();
+  const display = { ...initial, dimensions: false, presentation: { ...presentation, partNumbers: true } };
+  f.paint.fillText.mockClear();
+  f.viewer.setOptions(display);
+  expect(f.paint.fillText.mock.calls.map(([text]) => text)).toContain('Д-088');
+  expect(count()).toBe(objectCount);
+
+  f.paint.fillText.mockClear();
+  f.viewer.setOptions({ ...display, hidden: new Set(['door']) });
+  expect(f.paint.fillText.mock.calls.map(([text]) => text)).not.toContain('Д-088');
+  expect(count()).toBe(objectCount);
 });
 
 it('на большой сенсорной сцене сохраняет выбор и скрытие и отключает объединение для специальных режимов', async () => {

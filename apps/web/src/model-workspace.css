@@ -56,6 +56,10 @@
 
 .model-workspace-tools > .mantine-ScrollArea-root { flex: 1; min-block-size: 0; }
 .model-workspace-tools .cad-actions > :is(.button, .cad-revision, .mantine-Button-root) { max-inline-size: 100%; }
+.model-workspace-tools-heading,
+.model-workspace-display-controls { padding: var(--mantine-spacing-sm); }
+.model-workspace-display-controls { border-block-end: 1px solid var(--line); }
+.model-workspace-display-controls:empty { display: none; }
 
 .model-workspace .viewport .cad-viewport-utilities {
   position: absolute;

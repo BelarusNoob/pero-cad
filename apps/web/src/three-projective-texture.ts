@@ -14,6 +14,10 @@ export function hasProjectiveTexture(material: Material): boolean {
   return !!colorMap(material) && projectionShaders.has(material.onBeforeCompile);
 }
 
+export function inheritProjectiveTextureShader(source: Material, target: Material) {
+  if (hasProjectiveTexture(source) && colorMap(source) === colorMap(target)) projectionShaders.add(target.onBeforeCompile);
+}
+
 export function copyProjectiveTexture(source: Material, target: Material) {
   if (!hasProjectiveTexture(source) || colorMap(source) !== colorMap(target)) return;
   target.onBeforeCompile = source.onBeforeCompile;
