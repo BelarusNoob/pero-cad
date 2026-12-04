@@ -45,10 +45,16 @@ export function registerWebStatic(app: FastifyInstance, staticRoot: string) {
     reply.header('Content-Security-Policy', "frame-ancestors 'self' https:");
     return sendFile(reply, join(staticRoot, 'index.html'), 'no-cache');
   });
-  app.get('/favicon.svg', { config }, async (_request, reply) => sendFile(reply, join(staticRoot, 'favicon.svg'), 'no-cache'));
   app.get('/robots.txt', { config }, async (_request, reply) => sendFile(reply, join(staticRoot, 'robots.txt'), 'no-cache'));
-  for (const file of ['manifest.webmanifest', 'sw.js']) {
-    app.get('/' + file, { config }, async (_request, reply) => {
+  const favicon = 'assets/pero-pwa-v2-favicon.svg';
+  const publicFiles = {
+    '/favicon.svg': favicon,
+    [`/${favicon}`]: favicon,
+    '/manifest.webmanifest': 'manifest.webmanifest',
+    '/sw.js': 'sw.js',
+  };
+  for (const [url, file] of Object.entries(publicFiles)) {
+    app.get(url, { config }, async (_request, reply) => {
       reply.header('X-Robots-Tag', 'noindex, nofollow');
       return sendFile(reply, join(staticRoot, file), 'no-cache');
     });

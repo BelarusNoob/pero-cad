@@ -3,8 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const publicShellAssets = Object.freeze([
-  'favicon.svg',
   'manifest.webmanifest',
+  'assets/pero-pwa-v2-favicon.svg',
   'assets/pero-pwa-v2-192.png',
   'assets/pero-pwa-v2-512.png',
   'assets/pero-pwa-v2-maskable.png',

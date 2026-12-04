@@ -9,7 +9,7 @@ import { registerWebStatic } from '../../apps/api/src/web/static.js';
 const webPublic = new URL('../../apps/web/public/', import.meta.url);
 
 it('использует тёплый белый и графит в значке вкладки', async () => {
-  const svg = await readFile(new URL('favicon.svg', webPublic), 'utf8');
+  const svg = await readFile(new URL('assets/pero-pwa-v2-favicon.svg', webPublic), 'utf8');
   expect(svg).toContain('fill="#F3F0EC"');
   expect(svg).toContain('stroke="#0B1012"');
 });
@@ -23,6 +23,7 @@ it('обновляет адреса значков установленного 
     '/assets/pero-pwa-v2-192.png', '/assets/pero-pwa-v2-512.png', '/assets/pero-pwa-v2-maskable.png',
   ]);
   const html = await readFile(new URL('../index.html', webPublic), 'utf8');
+  expect(html).toContain('href="/assets/pero-pwa-v2-favicon.svg"');
   expect(html).toContain('href="/assets/pero-pwa-v2-apple.png"');
 });
 
@@ -54,7 +55,8 @@ it.each(['edge.Caddyfile', 'staging-edge.Caddyfile'])('%s пропускает �
 it('выдаёт манифест, service worker и стабильную иконку с обновляемыми заголовками', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pero-pwa-static-'));
   const assets = join(root, 'assets');
-  const files = [join(root, 'manifest.webmanifest'), join(root, 'sw.js'), join(assets, 'pero-pwa-v2-192.png')];
+  const files = [join(root, 'manifest.webmanifest'), join(root, 'sw.js'),
+    join(assets, 'pero-pwa-v2-favicon.svg'), join(assets, 'pero-pwa-v2-192.png')];
   const app = Fastify();
   try {
     await mkdir(assets);
@@ -62,6 +64,7 @@ it('выдаёт манифест, service worker и стабильную ико
     registerWebStatic(app, root);
     for (const [url, type] of [
       ['/manifest.webmanifest', 'application/manifest+json'], ['/sw.js', 'text/javascript'],
+      ['/assets/pero-pwa-v2-favicon.svg', 'image/svg+xml'], ['/favicon.svg', 'image/svg+xml'],
       ['/assets/pero-pwa-v2-192.png', 'image/png'], ['/assets/pero-pwa-192.png', 'image/png'],
     ]) {
       const response = await app.inject({ method: 'GET', url });
