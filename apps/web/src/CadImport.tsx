@@ -1,8 +1,9 @@
-import { ActionIcon, Alert, Box as MantineBox, Button, Divider, Drawer, FileButton, Group, Progress, Stack, Text, Title } from '@mantine/core';
+import { ActionIcon, Alert, Box as MantineBox, Button, Divider, Drawer, FileButton, Group, Progress, ScrollArea, Stack, Text, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FilePenLine, FolderOpen, Layers, LoaderCircle, QrCode, ScanLine, Scissors, Upload, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { ApiError, errorText } from './api';
 import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
 import { CadCollectionLayout } from './CadCollection';
@@ -348,10 +349,11 @@ type TextureEditor = {
 };
 
 function CadRevisionView({ projectId, revision, dark, appearance, motions, textureEditor, checks, onExpired, focusPartId,
-  focusPartKey, scan, scanAction, compactWorkspace, compactActions }: {
+  focusPartKey, scan, scanAction, compactWorkspace, compactActions, sidebarNotices }: {
   projectId: string; revision: CadRevision; dark: boolean; onExpired: SessionExpired;
   compactWorkspace: boolean;
   compactActions?: CompactWorkspaceActions;
+  sidebarNotices: HTMLDivElement | null;
   scanAction?: ReactNode;
   focusPartId?: string;
   focusPartKey?: number;
@@ -385,7 +387,7 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
   </>;
   return <>
     {checksPanel}
-    {!compactWorkspace && notices}
+    {!compactWorkspace && sidebarNotices && createPortal(notices, sidebarNotices)}
     {archive.error && <CadReadError message={archive.error} onRetry={() => archive.refresh()} />}
     {base.failed && <CadReadError message="Не удалось показать сохранённые декоры." onRetry={base.retry} />}
     {scan && <Suspense fallback={<div className="cad-status" role="status">Загружаем считывание бирок…</div>}>
@@ -412,8 +414,9 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
 function noPoll() { return false; }
 
 function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActions, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
-  incomingTextures, onTexturesClosed, onModels, onRevision, onExpired, onSketch }: {
+  account, incomingTextures, onTexturesClosed, onModels, onRevision, onExpired, onSketch }: {
   id: string; revisionId?: string; dark: boolean; compact: boolean; compactActions: boolean; assignmentsEnabled: boolean;
+  account: ReactNode;
   focusPartId?: string;
   trackAssignmentRequest: (signal: AbortSignal) => () => boolean;
   trackReviewRequest: (signal: AbortSignal) => () => boolean;
@@ -428,6 +431,20 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
   const info = useCadRead(read, pending, onExpired);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [sidebarNotices, setSidebarNotices] = useState<HTMLDivElement | null>(null);
+  const publicationHostRef = useRef<HTMLDivElement | null>(null);
+  const [publicationHost, setPublicationHost] = useState<HTMLDivElement | null>(null);
+  const placePublication = useCallback((slot: HTMLDivElement | null) => {
+    if (!slot) return;
+    // Один контейнер портала сохраняет поля, раскрытые секции и текущие запросы формы.
+    const host = publicationHostRef.current ?? slot.ownerDocument.createElement('div');
+    if (!publicationHostRef.current) {
+      publicationHostRef.current = host;
+      setPublicationHost(host);
+    }
+    slot.append(host);
+    return () => { if (host.parentElement === slot) host.remove(); };
+  }, []);
   const toolsTrigger = useRef<HTMLButtonElement>(null);
   const actionOrigin = useRef<(() => HTMLButtonElement | null) | null>(null);
   const focusAfterAction = useCallback((fallback: HTMLButtonElement | null) =>
@@ -652,23 +669,57 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
       Загруженные модели
     </Button>
   </Drawer>;
+  const desktopActions = (share: ReactNode) => <aside className="cad-import-sidebar" aria-label="Инструменты модели">
+    <ScrollArea type="auto" scrollbars="y" scrollbarSize={8} offsetScrollbars overscrollBehavior="contain" viewportProps={{ tabIndex: 0 }}>
+      <Stack gap="md" p="sm" className="cad-import-sidebar-content">
+        {revision && <Stack component="section" gap={6}>
+          <Text component="h2" size="sm" fw={650}>Редакции</Text>
+          <div className="cad-actions">{revisionActions(closeOwnerActions)}</div>
+        </Stack>}
+        {reportScope && <>
+          <Stack component="section" gap={6}>
+            <Text component="h2" size="sm" fw={650}>Чертежи и бирки</Text>
+            <div className="cad-actions">{drawingActions(closeOwnerActions)}</div>
+          </Stack>
+          <Stack component="section" gap={6}>
+            <Text component="h2" size="sm" fw={650}>Производство</Text>
+            <div className="cad-actions">{productionActions(closeOwnerActions)}</div>
+          </Stack>
+        </>}
+        <Stack component="section" gap={6}>
+          <Text component="h2" size="sm" fw={650}>Проект</Text>
+          <div className="cad-actions">{projectActions(closeOwnerActions)}</div>
+        </Stack>
+        {share && <Stack component="section" gap={6}>
+          <Text component="h2" size="sm" fw={650}>Публикация</Text>
+          {share}
+        </Stack>}
+        <div ref={setSidebarNotices} className="cad-import-sidebar-notices" />
+      </Stack>
+    </ScrollArea>
+  </aside>;
+  const renderActions = (share: ReactNode) => {
+    const slot = share ? <div ref={placePublication} /> : null;
+    return <>
+      {compactActions ? mobileActions(slot) : desktopActions(slot)}
+      {share && publicationHost && createPortal(share, publicationHost, 'cad-publication')}
+    </>;
+  };
+  const backLabel = compactActions ? 'К загруженным моделям' : 'Загруженные модели';
   return <main className="cad-workspace workspace">
-    <div className={compactActions ? 'cad-project-heading cad-import-compact-heading' : 'cad-project-heading'}>
-      {compactActions && <ActionIcon size={44} type="button" variant="default" aria-label="К загруженным моделям"
-        title="К загруженным моделям" onClick={onModels}><ArrowLeft size={17} aria-hidden="true" /></ActionIcon>}
+    <div className={`cad-project-heading${compactActions ? ' cad-import-compact-heading' : ' cad-import-desktop-heading'}`}>
+      <ActionIcon size={44} type="button" variant="default" aria-label={backLabel}
+        title={backLabel} onClick={onModels}><ArrowLeft size={17} aria-hidden="true" /></ActionIcon>
       <Stack gap={compactActions ? 0 : 4} className="cad-import-project-title">
-        <Title order={1} size="h3" title={compactActions ? project.name : undefined}>{project.name}</Title>
-        {revision && <Text c="dimmed" size={compactActions ? 'xs' : 'sm'}>
+        <Title order={1} size="h3" title={project.name}>{project.name}</Title>
+        {revision && <Text c="dimmed" size={compactActions ? 'xs' : 'sm'} title={compactActions ? undefined : revision.sourceName}>
           {compactActions ? `Редакция ${revisionNumber(revision.number)}` : revision.sourceName}
         </Text>}
       </Stack>
       {compactActions ? <Button ref={toolsTrigger} variant="default" size="sm" type="button" aria-label="Действия модели" onClick={() => setToolsOpen(true)}>
         Действия
-      </Button> : actions}
+      </Button> : account}
     </div>
-    {revision ? <CadShare projectId={id} revisionId={revision.id} selectedRevisionNumber={revision.number} onExpired={onExpired}
-      trackReviewRequest={trackReviewRequest} originalDownloadAvailable prefillLibraryPrice
-      renderContainer={compactActions ? mobileActions : undefined} /> : compactActions && mobileActions(null)}
     {selectedRevision && sheetOpenFor && sheetOpenFor === reportScope &&
       <ProductionSheetDialog key={reportScope} target={{ projectId: id, revisionId: selectedRevision.id }}
         number={selectedRevision.number} trackRequest={trackAssignmentRequest} onExpired={onExpired}
@@ -709,26 +760,30 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
     {uploadOpen && <CadUpload project={project} onExpired={onExpired} trackRequest={trackReviewRequest}
       onCancel={() => setUploadOpen(false)} onConflict={() => info.refresh()}
       onQueued={next => { info.refresh(next); setUploadOpen(false); onRevision(); }} />}
-    <section className="workspace-panel cad-review-view cad-import-view" aria-label="Просмотр модели">
-      {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
-        compactWorkspace={compactActions} compactActions={compactActions ? compactModelActions : undefined}
-        scanAction={compactActions && reportScope && <ActionIcon ref={viewportScanTrigger} size={44} type="button" variant="default"
-          title="Считать бирку" aria-label="Считать бирку" aria-haspopup="dialog" onClick={() => {
-            actionOrigin.current = () => viewportScanTrigger.current;
-            setScanOpenFor(reportScope);
-          }}>
-          <ScanLine size={18} aria-hidden="true" />
-        </ActionIcon>}
-        focusPartId={scanned?.partId ?? (revisionId === revision.id ? focusPartId : undefined)} focusPartKey={scanned?.key} scan={openScan}
-        checks={checksOpenFor && checksOpenFor === reportScope ? {
-          trackRequest: trackAssignmentRequest, onClose: () => setChecksOpenFor(undefined), focusAfterClose: focusAfterChecks,
-        } : undefined}
-        appearance={isCurrent ? { editable: editable && !texturesOpen, busy: mutation.busy,
-          onSave: changes => saveRevision({ kind: 'appearance', changes }), onStale: () => info.refresh() } : undefined}
-        motions={isCurrent ? { editable: editable && !texturesOpen, busy: mutation.busy, onSave: saveMotion } : undefined}
-        textureEditor={texturesOpen ? { initialFolder: textureScope.folder, compact, trackRequest: trackReviewRequest,
-          onClose: closeTextures, onSaved: saveTextures, onConflict: () => info.refresh() } : undefined} /> :
-        <div className="empty-state"><Box size={31} /><h2>{pending(project) ? 'Подготавливаем модель' : '3D-модель пока недоступна'}</h2></div>}
+    <section className={`workspace-panel cad-review-view cad-import-view${compactActions ? '' : ' cad-import-view-desktop'}`} aria-label="Просмотр модели">
+      <div className="cad-import-model">
+        {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
+          compactWorkspace={compactActions} compactActions={compactActions ? compactModelActions : undefined} sidebarNotices={sidebarNotices}
+          scanAction={compactActions && reportScope && <ActionIcon ref={viewportScanTrigger} size={44} type="button" variant="default"
+            title="Считать бирку" aria-label="Считать бирку" aria-haspopup="dialog" onClick={() => {
+              actionOrigin.current = () => viewportScanTrigger.current;
+              setScanOpenFor(reportScope);
+            }}>
+            <ScanLine size={18} aria-hidden="true" />
+          </ActionIcon>}
+          focusPartId={scanned?.partId ?? (revisionId === revision.id ? focusPartId : undefined)} focusPartKey={scanned?.key} scan={openScan}
+          checks={checksOpenFor && checksOpenFor === reportScope ? {
+            trackRequest: trackAssignmentRequest, onClose: () => setChecksOpenFor(undefined), focusAfterClose: focusAfterChecks,
+          } : undefined}
+          appearance={isCurrent ? { editable: editable && !texturesOpen, busy: mutation.busy,
+            onSave: changes => saveRevision({ kind: 'appearance', changes }), onStale: () => info.refresh() } : undefined}
+          motions={isCurrent ? { editable: editable && !texturesOpen, busy: mutation.busy, onSave: saveMotion } : undefined}
+          textureEditor={texturesOpen ? { initialFolder: textureScope.folder, compact, trackRequest: trackReviewRequest,
+            onClose: closeTextures, onSaved: saveTextures, onConflict: () => info.refresh() } : undefined} /> :
+          <div className="empty-state"><Box size={31} /><h2>{pending(project) ? 'Подготавливаем модель' : '3D-модель пока недоступна'}</h2></div>}
+      </div>
+      {revision ? <CadShare projectId={id} revisionId={revision.id} selectedRevisionNumber={revision.number} onExpired={onExpired}
+        trackReviewRequest={trackReviewRequest} originalDownloadAvailable prefillLibraryPrice renderContainer={renderActions} /> : renderActions(null)}
     </section>
   </main>;
 }
@@ -762,15 +817,14 @@ export function CadImport({ projectId, revisionId, focusPartId, account, dark, a
     previousProject.current = projectId;
   }, [incoming, projectId]);
   return <div className="app-shell cad-shell">
-    {(!compactActions || !projectId) && <header className="cad-header">
+    {!projectId && <header className="cad-header">
       <Brand />
-      <Button variant="default" type="button" size="compact-sm" onClick={projectId ? onModels : onHome}
-        leftSection={projectId ? <FolderOpen size={16} aria-hidden="true" /> : <ArrowLeft size={16} aria-hidden="true" />}>
-        {projectId ? 'Загруженные модели' : 'На главную'}
+      <Button variant="default" type="button" size="compact-sm" onClick={onHome} leftSection={<ArrowLeft size={16} aria-hidden="true" />}>
+        На главную
       </Button>
       {account}
     </header>}
-    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} focusPartId={focusPartId} dark={dark}
+    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} focusPartId={focusPartId} dark={dark} account={account}
       compact={compact} compactActions={compactActions}
       assignmentsEnabled={assignmentsEnabled} trackAssignmentRequest={trackAssignmentRequest} onModels={onModels}
       incomingTextures={incoming?.projectId === projectId ? incoming.textures : undefined} onTexturesClosed={() => {

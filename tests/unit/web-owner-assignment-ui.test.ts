@@ -18,7 +18,7 @@ it('добавляет назначения к общим действиям и�
   expect(source).toMatch(/const projectActions =[\s\S]*?\{assignmentRevision &&[\s\S]*?Назначения сборщиков/u);
   expect(source).toMatch(/const actions =[\s\S]*?\{projectActions\(closeOwnerActions\)\}[\s\S]*?const mobileActions[\s\S]*?\{actions\}/u);
   expect(source).toMatch(/const compactModelActions:[\s\S]*?project:[\s\S]*?\{projectActions\(/u);
-  expect(source).toMatch(/: actions\}/u);
+  expect(source).toMatch(/const desktopActions =[\s\S]*?\{projectActions\(closeOwnerActions\)\}/u);
   expect(source).toMatch(/<ModelAssignments\b[^>]*revision=\{assignmentRevision\}[^>]*trackRequest=\{trackAssignmentRequest\}/u);
 });
 
