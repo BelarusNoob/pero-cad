@@ -101,6 +101,97 @@ it('сохраняет независимое отсечение и порядо
   batch.close();
 });
 
+
+it('переиспользует проход по предкам на кадре камеры, сохраняя сортировку по глубине', () => {
+  const paint = new T.LineBasicMaterial({ transparent: true, opacity: .34 });
+  const frame = new T.Group();
+  const branch = new T.Group();
+  const lines = Array.from({ length: 16 }, (_, index) => lineAt(-2 - index, paint));
+  frame.add(branch.add(...lines));
+  frame.updateMatrixWorld(true);
+  let visible = true;
+  const readVisibility = vi.fn(() => visible);
+  Object.defineProperty(branch, 'visible', { get: readVisibility });
+  const camera = new T.OrthographicCamera(-2, 2, 2, -2, .1, 50);
+  const renderer = { sortObjects: true, setTransparentSort: vi.fn() };
+  const batch = createViewerOutlineBatches(renderer, frame, paint, lines.map(line => ({ line, generated: true })))!;
+  const proxy = frame.children[1] as T.LineSegments;
+  const indices = proxy.geometry.index!;
+  const readOrder = () => lines.map((_, index) => indices.getX(index * 2) / 2);
+
+  batch.flush(camera, true);
+  expect(readVisibility).toHaveBeenCalledTimes(lines.length);
+  expect(readOrder()).toEqual(lines.map((_, index) => lines.length - 1 - index));
+  readVisibility.mockClear();
+  camera.position.z = -20;
+  camera.lookAt(0, 0, 0);
+  batch.flush(camera, true, true);
+  expect(proxy.visible).toBe(true);
+  expect(readOrder()).toEqual(lines.map((_, index) => index));
+  expect(readVisibility).not.toHaveBeenCalled();
+
+  visible = false;
+  batch.flush(camera, true);
+  expect(readVisibility).toHaveBeenCalledTimes(lines.length);
+  expect(proxy.visible).toBe(false);
+  expect(lines.every(line => line.layers.test(camera.layers))).toBe(true);
+
+  visible = true;
+  batch.flush(camera, true);
+  expect(proxy.visible).toBe(true);
+  batch.flush(camera, false);
+  visible = false;
+  batch.flush(camera, true, true);
+  expect(proxy.visible).toBe(false);
+  expect(lines.every(line => line.layers.test(camera.layers))).toBe(true);
+  batch.close();
+});
+
+it('пересчитывает порядок группы при смене маски камеры и видимость вошедшего в кадр контура', () => {
+  const paint = new T.LineBasicMaterial({ transparent: true, opacity: .34 });
+  const gridPaint = new T.LineBasicMaterial({ transparent: true, opacity: .5 });
+  const frame = new T.Group();
+  const branch = new T.Group();
+  branch.layers.set(1);
+  branch.renderOrder = 5;
+  const lateBranch = new T.Group();
+  lateBranch.renderOrder = 5;
+  const lines = Array.from({ length: 16 }, (_, index) => lineAt(-2 - index, paint));
+  const grid = lineAt(-8.5, gridPaint);
+  const lateLine = lineAt(-18, paint);
+  lateLine.geometry.translate(4, 0, 0);
+  const readLateVisibility = vi.fn(() => true);
+  Object.defineProperty(lateBranch, 'visible', { get: readLateVisibility });
+  frame.add(branch.add(...lines), lateBranch.add(lateLine), grid);
+  frame.updateMatrixWorld(true);
+  const camera = new T.OrthographicCamera(-2, 2, 2, -2, .1, 50);
+  const renderer = { sortObjects: true, setTransparentSort: vi.fn() };
+  const inputs = [
+    ...[...lines, lateLine].map(line => ({ line, generated: true })),
+    { line: grid, generated: false },
+  ];
+  const batch = createViewerOutlineBatches(renderer, frame, paint, inputs)!;
+  const proxy = frame.children[3] as T.LineSegments;
+
+  batch.flush(camera, true);
+  expect(proxy.geometry.groups).toHaveLength(2);
+  expect(readLateVisibility).not.toHaveBeenCalled();
+  expect(lateLine.layers.test(camera.layers)).toBe(true);
+
+  camera.layers.enable(1);
+  batch.flush(camera, true, true);
+  expect(proxy.geometry.groups).toHaveLength(1);
+  expect(proxy.geometry.drawRange.count).toBe(32);
+
+  camera.right = 6;
+  camera.updateProjectionMatrix();
+  batch.flush(camera, true, true);
+  expect(readLateVisibility).toHaveBeenCalledOnce();
+  expect(proxy.geometry.drawRange.count).toBe(34);
+  expect(lateLine.layers.test(camera.layers)).toBe(false);
+  batch.close();
+});
+
 it('передаёт отражение статичного дерева новому контуру после подготовки между кадрами', () => {
   const paint = new T.LineBasicMaterial({ transparent: true, opacity: .34 });
   const frame = new T.Group();

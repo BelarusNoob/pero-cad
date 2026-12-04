@@ -473,8 +473,6 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
         motionPlayer.atBase && !wallEditor?.active && !placementEditor);
       opaqueBatches.flush(camera);
     }
-    outlineBatches?.flush(camera, outlineBatchesAllowed() && !hasVisibleOutlineBlocker());
-    section?.renderOutline();
     if (options.auxiliaryObjectsVisible && auxiliaryObjects?.length) {
       const color = selectionColors(options.dark).accent;
       if (!auxiliaryLayer) {
@@ -487,6 +485,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const reuseWorldMatrices = cameraOnly && worldMatricesCurrent && coarsePointer && phase === 'ready' &&
       staticModelInstalled && motionPlayer.settled && motionPlayer.atBase && !explosionAmount &&
       !section && !shadows.enabled && !wallEditor && !placementEditor;
+    outlineBatches?.flush(camera, outlineBatchesAllowed() && !hasVisibleOutlineBlocker(), reuseWorldMatrices);
+    section?.renderOutline();
     // Three.js обновляет матрицы камеры отдельно от матриц сцены.
     world.matrixWorldAutoUpdate = !reuseWorldMatrices;
     worldMatricesCurrent = false;
