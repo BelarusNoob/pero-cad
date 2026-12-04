@@ -205,7 +205,7 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focu
     </Suspense>}
     <Suspense fallback={loading}>
       <ModelView revision={{ id, number, scene: assets.scene, glb: { url: '/api/web' + path + '/glb' } }}
-        dark={dark} allowLegacyMaterials={false} allowEmptyScene preloadedGlb={assets.glb} reviewAppearance={{ textures }}
+        dark={dark} allowLegacyMaterials={false} allowEmptyScene initialView="perspective" preloadedGlb={assets.glb} reviewAppearance={{ textures }}
         focusPartId={focusPartId} focusPartKey={focusPartKey} compactWorkspace={compact} compactActions={compactActions}
         fallbackActions={fallbackActions} viewportActions={compact &&
           <Group gap={6} className="cad-viewport-utilities" data-viewport-obstacle>

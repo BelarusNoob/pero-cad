@@ -16,6 +16,7 @@ const hooks = vi.hoisted(() => ({
   forceContextLoss: vi.fn(),
   getContext: vi.fn(),
   cameraChanged: vi.fn<() => void>(),
+  cameraStarted: vi.fn<() => void>(),
   damping: vi.fn<() => boolean>(),
   shadowFrame: vi.fn<(world: T.Scene) => void>(),
   transparentSort: vi.fn<(sort: ((a: unknown, b: unknown) => number) | null) => void>(),
@@ -65,6 +66,7 @@ vi.mock('three/addons/controls/OrbitControls.js', async () => {
     constructor(public object: Camera) {
       super();
       hooks.cameraChanged.mockImplementation(() => this.dispatchEvent({ type: 'change' }));
+      hooks.cameraStarted.mockImplementation(() => this.dispatchEvent({ type: 'start' }));
       hooks.damping.mockImplementation(() => this.enableDamping);
     }
     update() { this.object.lookAt(this.target); return false; }
@@ -129,10 +131,16 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function fixture(withPreview = true, reducedMotion = true, coarsePointer = false, modelScene = scene, display = initial) {
+function fixture(withPreview = true, reducedMotion = true, coarsePointer = false, modelScene = scene, display = initial,
+  startup?: { view: 'perspective'; width: number; height: number }) {
   vi.stubGlobal('window', Object.assign(new EventTarget(), { devicePixelRatio: 2,
     matchMedia: (query: string) => ({ matches: query === '(pointer: coarse)' ? coarsePointer : reducedMotion }) }));
-  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  let notifyResize = () => {};
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { notifyResize = callback; }
+    observe() {}
+    disconnect() {}
+  });
   const output: string[] = [];
   const snapshots: Array<(blob: Blob | null) => void> = [];
   const compositing = {
@@ -152,18 +160,30 @@ function fixture(withPreview = true, reducedMotion = true, coarsePointer = false
     fillText: vi.fn<(value: string, x: number, y: number) => void>(),
     measureText(text: string) { return { width: text.length * 5 }; } };
   const overlay = { width: 0, height: 0, getContext: () => paint } as unknown as HTMLCanvasElement;
-  hooks.render.mockImplementation(() => { output.push('render'); });
-  const host = Object.assign(new EventTarget(), { clientWidth: 620, clientHeight: 480, append() {},
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 620, height: 480 }) });
+  let width = startup?.width ?? 620;
+  let height = startup?.height ?? 480;
+  const host = Object.assign(new EventTarget(), { clientWidth: width, clientHeight: height, append() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width, height }) });
+  function resize(clientWidth: number, clientHeight: number) {
+    width = clientWidth;
+    height = clientHeight;
+    Object.assign(host, { clientWidth, clientHeight });
+    notifyResize();
+  }
   const onState = vi.fn<(state: ViewerState) => void>();
   const onDimensions = vi.fn<(dimensions: ViewerDimensions) => void>();
   const onSelect = vi.fn();
   let resolve!: (value: unknown) => void;
   hooks.load.mockReturnValue(new Promise(res => { resolve = res; }));
   const preview = makeModel();
+  const modelFrames: Camera[] = [];
+  hooks.render.mockImplementation((_world, camera) => {
+    output.push('render');
+    if (startup && preview.root.parent) modelFrames.push(camera.clone());
+  });
   hooks.preview.mockReturnValue(withPreview ? preview.root : new T.Group());
   const viewer = createViewer(host as unknown as HTMLDivElement, overlay, modelScene, '/fixture.glb', modelScene.motions ?? [], display,
-    onSelect, onDimensions, onState);
+    onSelect, onDimensions, onState, undefined, undefined, undefined, undefined, undefined, false, startup?.view);
   active = viewer;
 
   const full = makeModel();
@@ -173,7 +193,7 @@ function fixture(withPreview = true, reducedMotion = true, coarsePointer = false
     resolve({ scene: root, parser: { associations } });
     await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: modelScene.panels.length }));
   }
-  return { viewer, preview, attach, full, onDimensions, onSelect, onState, host, overlay, paint, snapshot, compositing, output, snapshots,
+  return { viewer, preview, attach, full, onDimensions, onSelect, onState, host, overlay, paint, snapshot, compositing, output, snapshots, modelFrames, resize,
     close() { viewer.close(); active = undefined; } };
 }
 
@@ -480,6 +500,57 @@ it('сохраняет прямой отклик сенсорного управ
   expect(hooks.damping()).toBe(false);
   touch.viewer.setView('front');
   expect(hooks.damping()).toBe(false);
+});
+
+it('вписывает модель в портретную перспективу с первого видимого кадра', async () => {
+  const f = fixture(true, true, true, scene, initial, { view: 'perspective', width: 320, height: 780 });
+  const first = f.modelFrames[0];
+  expect(first).toBeInstanceOf(T.PerspectiveCamera);
+  if (!(first instanceof T.PerspectiveCamera)) throw Error('Нет перспективной камеры.');
+  expect(first.aspect).toBeCloseTo(320 / 780);
+  for (const x of [-1, 1]) for (const y of [0, 1.2]) for (const z of [-.45, 1]) {
+    const ndc = new T.Vector3(x, y, z).project(first);
+    expect(Math.max(Math.abs(ndc.x), Math.abs(ndc.y), Math.abs(ndc.z))).toBeLessThan(1);
+  }
+  const openingPose = f.viewer.reviewCamera();
+  expect(openingPose.projection).toBe('perspective');
+  f.viewer.zoomBy(1.2);
+  const zoomedPose = f.viewer.reviewCamera();
+  await f.attach();
+  expect(f.viewer.reviewCamera()).toEqual(zoomedPose);
+  expect(hooks.load).toHaveBeenCalledOnce();
+  expect(hooks.createRenderer).toHaveBeenCalledOnce();
+});
+
+it('вписывает нетронутую перспективу после появления холста и сохраняет пользовательскую позу при повороте окна', () => {
+  const f = fixture(true, true, true, scene, initial, { view: 'perspective', width: 0, height: 0 });
+  f.resize(844, 390);
+  const landscapePose = f.viewer.reviewCamera();
+  hooks.cameraStarted();
+  f.resize(390, 844);
+  const portraitPose = f.viewer.reviewCamera();
+  expect(portraitPose.projection).toBe('perspective');
+  expect(portraitPose.position).not.toEqual(landscapePose.position);
+  const camera = hooks.render.mock.lastCall![1];
+  for (const x of [-1, 1]) for (const y of [0, 1.2]) for (const z of [-.45, 1]) {
+    const ndc = new T.Vector3(x, y, z).project(camera);
+    expect(Math.max(Math.abs(ndc.x), Math.abs(ndc.y), Math.abs(ndc.z))).toBeLessThan(1);
+  }
+  f.viewer.zoomBy(1.2);
+  const zoomedPose = f.viewer.reviewCamera();
+  f.resize(844, 390);
+  expect(f.viewer.reviewCamera()).toEqual(zoomedPose);
+});
+
+it('сохраняет фактически повёрнутую перспективу после изменения размеров окна', () => {
+  const f = fixture(true, true, true, scene, initial, { view: 'perspective', width: 844, height: 390 });
+  hooks.cameraStarted();
+  const camera = hooks.render.mock.lastCall![1];
+  camera.position.x += .25;
+  hooks.cameraChanged();
+  const turnedPose = f.viewer.reviewCamera();
+  f.resize(390, 844);
+  expect(f.viewer.reviewCamera()).toEqual(turnedPose);
 });
 
 it('сохраняет холст при переключении перспективы, вписывании модели и восстановлении закладки', () => {

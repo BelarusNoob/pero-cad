@@ -613,6 +613,7 @@ try {
   const model = await readyModel(page);
   const canvas = model.locator('canvas');
   const originalCanvas = await canvas.elementHandle();
+  assert.equal(await model.getAttribute('data-camera-view'), 'perspective', 'Просмотр открывается сразу в перспективе.');
   const portraitCanvas = await expectVisibleCanvas(canvas, 585);
   await fitPage(page, 320);
   assert.equal(await page.locator('.viewer-compact-actions').getByRole('button').count(), 1,

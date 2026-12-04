@@ -84,7 +84,7 @@ export type CompactWorkspaceActions = Partial<Record<'drawings' | 'project' | 'a
 export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
   onMotionSettings, nativeMotionRead, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
-  roomVisibilityMode = 'environment', allowEmptyScene = false, focusPartId, focusPartKey, compactWorkspace = false,
+  roomVisibilityMode = 'environment', allowEmptyScene = false, initialView = 'iso', focusPartId, focusPartKey, compactWorkspace = false,
   viewportActions, fallbackActions, compactActions,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
@@ -98,6 +98,7 @@ export default function ModelView({
   onPartPick?: (part: Part | undefined) => void;
   onReady?: () => void;
   allowEmptyScene?: boolean;
+  initialView?: 'iso' | 'perspective';
   focusPartId?: string;
   focusPartKey?: number;
   plannerPartSettings?: { isEditable(part: Part): boolean; onEdit(part: Part): void };
@@ -137,7 +138,7 @@ export default function ModelView({
   const auxiliaryOnly = hasAuxiliaryObjects && !hasParts;
   const hasSceneObjects = hasParts || hasAuxiliaryObjects;
   const canShowScene = hasSceneObjects || canShowEmpty;
-  const [view, setView] = useState<View | undefined>(wallActive ? 'top' : 'iso');
+  const [view, setView] = useState<View | undefined>(wallActive ? 'top' : initialView);
   const [wallLengthInput, setWallLengthInput] = useState<string>();
   const [placementStatus, setPlacementStatus] = useState<PlacementStatus>();
   const [creditsOpen, setCreditsOpen] = useState(false);
@@ -423,9 +424,9 @@ export default function ModelView({
           const label = hint && (hint.valid ? 'Объект помещается.' : hint.reason || 'Положение недоступно.');
           setPlacementStatus(previous => previous?.valid === hint?.valid && previous?.wallId === hint?.wallId && previous?.label === label
             ? previous : hint && label ? { valid: hint.valid, wallId: hint.wallId, label } : undefined);
-        }, allowEmptyScene);
+        }, allowEmptyScene, initialView);
       controller.current = instance;
-      setView(currentWallEditor.current?.active ? 'top' : 'iso');
+      setView(currentWallEditor.current?.active ? 'top' : initialView);
       instance.setReviewAppearance(currentReviewTextures.current);
       instance.setFastenerHighlight(currentFastenerHighlight.current);
       instance.setExplosion(currentExplosion.current / 100);
@@ -440,7 +441,7 @@ export default function ModelView({
     } catch {
       setViewer({ phase: 'unavailable', parts: 0 });
     }
-  }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle, preloadedGlb, canShowScene, canShowEmpty, allowEmptyScene]);
+  }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle, preloadedGlb, canShowScene, canShowEmpty, allowEmptyScene, initialView]);
 
   useEffect(() => { controller.current?.setReviewAppearance(reviewTextures); }, [reviewTextures]);
   useEffect(() => { controller.current?.setFastenerHighlight(highlightedFasteners); }, [highlightedFasteners]);

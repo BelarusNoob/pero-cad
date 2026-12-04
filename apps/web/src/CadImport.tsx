@@ -399,7 +399,7 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
     </Suspense>}
     <Suspense fallback={loading}>
       <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
-        dark={dark} allowLegacyMaterials={false} reviewAppearance={editor.reviewAppearance} focusPartId={focusPartId}
+        dark={dark} allowLegacyMaterials={false} initialView="perspective" reviewAppearance={editor.reviewAppearance} focusPartId={focusPartId}
         focusPartKey={focusPartKey} compactWorkspace={compactWorkspace} compactActions={compactActions}
         viewportActions={(compactWorkspace || scanAction) && <Group gap={6} className="cad-viewport-utilities" data-viewport-obstacle>
           {compactWorkspace && <>{comments}{notices}</>}{scanAction}
