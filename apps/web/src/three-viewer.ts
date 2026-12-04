@@ -161,7 +161,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => void,
   onDimensions: (dimensions: ViewerDimensions) => void, onState: (state: ViewerState) => void,
   onContext?: (pick?: ViewerContext) => void, preloadedGlb?: ArrayBuffer, initialWallEditor?: WallEditor,
-  initialPlacementEditor?: PlacementEditor, onPlacementPreview?: (hint: PlacementHint | undefined) => void, allowEmptyScene = false) {
+  initialPlacementEditor?: PlacementEditor, onPlacementPreview?: (hint: PlacementHint | undefined) => void,
+  allowEmptyScene = false, initialView: View = 'iso') {
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor(0x000000, 0);
@@ -343,6 +344,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let cssHeight = 1;
   let projection: ProjectionFrame = { halfWidth: 1, halfHeight: 1 };
   let currentView: View | undefined = 'iso';
+  let initialPerspectivePose: { position: T.Vector3; target: T.Vector3; zoom: number } | undefined;
+  const keepCameraPose = () => { initialPerspectivePose = undefined; };
   let phase: ViewerPhase = 'loading';
   let loadingFullModel = false;
   let pointer: { id: number; x: number; y: number } | undefined;
@@ -659,6 +662,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (abort.signal.aborted || !Number.isFinite(factor) || factor <= 0) return;
     const zoom = T.MathUtils.clamp(camera.zoom * factor, controls.minZoom, controls.maxZoom);
     if (zoom === camera.zoom) return;
+    keepCameraPose();
     camera.zoom = zoom;
     camera.updateProjectionMatrix();
     markCameraDirty();
@@ -732,10 +736,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       projection = { halfWidth, halfHeight };
     }
     frustum();
-    renderNow();
   }
 
-  function setView(view: View) {
+  function configureView(view: View) {
     stopPlacementFrame();
     placementGesture.reset();
     currentView = view;
@@ -746,11 +749,19 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     frameCamera(new T.Vector3(...cameraDirection(scene, view)).normalize());
   }
 
+  function setView(view: View) {
+    keepCameraPose();
+    configureView(view);
+    renderNow();
+  }
+
   function fitView() {
     if (abort.signal.aborted) return;
+    keepCameraPose();
     const direction = camera.position.clone().sub(controls.target).normalize();
     stopCameraInertia();
     frameCamera(direction);
+    renderNow();
   }
 
   function settleReviewMotion(targets: MotionTargets) {
@@ -827,6 +838,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       return 'iso';
     }
     // Убираем остаток инерции перед переходом к сохранённому ракурсу.
+    keepCameraPose();
     stopCameraInertia();
     switchCamera(view.projection === 'perspective');
     currentView = undefined;
@@ -1291,9 +1303,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     return true;
   }
 
-  function resize() {
+  function resizeBuffers() {
     const { clientWidth, clientHeight } = host;
-    if (!clientWidth || !clientHeight) return;
+    if (!clientWidth || !clientHeight) return false;
     cssWidth = clientWidth;
     cssHeight = clientHeight;
     renderer.setSize(cssWidth, cssHeight, false);
@@ -1301,7 +1313,27 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     overlay.width = Math.round(cssWidth * pixelRatio);
     overlay.height = Math.round(cssHeight * pixelRatio);
     overlay.getContext('2d')?.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    frustum();
+    return true;
+  }
+
+  function rememberInitialPerspective() {
+    initialPerspectivePose = { position: camera.position.clone(), target: controls.target.clone(), zoom: camera.zoom };
+  }
+
+  function resize() {
+    const sizeChanged = cssWidth !== host.clientWidth || cssHeight !== host.clientHeight;
+    if (!resizeBuffers()) return;
+    const pose = initialPerspectivePose;
+    // OrbitControls реагирует и на простой тап. Проверяем изменение позы только при изменении размера.
+    const untouched = sizeChanged && pose && camera.position.distanceToSquared(pose.position) <= 1e-12 &&
+      controls.target.distanceToSquared(pose.target) <= 1e-12 && camera.zoom === pose.zoom;
+    if (untouched) {
+      frameCamera(camera.position.clone().sub(controls.target).normalize());
+      rememberInitialPerspective();
+    } else {
+      if (sizeChanged) keepCameraPose();
+      frustum();
+    }
     renderNow();
   }
 
@@ -1725,10 +1757,14 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   });
   setWallEditor(initialWallEditor);
   setPlacementEditor(initialPlacementEditor);
-  setView('iso');
+  const sized = resizeBuffers();
+  // Масштаб сохранённых ортографических камер отсчитывается от изометрической рамки.
+  configureView('iso');
   const reviewProjection = projection;
-  if (initialWallEditor?.active) setView('top');
-  resize();
+  const startView = initialWallEditor?.active ? 'top' : initialView;
+  if (startView !== 'iso') configureView(startView);
+  if (startView === 'perspective') rememberInitialPerspective();
+  if (sized) renderNow();
   if (!emptyRoom && !auxiliaryOnly && !scene.previewParts?.length) {
     // Параметрические детали можно показать до загрузки GLB с текстурами.
     try { install(createScenePreview(scene)); } catch { /* GLB по-прежнему может загрузиться. */ }

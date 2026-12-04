@@ -548,7 +548,7 @@ function ReviewViewer({ page, draft, setDraft, dark, opening }: {
       {embedded && <ImportMachiningNotice scene={scene} />}
       {(compactControls || embedded) && diagnostics}
       <Suspense fallback={opening}>
-        <ModelView key={review.revisionId} dark={dark} allowLegacyMaterials={false}
+        <ModelView key={review.revisionId} dark={dark} allowLegacyMaterials={false} initialView="perspective"
           revision={{ id: review.revisionId, number: review.number, scene, glb: { url: reviewBasePath(publication.mode) + '/glb' } }}
           preloadedGlb={glb} compactWorkspace={compactControls} compactActions={compactControls ? actions : undefined}
           viewportActions={compactControls && <Group gap={6} className="cad-viewport-utilities" data-viewport-obstacle>
