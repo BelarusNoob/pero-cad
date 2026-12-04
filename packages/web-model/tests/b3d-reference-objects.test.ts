@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { importB3dWithNativeMeshes } from '../src/b3d-import.js';
 import { readB3dReferenceCurves } from '../src/b3d-reference-objects.js';
 import { framePoint } from '../src/frames.js';
-import { glbParts, readGlbArtifact } from '../src/glb-artifact.js';
+import { glbParts, glbTriangles, readGlbArtifact, type WorldTriangle } from '../src/glb-artifact.js';
 import { makeGlb } from '../src/glb.js';
 import type { NativeNode } from '../src/native-artifact.js';
 import type { Frame, Vec2, Vec3 } from '../src/spec.js';
@@ -59,6 +59,8 @@ function fixture(major: number, minor: number, members: TestNode[]) {
 const source = (...nodes: TestNode[]) => importB3dWithNativeMeshes(fixture(23, 15, nodes), 'Контроль');
 const line = (a: Vec2, b: Vec2) => Buffer.concat([Buffer.of(0x10), doubles([...a, ...b])]);
 const circle = (tag: number, a: Vec2, radius: number) => Buffer.concat([Buffer.of(tag), doubles([...a, radius])]);
+const arc = (start: Vec2, end: Vec2, center: Vec2, clockwise = false) =>
+  Buffer.concat([Buffer.of(0x12), doubles([...center, ...start, ...end]), Buffer.of(Number(!clockwise))]);
 const contour = (...curves: Buffer[]) => field('Contour', Buffer.concat([int32(curves.length), ...curves]));
 const ring = (points: Vec2[]) => points.map((point, index) => line(point, points[(index + 1) % points.length]));
 const rectangle = (width: number, height: number) => ring([[0, 0], [width, 0], [width, height], [0, height]]);
@@ -117,6 +119,65 @@ function reference2002() {
 function nearPoint(actual: Iterable<number>, expected: readonly number[]) {
   Array.from(actual).forEach((value, axis) => expect(value).toBeCloseTo(expected[axis], 7));
 }
+
+function extrusion(id: number, origin: Vec3, thickness: number, ...curves: Buffer[]) {
+  return node('Obj', field('Type', 2004, 4), field('ID', id, 4), field('Name', 'Сечение'), field('Mat', 'Контроль'),
+    node('Params'), trans(origin), field('Thickness', thickness), node('ClipPlanes'), contour(...curves));
+}
+
+function capContains(triangles: WorldTriangle[], [x, y, z]: Vec3) {
+  return triangles.some(triangle => {
+    if (triangle.some(point => Math.abs(point[2] - z) > .001)) return false;
+    const signs = triangle.map(([u, v], i) => {
+      const [a, b] = triangle[(i + 1) % 3];
+      return (a - u) * (y - v) - (b - v) * (x - u);
+    });
+    return signs.every(sign => sign >= 0) || signs.every(sign => sign <= 0);
+  });
+}
+
+function renderedExtrusion(body: TestNode, id: string) {
+  const { scene, nativeMeshes } = source(panel(), body);
+  const glb = readGlbArtifact(makeGlb(scene, undefined, nativeMeshes));
+  const parts = [...glbParts(glb)].filter(part => part.id === id);
+  expect(parts).toHaveLength(1);
+  return { scene, triangles: [...glbTriangles(glb, parts[0])] };
+}
+
+describe('Сплошные сечения B3D 23.15', () => {
+  it.each([0x11, 0x14])('заполняет внешнее кольцо и внутренний остров на обоих торцах, код окружности %i', tag => {
+    const body = extrusion(34, [300, 200, 40], 1, ...[25, 24, 23].map(radius => circle(tag, [0, 0], radius)));
+    const { scene, triangles } = renderedExtrusion(body, 'b3d-34');
+    expect(scene.solids).toMatchObject([{ id: 'b3d-34', min: [275, 175, 40], max: [325, 225, 41],
+      geometry: { kind: 'extrusion', height: 1, componentStarts: [0, 2] } }]);
+    expect(scene.unresolvedB3dSectionFill).toBeUndefined();
+    for (const z of [40, 41]) {
+      expect(capContains(triangles, [324.5, 200, z])).toBe(true);
+      expect(capContains(triangles, [323.5, 200, z])).toBe(false);
+      expect(capContains(triangles, [300.2, 200.3, z])).toBe(true);
+    }
+  });
+
+  it('строит две раздельные области одного тела при отрицательной глубине', () => {
+    const curved = [
+      line([20, 20], [0, 20]), arc([0, 20], [-5, 15], [0, 15]), line([-5, 15], [-5, -15]),
+      arc([-5, -15], [0, -20], [0, -15]), line([0, -20], [20, -20]), line([20, -20], [20, -12]),
+      line([20, -12], [3, -12]), arc([3, -12], [0, -9], [3, -9], true), line([0, -9], [0, 9]),
+      arc([0, 9], [3, 12], [3, 9], true), line([3, 12], [20, 12]), line([20, 12], [20, 20]),
+    ];
+    const separate = ring([[9, -10], [24, -10], [24, 10], [9, 10]]);
+    const body = extrusion(35, [100, 200, 300], -2, ...curved, ...separate);
+    const { scene, triangles } = renderedExtrusion(body, 'b3d-35');
+    expect(scene.solids).toMatchObject([{ id: 'b3d-35', min: [95, 180, 298], max: [124, 220, 300],
+      geometry: { kind: 'extrusion', height: 2, componentStarts: [0, 1] } }]);
+    expect(scene.unresolvedB3dSectionFill).toBeUndefined();
+    for (const z of [298, 300]) {
+      expect(capContains(triangles, [98, 200, z])).toBe(true);
+      expect(capContains(triangles, [114, 200, z])).toBe(true);
+      expect(capContains(triangles, [105, 200, z])).toBe(false);
+    }
+  });
+});
 
 describe('Служебные записи и опорные контуры B3D 23.15', () => {
   it('принимает знаковый цвет только у подтверждённой вложенной рамки', () => {
@@ -190,11 +251,11 @@ describe('Служебные записи и опорные контуры B3D 2
     expect(() => importB3dWithNativeMeshes(fixture(10, 13, [reference2002(), panel()]), 'Профиль')).toThrow(/2002/u);
   });
 
-  it('показывает оба сечения Type2004 с неподтверждённой заливкой в габарите изделия', () => {
+  it('показывает оба сечения Type2004 профиля 25.17 в габарите изделия', () => {
     const body = node('Obj', field('Type', 2004, 4), field('ID', 34, 4), field('Name', 'Сечение'), field('Mat', 'Контроль'),
       node('Params'), trans([300, 200, 40]), field('Thickness', -2), node('ClipPlanes'),
       contour(...[10, 8, 6].map(radius => circle(0x11, [0, 0], radius))));
-    const { scene, nativeMeshes: [mesh] } = source(panel(), body);
+    const { scene, nativeMeshes: [mesh] } = importB3dWithNativeMeshes(fixture(25, 17, [panel(), body]), 'Сечение');
     expect(scene.unresolvedB3dSectionFill).toBe(1);
     expect(scene.solids).toEqual([]);
     expect(scene.bounds).toEqual({ min: [0, 0, 0], max: [310, 210, 40] });

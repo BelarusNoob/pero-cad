@@ -20,7 +20,7 @@ function trace(path: T.Path, segments: Segment[]) {
   path.closePath();
 }
 
-function extrude(contours: Segment[][], depth: number, holes: ReadonlyArray<{ center: [number, number]; diameter: number }> = []) {
+function extrusionShape(contours: Segment[][], holes: ReadonlyArray<{ center: [number, number]; diameter: number }> = []) {
   const shape = new T.Shape();
   trace(shape, contours[0]);
   for (const contour of contours.slice(1)) {
@@ -34,6 +34,13 @@ function extrude(contours: Segment[][], depth: number, holes: ReadonlyArray<{ ce
     path.absarc(...hole.center, hole.diameter / 2, 0, Math.PI * 2, false);
     shape.holes.push(path);
   }
+  return shape;
+}
+
+function extrude(contours: Segment[][], depth: number, holes?: ReadonlyArray<{ center: [number, number]; diameter: number }>,
+  componentStarts?: number[]) {
+  const shape = componentStarts?.map((start, index) => extrusionShape(contours.slice(start, componentStarts[index + 1])))
+    ?? extrusionShape(contours, holes);
   return new T.ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments });
 }
 
@@ -109,7 +116,7 @@ function panelMesh(panel: Panel, material: T.Material) {
 }
 
 function solidGeometry(geometry: Solid['geometry']): T.BufferGeometry {
-  if (geometry.kind === 'extrusion') return extrude(geometry.contours, geometry.height);
+  if (geometry.kind === 'extrusion') return extrude(geometry.contours, geometry.height, undefined, geometry.componentStarts);
   if (geometry.kind === 'revolution') {
     const { topRadius, bottomRadius, height } = geometry;
     return new T.CylinderGeometry(topRadius, bottomRadius, height, radialSegments).translate(0, height / 2, 0).rotateX(Math.PI / 2);

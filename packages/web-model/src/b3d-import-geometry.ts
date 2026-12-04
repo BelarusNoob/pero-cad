@@ -1,10 +1,10 @@
 import { area, distance, endpoint, offsetPath, projectedRange, sweep, transformPath } from './contours.js';
-import { framePoint, framedPanelBounds, geometryBounds } from './frames.js';
+import { extrusionComponents, framePoint, framedPanelBounds, geometryBounds } from './frames.js';
 import { clipToolSection } from './milling-profile.js';
 import { validateMilling } from './milling.js';
 import { badNative, nativeChild, nativeContour, nativeValue, type B3dImportProfile, type NativeNode } from './native-artifact.js';
 import { validateContourTopology, validateOpenPathTopology, validatePanelHoles } from './scene-edits-panel.js';
-import type { Edge, Frame, Hole, Milling, ScenePanel, Segment, Solid, Vec2, Vec3 } from './spec.js';
+import type { Edge, ExtrusionGeometry, Frame, Hole, Milling, ScenePanel, Segment, Solid, Vec2, Vec3 } from './spec.js';
 
 const tolerance = 0.001;
 const limitMm = 1_000_000;
@@ -15,7 +15,7 @@ const unsupportedSweep = new Error('В текущей модели просмо�
 export type GeometryBudget = { segments: number; triangles: number; holeChecks: number; contourChecks: number };
 type Ring = { segments: Segment[]; sourceIndices: number[] };
 type PanelShape = Pick<ScenePanel, 'plane' | 'contours' | 'edges' | 'holes' | 'milling' | 'min' | 'max' | 'frame' | 'bend'>;
-type SolidShape = Pick<Solid, 'frame' | 'geometry' | 'min' | 'max' | 'b3dExtrusionCaps'>;
+export type SolidShape = Pick<Solid, 'frame' | 'geometry' | 'min' | 'max' | 'b3dExtrusionCaps'>;
 type Bounds = Pick<Solid, 'min' | 'max'>;
 type Cut = { kind: 'hole'; hole: Hole } | { kind: 'milling'; milling: Milling };
 
@@ -503,6 +503,27 @@ function cappedExtrusionBounds(contours: Segment[][], height: number, frame: Fra
   return { min, max };
 }
 
+function extrusionFrame(frame: Frame, thickness: number): Frame {
+  return thickness < 0 ? { ...frame, origin: framePoint(frame, [0, 0, thickness]) } : frame;
+}
+
+export function readFilledB3dExtrusion(contours: Segment[][], componentStarts: number[], frame: Frame, thickness: number,
+  budget: GeometryBudget): SolidShape {
+  const geometry: ExtrusionGeometry = { kind: 'extrusion', height: Math.abs(thickness), contours, componentStarts };
+  const vertices = contours.reduce((total, ring) => total + vertexCount(ring, .1), 0);
+  if (vertices > 25_000) badNative('слишком сложная геометрия B3D для просмотра.');
+  const charge = (count: number) => chargeContourChecks(budget, count);
+  charge(vertices);
+  for (const component of extrusionComponents(geometry)) validateContourTopology(component, badNative, charge);
+  // В сечении с островом проверяем зазор между вырезом первой области и внешним контуром второй.
+  if (componentStarts[1] === 2) validateContourTopology(contours.slice(1), badNative, charge);
+  chargeGeometry(budget, 4 * (vertices + componentStarts.length));
+  const solidFrame = extrusionFrame(frame, thickness);
+  const bounds = geometryBounds(geometry, solidFrame);
+  checkImportBounds(bounds);
+  return { ...bounds, geometry, frame: solidFrame };
+}
+
 export function readSolidGeometry(node: NativeNode, type: number, frame: Frame, budget: GeometryBudget,
   profile: B3dImportProfile = '10.13'): SolidShape {
   const rings = ringsOf(curveList(node, 'Contour', budget), budget);
@@ -515,7 +536,7 @@ export function readSolidGeometry(node: NativeNode, type: number, frame: Frame, 
     const signed = profile !== '10.13' && typeof raw === 'number' && raw < 0;
     if (clips?.value !== undefined || clips?.children.length && (profile === '10.13' || signed)) return unsupportedCaps();
     const height = positiveDimension(signed ? -raw : raw, 'высота экструзии');
-    if (signed) solidFrame = { ...frame, origin: framePoint(frame, [0, 0, -height]) };
+    if (signed) solidFrame = extrusionFrame(frame, -height);
     const contours = rings.map(ring => ring.segments);
     chargeGeometry(budget, 4 * contours.reduce((total, ring) => total + vertexCount(ring, .1), 0) + 4);
     if (clips?.children.length) b3dExtrusionCaps = extrusionCaps(clips.children, contours, height);

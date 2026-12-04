@@ -354,6 +354,9 @@ export type B3dExtrusionCaps = {
   lower: { slope: Vec2; offset: number };
   upper: { slope: Vec2; offset: number };
 };
+export type ExtrusionGeometry = Extract<FreeSolid['geometry'], { kind: 'extrusion' }> & {
+  componentStarts?: number[];
+};
 export type Solid = {
   id: string;
   moduleId: string;
@@ -366,7 +369,7 @@ export type Solid = {
   min: Vec3;
   max: Vec3;
   frame: Frame;
-  geometry: FreeSolid['geometry'];
+  geometry: Exclude<FreeSolid['geometry'], { kind: 'extrusion' }> | ExtrusionGeometry;
   b3dExtrusionCaps?: B3dExtrusionCaps;
 };
 export type ScenePanel = {

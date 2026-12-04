@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readB3dExtrusionReference } from '../src/b3d-extrusion-reference.js';
+import { readB3dComplexExtrusion } from '../src/b3d-extrusion-reference.js';
 import type { NativeNode } from '../src/native-artifact.js';
 import type { Frame, Segment, Vec2 } from '../src/spec.js';
 
@@ -41,12 +41,12 @@ function rectangle(x0: number, x1: number, y0: number, y1: number) {
 }
 
 describe('исходные линии сложных профилей БАЗИС', () => {
-  it.each([0x11, 0x14])('передаёт оба сечения строго вложенных кругов при коде %s с аналитическими мировыми габаритами', code => {
+  it.each([0x11, 0x14])('сохраняет торцевые линии кругов %s при исчерпанном бюджете треугольников', code => {
     const frame: Frame = { origin: [1200, 300, 50], rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] };
-    const available = budget();
-    const result = readB3dExtrusionReference(body(circles(), 2, code), frame, available, '23.15');
-    expect(result).toBeDefined();
-    if (!result) throw Error('Нет исходных линий.');
+    const available = { ...budget(), triangles: 0 };
+    const result = readB3dComplexExtrusion(body(circles(), 2, code), frame, available, '23.15');
+    expect(result?.kind).toBe('lines');
+    if (result?.kind !== 'lines') throw Error('Нет исходных линий.');
     expect(result.edges).toBeInstanceOf(Float32Array);
     expect(result.edges.length % 6).toBe(0);
     expect(result.edges.length).toBeGreaterThan(100);
@@ -57,14 +57,16 @@ describe('исходные линии сложных профилей БАЗИС
     expect(available.segments).toBe(997);
     expect(available.edgeSegments).toBe(1000 - result.edges.length / 6);
     expect(available.bytes).toBe(100_000 - result.edges.byteLength);
-    expect(available.triangles).toBe(1000);
+    expect(available.triangles).toBe(0);
   });
 
-  it('сохраняет две отдельные области при равных границах по X и отрицательной глубине', () => {
-    const result = readB3dExtrusionReference(body([...concave, ...rectangle(9, 20, -10, 10)], -2), origin, budget(), '23.15');
-    expect(result?.boundsMm).toEqual({ min: [95, 180, 298], max: [120, 220, 300] });
-    expect(result?.edges.length).toBeGreaterThan(100);
-    const depth = Array.from(result!.edges).filter((_, i) => i % 3 === 2);
+  it('сохраняет линии двух отдельных областей профиля 25.17 при отрицательной глубине', () => {
+    const result = readB3dComplexExtrusion(body([...concave, ...rectangle(9, 20, -10, 10)], -2), origin, budget(), '25.17');
+    expect(result?.kind).toBe('lines');
+    if (result?.kind !== 'lines') throw Error('Нет исходных линий.');
+    expect(result.boundsMm).toEqual({ min: [95, 180, 298], max: [120, 220, 300] });
+    expect(result.edges.length).toBeGreaterThan(100);
+    const depth = Array.from(result.edges).filter((_, i) => i % 3 === 2);
     expect(Math.min(...depth)).toBeCloseTo(-.002, 7);
     expect(Math.max(...depth)).toBe(0);
   });
@@ -81,16 +83,16 @@ describe('исходные линии сложных профилей БАЗИС
       body(shifted), body([...concave, ...open]), withPlane, body(circles(), 0),
     ]) {
       const available = budget();
-      expect(readB3dExtrusionReference(candidate, origin, available, '23.15')).toBeUndefined();
+      expect(readB3dComplexExtrusion(candidate, origin, available, '23.15')).toBeUndefined();
       expect(available).toEqual(budget());
     }
-    expect(readB3dExtrusionReference(body(circles()), origin, budget(), '10.13')).toBeUndefined();
+    expect(readB3dComplexExtrusion(body(circles()), origin, budget(), '10.13')).toBeUndefined();
   });
 
   it('остаётся в пределах выделенного бюджета рёбер и байтов', () => {
     for (const available of [{ ...budget(), bytes: 200 }, { ...budget(), edgeSegments: 20 }]) {
       const original = { ...available };
-      expect(readB3dExtrusionReference(body(circles()), origin, available, '25.17')).toBeUndefined();
+      expect(readB3dComplexExtrusion(body(circles()), origin, available, '25.17')).toBeUndefined();
       expect(available).toEqual(original);
     }
   });

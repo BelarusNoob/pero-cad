@@ -1,5 +1,5 @@
 import { endpoint, projectedRange, sweep } from './contours.js';
-import { modelError, type Frame, type Segment, type Solid, type Vec2, type Vec3 } from './spec.js';
+import { modelError, type ExtrusionGeometry, type Frame, type Segment, type Solid, type Vec2, type Vec3 } from './spec.js';
 
 type Quaternion = Frame['rotation'];
 export const identity: Quaternion = [0, 0, 0, 1];
@@ -29,6 +29,10 @@ export function multiplyRotation(a: Quaternion, b: Quaternion): Quaternion {
     w * q + x * v - y * u + z * r,
     w * r - x * u - y * v - z * q,
   ];
+}
+
+export function extrusionComponents({ contours, componentStarts }: ExtrusionGeometry): Segment[][][] {
+  return componentStarts?.map((start, index) => contours.slice(start, componentStarts[index + 1])) ?? [contours];
 }
 
 export function geometryBounds(geometry: Solid['geometry'], frame: Frame) {
@@ -69,7 +73,7 @@ export function geometryBounds(geometry: Solid['geometry'], frame: Frame) {
     rim([0, 0], geometry.bottomRadius, 0);
     rim([0, 0], geometry.topRadius, geometry.height);
   } else {
-    for (const segment of geometry.contours[0])
+    for (const start of geometry.componentStarts ?? [0]) for (const segment of geometry.contours[start])
       for (const depth of [0, geometry.height]) {
         if (segment.type === 'circle') {
           rim(segment.center, segment.radius, depth);

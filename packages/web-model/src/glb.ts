@@ -3,6 +3,7 @@ import { getTextureAsset } from './texture-library.js';
 import { milledTriangles, type LocalTriangle } from './machining-mesh.js';
 import { axes, flatPoint, rectangle, sample, sampleAtSag } from './contours.js';
 import type { B3dViewMesh } from './b3d-view-mesh.js';
+import { extrusionComponents } from './frames.js';
 import type { Frame, Material, PreviewPart, Scene, ScenePanel, Solid, Vec2, Vec3 } from './spec.js';
 
 type MeshData = { pos: number[]; norm: number[] };
@@ -218,7 +219,7 @@ function solidMesh(s: Solid): MeshData {
       const { slope, offset } = depth === 0 ? caps.lower : caps.upper;
       return Math.max(0, Math.min(g.height, u * slope[0] + v * slope[1] + offset));
     });
-    return panelMesh({
+    const panel: ScenePanel = {
       id: s.id,
       moduleId: s.moduleId,
       name: s.name,
@@ -231,7 +232,10 @@ function solidMesh(s: Solid): MeshData {
       edges: [],
       contours: g.contours,
       frame: { ...s.frame, width: 1, height: 1, thickness: g.height },
-    }, undefined, depthAt);
+    };
+    if (!g.componentStarts) return panelMesh(panel, undefined, depthAt);
+    const pieces = extrusionComponents(g).map(contours => panelMesh({ ...panel, contours }, undefined, depthAt));
+    return { pos: pieces.flatMap(piece => piece.pos), norm: pieces.flatMap(piece => piece.norm) };
   }
   const mesh: MeshData = { pos: [], norm: [] };
   if (g.kind === 'turned') {
