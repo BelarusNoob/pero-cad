@@ -18,6 +18,7 @@ it('по прямому адресу загружает назначенную �
   const html = renderToStaticMarkup(createElement(MantineProvider, null, createElement(AssemblerWorkspace, {
     assignmentId, dark: false, trackRequest: () => () => true,
     onExpired: () => {}, onAssignment: () => {}, onAssignments: () => {},
+    access: { onListRead: () => {}, onAccessRead: () => {}, onAssetDenied: () => {}, mayRead: () => true },
   })));
   expect(html.includes('Загрузка назначенной модели…')).toBe(true);
   expect(html).not.toContain('Назначенных проектов пока нет.');
