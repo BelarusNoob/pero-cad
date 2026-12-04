@@ -22,10 +22,12 @@ interface Entry extends SortKey {
   bounds: T.Sphere;
   center: T.Vector4;
   source?: Source;
+  ancestorsVisible: boolean;
+  ancestorGeneration: number;
 }
 
 export interface ViewerOutlineBatches {
-  flush(camera: T.Camera, enabled: boolean): void;
+  flush(camera: T.Camera, enabled: boolean, reuseAncestors?: boolean): void;
   close(): void;
 }
 
@@ -71,7 +73,7 @@ export function createViewerOutlineBatches(renderer: Pick<T.WebGLRenderer, 'setT
       vertices += position.length / 3;
     }
     entries.push({ line, geometry: line.geometry, bounds: new T.Sphere(), center: new T.Vector4(),
-      groupOrder: 0, renderOrder: 0, z: 0, id: line.id, source });
+      groupOrder: 0, renderOrder: 0, z: 0, id: line.id, source, ancestorsVisible: false, ancestorGeneration: 0 });
   }
   if (sources.length < minSources) return;
 
@@ -117,6 +119,8 @@ export function createViewerOutlineBatches(renderer: Pick<T.WebGLRenderer, 'setT
   const projection = new T.Matrix4();
   const frustum = new T.Frustum();
   let current = true;
+  let ancestorGeneration = 0;
+  let cachedLayerMask: number | undefined;
   let frame = 0;
   let closed = false;
 
@@ -139,12 +143,31 @@ export function createViewerOutlineBatches(renderer: Pick<T.WebGLRenderer, 'setT
     for (const source of sources) setSuppressed(source, false);
   }
 
-  function renderItems(camera: T.Camera) {
+  function readAncestors(entry: Entry, layers: number) {
+    let groupOrder = 0, groupFound = false, node = entry.line.parent;
+    while (node?.visible) {
+      if (!groupFound && node instanceof T.Group && (layers & node.layers.mask)) {
+        groupOrder = node.renderOrder;
+        groupFound = true;
+      }
+      node = node.parent;
+    }
+    entry.ancestorsVisible = !node;
+    entry.groupOrder = groupOrder;
+    entry.ancestorGeneration = ancestorGeneration;
+  }
+
+  function renderItems(camera: T.Camera, reuseAncestors: boolean) {
     camera.updateWorldMatrix(true, false);
     projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     frustum.setFromProjectionMatrix(projection, camera.coordinateSystem);
     const m = projection.elements;
     const layers = camera.layers.mask;
+    // Порядок групп зависит от маски камеры и состояния дерева, отсечение и глубина зависят от ракурса.
+    if (!reuseAncestors || layers !== cachedLayerMask) {
+      cachedLayerMask = layers;
+      ancestorGeneration++;
+    }
     sorted.length = 0;
     for (const entry of entries) {
       const { line, source, center } = entry;
@@ -152,20 +175,12 @@ export function createViewerOutlineBatches(renderer: Pick<T.WebGLRenderer, 'setT
       const mask = source?.suppressed ? source.mask : line.layers.mask;
       if (!(layers & mask) || !line.visible || !transparent(line.material) ||
           line.frustumCulled && !frustum.intersectsSphere(entry.bounds)) continue;
-      let groupOrder = 0, groupFound = false, node = line.parent;
-      while (node?.visible) {
-        if (!groupFound && node instanceof T.Group && (layers & node.layers.mask)) {
-          groupOrder = node.renderOrder;
-          groupFound = true;
-        }
-        node = node.parent;
-      }
-      if (node) continue;
+      if (entry.ancestorGeneration !== ancestorGeneration) readAncestors(entry, layers);
+      if (!entry.ancestorsVisible) continue;
       // Three.js сравнивает однородную координату clip.z, без перспективного деления.
       entry.z = m[2] * center.x + m[6] * center.y + m[10] * center.z + m[14] * center.w;
-      entry.groupOrder = groupOrder;
       entry.renderOrder = line.renderOrder;
-      if (!Number.isFinite(entry.z + groupOrder + entry.renderOrder)) return false;
+      if (!Number.isFinite(entry.z + entry.groupOrder + entry.renderOrder)) return false;
       sorted.push(entry);
     }
     sorted.sort(transparentOrder);
@@ -208,10 +223,11 @@ export function createViewerOutlineBatches(renderer: Pick<T.WebGLRenderer, 'setT
   }
 
   return {
-    flush(camera, enabled) {
+    flush(camera, enabled, reuseAncestors = false) {
       if (closed) return;
       if (!enabled || !renderer.sortObjects || !camera.layers.test(proxy.layers)) {
         current = false;
+        cachedLayerMask = undefined;
         restore();
         return;
       }
@@ -219,7 +235,7 @@ export function createViewerOutlineBatches(renderer: Pick<T.WebGLRenderer, 'setT
         parent.updateWorldMatrix(true, true);
         current = refreshBounds();
       }
-      if (!current || !renderItems(camera)) { restore(); return; }
+      if (!current || !renderItems(camera, reuseAncestors)) { restore(); return; }
       const used = packGroups();
       if (!used) { restore(); return; }
       if (!proxy.visible) renderer.setTransparentSort(sorter);
