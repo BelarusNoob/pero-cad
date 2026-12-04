@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../../apps/web/src/api.js';
+import { ShellNavigation } from '../../apps/web/src/App.js';
 import { AssemblerWorkspace, ChangeTemporaryPassword } from '../../apps/web/src/AssemblerWorkspace.js';
 import { AuthForm } from '../../apps/web/src/AuthForm.js';
 
@@ -36,7 +37,11 @@ it('проверяет обязательную смену пароля пере
 
 it('даёт доступ к управлению сборщиками только мастеру', async () => {
   const app = await readFile(new URL('../../apps/web/src/App.tsx', import.meta.url), 'utf8');
-  expect(app.includes("!master && id === 'assemblers'")).toBe(true);
+  const nav = (master: boolean) => renderToStaticMarkup(createElement(MantineProvider, null, createElement(ShellNavigation, {
+    master, sysadmin: !master, compact: false, onNavigate: () => undefined,
+  })));
+  expect(nav(true)).toContain('href="/?assemblers=1"');
+  expect(nav(false)).not.toContain('href="/?assemblers=1"');
   expect(app).toMatch(/route\.assemblers\)[\s\S]{0,210}master[\s\S]{0,160}<Assemblers/);
 });
 

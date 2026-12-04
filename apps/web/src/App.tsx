@@ -122,7 +122,7 @@ function AccountControls({ authenticated, accountBusy, showAccount, theme, onThe
   </div>;
 }
 
-function ShellNavigation({ current, master, sysadmin, compact, onNavigate }: {
+export function ShellNavigation({ current, master, sysadmin, compact, onNavigate }: {
   current?: ShellMode;
   master: boolean;
   sysadmin: boolean;

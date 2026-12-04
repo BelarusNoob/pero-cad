@@ -288,6 +288,7 @@ try {
   await mainMenu.tap();
   const menu = page.getByRole('menu').and(page.locator('.pero-shell-menu'));
   await menu.getByRole('menuitem', { name: 'Просмотр', exact: true }).waitFor();
+  await menu.getByRole('menuitem', { name: 'Сборщики', exact: true }).waitFor();
   assert.equal(await menu.getByRole('menuitem', { name: 'Конструктор · В разработке', exact: true }).isDisabled(), true);
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'hidden' });
@@ -305,6 +306,8 @@ try {
   const toolPanel = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
   assert.deepEqual((await toolPanel.getByRole('tab').allTextContents()).map(label => label.trim()),
     ['Линейка', 'Вид', 'Анимации', 'Чертежи', 'Проект', 'Проверка модели']);
+  await selectViewerTab(toolPanel, 'Проект');
+  await toolPanel.getByRole('button', { name: 'Назначения сборщиков', exact: true }).waitFor();
   await (await revealViewButton(page, 'Белые панели')).tap();
   await page.keyboard.press('Escape');
   await toolPanel.waitFor({ state: 'hidden' });
