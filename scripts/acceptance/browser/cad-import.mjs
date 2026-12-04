@@ -68,8 +68,11 @@ export async function fingerprintFile(file) {
 async function checkAssemblyWarningContrast(page, screenshots) {
   const ratios = {};
   const actions = page.getByRole('button', { name: 'Действия модели', exact: true });
+  await actions.waitFor();
+  const mainMenu = page.getByRole('button', { name: 'Меню PERO CAD', exact: true });
+  const themeMenu = page.getByRole('button', { name: 'Тема оформления', exact: true });
   for (const [scheme, name] of [['dark', 'Тёмная'], ['light', 'Светлая']]) {
-    await page.getByRole('button', { name: 'Тема оформления' }).click();
+    await (await mainMenu.isVisible() ? mainMenu : themeMenu).click();
     await page.getByRole('menuitemradio', { name, exact: true }).click();
     await page.locator(`html[data-theme="${scheme}"]`).waitFor();
     await actions.click();

@@ -74,12 +74,24 @@
 
 .pero-shell-header[data-compact] .pero-shell-account { grid-column: -2; }
 .pero-shell-header[data-compact-model] .pero-model-menu-trigger { justify-self: end; }
+.pero-shell > .pero-shell-header[data-mobile-menu] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 52px;
+  column-gap: 8px;
+}
+.pero-shell-header[data-mobile-menu] .pero-model-menu-trigger { min-block-size: 44px; }
 
 .pero-account-button { height: 42px; }
 :is(.pero-theme-menu, .pero-shell-menu) { color: var(--text); background: var(--surface); border-color: var(--line-strong); }
 .pero-theme-menu .mantine-Menu-item { min-height: 38px; }
 .pero-shell-menu .mantine-Menu-item { min-height: 44px; }
 .pero-shell-menu .mantine-Menu-item[aria-current='page'] { color: var(--accent-ink); background: var(--accent-surface); }
+.pero-shell-menu[data-mobile-menu] {
+  max-block-size: max(44px, calc(100vh - 72px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
+  max-block-size: max(44px, calc(100dvh - 72px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .pero-mobile-panes .pero-pane-link { min-height: 42px; }
 .pero-mobile-panes .pero-pane-link .mantine-NavLink-body { flex: 0 1 auto; }
 .pero-mobile-panes .pero-pane-link .mantine-NavLink-section { margin: 0; }
