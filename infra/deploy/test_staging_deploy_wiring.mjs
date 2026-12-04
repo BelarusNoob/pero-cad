@@ -14,6 +14,14 @@ test('Инсталлятор и systemd запускают staging watcher из 
   assert.doesNotMatch(installer, /\b(?:staging_watch|watch)\.py\b/u);
 });
 
+test('Подключает фирменные шрифты из отдельного каталога staging только для чтения', () => {
+  const installer = readFileSync(new URL('install-staging.sh', deployment), 'utf8');
+  const compose = readFileSync(new URL('staging.compose.yaml', deployment), 'utf8');
+  assert.match(installer, /install -d -m 750 -o root -g 1000 "\$root\/brand-fonts"/u);
+  assert.match(compose, /^      BAZIS_WEB_BRAND_FONTS_ROOT: \/run\/pero-brand-fonts\s*$/mu);
+  assert.match(compose, /^      - \.\/brand-fonts:\/run\/pero-brand-fonts:ro\s*$/mu);
+});
+
 test('Оба домена сжимают выдачу GLB и ZIP назначения в полных GET-ответах', () => {
   for (const name of ['edge.Caddyfile', 'staging-edge.Caddyfile']) {
     const config = readFileSync(new URL(name, deployment), 'utf8');

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 type InstallChoice = { outcome: 'accepted' | 'dismissed' };
 
 class WorkerState extends EventTarget {
+  postMessage = vi.fn();
   constructor(public state: ServiceWorkerState) { super(); }
   move(state: ServiceWorkerState) {
     this.state = state;
@@ -130,10 +131,14 @@ describe('Подготовка офлайн-оболочки', () => {
 
     registration.installing = null;
     registration.active = first;
-    api.controller = first;
     first.move('activated');
     workerReady.resolve(registration);
     await vi.waitFor(() => expect(pwa.getPwaInstallSnapshot()).toMatchObject({ worker: 'ready', updateReady: false }));
+    expect(first.postMessage).not.toHaveBeenCalled();
+    api.controller = first;
+    api.dispatchEvent(new Event('controllerchange'));
+    api.dispatchEvent(new Event('controllerchange'));
+    expect(first.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'warm-brand-fonts' });
 
     const update = new WorkerState('installing');
     registration.installing = update;
@@ -142,6 +147,7 @@ describe('Подготовка офлайн-оболочки', () => {
     registration.waiting = update;
     update.move('installed');
     expect(pwa.getPwaInstallSnapshot()).toMatchObject({ updateReady: true, worker: 'ready' });
+    expect(update.postMessage).not.toHaveBeenCalled();
     expect(win.location.reload).not.toHaveBeenCalled();
 
     registration.waiting = null;
@@ -150,6 +156,7 @@ describe('Подготовка офлайн-оболочки', () => {
     update.move('activated');
     api.dispatchEvent(new Event('controllerchange'));
     expect(pwa.getPwaInstallSnapshot()).toMatchObject({ updateReady: false, worker: 'ready' });
+    expect(update.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'warm-brand-fonts' });
   });
 
   it('отмечает сбой регистрации и ошибку первой установки оболочки', async () => {

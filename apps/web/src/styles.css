@@ -1,6 +1,6 @@
 :root {
   color-scheme: dark;
-  font-family: var(--mantine-font-family, system-ui, 'Segoe UI', sans-serif);
+  font-family: var(--mantine-font-family, Arial, sans-serif);
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
   --bg: var(--mantine-color-dark-8, #202223);
@@ -216,7 +216,7 @@ svg { flex-shrink: 0; }
 .text-action:hover { background: var(--hover); }
 .model-size { display: flex; margin-left: auto; gap: 10px; align-items: center; color: var(--text); font: 12px var(--code); }
 .model-size span { white-space: nowrap; }
-.model-size i { margin-right: 5px; color: var(--quiet); font: 650 11px 'Segoe UI', sans-serif; }
+.model-size i { margin-right: 5px; color: var(--quiet); font: 650 11px var(--mantine-font-family, Arial, sans-serif); }
 .model-size small { color: var(--muted); font-size: 10px; }
 .selected-part { max-inline-size: min(480px, 100%); padding: 4px 6px; background: var(--surface); border: 1px solid var(--line-strong);
   border-radius: 8px; box-shadow: 0 4px 12px var(--shadow); pointer-events: auto; }

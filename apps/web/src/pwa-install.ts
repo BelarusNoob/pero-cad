@@ -21,6 +21,7 @@ const initialSnapshot: PwaInstallSnapshot = {
 };
 const listeners = new Set<() => void>();
 const observedPrompts = new WeakSet<Event>();
+const warmedControllers = new WeakSet<ServiceWorker>();
 let snapshot = initialSnapshot;
 let initialized = false;
 let pendingPrompt: InstallPrompt | undefined;
@@ -86,6 +87,14 @@ export async function requestPwaInstall(): Promise<InstallResult> {
   }
 }
 
+function warmBrandFonts(controller: ServiceWorker | null) {
+  if (controller?.state !== 'activated' || warmedControllers.has(controller)) return;
+  try {
+    controller.postMessage({ type: 'warm-brand-fonts' });
+    warmedControllers.add(controller);
+  } catch { /* Прогрев шрифтов необязателен. */ }
+}
+
 function watchRegistration(container: ServiceWorkerContainer, registration: ServiceWorkerRegistration) {
   const observed = new WeakSet<ServiceWorker>();
   let installer = registration.installing;
@@ -100,6 +109,7 @@ function watchRegistration(container: ServiceWorkerContainer, registration: Serv
     const updateReady = ready && registration.waiting?.state === 'installed';
     const failed = (!installer || installer.state === 'redundant') && !registration.waiting && !registration.active;
     publish({ worker: ready ? 'ready' : failed ? 'error' : 'registering', updateReady });
+    warmBrandFonts(container.controller);
   };
   registration.addEventListener('updatefound', refresh);
   container.addEventListener('controllerchange', refresh);
@@ -112,6 +122,7 @@ async function registerWorker(container: ServiceWorkerContainer) {
     watchRegistration(container, await container.register('/sw.js', { scope: '/', updateViaCache: 'none' }));
   } catch {
     publish({ worker: container.controller?.state === 'activated' ? 'ready' : 'error' });
+    warmBrandFonts(container.controller);
   }
 }
 

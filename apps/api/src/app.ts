@@ -353,7 +353,7 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
 
   const web = deps.web;
   if (web) {
-    registerWebStatic(app, web.staticRoot);
+    registerWebStatic(app, web.staticRoot, web.brandFontsRoot);
     app.register((scope) => registerWebRoutes(scope, deps.pool, web), { prefix: '/api/web' });
   }
 

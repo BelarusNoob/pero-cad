@@ -1,0 +1,31 @@
+@font-face {
+  font-family: 'Aeonik Pro';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/assets/aeonik-regular.CDaMS559.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Aeonik Pro';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/assets/aeonik-bold.buN39yU4.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Aeonik Mono';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/assets/AeonikMono-Medium.B8FFAu_e.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Aeonik Mono';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/assets/AeonikMono-SemiBold.BiKJGQBT.woff2') format('woff2');
+}

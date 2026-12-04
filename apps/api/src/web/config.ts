@@ -17,6 +17,7 @@ export interface WebOptions {
   trustedProxyIp?: string;
   secureCookies: boolean;
   staticRoot: string;
+  brandFontsRoot?: string;
   cadObjectRoot?: string;
   convertCadImport?: CadImportConvert;
   assemblyPush?: AssemblyPushOptions;
@@ -79,6 +80,7 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
     : new URL(publicOrigin).protocol === 'https:';
   const exporter = env.BAZIS_B3D_EXPORTER || 'pero-b3d-export';
   const staticRoot = resolve(root, env.BAZIS_WEB_DIST || 'apps/web/dist');
+  const configuredBrandFontsRoot = env.BAZIS_WEB_BRAND_FONTS_ROOT?.trim();
   const configuredObjectRoot = env.BAZIS_CAD_OBJECT_ROOT?.trim();
   if (configuredObjectRoot !== undefined) checkCadObjectPaths(configuredObjectRoot, staticRoot);
   return {
@@ -87,6 +89,7 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
     assemblyPush: configureAssemblyPush(env),
     demoEnabled: (env.WEB_DEMO_ENABLED ?? env.BAZIS_WEB_DEMO) === '1',
     staticRoot,
+    brandFontsRoot: configuredBrandFontsRoot ? resolve(root, configuredBrandFontsRoot) : undefined,
     cadObjectRoot: configuredObjectRoot === undefined ? undefined : resolve(configuredObjectRoot),
     exporter: exporter.includes('/') || exporter.includes('\\') ? resolve(root, exporter) : exporter,
   };

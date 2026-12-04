@@ -122,6 +122,12 @@ A-запись `cad-staging.peromebel.by`.
 запросы стенда учитываются в квоте рабочего сайта. Docker должен иметь
 `read:packages` для трёх пакетов `pero-cad-staging-*`.
 
+Фирменные WOFF2 на staging размещаются в `/opt/pero-cad-staging/brand-fonts`.
+Контейнер читает их из этого каталога с проверкой размеров и SHA-256 по
+[манифесту](../../apps/web/pwa/brand-fonts.json). Доступ к файлам нужен группе
+1000, например при режиме 0440 и владельце `root:1000`. Установка с пустым
+каталогом использует запасные гарнитуры.
+
 ```sh
 systemctl start pero-cad-staging-watch.service
 systemctl enable --now pero-cad-staging-watch.timer

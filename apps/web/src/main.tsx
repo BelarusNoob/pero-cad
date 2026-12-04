@@ -5,6 +5,7 @@ import { CadReview } from './CadReview';
 import { PeroAppearanceProvider } from './appearance';
 import { bootstrapPwaInstall } from './pwa-install';
 import '@mantine/core/styles.css';
+import './brand-fonts.css';
 import './styles.css';
 import './mantine-shell.css';
 

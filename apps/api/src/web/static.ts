@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import brandFonts from '../../../web/pwa/brand-fonts.json' with { type: 'json' };
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -22,14 +24,31 @@ const MIME_TYPES: Record<string, string> = {
   '.glb': 'model/gltf-binary',
 };
 
-export function registerWebStatic(app: FastifyInstance, staticRoot: string) {
+const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
+const BRAND_FONTS = new Map(brandFonts.map(font => [font.file, font]));
+
+function missingFile(reply: FastifyReply) {
+  return reply.code(404).send({ error: 'Файл сайта не найден.' });
+}
+
+function staticResponse(reply: FastifyReply, type: string, cache: string) {
+  return reply.header('X-Content-Type-Options', 'nosniff').header('Cache-Control', cache).type(type);
+}
+
+async function readBrandFont(file: string, font: (typeof brandFonts)[number]) {
+  const info = await stat(file).catch(() => null);
+  if (!info?.isFile() || info.size !== font.bytes) return;
+  const data = await readFile(file).catch(() => null);
+  if (data?.length !== font.bytes || createHash('sha256').update(data).digest('hex') !== font.sha256) return;
+  return data;
+}
+
+export function registerWebStatic(app: FastifyInstance, staticRoot: string, brandFontsRoot?: string) {
   async function sendFile(reply: FastifyReply, file: string, cache: string) {
     const type = MIME_TYPES[extname(file).toLowerCase()];
     const info = type ? await stat(file).catch(() => null) : null;
-    if (!info?.isFile()) return reply.code(404).send({ error: 'Файл сайта не найден.' });
-    reply.header('X-Content-Type-Options', 'nosniff');
-    reply.header('Cache-Control', cache);
-    return reply.type(type).send(createReadStream(file));
+    if (!info?.isFile()) return missingFile(reply);
+    return staticResponse(reply, type, cache).send(createReadStream(file));
   }
 
   const config = { webEndpoint: true };
@@ -61,12 +80,19 @@ export function registerWebStatic(app: FastifyInstance, staticRoot: string) {
   }
   app.get<{ Params: { '*': string } }>('/assets/*', { config }, async (request, reply) => {
     const file = request.params['*'];
-    if (!/^[a-z0-9_-][a-z0-9_.-]*$/i.test(file)) return reply.code(404).send({ error: 'Файл сайта не найден.' });
+    if (!/^[a-z0-9_-][a-z0-9_.-]*$/i.test(file)) return missingFile(reply);
+    const font = BRAND_FONTS.get(file);
+    if (font) {
+      reply.header('X-Robots-Tag', 'noindex, nofollow');
+      const data = brandFontsRoot ? await readBrandFont(join(brandFontsRoot, file), font) : undefined;
+      if (!data) return missingFile(reply.header('Cache-Control', 'no-store'));
+      return staticResponse(reply, MIME_TYPES['.woff2'], IMMUTABLE_CACHE).send(data);
+    }
     const icon = /^pero-pwa-(?:v2-)?(192|512|maskable|apple)\.png$/u.exec(file)?.[1];
     if (icon) {
       reply.header('X-Robots-Tag', 'noindex, nofollow');
       return sendFile(reply, join(staticRoot, 'assets', `pero-pwa-v2-${icon}.png`), 'no-cache');
     }
-    return sendFile(reply, join(staticRoot, 'assets', file), 'public, max-age=31536000, immutable');
+    return sendFile(reply, join(staticRoot, 'assets', file), IMMUTABLE_CACHE);
   });
 }
