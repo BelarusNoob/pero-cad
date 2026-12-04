@@ -149,6 +149,13 @@
   pointer-events: auto;
 }
 .viewer-restore-hidden { pointer-events: auto; }
+.viewer-hide-group-path {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  padding: 3px 6px;
+  border-radius: var(--mantine-radius-sm);
+  background: var(--surface);
+}
 .model-body-compact :is(.viewer-hide-selection button, .viewer-restore-hidden) { min-block-size: 44px; }
 .viewer-tools-heading, .viewer-motion-row {
   display: flex;

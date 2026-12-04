@@ -1,4 +1,4 @@
-import { ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, Kbd, SimpleGrid, Stack, Switch, Tabs, Text, UnstyledButton } from '@mantine/core';
+import { ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, Kbd, NativeSelect, SimpleGrid, Stack, Switch, Tabs, Text, UnstyledButton } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Focus, Hash, Keyboard, Layers3, ListFilter, ListTree,
   LoaderCircle, Maximize, Menu as MenuIcon, Minimize, Minus, Mouse, Plus, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
@@ -27,6 +27,7 @@ import type { DisplayOptions, PanelStyle, ViewerContext, ViewerDimensions, Viewe
 import type { CameraAngle } from './three-assets';
 import type { DecorItem, Motion, Part, Revision, Scene } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
+import { hideGroupLabel, toggleHideGroup } from './viewer-hide-groups';
 import { useViewerFullscreen } from './useViewerFullscreen';
 import { ViewerTools } from './ViewerTools';
 import type { ViewerToolsSection } from './ViewerTools';
@@ -63,6 +64,7 @@ const noFastenerHighlight: readonly string[] = [];
 const noRulerPoints: readonly ViewerMeasurementPoint[] = [];
 const noMarkedParts: ReadonlySet<string> = new Set();
 type Menu = keyof typeof panelTitles | ViewerPick;
+type HideSelection = { kind: 'parts' | 'groups'; ids: Set<string> };
 type PlacementStatus = Pick<PlacementHint, 'valid' | 'wallId'> & { label: string };
 type RulerScope = { revisionId: string; pose: MotionTargets };
 const emptyRoom: Scene = { name: 'Помещение', units: 'mm', panels: [], modules: [], materials: [],
@@ -110,7 +112,8 @@ export default function ModelView({
   const [presentation, setPresentation] = useState<ViewerDisplayPreferences>(viewerDisplayDefaults);
   const fullscreen = useViewerFullscreen();
   const [shortcutHelp, setShortcutHelp] = useState(false);
-  const [partsToHide, setPartsToHide] = useState<Set<string>>();
+  const [hideSelection, setHideSelection] = useState<HideSelection>();
+  const [showGroupChoices, setShowGroupChoices] = useState(false);
   const hasScene = Boolean(revision.scene);
   const canDrawWalls = Boolean(wallEditor);
   const canShowEmpty = canDrawWalls || allowEmptyScene;
@@ -157,6 +160,7 @@ export default function ModelView({
   const desktopChrome = !compact && Boolean(desktopTools?.hosts.view);
   const sharedDesktopTools = desktopChrome && !fullscreen.active;
   const canBatchHide = (compactWorkspace || desktopChrome) && !plannerEditing;
+  const canHideGroups = canBatchHide && Boolean(scene?.groups?.length);
   const panel = typeof menu === 'string' && (menu !== 'tools' || !plannerEditing && !sharedDesktopTools) ? menu : undefined;
   const panelTitle = panel === 'groups' && canBatchHide ? 'Скрыть' : panel && panelTitles[panel];
   const panelId = useId();
@@ -252,7 +256,7 @@ export default function ModelView({
   // Правый клик по модели: при открытой панели декоров просто меняем целевую деталь.
   const contextPick = useRef<(pick?: ViewerContext) => void>(() => undefined);
   contextPick.current = pick => {
-    if (!pick || rulerActive || partsToHide) return;
+    if (!pick || rulerActive || hideSelection) return;
     if (decorTarget) {
       setDecorTarget(pick.id);
       setMenu(undefined);
@@ -269,7 +273,7 @@ export default function ModelView({
       if (pick) setDecorTarget(pick.id);
       return;
     }
-    if (partsToHide) {
+    if (hideSelection) {
       if (pick) markForHiding(pick.id);
       return;
     }
@@ -297,13 +301,25 @@ export default function ModelView({
   const isOpen = (motion: Motion) => (motionTargets.get(motion.id) ?? motion.base) === 1;
   const openCount = motions.filter(isOpen).length;
   const allOpen = openCount === motions.length;
-  const classification = useMemo(() => {
-    const parents = new Map(scene?.groups?.map(group => [group.id, group.parentId]));
-    return new Map(scene && parts.map(item => [item.id, { category: partGroup(item, scene), hierarchy: groupHierarchy(parents, item.groupId) }]));
-  }, [scene, parts]);
+  const groupParents = useMemo(() => new Map(scene?.groups?.map(group => [group.id, group.parentId])), [scene]);
+  const groupNamesById = useMemo(() => new Map(scene?.groups?.map(group => [group.id, group.name])), [scene]);
+  const groupChoices = useMemo(() => showGroupChoices ? [...groupNamesById.keys()].map(value => ({
+    value, label: hideGroupLabel(value, groupParents, groupNamesById),
+  })) : [], [showGroupChoices, groupParents, groupNamesById]);
+  const classification = useMemo(() => new Map(scene && parts.map(item => [
+    item.id, { category: partGroup(item, scene), hierarchy: groupHierarchy(groupParents, item.groupId) },
+  ])), [scene, parts, groupParents]);
   const visibleParts = useMemo(() => new Set([...classification].flatMap(([id, layer]) =>
     groups[layer.category] && !displayHidden.has(id) && !layer.hierarchy.some(group => hiddenGroups.has(group)) ? [id] : [])),
   [classification, groups, displayHidden, hiddenGroups]);
+  const markedParts = useMemo(() => {
+    if (!hideSelection) return noMarkedParts;
+    if (hideSelection.kind === 'parts') return hideSelection.ids;
+    return new Set([...visibleParts].filter(id => classification.get(id)?.hierarchy.some(group => hideSelection.ids.has(group))));
+  }, [hideSelection, visibleParts, classification]);
+  const selectedGroupPaths = hideSelection?.kind === 'groups'
+    ? [...hideSelection.ids].map(id => hideGroupLabel(id, groupParents, groupNamesById)).join('; ') : '';
+  const hiddenCount = hidden.size + (canHideGroups ? hiddenGroups.size : 0);
   const part = selected && visibleParts.has(selected) ? parts.find(item => item.id === selected) : undefined;
   const mechanism = selected ? mechanismByPart.get(selected) : undefined;
   // Деталь под контекстным меню: правый клик не выбирает деталь, чтобы подсветка не прятала предпросмотр декора.
@@ -356,8 +372,8 @@ export default function ModelView({
   useEffect(() => { controller.current?.setReviewAppearance(reviewTextures); }, [reviewTextures]);
   useEffect(() => { controller.current?.setFastenerHighlight(highlightedFasteners); }, [highlightedFasteners]);
   useEffect(() => { controller.current?.setMeasurementOptions(measurementOptions); }, [measurementOptions]);
-  useEffect(() => { controller.current?.setMarkedParts(partsToHide ?? noMarkedParts); }, [partsToHide]);
-  useEffect(() => { setPartsToHide(undefined); }, [revision.id]);
+  useEffect(() => { controller.current?.setMarkedParts(markedParts); }, [markedParts]);
+  useEffect(() => { setHideSelection(undefined); }, [revision.id]);
   useEffect(() => {
     if (unavailable && fullscreen.active) fullscreen.exit();
   }, [unavailable, fullscreen.active, fullscreen.exit]);
@@ -609,7 +625,7 @@ export default function ModelView({
     resetExplosion(controller.current);
     setMenu(undefined);
     setSelected(undefined);
-    setPartsToHide(undefined);
+    setHideSelection(undefined);
     setMeasurement(undefined);
     setRulerEnabled(true);
   }
@@ -641,32 +657,41 @@ export default function ModelView({
   }
 
   function markForHiding(id: string) {
-    setPartsToHide(previous => {
+    setHideSelection(previous => {
       if (!previous) return previous;
-      const next = new Set(previous);
-      if (!next.delete(id)) next.add(id);
-      return next;
+      if (previous.kind === 'groups') {
+        const group = classification.get(id)?.hierarchy[0];
+        if (!group || !groupParents.has(group)) return previous;
+        return { kind: 'groups', ids: toggleHideGroup(previous.ids, group, groupParents) };
+      }
+      const ids = new Set(previous.ids);
+      if (!ids.delete(id)) ids.add(id);
+      return { kind: 'parts', ids };
     });
   }
 
-  function confirmHideParts() {
-    if (partsToHide?.size) {
-      const ids = partsToHide;
-      setHidden(previous => new Set([...previous, ...ids]));
+  function confirmHideSelection() {
+    if (hideSelection?.ids.size) {
+      const { ids, kind } = hideSelection;
+      const setVisibility = kind === 'groups' ? setHiddenGroups : setHidden;
+      setVisibility(previous => new Set([...previous, ...ids]));
     }
     cancelHideSelection();
   }
 
-  function startHideSelection() {
+  function startHideSelection(kind: HideSelection['kind'] = 'parts', groupId?: string) {
     if (rulerActive) closeRuler();
     setSelected(undefined);
     setMenu(undefined);
-    setPartsToHide(previous => previous ?? new Set());
+    setHideSelection(previous => {
+      const ids = previous?.kind === kind ? previous.ids : new Set<string>();
+      return { kind, ids: groupId && !ids.has(groupId) ? toggleHideGroup(ids, groupId, groupParents) : ids };
+    });
     focusViewport();
   }
 
   function cancelHideSelection() {
-    setPartsToHide(undefined);
+    setHideSelection(undefined);
     focusViewport();
   }
 
@@ -683,7 +708,7 @@ export default function ModelView({
       return;
     }
     if (event.key === 'Escape' && !menu && !rulerActive && !creditsOpen && !decorTarget && !shortcutHelp) {
-      if (partsToHide) {
+      if (hideSelection) {
         event.preventDefault();
         cancelHideSelection();
       } else if (fullscreen.active) {
@@ -701,7 +726,7 @@ export default function ModelView({
       case 'xray': toggleXray(); break;
       case 'ruler': if (!rulerActive) toggleRuler(cameraHost.current); break;
       case 'hide':
-        if (partsToHide) confirmHideParts();
+        if (hideSelection) confirmHideSelection();
         else startHideSelection();
         break;
       case 'fronts': showCategory('front', false); break;
@@ -733,7 +758,7 @@ export default function ModelView({
 
   function selectTreePart(item: Part) {
     if (!visibleParts.has(item.id)) return;
-    if (partsToHide) { markForHiding(item.id); return; }
+    if (hideSelection) { markForHiding(item.id); return; }
     setSelected(item.id);
     onPartPick?.(item);
     setMenu({ id: item.id, point: [12, (cameraHost.current?.clientHeight ?? 200) - 22], touch: false });
@@ -799,6 +824,11 @@ export default function ModelView({
   function restoreHidden() {
     setHidden(new Set());
     if (compactWorkspace && panel === 'parts') closePanel();
+  }
+
+  function restoreHideTools() {
+    restoreHidden();
+    if (canHideGroups) setHiddenGroups(new Set());
   }
   const modelDimensions = <>
     {suspension > 1 && <span className="floor-level">Низ от пола {millimetres(suspension)} мм</span>}
@@ -891,12 +921,26 @@ export default function ModelView({
   const activeToolsTab = removedToolsTab ? 'view' : toolsTab;
   const panelContents = panel === 'groups' ? <div className="layer-options scrollable">
     {canBatchHide && <Stack gap={6} mb={6}>
-      <Text size="xs" c="dimmed">Касайтесь деталей на модели. Повторное касание снимает отметку.</Text>
-      <Button ref={choosePartsButton} type="button" variant="default" onClick={startHideSelection}>Несколько деталей</Button>
-      <Button type="button" variant="default" disabled={!hidden.size} onClick={() => {
+      <SimpleGrid cols={canHideGroups ? 2 : 1} spacing={6}>
+        <Button ref={choosePartsButton} type="button" variant="default" onClick={() => startHideSelection()}>Несколько деталей</Button>
+        {canHideGroups && <Button type="button" variant={showGroupChoices ? 'filled' : 'default'}
+          aria-pressed={showGroupChoices} onClick={() => setShowGroupChoices(value => !value)}>Блоки и группы</Button>}
+      </SimpleGrid>
+      {canHideGroups && showGroupChoices ? <>
+        <NativeSelect label="Блок из модели" value=""
+          data={[{ value: '', label: 'Выбрать по названию…', disabled: true }, ...groupChoices]}
+          onChange={event => {
+            const id = event.currentTarget.value;
+            if (id) startHideSelection('groups', id);
+          }} />
+        <Button type="button" variant="default" onClick={() => startHideSelection('groups')}>Выбрать на модели</Button>
+        <Text size="xs" c="dimmed">Касание выбирает ближайшую группу. Целый блок можно выбрать по названию.</Text>
+      </> : <Text size="xs" c="dimmed">Касайтесь деталей на модели. Повторное касание снимает отметку.</Text>}
+      <Button type="button" variant="default" disabled={!hiddenCount} onClick={() => {
         choosePartsButton.current?.focus({ preventScroll: true });
-        restoreHidden();
+        restoreHideTools();
       }}>Показать скрытое</Button>
+      {canHideGroups && <Text size="xs" c="dimmed">Скрыто деталей: {hidden.size} · блоков и групп: {hiddenGroups.size}</Text>}
     </Stack>}
     {presentGroups.map(group => <Checkbox key={group} className="layer-option" size={compact ? 'sm' : 'xs'}
       label={groupNames[group]} checked={groups[group]} {...drawerEscape} onChange={event => showCategory(group, event.currentTarget.checked)} />)}
@@ -936,19 +980,22 @@ export default function ModelView({
     {desktopChrome && fullscreen.active && <Button type="button" variant="subtle" onClick={openShortcutHelp}>Все клавиши</Button>}
   </Stack> : null;
 
-  const hideActions = partsToHide ? <Stack className="viewer-hide-selection" gap={6} role="group"
-    aria-label="Выбор деталей для скрытия" data-viewport-obstacle>
-    {!compactWorkspace && <Text size="xs">Отметьте детали на модели. Повторное нажатие снимает отметку.</Text>}
+  const selectedGroupLabels = selectedGroupPaths && <Text className="viewer-hide-group-path" size="xs" lineClamp={2}
+    title={selectedGroupPaths} data-viewport-obstacle>{selectedGroupPaths}</Text>;
+  const hideActions = hideSelection ? <Stack className="viewer-hide-selection" gap={6} role="group"
+    aria-label={hideSelection.kind === 'groups' ? 'Выбор блоков и групп для скрытия' : 'Выбор деталей для скрытия'} data-viewport-obstacle>
+    {!compactWorkspace && selectedGroupLabels}
+    {!compactWorkspace && hideSelection.kind === 'parts' && <Text size="xs">Отметьте детали на модели. Повторное нажатие снимает отметку.</Text>}
     <MantineGroup gap={6} justify="space-between">
-      <Text size="sm" role="status">Выбрано: {partsToHide.size}</Text>
+      <Text size="sm" role="status">{hideSelection.kind === 'groups' ? 'Групп' : 'Выбрано'}: {hideSelection.ids.size}</Text>
       <MantineGroup gap={6}>
-        <Button type="button" size="sm" disabled={!partsToHide.size} onClick={confirmHideParts}>Скрыть</Button>
+        <Button type="button" size="sm" disabled={!hideSelection.ids.size} onClick={confirmHideSelection}>Скрыть</Button>
         <Button type="button" size="sm" variant="default" onClick={cancelHideSelection}>Отмена</Button>
       </MantineGroup>
     </MantineGroup>
-  </Stack> : canBatchHide && hidden.size > 0 ? <Button type="button" size="sm" variant="default" className="viewer-restore-hidden"
-    data-viewport-obstacle onClick={() => { restoreHidden(); focusViewport(); }}>
-    Показать скрытое · {hidden.size}
+  </Stack> : canBatchHide && hiddenCount > 0 ? <Button type="button" size="sm" variant="default" className="viewer-restore-hidden"
+    data-viewport-obstacle onClick={() => { restoreHideTools(); focusViewport(); }}>
+    Показать скрытое · {hiddenCount}
   </Button> : null;
 
   return <div className={`model-body${compactWorkspace ? ' model-body-compact' : ''}${desktopChrome ? ' model-body-desktop-tools' : ''}${fullscreen.active ? ' model-body-fullscreen' : ''}`}
@@ -1125,6 +1172,7 @@ export default function ModelView({
         {panelContents}
       </div>)}
       <div className="viewport-footer">
+        {compactWorkspace && selectedGroupLabels}
         {!compactWorkspace && hideActions}
         {!cameraInToolbar && cameraPresets}
         {part && <div className="selected-part" aria-live="polite">

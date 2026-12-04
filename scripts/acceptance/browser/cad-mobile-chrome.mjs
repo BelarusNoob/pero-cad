@@ -50,11 +50,17 @@ async function installReadOnlyFixture(context, base, failedRevision = false) {
   const name = failedRevision ? 'Контрольная копия' : 'Проверка мобильного просмотра';
   const scene = { units: 'mm', name, modules: [{ id: 'm', name: 'Корпус' }],
     bounds: { min: [0, 0, 0], max: [1270, 400, 18] },
+    groups: [
+      { id: 'cabinet', name: 'Корпус', moduleId: 'm' },
+      { id: 'left-block', name: 'Левый блок', moduleId: 'm', parentId: 'cabinet' },
+      { id: 'right-block', name: 'Правый блок', moduleId: 'm', parentId: 'cabinet' },
+    ],
     materials: [{ id: board, name: 'Фанера', color: '#b59f76', kind: 'board', thickness: 18, unit: 'м²' }],
     importWarnings: [{ code: 'UNSUPPORTED_B3D_MACHINING', partId: 'left', count: 1 }],
     motions: [{ id: 'left-drawer', label: 'Ящик', kind: 'drawer', base: 0,
       tracks: [{ type: 'slide', partIds: ['left'], offset: [0, 0, 120] }] }],
-    panels: parts.map((part, index) => ({ id: part.partId, name: part.name, role: 'loose', moduleId: 'm', materialId: board,
+    panels: parts.map((part, index) => ({ id: part.partId, name: part.name, role: 'loose', moduleId: 'm',
+      groupId: `${part.partId}-block`, materialId: board,
       plane: 'xy', min: [index * 650, 0, 0], max: [index * 650 + 620, 400, 18], holes: [], edges: [] })) };
   const project = { id: projectId, name: scene.name, kind: 'import', status: failedRevision ? 'failed' : 'ready', updatedAt,
     error: failedRevision ? failedRevisionError : null,
@@ -793,6 +799,66 @@ try {
   await capture('multi-hide-restored-390');
   assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas),
     'Выбор, скрытие и восстановление деталей сохраняют исходный холст.');
+
+  const groupCount = count => page.getByRole('status').filter({ hasText: new RegExp(`^Групп: ${count}$`, 'u') });
+  const groupMode = hideTools.getByRole('button', { name: 'Блоки и группы', exact: true });
+  const pickGroupsOnModel = page.getByRole('button', { name: 'Выбрать на модели', exact: true });
+  async function openGroupHide() {
+    await quickHide.tap();
+    await hideTools.waitFor();
+    assert.equal(await groupMode.count(), 1, 'Режим «Блоки и группы» доступен из панели «Скрыть».');
+    if (await groupMode.getAttribute('aria-pressed') !== 'true') await groupMode.tap();
+  }
+
+  await openGroupHide();
+  await pickGroupsOnModel.tap();
+  await groupCount(0).waitFor();
+  assert.equal(await confirmHide.isDisabled(), true);
+  await tapPanel(.32);
+  await groupCount(1).waitFor();
+  await page.getByRole('button', { name: 'Отмена', exact: true }).tap();
+  await groupCount(1).waitFor({ state: 'hidden' });
+  await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+
+  await openGroupHide();
+  await pickGroupsOnModel.tap();
+  await groupCount(0).waitFor();
+  await tapPanel(.32);
+  await groupCount(1).waitFor();
+  await tapPanel(.32);
+  await groupCount(0).waitFor();
+  await tapPanel(.32);
+  await tapPanel(.68);
+  await groupCount(2).waitFor();
+  await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+  await confirmHide.tap();
+  await groupCount(2).waitFor({ state: 'hidden' });
+  await model.and(page.locator('[data-filter-visible-parts="0"]')).waitFor();
+  await restoreParts.tap();
+  await restoreParts.waitFor({ state: 'hidden' });
+  await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+
+  await openGroupHide();
+  const block = page.getByRole('combobox', { name: 'Блок из модели', exact: true });
+  assert.equal(await block.locator('option[value=""]').textContent(), 'Выбрать по названию…');
+  assert.equal(await block.getByRole('option', { name: 'Корпус / Левый блок', exact: true }).count(), 1);
+  await block.selectOption({ label: 'Корпус' });
+  const footer = page.locator('.viewport-footer');
+  await footer.getByText('Корпус', { exact: true }).waitFor();
+  await groupCount(1).waitFor();
+  await tapPanel(.32);
+  await footer.getByText('Корпус / Левый блок', { exact: true }).waitFor();
+  await groupCount(1).waitFor();
+  await confirmHide.tap();
+  await model.and(page.locator('[data-filter-visible-parts="1"]')).waitFor();
+  await tapPanel(.68);
+  await model.and(page.locator('[data-selected-part="right"]')).waitFor();
+  const restoreBlock = page.getByRole('button', { name: 'Показать скрытое · 1', exact: true });
+  await restoreBlock.tap();
+  await restoreBlock.waitFor({ state: 'hidden' });
+  await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+  assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas),
+    'Выбор, скрытие и восстановление групп сохраняют исходный холст.');
   assert.equal(modelReads, 1, 'Мобильный просмотр загружает GLB один раз.');
 
   await page.setViewportSize({ width: 844, height: 390 });
@@ -817,7 +883,7 @@ try {
   const failedRevision = await checkFailedRevision(browser, base, screenshotDir);
   console.log(JSON.stringify({ scenario: 'cad-mobile-chrome', status: 'passed', data: 'synthetic', widths: [320, 390, 844],
     landscapeHeight: 390, scrolled, help, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true,
-    selection: { light: selectedLight, dark: selectedDark, landscape: selectedLandscape, hideWorks: true, multiHideTouch: true },
+    selection: { light: selectedLight, dark: selectedDark, landscape: selectedLandscape, hideWorks: true, multiHideTouch: true, groupHideTouch: true },
     portraitCanvas, largerPortraitCanvas, firstLandscapeCanvas,
     failedRevision, desktop }));
 } finally {
