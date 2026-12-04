@@ -3,10 +3,12 @@ import { readB3dBendSurface } from './b3d-bend-surface.js';
 import { readB3dComplexExtrusion } from './b3d-extrusion-reference.js';
 import { checkImportBounds, isUnconfirmedArcSweep, readPanelGeometry, readSolidGeometry, type GeometryBudget } from './b3d-import-geometry.js';
 import { inferB3dDrawerMotions } from './b3d-import-motion.js';
+import { readNativeB3dMotions } from './b3d-native-motion.js';
 import { readB3dReferenceCurves } from './b3d-reference-objects.js';
 import { readB3dCatalogMeshGeometry, readB3dMeshGeometry, type B3dMeshBudget } from './b3d-triangle-mesh.js';
 import type { B3dViewMesh } from './b3d-view-mesh.js';
 import { framePoint, identity, multiplyRotation, unitQuaternion } from './frames.js';
+import { maxImportedMotions } from './imported-motion.js';
 import { badNative, nativeChild, nativeFrame, nativeProperties, nativeValue, readNativePreviewFile, readNativePreviewModel,
   type B3dImportProfile, type NativeNode } from './native-artifact.js';
 import type { AuthoredDimension, Frame, Group, Material, PreviewPart, Scene, ScenePanel, Solid, Vec3 } from './spec.js';
@@ -709,7 +711,14 @@ function assembleB3dImport({ model, profile, furnitureList }: ReturnType<typeof 
     ...(unresolvedB3dSectionFill && { unresolvedB3dSectionFill }),
     ...(unresolvedB3dSweepBodies && { unresolvedB3dSweepBodies }),
     ...(unresolvedB3dFasteners && { unresolvedB3dFasteners }) };
-  const motions = inferB3dDrawerMotions(scene, objects.map(object => ({ id: objectId(object),
-    parentId: object.parent && objectId(object.parent), properties: object.properties })));
-  return { scene: motions.length ? { ...scene, motions, estimatedMotionIds: motions.map(motion => motion.id) } : scene, nativeMeshes };
+  const motionSources = objects.map(object => ({ id: objectId(object), parentId: object.parent && objectId(object.parent),
+    properties: object.properties, node: object.node, frame: object.frame }));
+  const nativeMotions = profile === '23.15' ? readNativeB3dMotions(scene, motionSources) : [];
+  const moving = new Set(nativeMotions.flatMap(motion => motion.tracks.flatMap(track => track.partIds)));
+  const estimates = inferB3dDrawerMotions(scene, motionSources)
+    .filter(motion => !motion.tracks.some(track => track.partIds.some(id => moving.has(id))))
+    .slice(0, maxImportedMotions - nativeMotions.length);
+  const motions = [...nativeMotions, ...estimates];
+  return { scene: motions.length ? { ...scene, motions,
+    ...(estimates.length && { estimatedMotionIds: estimates.map(motion => motion.id) }) } : scene, nativeMeshes };
 }
