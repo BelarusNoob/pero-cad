@@ -1583,8 +1583,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const pending = pendingTouchPick;
     clearPendingTouchPick();
     if (!pending || event.button !== 0 || !event.detail) return;
-    if ('pointerType' in event && event.pointerType && event.pointerType !== 'touch') return;
-    if ('pointerId' in event && typeof event.pointerId === 'number' && event.pointerId > 0) {
+    const pointerType = 'pointerType' in event ? event.pointerType : undefined;
+    if (pointerType && pointerType !== 'touch' && pointerType !== 'mouse') return;
+    // В WebKit click может перейти на тип mouse и другой pointerId после касания.
+    if (pointerType === 'touch' && pending.id > 0 && 'pointerId' in event && typeof event.pointerId === 'number' && event.pointerId > 0) {
       if (event.pointerId !== pending.id) return;
     } else if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 8) return;
     // Браузер может перенаправить click соседней кнопке при уточнении попадания пальцем.
