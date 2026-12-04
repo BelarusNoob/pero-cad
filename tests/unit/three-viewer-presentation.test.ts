@@ -191,6 +191,29 @@ it('сохраняет прямой отклик сенсорного управ
   expect(hooks.damping()).toBe(false);
 });
 
+it('при смене выбора обновляет материалы только прежней и новой детали', async () => {
+  const f = fixture(false, true, true);
+  await f.attach();
+  const touched: string[] = [];
+  for (const [label, mesh] of [['door', f.full.door], ['bolt', f.full.bolt], ['drawer', f.full.drawer], ['wall', f.full.wall]] as const) {
+    let material = mesh.material;
+    Object.defineProperty(mesh, 'material', { configurable: true, get: () => material, set: value => {
+      touched.push(label);
+      material = value;
+    } });
+  }
+  f.viewer.setSelected('door');
+  expect(touched).toEqual(['door', 'bolt']);
+  touched.length = 0;
+  f.viewer.setSelected('door');
+  expect(touched).toEqual([]);
+  f.viewer.setSelected('drawer');
+  expect(touched).toEqual(['door', 'bolt', 'drawer']);
+  touched.length = 0;
+  f.viewer.setSelected(undefined);
+  expect(touched).toEqual(['drawer']);
+});
+
 it('на большой сенсорной сцене сохраняет выбор и скрытие и отключает объединение для специальных режимов', async () => {
   const panels = Array.from({ length: 128 }, (_, index) =>
     createPart(`small-${index}`, 'module', [index * 80, 0, 0], [index * 80 + 60, 80, 40]));
