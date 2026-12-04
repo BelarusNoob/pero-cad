@@ -2,6 +2,8 @@ import { actionKey, ApiError, json, request, unconfirmedResponse } from './api';
 
 const mib = 1024 * 1024;
 const chunkSize = 4 * mib;
+const receiptIntervalMs = 15_000;
+const receiptRequestMs = 10_000;
 export const maxCadUploadSize = 250 * mib;
 export const legacyCadUploadSize = 32 * mib;
 const uploads = '/cad/uploads';
@@ -93,6 +95,57 @@ function uploadRequest<T>(path: string, signal: AbortSignal, init?: RequestInit)
   return request<T>(path, { signal, mode: 'same-origin', redirect: 'error', ...init });
 }
 
+function followAbort(signal: AbortSignal, controller: AbortController) {
+  const abort = () => controller.abort(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  if (signal.aborted) abort();
+  return () => signal.removeEventListener('abort', abort);
+}
+
+async function transferChunk(offset: number, signal: AbortSignal, send: (signal: AbortSignal) => Promise<Upload>,
+  read: (signal: AbortSignal) => Promise<Upload>) {
+  signal.throwIfAborted();
+  const pending = new AbortController();
+  const unfollow = followAbort(signal, pending);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const receipt = new Promise<Upload>((resolve, reject) => {
+    function schedule() {
+      if (!pending.signal.aborted) timer = setTimeout(() => { void check(); }, receiptIntervalMs);
+    }
+    async function check() {
+      if (pending.signal.aborted) return;
+      const request = new AbortController();
+      const unfollowRequest = followAbort(pending.signal, request);
+      const deadline = setTimeout(() => request.abort(new DOMException('Сервис долго не подтверждает загрузку.', 'TimeoutError')),
+        receiptRequestMs);
+      try {
+        const state = await read(request.signal);
+        if (!pending.signal.aborted && state.offset !== offset) {
+          resolve(state);
+          return;
+        }
+      } catch (failure) {
+        if (!pending.signal.aborted && !unconfirmedResponse(failure)) {
+          reject(failure);
+          return;
+        }
+      } finally {
+        clearTimeout(deadline);
+        unfollowRequest();
+      }
+      schedule();
+    }
+    schedule();
+  });
+  try {
+    return await Promise.race([send(pending.signal), receipt]);
+  } finally {
+    clearTimeout(timer);
+    unfollow();
+    pending.abort();
+  }
+}
+
 async function retryUnconfirmed<T>(send: () => Promise<T>, signal: AbortSignal, canRetry = unconfirmedResponse) {
   try { return await send(); }
   catch (failure) {
@@ -131,8 +184,8 @@ export async function uploadCadFile<T>(attempt: CadUploadAttempt, signal: AbortS
   let offset = 0;
   const report = (phase: CadUploadProgress['phase']) => onProgress({ phase, confirmed: offset, total });
   report('starting');
-  const read = async (id: string) => uploadState(await uploadRequest<{ upload: Upload }>(
-    `${uploads}/${encodeURIComponent(id)}`, signal), total, id);
+  const read = async (id: string, active = signal) => uploadState(await uploadRequest<{ upload: Upload }>(
+    `${uploads}/${encodeURIComponent(id)}`, active), total, id);
   let upload: Upload | undefined;
   if (pending.id) {
     try { upload = await read(pending.id); }
@@ -192,13 +245,17 @@ export async function uploadCadFile<T>(attempt: CadUploadAttempt, signal: AbortS
   let unchanged = false;
   while (offset < total) {
     report('transferring');
+    // В WebKit отправка срезов Blob через Fetch повторяла первый диапазон файла.
+    const bytes = await file.slice(offset, Math.min(offset + chunkSize, total)).arrayBuffer();
+    signal.throwIfAborted();
     let next: Upload;
     try {
-      next = uploadState(await uploadRequest<{ upload: Upload }>(path + '/chunks', signal, {
+      const send = async (active: AbortSignal) => uploadState(await uploadRequest<{ upload: Upload }>(path + '/chunks', active, {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream', 'Upload-Offset': String(offset) },
-        body: file.slice(offset, Math.min(offset + chunkSize, total)),
+        body: bytes,
       }), total, id);
+      next = await transferChunk(offset, signal, send, active => read(id, active));
       if (next.offset === offset) throw invalidUpload();
     } catch (failure) {
       signal.throwIfAborted();
