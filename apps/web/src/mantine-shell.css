@@ -73,6 +73,7 @@
 }
 
 .pero-shell-header[data-compact] .pero-shell-account { grid-column: -2; }
+.pero-shell-header[data-compact-model] .pero-model-menu-trigger { justify-self: end; }
 
 .pero-account-button { height: 42px; }
 :is(.pero-theme-menu, .pero-shell-menu) { color: var(--text); background: var(--surface); border-color: var(--line-strong); }

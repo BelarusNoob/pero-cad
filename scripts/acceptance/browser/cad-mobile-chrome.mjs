@@ -89,7 +89,16 @@ async function installReadOnlyFixture(context, base, failedRevision = false) {
     unexpectedReads.push(url.pathname);
     return route.fulfill({ status: 404, json: { error: 'Данные отсутствуют в проверочном наборе.' } });
   });
-  return { writes, drawingReads, unexpectedReads };
+  function showPublishedReview() {
+    const review = { id: 'preview-review', number: 1, revisionId, publishedAt: updatedAt,
+      allowAppearance: false, allowComments: true, allowOriginal: false, allowDrawings: false };
+    const reviewPath = projectPath + '/review';
+    responses.set(reviewPath, { review });
+    responses.set(reviewPath + '/' + review.id + '/embed', { embed: null });
+    responses.set(reviewPath + '/' + review.id + '/stages', { stages: [], version: 0 });
+    responses.set('/api/web/cad/library/projects/' + projectId, { project: { ...project, priceByn: '125.00' } });
+  }
+  return { writes, drawingReads, unexpectedReads, showPublishedReview };
 }
 
 async function fitPage(page, width) {
@@ -256,6 +265,117 @@ async function checkFailedRevision(browser, base, screenshotDir) {
   }
 }
 
+async function checkDesktopWorkspace(browser, base, screenshotDir) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block',
+    reducedMotion: 'reduce', acceptDownloads: false });
+  try {
+    const { writes, drawingReads, unexpectedReads, showPublishedReview } = await installReadOnlyFixture(context, base);
+    const page = await context.newPage();
+    page.setDefaultTimeout(13_000);
+    const errors = [];
+    let modelReads = 0;
+    page.on('pageerror', failure => errors.push(failure.message));
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === revisionPath + '/glb') modelReads++;
+    });
+    await page.goto(`${base}/?cad=${projectId}&revision=${revisionId}`);
+    const model = await readyModel(page);
+    const canvas = model.locator('canvas');
+    const originalCanvas = await canvas.elementHandle();
+    const measured = await expectVisibleCanvas(canvas, 650);
+    await fitPage(page, 1440);
+    const tools = page.getByRole('complementary', { name: 'Инструменты модели', exact: true });
+    const sceneBox = await canvas.boundingBox();
+    const toolsBox = await tools.boundingBox();
+    assert.ok(sceneBox && toolsBox && toolsBox.x >= sceneBox.x + sceneBox.width && toolsBox.y <= sceneBox.y + 55,
+      'Инструменты находятся рядом с холстом на первом экране.');
+    assert.equal(await tools.getByLabel('Редакция', { exact: true }).inputValue(), revisionId);
+    assert.equal(await tools.getByRole('link', { name: 'Скачать исходник', exact: true }).getAttribute('download'), 'Контрольные панели.b3d');
+    await tools.getByRole('button', { name: 'Назначения сборщиков', exact: true }).waitFor();
+    await tools.getByText('Пропущенные обработки в 3D', { exact: true }).waitFor();
+    const commentsTrigger = tools.getByRole('button', { name: 'Комментарии', exact: true });
+    const publication = tools.getByRole('region', { name: 'Обзор по ссылке', exact: true });
+    const permission = publication.getByRole('checkbox', { name: 'Разрешить комментарии', exact: true });
+    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'workspace-1440x900.png'), animations: 'disabled' });
+    await permission.setChecked(true);
+    await commentsTrigger.click();
+    const comments = tools.getByRole('dialog', { name: 'Комментарии', exact: true });
+    await comments.getByText('Комментариев пока нет.', { exact: true }).waitFor();
+    await comments.getByRole('button', { name: 'Закрыть комментарии', exact: true }).focus();
+    await page.keyboard.press('Escape');
+    await comments.waitFor({ state: 'hidden' });
+    const drawingButton = tools.getByRole('button', { name: 'Чертежи деталей', exact: true });
+    await drawingButton.click();
+    const dialog = page.getByRole('dialog', { name: 'Чертежи деталей', exact: true });
+    await dialog.getByLabel('Деталь', { exact: true }).selectOption('right');
+    await dialog.getByRole('img', { name: 'Чертёж детали', exact: true }).evaluate(element => element.decode());
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await drawingButton.and(page.locator(':focus')).waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await tools.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Действия модели', exact: true }).click();
+    const mobileActions = page.getByRole('dialog', { name: 'Действия модели', exact: true });
+    assert.ok(await mobileActions.getByRole('checkbox', { name: 'Разрешить комментарии', exact: true }).isChecked());
+    await page.keyboard.press('Escape');
+    await mobileActions.waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tools.waitFor();
+    assert.ok(await permission.isChecked(), 'Настройки публикации сохраняются при смене ширины.');
+    assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas),
+      'Переход между боковой панелью и выдвижным меню сохраняет исходный холст.');
+    await page.setViewportSize({ width: 768, height: 768 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const tabletNavigation = page.getByRole('button', { name: 'Меню PERO CAD', exact: true });
+    assert.ok(await tabletNavigation.isVisible(), 'Для ширины 768 px основная навигация помещается в одну кнопку.');
+    await tools.waitFor();
+    await fitPage(page, 768);
+    const modelReadsDuringResize = modelReads;
+    assert.equal(modelReadsDuringResize, 1, 'После смены ширины не нужно повторно скачивать модель.');
+    showPublishedReview();
+    let failedModelRead = false;
+    await page.route('**' + revisionPath + '/glb', route => {
+      if (failedModelRead) return route.fallback();
+      failedModelRead = true;
+      return route.fulfill({ status: 503 });
+    });
+    await page.reload();
+    const retry = page.getByRole('button', { name: 'Повторить загрузку', exact: true });
+    const cameraToolbar = await page.locator('.viewport-toolbar').boundingBox();
+    const retryBox = await retry.boundingBox();
+    assert.ok(cameraToolbar && retryBox && retryBox.y >= cameraToolbar.y + cameraToolbar.height,
+      'Повторная загрузка полной 3D-модели доступна под командами камеры.');
+    await retry.click();
+    await readyModel(page);
+    await publication.getByText('Этапы проекта', { exact: true }).click();
+    const stage = publication.getByLabel('Название этапа', { exact: true });
+    const stageComment = publication.getByLabel('Комментарий к этапу', { exact: true });
+    await stage.fill('Согласование материалов');
+    await stageComment.fill('Выбрали фанеру.');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await tools.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Действия модели', exact: true }).click();
+    const stageSummary = mobileActions.getByText('Этапы проекта', { exact: true });
+    assert.ok(await stageSummary.evaluate(element => element.closest('details').open), 'При смене ширины открытый этап остаётся развёрнут.');
+    assert.equal(await mobileActions.getByLabel('Название этапа', { exact: true }).inputValue(), 'Согласование материалов');
+    assert.equal(await mobileActions.getByLabel('Комментарий к этапу', { exact: true }).inputValue(), 'Выбрали фанеру.');
+    await page.keyboard.press('Escape');
+    await mobileActions.waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tools.waitFor();
+    assert.equal(await stage.inputValue(), 'Согласование материалов');
+    assert.equal(await stageComment.inputValue(), 'Выбрали фанеру.');
+    assert.ok(drawingReads.some(([part]) => part === 'right'));
+    assert.deepEqual(writes, []);
+    assert.deepEqual(unexpectedReads, []);
+    assert.deepEqual(errors, []);
+    return { ...measured, modelReadsDuringResize, drawingFocusRestored: true, publicationDraftPreserved: true,
+      stageDraftPreserved: true, recoveredGlb: true };
+  } finally {
+    await context.close();
+  }
+}
+
 const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, 'screenshots-dir': { type: 'string' } } });
 const base = cadAcceptanceOrigin(values['base-url']);
 const screenshotDir = values['screenshots-dir'];
@@ -266,6 +386,7 @@ const browser = await chromium.launch({
 });
 
 try {
+  const desktop = await checkDesktopWorkspace(browser, base, screenshotDir);
   const context = await browser.newContext({ viewport: { width: 320, height: 780 }, isMobile: true, hasTouch: true,
     serviceWorkers: 'block', reducedMotion: 'reduce' });
   const { writes, drawingReads, unexpectedReads } = await installReadOnlyFixture(context, base);
@@ -452,7 +573,7 @@ try {
     landscapeHeight: 390, scrolled, help, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true,
     selection: { light: selectedLight, dark: selectedDark, landscape: selectedLandscape, hideWorks: true },
     portraitCanvas, largerPortraitCanvas, firstLandscapeCanvas,
-    failedRevision }));
+    failedRevision, desktop }));
 } finally {
   await browser.close();
 }

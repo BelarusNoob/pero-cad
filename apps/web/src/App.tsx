@@ -234,8 +234,8 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const teamLogin = !starting && !assembler && (cadOpen || route.assemblers || assignmentOpen || labelOpen ? !signedIn :
     legacyOpen && !session?.authenticated);
   const compactHeader = confirming || assembler || starting && !session;
-  const narrowScreen = useMediaQuery('(max-width: 47.99375em)', undefined, { getInitialValueInEffect: false });
-  const compactModelHeader = !compactHeader && narrowScreen && signedIn && (master || sysadmin) &&
+  const narrowNavigation = useMediaQuery('(max-width: 60em)', undefined, { getInitialValueInEffect: false });
+  const compactModelHeader = !compactHeader && narrowNavigation && signedIn && (master || sysadmin) &&
     route.cad !== undefined && route.cad !== 'list';
 
   const selectRoute = useCallback((next: Route) => {
