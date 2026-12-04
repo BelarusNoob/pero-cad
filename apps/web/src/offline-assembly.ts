@@ -15,8 +15,8 @@ import {
   watchOfflineStorage, writeOfflineBlock, type OfflinePackageSuppression,
 } from './offline-assembly-storage';
 
-export { listOfflinePackages, readOfflineFile, readOfflineIdentity, removeOfflinePackage, requestOfflinePackage, setOfflineIdentity,
-  touchOfflinePackage, type OfflinePackageSuppression } from './offline-assembly-storage';
+export { hasOfflineLabelDenial, listOfflinePackages, readOfflineFile, readOfflineIdentity, readOfflineLabelOwner, recordOfflineLabelDecision,
+  removeOfflinePackage, requestOfflinePackage, setOfflineIdentity, touchOfflinePackage, type OfflinePackageSuppression } from './offline-assembly-storage';
 
 export type OfflinePackageProgress = {
   assignmentId: string;

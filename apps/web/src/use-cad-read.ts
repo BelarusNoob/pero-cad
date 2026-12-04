@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ApiError, errorText, unconfirmedResponse } from './api';
 
 export type SessionExpired = (error: ApiError) => void;
@@ -37,12 +37,10 @@ export function useCadRead<T>(
     return () => { abort.abort(); window.clearTimeout(timer); };
   }, [read, needsPoll, onExpired, epoch, enabled]);
 
-  return {
-    data, error,
-    refresh(next?: T) {
-      if (next !== undefined) setData(next);
-      setError('');
-      setEpoch(value => value + 1);
-    },
-  };
+  const refresh = useCallback((next?: T) => {
+    if (next !== undefined) setData(next);
+    setError('');
+    setEpoch(value => value + 1);
+  }, []);
+  return { data, error, refresh };
 }

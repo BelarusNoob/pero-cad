@@ -1,9 +1,61 @@
 import { parseCadLabelKey } from '../../../packages/web-model/src/cad-label-key.js';
 import type { CadLabelLookup } from '../../../packages/web-model/src/cad-label-types.js';
-import { ApiError } from './api';
+import { ApiError, unconfirmedResponse } from './api';
+import { readCadLabel } from './cad-label-api';
 import { createPartLabelSearch } from './label-search';
-import { listOfflinePackages, readOfflineFile, touchOfflinePackage } from './offline-assembly';
+import { hasOfflineLabelDenial, listOfflinePackages, readOfflineFile, readOfflineLabelOwner, recordOfflineLabelDecision, touchOfflinePackage,
+  withOfflineRequestTimeout } from './offline-assembly';
 import type { Scene } from './types';
+
+export type CadLabelRead = { result: CadLabelLookup; fromCache: boolean };
+type AssemblyLabelReadOptions = {
+  accountKey: string;
+  offline: boolean;
+  denied: Set<string>;
+  loadSaved: (key: string, signal: AbortSignal) => Promise<CadLabelLookup>;
+};
+const labelSessionChanged = () => new ApiError(409, 'Сеанс сборщика изменился. Откройте бирку повторно.');
+
+export async function readAssemblyLabel(key: string, signal: AbortSignal,
+  { accountKey, offline, denied, loadSaved }: AssemblyLabelReadOptions): Promise<CadLabelRead> {
+  const owner = await readOfflineLabelOwner(accountKey, signal).catch(() => undefined);
+  signal.throwIfAborted();
+  if (owner === null) throw labelSessionChanged();
+  const decisionKey = owner && JSON.stringify([owner.generation, key]);
+  const persist = async (decision: 'allow' | 'deny' | 'expire') => {
+    if (!owner) return;
+    const applied = await recordOfflineLabelDecision(owner, key, decision, signal).catch(() => undefined);
+    signal.throwIfAborted();
+    if (applied === false) throw labelSessionChanged();
+  };
+  let live: CadLabelLookup | undefined;
+  if (!offline) {
+    try {
+      live = await withOfflineRequestTimeout(signal, active => readCadLabel(key, active), 10_000);
+    } catch (failure) {
+      signal.throwIfAborted();
+      const completedResponse = failure instanceof ApiError && failure.status >= 200 && failure.status < 300;
+      if (completedResponse || !unconfirmedResponse(failure)) {
+        if (decisionKey) denied.add(decisionKey);
+        await persist(failure instanceof ApiError && failure.status === 401 ? 'expire' : 'deny');
+        signal.throwIfAborted();
+        throw failure;
+      }
+    }
+  }
+  if (live) {
+    await persist('allow');
+    signal.throwIfAborted();
+    if (decisionKey) denied.delete(decisionKey);
+    return { result: live, fromCache: false };
+  }
+  if (!owner || !decisionKey || denied.has(decisionKey) || await hasOfflineLabelDenial(owner, key, signal)) {
+    throw new ApiError(404, 'Бирка недоступна.');
+  }
+  const result = await loadSaved(key, signal);
+  if (denied.has(decisionKey) || await hasOfflineLabelDenial(owner, key, signal)) throw new ApiError(404, 'Бирка недоступна.');
+  return { result, fromCache: true };
+}
 
 export async function readOfflinePartLabel(key: string, accountKey: string | undefined, origin: string,
   signal: AbortSignal, mayRead?: (id: string, revisionId: string) => boolean): Promise<CadLabelLookup> {
