@@ -347,8 +347,9 @@ type TextureEditor = {
 };
 
 function CadRevisionView({ projectId, revision, dark, appearance, motions, textureEditor, checks, onExpired, focusPartId,
-  focusPartKey, scan }: {
+  focusPartKey, scan, shortTouchLandscape }: {
   projectId: string; revision: CadRevision; dark: boolean; onExpired: SessionExpired;
+  shortTouchLandscape: boolean;
   focusPartId?: string;
   focusPartKey?: number;
   scan?: { onPick: (part: PartLabelCandidate) => void; onClose: () => void; focusAfterClose: () => HTMLButtonElement | null };
@@ -376,8 +377,10 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
   if (!model.data) return <>{checksPanel}{loading}</>;
   return <>
     {checksPanel}
-    <OwnerReviewComments projectId={projectId} revisionId={revision.id} onFocus={commentView.focus} onExpired={onExpired} />
-    <ImportMachiningNotice scene={model.data} />
+    <div className="cad-import-review-tools">
+      <OwnerReviewComments projectId={projectId} revisionId={revision.id} onFocus={commentView.focus} onExpired={onExpired} />
+      <ImportMachiningNotice scene={model.data} forceCompact={shortTouchLandscape} />
+    </div>
     {archive.error && <CadReadError message={archive.error} onRetry={() => archive.refresh()} />}
     {base.failed && <CadReadError message="Не удалось показать сохранённые декоры." onRetry={base.retry} />}
     {scan && <Suspense fallback={<div className="cad-status" role="status">Загружаем считывание бирок…</div>}>
@@ -412,6 +415,9 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsE
   onRevision: (revisionId?: string) => void; onExpired: SessionExpired;
   onSketch: (revisionId: string) => void;
 }) {
+  const shortTouchLandscape = useMediaQuery('(pointer: coarse) and (orientation: landscape) and (max-height: 480px)',
+    undefined, { getInitialValueInEffect: false });
+  const compactActions = compact || shortTouchLandscape;
   const read = useCallback(async (signal: AbortSignal) =>
     (await request<{ project: CadProject }>(projectPath(id), { signal })).project, [id]);
   const info = useCadRead(read, pending, onExpired);
@@ -603,18 +609,18 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsE
     </Button>
   </Drawer>;
   return <main className="cad-workspace workspace">
-    <div className={compact ? 'cad-project-heading cad-import-compact-heading' : 'cad-project-heading'}>
+    <div className={compactActions ? 'cad-project-heading cad-import-compact-heading' : 'cad-project-heading'}>
       <Stack gap={4}>
         <Title order={1} size="h3">{project.name}</Title>
         {revision && <Text c="dimmed" size="sm">{revision.sourceName}</Text>}
       </Stack>
-      {compact ? <Button ref={toolsTrigger} variant="default" size="sm" type="button" aria-label="Действия модели" onClick={() => setToolsOpen(true)}>
+      {compactActions ? <Button ref={toolsTrigger} variant="default" size="sm" type="button" aria-label="Действия модели" onClick={() => setToolsOpen(true)}>
         Действия
       </Button> : actions}
     </div>
     {revision ? <CadShare projectId={id} revisionId={revision.id} selectedRevisionNumber={revision.number} onExpired={onExpired}
       trackReviewRequest={trackReviewRequest} originalDownloadAvailable prefillLibraryPrice
-      renderContainer={compact ? mobileActions : undefined} /> : compact && mobileActions(null)}
+      renderContainer={compactActions ? mobileActions : undefined} /> : compactActions && mobileActions(null)}
     {selectedRevision && sheetOpenFor && sheetOpenFor === reportScope &&
       <ProductionSheetDialog key={reportScope} target={{ projectId: id, revisionId: selectedRevision.id }}
         number={selectedRevision.number} trackRequest={trackAssignmentRequest} onExpired={onExpired}
@@ -655,8 +661,9 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsE
     {uploadOpen && <CadUpload project={project} onExpired={onExpired} trackRequest={trackReviewRequest}
       onCancel={() => setUploadOpen(false)} onConflict={() => info.refresh()}
       onQueued={next => { info.refresh(next); setUploadOpen(false); onRevision(); }} />}
-    <section className="workspace-panel cad-review-view" aria-label="Просмотр модели">
+    <section className="workspace-panel cad-review-view cad-import-view" aria-label="Просмотр модели">
       {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
+        shortTouchLandscape={shortTouchLandscape}
         focusPartId={scanned?.partId ?? (revisionId === revision.id ? focusPartId : undefined)} focusPartKey={scanned?.key} scan={openScan}
         checks={checksOpenFor && checksOpenFor === reportScope ? {
           trackRequest: trackAssignmentRequest, onClose: () => setChecksOpenFor(undefined), focusAfterClose: focusAfterChecks,

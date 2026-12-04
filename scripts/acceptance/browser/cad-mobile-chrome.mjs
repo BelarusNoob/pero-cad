@@ -51,13 +51,13 @@ async function installReadOnlyFixture(context, base, failedRevision = false) {
   const scene = { units: 'mm', name, modules: [{ id: 'm', name: 'Корпус' }],
     bounds: { min: [0, 0, 0], max: [1270, 400, 18] },
     materials: [{ id: board, name: 'Фанера', color: '#b59f76', kind: 'board', thickness: 18, unit: 'м²' }],
+    importWarnings: [{ code: 'UNSUPPORTED_B3D_MACHINING', partId: 'left', count: 1 }],
     panels: parts.map((part, index) => ({ id: part.partId, name: part.name, role: 'loose', moduleId: 'm', materialId: board,
       plane: 'xy', min: [index * 650, 0, 0], max: [index * 650 + 620, 400, 18], holes: [], edges: [] })) };
   const project = { id: projectId, name: scene.name, kind: 'import', status: failedRevision ? 'failed' : 'ready', updatedAt,
     error: failedRevision ? failedRevisionError : null,
     revisions: [{ id: revisionId, number: 1, createdAt: updatedAt, sourceName: 'Контрольные панели.b3d', sourceFormat: 'b3d' }] };
   if (failedRevision) {
-    scene.importWarnings = [{ code: 'UNSUPPORTED_B3D_MACHINING', partId: 'left', count: 1 }];
     scene.motions = [{ id: 'left-drawer', label: 'Ящик', kind: 'drawer', base: 0,
       tracks: [{ type: 'slide', partIds: ['left'], offset: [0, 0, 120] }] }];
   }
@@ -127,7 +127,7 @@ async function expectVisibleCanvas(canvas, minimumHeight) {
   return measured;
 }
 
-async function expectViewportHelpClear(canvas) {
+async function expectViewportHelpClear(canvas, withSelection = false) {
   const measured = await canvas.evaluate(element => {
     const viewport = element.closest('.viewport');
     const bounds = viewport.querySelector('.dimension-canvas').getBoundingClientRect();
@@ -137,10 +137,20 @@ async function expectViewportHelpClear(canvas) {
     const lines = [...range.getClientRects()];
     const start = Math.min(...lines.map(line => line.left - bounds.left));
     const inside = lines.every(line => line.top >= bounds.top && line.right <= bounds.right && line.bottom <= bounds.bottom);
-    return { start, lines: lines.length, inside };
+    const card = viewport.querySelector('.selected-part')?.getBoundingClientRect();
+    const overlap = !card ? 0 : Math.max(0, ...lines.filter(line => line.left < card.right && line.right > card.left)
+      .map(line => Math.min(line.bottom, card.bottom) - Math.max(line.top, card.top)));
+    const helpPassesPointer = lines.every(line =>
+      document.elementFromPoint((line.left + line.right) / 2, (line.top + line.bottom) / 2) === element);
+    return { start, lines: lines.length, inside, card: !!card, overlap, helpPassesPointer };
   });
   assert.ok(measured.lines > 0 && measured.start >= 70 && measured.inside,
     `Текст подсказки полностью помещается справа от области осей (${JSON.stringify(measured)}).`);
+  if (withSelection) {
+    assert.ok(measured.card && measured.overlap === 0,
+      `Карточка выбранной детали не перекрывает текст подсказки (${JSON.stringify(measured)}).`);
+    assert.ok(measured.helpPassesPointer, 'Текст подсказки пропускает указатель к холсту.');
+  }
   return measured;
 }
 
@@ -208,10 +218,20 @@ async function checkFailedRevision(browser, base, screenshotDir) {
     await warning.and(page.locator(':focus')).waitFor();
     await motion.tap();
     await page.getByRole('button', { name: 'Закрыть всё', exact: true }).waitFor();
+
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await workspace.evaluate(element => { element.scrollTop = 0; });
+    assert.ok(await warning.isVisible(), 'После поворота предупреждения остаются в компактной панели.');
+    await canvas.scrollIntoViewIfNeeded();
+    const landscape = await expectVisibleCanvas(canvas, 120);
+    await fitPage(page, 844);
+    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'failed-revision-844x390.png'), animations: 'disabled' });
+
     assert.deepEqual(writes, [], 'Синтетическая проверка не отправляет изменяющих запросов.');
     assert.deepEqual(unexpectedReads, [], 'Запросы ошибочной редакции обслуживает синтетический набор.');
     assert.deepEqual(errors, [], 'Нет исключений браузера после ошибки редакции.');
-    return { ...measured, scrolled, warningFocusRestored: true, motionWorks: true };
+    return { ...measured, scrolled, warningFocusRestored: true, motionWorks: true, landscape };
   } finally {
     await context.close();
   }
@@ -237,11 +257,35 @@ try {
   const capture = name => screenshotDir && page.screenshot({ path: join(screenshotDir, `${name}.png`), animations: 'disabled' });
 
   await page.goto(`${base}/?cad=${projectId}&revision=${revisionId}`);
-  const canvas = (await readyModel(page)).locator('canvas');
+  const model = await readyModel(page);
+  const canvas = model.locator('canvas');
   await expectVisibleCanvas(canvas, 200);
   await fitPage(page, 320);
   const help = await expectViewportHelpClear(canvas);
   await capture('viewport-320');
+
+  await page.locator('.details-button').tap();
+  const details = page.getByRole('dialog', { name: 'Детали редакции', exact: true });
+  await details.getByRole('button', { name: parts[0].name, exact: true }).tap();
+  await details.waitFor({ state: 'hidden' });
+  const selectedModel = model.and(page.locator('[data-selected-part="left"]'));
+  await selectedModel.waitFor();
+  const partMenu = page.locator('.part-context');
+  await partMenu.waitFor();
+  await page.keyboard.press('Escape');
+  await partMenu.waitFor({ state: 'hidden' });
+  const card = page.locator('.selected-part');
+  const hidePart = card.getByRole('button', { name: 'Скрыть деталь', exact: true });
+  const selectedLight = await expectViewportHelpClear(canvas, true);
+  await hidePart.tap({ trial: true });
+  await capture('selection-320-light');
+
+  await page.getByRole('button', { name: 'Тема оформления', exact: true }).tap();
+  await page.getByRole('menuitemradio', { name: 'Тёмная', exact: true }).tap();
+  await page.locator('html[data-theme="dark"]').waitFor({ state: 'attached' });
+  const selectedDark = await expectViewportHelpClear(canvas, true);
+  await hidePart.tap({ trial: true });
+  await capture('selection-320-dark');
 
   await page.getByRole('button', { name: 'Действия модели', exact: true }).tap();
   const actions = page.getByRole('dialog', { name: 'Действия модели', exact: true });
@@ -278,11 +322,24 @@ try {
     dialog.getByRole('button', { name: 'Скачать PDF', exact: true }));
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
-  await page.getByRole('button', { name: 'Чертежи деталей', exact: true }).and(page.locator(':focus')).waitFor();
+  const actionsTrigger = page.getByRole('button', { name: 'Действия модели', exact: true });
+  assert.ok(await actionsTrigger.isVisible(), 'После поворота действия модели доступны через компактную кнопку.');
+  await actionsTrigger.and(page.locator(':focus')).waitFor();
   await readyModel(page);
+  await page.locator('.cad-workspace').evaluate(element => { element.scrollTop = 0; });
+  assert.ok(await page.getByRole('button', { name: 'Предупреждения модели', exact: true }).isVisible(),
+    'Предупреждения готовой модели доступны в компактной панели на первом ландшафтном экране.');
+  const firstLandscapeCanvas = await expectVisibleCanvas(canvas, 120);
+  await capture('viewport-start-844x390');
   await canvas.scrollIntoViewIfNeeded();
   await expectVisibleCanvas(canvas, 120);
   await fitPage(page, 844);
+  await selectedModel.waitFor();
+  const selectedLandscape = await expectViewportHelpClear(canvas, true);
+  await capture('selection-844x390');
+  await hidePart.tap();
+  await model.and(page.locator('[data-filter-visible-parts="1"]')).waitFor();
+  await card.waitFor({ state: 'hidden' });
   await capture('viewport-844x390');
   assert.ok(drawingReads.some(([part, face]) => part === 'right' && face === 'face-b'));
   assert.deepEqual(writes, [], 'Синтетическая проверка не отправляет изменяющих запросов.');
@@ -292,6 +349,7 @@ try {
   const failedRevision = await checkFailedRevision(browser, base, screenshotDir);
   console.log(JSON.stringify({ scenario: 'cad-mobile-chrome', status: 'passed', data: 'synthetic', widths: [320, 390, 844],
     landscapeHeight: 390, scrolled, help, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true,
+    selection: { light: selectedLight, dark: selectedDark, landscape: selectedLandscape, hideWorks: true }, firstLandscapeCanvas,
     failedRevision }));
 } finally {
   await browser.close();
