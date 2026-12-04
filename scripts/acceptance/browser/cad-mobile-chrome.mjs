@@ -417,9 +417,21 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await tools.waitFor();
     await selectViewerTab(tools, 'Вид');
     const shadingLabels = shading.getByRole('button').locator('.mantine-Button-label');
-    assert.deepEqual(await shadingLabels.evaluateAll(labels => labels.filter(label =>
-      label.scrollWidth > label.clientWidth + 1 || label.scrollHeight > label.clientHeight + 1)
-      .map(label => label.textContent)), [], 'На 768 px подписи режимов отображения видны целиком.');
+    const clippedShadingLabels = () => shadingLabels.evaluateAll(labels => labels.flatMap(label => {
+      const bounds = label.closest('button').getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(label);
+      const lines = Array.from(text.getClientRects());
+      const { overflowX, overflowY } = getComputedStyle(label);
+      const clipped = (overflowX !== 'visible' && label.scrollWidth > label.clientWidth + 1) ||
+        (overflowY !== 'visible' && label.scrollHeight > label.clientHeight + 1) ||
+        lines.some(line => line.left < bounds.left || line.right > bounds.right || line.top < bounds.top || line.bottom > bounds.bottom);
+      return clipped ? [{ label: label.textContent, button: bounds.toJSON(), lines: lines.map(line => line.toJSON()) }] : [];
+    }));
+    assert.deepEqual(await clippedShadingLabels(), [], 'На 768 px подписи режимов отображения видны целиком.');
+    const largerFont = await page.addStyleTag({ content: '.viewer-surface-options { --mantine-font-size-sm: 1.125rem; }' });
+    assert.deepEqual(await clippedShadingLabels(), [], 'Подписи помещаются и при увеличенном шрифте.');
+    await largerFont.evaluate(style => style.remove());
     await fitPage(page, 768);
     const modelReadsDuringResize = modelReads;
     assert.equal(modelReadsDuringResize, 1, 'После смены ширины не нужно повторно скачивать модель.');
