@@ -25,6 +25,7 @@ import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
 import { createViewerOpaqueBatches, opaqueBatchSourceLayer } from './viewer-opaque-batches';
 import type { ViewerOpaqueBatches } from './viewer-opaque-batches';
+import { createViewerRayCandidates } from './viewer-ray-candidates';
 import { createViewerSection } from './viewer-section';
 import { disposeScene, isPrimaryGlbPrimitive, loadLocalGlb, loadReviewTexture, readGlbNativeEdges } from './three-assets';
 import type { CameraAngle, GlbNativeEdges } from './three-assets';
@@ -92,6 +93,7 @@ export interface ViewerState { phase: ViewerPhase; parts: number }
 type FixedMeasurements = { captions: { text: string; box: ScreenRect }[]; strokes: ScreenSegment[]; obstacles: ScreenRect[] };
 const noPendingPlacements: readonly PlacementHint[] = [];
 const maxFixedLabelOffset = 48;
+const minRayCandidateMeshes = 128;
 const xrayOpacity = .22;
 
 export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, scene: Scene, url: string | undefined,
@@ -239,6 +241,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let recordsByPart = new Map<string, (PartMesh | PartLine)[]>();
   let model: T.Object3D | undefined;
   let opaqueBatches: ViewerOpaqueBatches | undefined;
+  let rayCandidates: ReturnType<typeof createViewerRayCandidates> | undefined;
   const outlines = new Map<T.BufferGeometry, T.EdgesGeometry>();
   let nextOutline = 0;
   let installedParts = 0;
@@ -923,6 +926,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const root = new T.Group();
     root.add(next);
     model = root;
+    rayCandidates = undefined;
     records = nextRecords;
     lines = nextLines;
     recordsByPart = nextParts;
@@ -1141,7 +1145,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const pickAt = (clientX: number, clientY: number) => {
     const point = pointerRay(clientX, clientY);
     if (!point) return;
-    const hits = ray.intersectObjects(visibleGeometry(), false);
+    const hits = ray.intersectObjects(visibleGeometryOnRay(), false);
     const touched = section ? hits.find(hit => section.contains(hit.point, partRecord(hit.object)?.id)) : hits[0];
     const part = touched && partRecord(touched.object);
     return part ? { id: part.id, point } : undefined;
@@ -1152,8 +1156,25 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     return true;
   }
 
-  function visibleGeometry() {
-    return [...records.map(part => part.mesh), ...lines.map(part => part.line)].filter(visibleObject);
+  function rayBoundsAtBase() {
+    return !explosionAmount && motionPlayer.settled && motionPlayer.atBase;
+  }
+
+  function prepareRayBounds() {
+    if (abort.signal.aborted || phase !== 'ready' || records.length < minRayCandidateMeshes || !rayBoundsAtBase()) return;
+    rayCandidates ??= createViewerRayCandidates(records.map(part => part.mesh));
+    rayCandidates.prepareFrame();
+  }
+
+  function visibleGeometryOnRay() {
+    const cached = rayBoundsAtBase() ? rayCandidates : undefined;
+    const objects: (T.Mesh | T.LineSegments)[] = cached?.candidates(ray.ray, visibleObject) ?? [];
+    if (!cached) {
+      for (const { mesh } of records) if (visibleObject(mesh)) objects.push(mesh);
+    }
+    // Луч может зацепить линию на расстоянии от неё в пределах экранного допуска.
+    for (const { line } of lines) if (visibleObject(line)) objects.push(line);
+    return objects;
   }
 
   function partRecord(object: T.Object3D) {
@@ -1166,7 +1187,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const tolerance = event.pointerType === 'touch' ? 14 : 8;
     const point = pointerRay(event.clientX, event.clientY, tolerance);
     if (!point) return;
-    const hit = ray.intersectObjects<T.Mesh | T.LineSegments>(visibleGeometry(), false).find(intersection => {
+    const hit = ray.intersectObjects<T.Mesh | T.LineSegments>(visibleGeometryOnRay(), false).find(intersection => {
       if (section && !section.contains(intersection.point, partRecord(intersection.object)?.id)) return false;
       const paint = intersection.object.material;
       const material = Array.isArray(paint) ? paint[intersection.face?.materialIndex ?? 0] : paint;
@@ -1326,6 +1347,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const addedOutlines = addOutlines();
     controls.update();
     if (cameraDirty || moving || addedOutlines || section?.pending()) renderNow();
+    else prepareRayBounds();
   });
   setWallEditor(initialWallEditor);
   setPlacementEditor(initialPlacementEditor);
@@ -1390,6 +1412,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       reviewMaterials.close();
       opaqueBatches?.close();
       opaqueBatches = undefined;
+      rayCandidates = undefined;
       for (const preview of previews.values()) disposePreview(preview);
       previews.clear();
       restoreMaterials();

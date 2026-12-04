@@ -124,9 +124,11 @@ function fixture(reducedMotion = true, width = 650, source = scene, controls?: r
 
   const full = makeModel();
   if (wire) { full.root.clear(); full.root.add(wire); }
-  async function attach() {
-    resolve({ scene: full.root, parser: { associations: new Map([[full.board, { primitives: 0 }], [full.front, { primitives: 0 }]]) } });
-    await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: wire ? 1 : 2 }));
+  async function attach(expectedParts = wire ? 1 : 2) {
+    const associations = new Map<T.Object3D, { primitives: number }>();
+    full.root.traverse(object => { if (object instanceof T.Mesh) associations.set(object, { primitives: 0 }); });
+    resolve({ scene: full.root, parser: { associations } });
+    await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: expectedParts }));
   }
   async function rejectGlb() {
     expect(onState).toHaveBeenLastCalledWith({ phase: 'preview', parts: 2 });
@@ -156,6 +158,56 @@ function fixture(reducedMotion = true, width = 650, source = scene, controls?: r
   }
   return { viewer, preview, attach, rejectGlb, full, onSelect, paint, tap };
 }
+
+it('проверяет лучом только близкие кандидаты при выборе и замере в большой сцене', async () => {
+  const scattered = Array.from({ length: 128 }, (_, index) => {
+    const x = (index + 2) * 2_000;
+    return plate(`apart-${index}`, [x - 250, -250, -20], [x + 250, 250, 20]);
+  });
+  const f = fixture(true, 390, { ...scene, panels: [...scene.panels, ...scattered], previewParts: [{
+    id: 'reference', name: 'Опорный отрезок', moduleId: 'module', materialId: 'stock',
+    primitive: 'lines', role: 'component', appearanceEditable: false, min: [-100100, 900, 0], max: [-99900, 900, 0],
+  }] });
+  const geometry = new T.BoxGeometry(.5, .5, .04);
+  const material = new T.MeshStandardMaterial();
+  for (const [index, panel] of scattered.entries()) {
+    const mesh = new T.Mesh(geometry, material);
+    mesh.userData.partId = panel.id;
+    mesh.position.x = (index + 2) * 2;
+    f.full.root.add(mesh);
+  }
+  const wire = new T.LineSegments(new T.BufferGeometry()
+    .setAttribute('position', new T.Float32BufferAttribute([-.1, 0, 0, .1, 0, 0], 3)), new T.LineBasicMaterial());
+  wire.userData.partId = 'reference';
+  wire.position.set(-100, .9, 0);
+  f.full.root.add(wire);
+  await f.attach(131);
+  const frame = hooks.animate.mock.lastCall![0]!;
+  for (let time = 0; time <= 160; time += 16) frame(time);
+  const intersect = vi.spyOn(T.Raycaster.prototype, 'intersectObjects');
+
+  f.tap(f.full.board, [0, .35, -.02]);
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'board' }));
+  expect(intersect.mock.lastCall?.[0].length).toBeLessThan(8);
+  f.tap(wire, [0, .002, 0], { touch: true });
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'reference' }));
+
+  const onPick = vi.fn<(point: ViewerMeasurementPoint) => void>();
+  f.viewer.setMeasurementOptions({ enabled: true, showAuthored: false, points: [], onPick });
+  f.tap(f.full.board, [0, .35, -.02]);
+  expect(onPick).toHaveBeenLastCalledWith(expect.objectContaining({ partId: 'board' }));
+  expect(intersect.mock.lastCall?.[0].length).toBeLessThan(8);
+
+  f.viewer.setOptions({ ...initial, motionTargets: new Map([['slide', 1]]) });
+  f.tap(f.full.board, [0, .35, -.02]);
+  expect(onPick).toHaveBeenLastCalledWith(expect.objectContaining({ partId: 'board' }));
+  expect(intersect.mock.lastCall?.[0].length).toBe(131);
+
+  f.viewer.setOptions(initial);
+  f.tap(f.full.board, [0, .35, -.02]);
+  expect(onPick).toHaveBeenLastCalledWith(expect.objectContaining({ partId: 'board' }));
+  expect(intersect.mock.lastCall?.[0].length).toBeLessThan(8);
+});
 
 it('показывает сечение модели с контуром и исключает отсечённую сторону из выбора', async () => {
   const f = fixture(true, 390, { ...scene, sectionPlane: {
