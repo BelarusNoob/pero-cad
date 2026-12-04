@@ -1,6 +1,10 @@
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { importB3d } from '../src/b3d-import.js';
+import { importB3d, importB3dWithNativeMeshes } from '../src/b3d-import.js';
+import { readNativeB3dMotions } from '../src/b3d-native-motion.js';
+import { makeGlb } from '../src/glb.js';
+import { applyImportedMotion } from '../src/imported-motion.js';
+import { nativeChild, readNativePreviewModel } from '../src/native-artifact.js';
 import type { Frame, Vec2, Vec3 } from '../src/spec.js';
 
 type Leaf = Buffer | boolean | number | string;
@@ -89,10 +93,147 @@ const mesh = () => object(10000, 83, field('Mat', 'Контрольный мат
 const fastener = (id: number) => object(3001, id, field('Name', 'Контрольная ссылка'), field('FastID', 11),
   field('SalonType', 0), node('Params', materialAttendance()), transform([0, 0, 0]));
 const animationAxis = (name: string, z: number) => node(name, field('x', 0), field('y', 0), field('z', z));
+const animationPoint = (name: string, [x, y, z]: Vec3) => node(name, field('x', x), field('y', y), field('z', z));
+const animation = (type: 1 | 2, start: Vec3, end: Vec3, ...properties: NativeRecord[]) => node('Anim',
+  field('AnimType', type), animationPoint('AxisStart', start), animationPoint('AxisEnd', end), ...properties);
 
 function expectPoint(actual: Vec3, expected: Vec3) {
   actual.forEach((coordinate, axis) => expect(coordinate).toBeCloseTo(expected[axis], 8));
 }
+
+describe('Нативные движения групп B3D 23.15', () => {
+  it('преобразует ось вложенной петли и сохраняет знаковый угол, исходные ID и GLB', () => {
+    const h = Math.SQRT1_2;
+    const source = (...properties: NativeRecord[]) => fixture(23, group(1005, 100, [group(4001, 101, [
+      group(1005, 104, [panel()], transform([0, 10, 5]), ...properties),
+    ], transform([10, 20, 5], [h, 0, 0, h]))], transform([100, 200, 30], [0, 0, h, h])));
+    const original = importB3dWithNativeMeshes(source(), 'Контроль');
+    const imported = importB3dWithNativeMeshes(source(animation(1, [0, 0, 0], [0, 50, 0], field('Limit', -75))), 'Контроль');
+    const { motions, ...geometry } = imported.scene;
+    expect(geometry).toEqual(original.scene);
+    expect(makeGlb(imported.scene, undefined, imported.nativeMeshes)).toEqual(makeGlb(original.scene, undefined, original.nativeMeshes));
+    expect(motions).toEqual([{ id: 'import-motion-b3d-104', label: 'Контрольная группа', kind: 'door', base: 0,
+      tracks: [{ type: 'hinge', partIds: ['b3d-10'], pivot: expect.any(Array), axis: expect.any(Array), angleDegrees: -75 }],
+    }]);
+    const track = motions?.[0]?.tracks[0];
+    if (track?.type !== 'hinge') throw new Error('В импортированной сцене нет оси петли.');
+    expectPoint(track.pivot, [85, 210, 45]);
+    expectPoint(track.axis, [0, 0, 1]);
+  });
+
+  it('показывает ход между точками и учитывает компенсацию дочернего блока в мировой системе', () => {
+    const h = Math.SQRT1_2;
+    const slide = animation(2, [30, 12, -100], [30, 12, 390]);
+    const scene = importB3d(fixture(23, group(1005, 200, [group(1005, 201, [
+      panel(10), group(1005, 202, [panel(11)], transform([20, 2, 0], [0, 1, 0, 0]), slide),
+    ], slide)], transform([100, 200, 300], [0, h, 0, h])),
+    group(1005, 205, [panel(12)], animation(2, [25, 16, -100], [25, 16, 200]))), 'Контроль');
+    expect(scene.motions).toEqual([
+      { id: 'import-motion-b3d-201', label: 'Контрольная группа', kind: 'drawer', base: 0, tracks: [
+        { type: 'slide', partIds: ['b3d-10'], offset: expect.any(Array) },
+        { type: 'slide', partIds: ['b3d-11'], offset: [0, 0, 0] },
+      ] },
+      { id: 'import-motion-b3d-205', label: 'Контрольная группа', kind: 'drawer', base: 0, tracks: [
+        { type: 'slide', partIds: ['b3d-12'], offset: [0, 0, 300] },
+      ] },
+    ]);
+    const track = scene.motions?.[0]?.tracks[0];
+    if (track?.type !== 'slide') throw new Error('В импортированной сцене нет хода ящика.');
+    expectPoint(track.offset, [490, 0, 0]);
+    expect(scene.estimatedMotionIds).toBeUndefined();
+  });
+
+  it('двигает дочернюю деталь с родителем при нулевом собственном ходе и положительной длительности', () => {
+    const samePoint: Vec3 = [25, 30, 40];
+    const parent = animation(2, [0, 0, 0], [0, 0, 300]);
+    const scene = importB3d(fixture(23,
+      group(1005, 210, [panel(10), group(1005, 211, [panel(11)], animation(2, samePoint, samePoint, field('Duration', 1)))], parent),
+      group(1005, 220, [panel(12), group(1005, 221, [panel(13)], animation(2, samePoint, samePoint, field('Duration', -1)))], parent),
+      group(1005, 230, [panel(14), group(1005, 231, [panel(15)], animation(2, samePoint, samePoint, field('Shift', 10)))], parent),
+    ), 'Контроль');
+    expect(scene.panels).toHaveLength(6);
+    expect(scene.motions).toEqual([{ id: 'import-motion-b3d-210', label: 'Контрольная группа', kind: 'drawer', base: 0,
+      tracks: [{ type: 'slide', partIds: ['b3d-10', 'b3d-11'], offset: [0, 0, 300] }],
+    }]);
+  });
+
+  it('разбивает 201 движущуюся деталь на дорожки и сохраняет неподвижную направляющую после правки хода', () => {
+    const ids = Array.from({ length: 201 }, (_, index) => 600 + index);
+    const scene = importB3d(fixture(23, group(1005, 240, [
+      ...ids.map(panel),
+      group(1005, 241, [panel(810)], animation(2, [0, 0, 0], [0, 0, -300])),
+    ], animation(2, [0, 0, 0], [0, 0, 300]))), 'Контроль');
+    const partIds = ids.map(id => `b3d-${id}`);
+    const tracks = (depth: number) => [
+      { type: 'slide', partIds: partIds.slice(0, 200), offset: [0, 0, depth] },
+      { type: 'slide', partIds: partIds.slice(200), offset: [0, 0, depth] },
+      { type: 'slide', partIds: ['b3d-810'], offset: [0, 0, 0] },
+    ];
+    expect(scene.motions?.[0]?.tracks).toEqual(tracks(300));
+    const revised = applyImportedMotion(scene, { targetId: 'b3d-240', motion: { kind: 'drawer', offset: [0, 0, 220] } });
+    expect(revised.motions?.[0]?.tracks).toEqual(tracks(220));
+    expect(revised.panels).toBe(scene.panels);
+  });
+
+  it('использует тот же поворот для всех дорожек 201 детали после ручной правки', () => {
+    const ids = Array.from({ length: 201 }, (_, index) => 600 + index);
+    const scene = importB3d(fixture(23, group(1005, 250, ids.map(panel),
+      animation(1, [0, 0, 0], [0, 50, 0], field('Limit', -75)))), 'Контроль');
+    const partIds = ids.map(id => `b3d-${id}`);
+    const expected = (angleDegrees: number) => [partIds.slice(0, 200), partIds.slice(200)].map(parts =>
+      ({ type: 'hinge', partIds: parts, pivot: [0, 0, 0], axis: [0, 1, 0], angleDegrees }));
+    expect(scene.motions?.[0]?.tracks).toEqual(expected(-75));
+    const revised = applyImportedMotion(scene, { targetId: 'b3d-250', motion: {
+      kind: 'door', pivot: [0, 0, 0], axis: [0, 1, 0], angleDegrees: -65,
+    } });
+    expect(revised.motions?.[0]?.tracks).toEqual(expected(-65));
+  });
+
+  it('отклоняет компенсацию с неконечной координатой мирового преобразования', () => {
+    const source = fixture(23, group(1005, 260, [panel(10),
+      group(1005, 261, [panel(11)], animation(2, [0, 0, 0], [0, 0, -300])),
+    ], animation(2, [0, 0, 0], [0, 0, 300])));
+    const scene = importB3d(source, 'Контроль');
+    const [root] = readNativePreviewModel(source).model.children;
+    const child = nativeChild(root, 'Objs')!.children[1];
+    const rotation: Frame['rotation'] = [0, 0, 0, 1];
+    expect(readNativeB3dMotions({ ...scene, motions: undefined }, [
+      { id: 'b3d-260', node: root, frame: { origin: [0, 0, 0], rotation } },
+      { id: 'b3d-261', parentId: 'b3d-260', node: child, frame: { origin: [NaN, 0, 0], rotation } },
+    ])).toEqual([]);
+  });
+
+  it('пропускает обе стороны вложенного поворота и блоки с некомпенсированным вложенным ходом', () => {
+    const hinge = animation(1, [0, 0, 0], [0, 50, 0], field('Limit', 75));
+    const scene = importB3d(fixture(23,
+      group(1005, 300, [panel(10), group(1005, 301, [panel(11)], hinge)], hinge),
+      group(1005, 310, [panel(12), group(1005, 311, [panel(13)], animation(2, [0, 0, 0], [0, 0, -490]))],
+        animation(2, [0, 0, 0], [0, 0, 250])),
+      group(1005, 320, [panel(14), group(1005, 321, [panel(15)], animation(2, [0, 0, 0], [0, 0, 490]))],
+        animation(2, [0, 0, 0], [0, 0, 500])),
+      group(1005, 330, [panel(16)], hinge)), 'Контроль');
+    expect(scene.panels).toHaveLength(7);
+    expect(scene.motions?.map(motion => motion.id)).toEqual(['import-motion-b3d-330']);
+  });
+
+  it('сохраняет геометрию даже при неподдержанном профиле, параметрах или повторе ID', () => {
+    const hinge = animation(1, [0, 0, 0], [0, 50, 0], field('Limit', 75));
+    const newer = importB3d(fixture(25, group(1005, 400, [panel(10)], hinge)), 'Контроль');
+    expect(newer.panels).toHaveLength(1);
+    expect(newer.motions).toBeUndefined();
+    const source = fixture(23,
+      group(1005, 400, [panel(10)], hinge), group(1005, 400, [panel(11)], hinge),
+      group(1005, 410, [panel(12)], animation(1, [0, 0, 0], [0, 0, 0], field('Limit', 75))),
+      group(1005, 420, [panel(13)], animation(1, [0, 0, 0], [0, 50, 0], field('Limit', 75), field('Shift', 5))),
+      group(1005, 430, [panel(14)], animation(1, [0, 0, 0], [0, 50, 0])),
+      group(1005, 440, [panel(15)], animation(2, [0, 0, 0], [0, 0, 300], field('Shift', 10))),
+      group(1005, 450, [panel(16)], animation(1, [0, 0, 0], [0, 50, 0], field('Limit', 0))),
+    );
+    const scene = importB3d(source, 'Контроль');
+    expect(scene.panels).toHaveLength(7);
+    expect(scene.motions).toBeUndefined();
+  });
+});
 
 describe.each([23, 25] as const)('Расширенное дерево B3D %i', major => {
   it('сохраняет преобразования вложенных 1005, 4001 и 1004, пропуская рамку как метаданные', () => {

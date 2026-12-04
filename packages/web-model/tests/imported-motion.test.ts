@@ -61,6 +61,33 @@ describe('Движение деталей и групп импортирован
     expect(() => applyImportedMotion(after, { targetId: runner, motion: { kind: 'drawer', offset: [0, 20, 0] } })).toThrow(/другом движении/u);
   });
 
+  it('при изменении хода оставляет нулевую дорожку неподвижной детали внутри выбранной группы', () => {
+    const geometry = fixture();
+    const before: Scene = { ...geometry,
+      previewParts: geometry.previewParts?.map(item => item.id === fixed ? { ...item, groupId: inner } : item),
+      motions: [{ id, label: 'Ящик', kind: 'drawer', base: 0, tracks: [
+        { type: 'slide', partIds: [leaf, attached], offset: [0, 0, 490] },
+        { type: 'slide', partIds: [fixed], offset: [0, 0, 0] },
+      ] }],
+    };
+    const after = applyImportedMotion(before, { targetId: outer, motion: { kind: 'drawer', offset: [0, 0, 220] } });
+    expect(after.motions?.[0]?.tracks).toEqual([
+      { type: 'slide', partIds: [leaf, attached], offset: [0, 0, 220] },
+      { type: 'slide', partIds: [fixed], offset: [0, 0, 0] },
+    ]);
+    expect(after.previewParts).toBe(before.previewParts);
+  });
+
+  it('сохраняет правку ранее записанного движения большой группы', () => {
+    const members = Array.from({ length: 2401 }, (_, index) => part(`skp-part-${index}`, outer));
+    const partIds = members.map(({ id }) => id);
+    const scene: Scene = { ...fixture(), previewParts: members, motions: [{ id, label: 'Сборка', kind: 'drawer', base: 0,
+      tracks: [{ type: 'slide', partIds, offset: [0, 0, 100] }],
+    }] };
+    const next = applyImportedMotion(scene, { targetId: outer, motion: { kind: 'drawer', offset: [0, 0, 220] } });
+    expect(next.motions?.[0]?.tracks).toEqual([{ type: 'slide', partIds, offset: [0, 0, 220] }]);
+  });
+
   it('отклоняет чужие, пустые и пересекающиеся цели, сохраняя разрешённую отдельную деталь', () => {
     const scene = fixture();
     const slide = { kind: 'drawer', offset: [0, 0, 100] } as const;

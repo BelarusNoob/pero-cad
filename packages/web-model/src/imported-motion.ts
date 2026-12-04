@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { vec3 } from './geometry-schema.js';
 import { sceneBounds } from './scene-edits.js';
-import { modelError, type Motion, type MotionTrack, type Scene, type Vec3 } from './spec.js';
+import { modelError, motionSchema, type Motion, type MotionTrack, type Scene, type Vec3 } from './spec.js';
 
 export const maxImportedMotions = 100;
+const maxPartsPerTrack = 200;
 const maxTravelMm = 12_000;
 const hingeClearanceMm = 50;
 const worldCoordinate = z.number().finite().min(-1_000_000).max(1_000_000);
@@ -29,6 +30,17 @@ export const importedMotionChangeSchema = z.object({
 
 export type ImportedMotionChange = z.infer<typeof importedMotionChangeSchema>;
 export const importedMotionId = (targetId: string) => 'import-motion-' + targetId;
+
+export function splitImportedMotionTracks(tracks: readonly MotionTrack[]): MotionTrack[] {
+  return tracks.flatMap(track => {
+    if (track.partIds.length <= maxPartsPerTrack) return [track];
+    const chunkCount = Math.ceil(track.partIds.length / maxPartsPerTrack);
+    return Array.from({ length: chunkCount }, (_, index) => {
+      const start = index * maxPartsPerTrack;
+      return { ...track, partIds: track.partIds.slice(start, start + maxPartsPerTrack) };
+    });
+  });
+}
 
 function partsOf(scene: Scene) {
   return [...scene.panels, ...(scene.solids ?? []), ...(scene.previewParts ?? [])];
@@ -73,6 +85,7 @@ function slideTracks(partIds: string[], offset: Vec3, existing?: Motion): Motion
   return existing.tracks.map((track, i) => {
     if (track.type !== 'slide') throw modelError('MODEL_INVALID', 'Сохранённые профили ящика движутся по разным осям.');
     if (i === 0) return { ...track, offset };
+    if (track.offset.every(value => value === 0)) return track;
     const projection = track.offset.reduce((total, value, i) => total + value * axis[i], 0);
     const ratio = projection / length;
     if (!(ratio > 0 && ratio <= 1 + 1e-9) ||
@@ -149,8 +162,11 @@ export function applyImportedMotion(scene: Scene, change: ImportedMotionChange):
     throw modelError('MODEL_INVALID', 'В одной модели слишком много движений.');
 
   const { partIds } = target;
-  const tracks: MotionTrack[] = motion.kind === 'drawer' ? slideTracks(partIds, motion.offset, previous)
+  const edited = motion.kind === 'drawer' ? slideTracks(partIds, motion.offset, previous)
     : [hingeTrack(scene, partIds, motion)];
+  const split = splitImportedMotionTracks(edited);
+  // Ранее сохранённые крупные движения остаются редактируемыми.
+  const tracks = motionSchema.shape.tracks.safeParse(split).success ? split : edited;
   const existingParts = new Set(partsOf(scene).map(part => part.id));
   const moving = new Set<string>();
   for (const track of tracks) for (const partId of track.partIds) {
