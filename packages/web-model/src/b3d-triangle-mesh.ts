@@ -139,17 +139,17 @@ function readEdgePaths(block: MeshBlock | undefined, segmentLimit: number, catal
   if (!block) return { paths, segments: 0 };
   const count = block.uint32();
   const catalog = catalogProfile !== undefined;
-  // БАЗИС 10.6 при сохранении каталога в 10.13 записывает число отрезков всех полилиний.
-  const countSegments = catalogProfile === '10.13';
-  if ((!catalog || countSegments) && count > segmentLimit) badNative('превышен лимит сегментов рёбер B3D.');
-  if (catalog && count > Math.floor(block.remaining / (countSegments ? vectorBytes : 4)))
+  // В заголовке Edges каталога 10.13 БАЗИС 10.6 суммирует отрезки полилиний и опорные точки.
+  const legacyCatalog = catalogProfile === '10.13';
+  if (!catalog && count > segmentLimit) badNative('превышен лимит сегментов рёбер B3D.');
+  if (catalog && count > Math.floor(block.remaining / (legacyCatalog ? vectorBytes : 4)))
     badNative('усечённая запись Edges каталога фурнитуры.');
-  let segments = 0;
+  let segments = 0, referencePoints = 0;
   let unconfirmed = false;
-  for (let index = 0; countSegments ? block.remaining > 0 : index < count; index++) {
+  for (let index = 0; legacyCatalog ? block.remaining > 0 : index < count; index++) {
     const kind = block.uint32();
     if (kind > 4 || (kind === 0 && !catalog)) {
-      if (catalog && !countSegments) return { paths: [], segments: 0, unconfirmed: true };
+      if (catalog && !legacyCatalog) return { paths: [], segments: 0, unconfirmed: true };
       badNative('неизвестный тип ребра сетки 10000.');
     }
     if (kind === 2 || kind === 3) {
@@ -172,15 +172,16 @@ function readEdgePaths(block: MeshBlock | undefined, segmentLimit: number, catal
         ? Math.hypot(first[0] - last[0], first[1] - last[1], first[2] - last[2]) <= catalogClosedEdgeToleranceMm
         : first.every((coordinate, axis) => coordinate === last[axis]);
       if (!closed) {
-        if (!catalog || countSegments) badNative('незамкнутое кольцевое ребро сетки 10000.');
+        if (!catalog || legacyCatalog) badNative('незамкнутое кольцевое ребро сетки 10000.');
         unconfirmed = true;
       }
     }
-    // Опорная точка каталога расходует запись Edges и не задаёт сегмент.
-    if (kind !== 0 && !unconfirmed) paths.push(path);
+    if (kind === 0) referencePoints++;
+    else if (!unconfirmed) paths.push(path);
   }
   block.end();
-  if (countSegments && segments !== count) badNative('некорректное число отрезков Edges каталога фурнитуры.');
+  if (legacyCatalog && segments + referencePoints !== count)
+    badNative('некорректное число отрезков и опорных точек Edges каталога фурнитуры.');
   return unconfirmed ? { paths: [], segments: 0, unconfirmed: true } : { paths, segments };
 }
 
