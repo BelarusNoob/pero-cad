@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { plannerWallFootprints, plannerWallGraphSchema, plannerWallPath } from '../../../packages/web-model/src/planner-wall-graph';
+import { pero, selectionColors } from './pero-colors';
 import type { WallEditor, WallPoint } from './planner-wall-editor-types';
 
 type CanvasRect = Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>;
@@ -72,12 +73,12 @@ export function createWallEditorOverlay() {
   }
   const wallGeometry = new T.BoxGeometry(1, 1, 1);
   const outlineGeometry = new T.EdgesGeometry(wallGeometry);
-  const wallMaterial = new T.MeshBasicMaterial({ color: '#b2c4bd', toneMapped: false });
-  const selectedMaterial = new T.MeshBasicMaterial({ color: '#66ac9a', toneMapped: false });
-  const draftMaterial = new T.MeshBasicMaterial({ color: '#55bd9e', toneMapped: false, transparent: true, opacity: .46, depthWrite: false });
-  const outline = new T.LineBasicMaterial({ color: '#618377', transparent: true, opacity: .72 });
+  const wallMaterial = new T.MeshBasicMaterial({ toneMapped: false });
+  const selectedMaterial = new T.MeshBasicMaterial({ toneMapped: false });
+  const draftMaterial = new T.MeshBasicMaterial({ toneMapped: false, transparent: true, opacity: .46, depthWrite: false });
+  const outline = new T.LineBasicMaterial({ transparent: true, opacity: .72, toneMapped: false });
   const floor = new T.Mesh(new T.BufferGeometry(), new T.MeshBasicMaterial({
-    color: '#cfcfc3', toneMapped: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+    toneMapped: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
   }));
   floor.name = 'wall-editor-floor';
   floor.visible = false;
@@ -170,14 +171,18 @@ export function createWallEditorOverlay() {
   }
 
   function setDark(dark: boolean) {
-    const gridColor = dark ? '#9ebcb8' : '#52726a';
+    const colors = selectionColors(dark);
+    const gridColor = dark ? pero[4] : pero[7];
     grid.material.color.set(gridColor);
     majors.material.color.set(gridColor);
-    wallMaterial.color.set(dark ? '#768c86' : '#a9beb5');
-    selectedMaterial.color.set(dark ? '#64aa96' : '#70ba9f');
-    floor.material.color.set(dark ? '#495854' : '#d9dfd6');
+    wallMaterial.color.set(dark ? pero[7] : pero[3]);
+    selectedMaterial.color.set(colors.fill);
+    draftMaterial.color.set(colors.accent);
+    outline.color.set(colors.accent);
+    floor.material.color.set(dark ? pero[8] : pero[2]);
   }
 
+  setDark(false);
   return { group, update, setDark, bounds: () => group.visible ? graphBounds : undefined, close() {
     group.removeFromParent();
     grid.dispose(); majors.dispose();

@@ -5,6 +5,7 @@ import { millimetres } from './format';
 import { bounds, cameraDirection, floorY, groupHierarchy, partGroup, sceneParts, viewerDepthSign } from './geometry';
 import type { View } from './geometry';
 import { fastenerPartIds } from './part-tree';
+import { pero, selectionColors } from './pero-colors';
 import { plannerCatalogDragType } from './planner-placement-editor-types';
 import type { PlacementEditor, PlacementHint } from './planner-placement-editor-types';
 import { createPlacementGesture } from './planner-placement-gesture';
@@ -205,12 +206,14 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   if (section) renderer.localClippingEnabled = true;
   const standardEdge = new T.LineBasicMaterial({ color: 0x322e29, transparent: true, opacity: .34 });
   const wireEdge = new T.LineBasicMaterial({ color: 0xb3c5cd, transparent: true, opacity: .62 });
-  const selectedEdge = new T.LineBasicMaterial({ color: 0xa1e9bd, transparent: true, opacity: .95 });
-  const selectedLine = new T.LineBasicMaterial({ color: '#00754f', toneMapped: false });
+  const initialSelection = selectionColors(initial.dark);
+  const selectedEdge = new T.LineBasicMaterial({ color: initialSelection.accent, transparent: true, opacity: .95, toneMapped: false });
+  const selectedLine = new T.LineBasicMaterial({ color: initialSelection.accent, toneMapped: false });
   const fastenerEdge = new T.LineBasicMaterial({ color: 0xb95500, transparent: true, opacity: .96, depthWrite: false, toneMapped: false });
   const fastenerWire = new T.MeshBasicMaterial({ color: fastenerEdge.color, wireframe: true, transparent: true,
     opacity: .69, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  const selection = new T.MeshStandardMaterial({ color: 0x69c890, roughness: .82, emissive: 0x123620, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+  const selection = new T.MeshStandardMaterial({ color: initialSelection.fill, roughness: .82, emissive: pero[9],
+    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   const white = new T.MeshStandardMaterial({ color: 0xe3e7e9, roughness: .82, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   const invisible = new T.MeshBasicMaterial({ visible: false });
   const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selectedLine, fastenerEdge, fastenerWire, selection, white, invisible]);
@@ -388,7 +391,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (!context) return;
     context.clearRect(0, 0, cssWidth, cssHeight);
     drawAxes(context);
-    context.strokeStyle = options.dark ? '#9db7b0c7' : '#527868c2';
+    const { accent, dimensionStroke } = selectionColors(options.dark);
+    context.strokeStyle = dimensionStroke;
     context.font = '11px ui-monospace, Consolas, monospace';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
@@ -406,11 +410,11 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (authored.length || points.length) drawViewerMeasurements(context, { authored, points, project: projectMeasurement,
       width: cssWidth, height: cssHeight, dark: options.dark, fixedStrokes: fixed.strokes, obstacles: fixed.obstacles });
     for (const { text, box: { left, top, right, bottom } } of fixed.captions) {
-      context.fillStyle = options.dark ? '#233236' : '#ecf3ef';
+      context.fillStyle = options.dark ? pero[8] : pero[0];
       context.beginPath();
       context.roundRect(left, top, right - left, bottom - top, 3);
       context.fill();
-      context.fillStyle = options.dark ? '#bbd4cd' : '#3a5d50';
+      context.fillStyle = accent;
       context.fillText(text, (left + right) / 2, (top + bottom) / 2 + .5);
     }
   }
@@ -663,8 +667,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     part.mesh.visible = partVisible(part.id);
     const selected = options.selected === part.id;
     const wire = options.panelStyle === 'wire';
-    // Превью декора главнее подсветки выбора и белого режима: иначе зелёная заливка
-    // выбранной детали прячет текстуру. Каркас остаётся техническим режимом.
+    // Предпросмотр декора сохраняет видимость текстуры выбранной детали.
     const preview = reviewMode ? reviewMaterials.materialFor(part) : previews.get(part.id)?.material;
     const shaded = options.panelStyle === 'white' ? white : selected && !reviewMode ? selection : part.original;
     const hasOutline = part.nativeOutline === undefined ? !!part.edges : !!part.nativeOutline;
@@ -765,14 +768,20 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function setOptions(next: DisplayOptions) {
     const leaveXray = options.panelStyle === 'xray' && next.panelStyle !== 'xray';
+    const appearanceChanged = options.dark !== next.dark;
     options = next;
     section?.setFillOpacity(next.panelStyle === 'wire' ? 0 : next.panelStyle === 'xray' ? xrayOpacity : 1);
     const motionChanged = motionPlayer.setTargets(next.motionTargets, performance.now(), reducedMotion.matches);
     if (motionChanged) updateMotionDisplay();
     gridPaint.color.set(next.dark ? '#465760' : '#859ba1');
-    wallLayer?.setDark(next.dark);
     wireEdge.color.set(next.dark ? '#b3c5cd' : '#43565f');
-    selectedLine.color.set(next.dark ? '#92edc3' : '#00754f');
+    if (appearanceChanged) {
+      const colors = selectionColors(next.dark);
+      selection.color.set(colors.fill);
+      selectedEdge.color.set(colors.accent);
+      selectedLine.color.set(colors.accent);
+      wallLayer?.setDark(next.dark);
+    }
     fastenerEdge.color.set(next.dark ? '#ffb05b' : '#b95500');
     fastenerWire.color.copy(fastenerEdge.color);
     for (const part of records) applyDisplay(part);
