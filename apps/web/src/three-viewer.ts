@@ -316,6 +316,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let recordsByLine = new Map<T.Object3D, PartLine>();
   let recordsByPart = new Map<string, (PartMesh | PartLine)[]>();
   let model: T.Object3D | undefined;
+  let staticModelInstalled = false;
+  let worldMatricesCurrent = false;
   let opaqueBatches: ViewerOpaqueBatches | undefined;
   let outlineBatches: ViewerOutlineBatches | undefined;
   let prepareOutlines = false;
@@ -450,7 +452,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     cameraDirty = true;
   }
 
-  function renderNow() {
+  function renderNow(cameraOnly = false) {
     cameraDirty = false;
     if (opaqueBatches) {
       // Теневая карта видит и исходные сетки вне фрустума пользовательской камеры.
@@ -460,7 +462,16 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     }
     outlineBatches?.flush(camera, outlineBatchesAllowed() && !hasVisibleOutlineBlocker());
     section?.renderOutline();
-    renderer.render(world, camera);
+    const reuseWorldMatrices = cameraOnly && worldMatricesCurrent && coarsePointer && phase === 'ready' &&
+      staticModelInstalled && motionPlayer.settled && motionPlayer.atBase && !explosionAmount &&
+      !section && !shadows.enabled && !wallEditor && !placementEditor;
+    // Three.js обновляет матрицы камеры отдельно от матриц сцены.
+    world.matrixWorldAutoUpdate = !reuseWorldMatrices;
+    worldMatricesCurrent = false;
+    try {
+      renderer.render(world, camera);
+      worldMatricesCurrent = true;
+    } finally { world.matrixWorldAutoUpdate = true; }
     const context = overlay.getContext('2d');
     if (!context) return;
     context.clearRect(0, 0, cssWidth, cssHeight);
@@ -1032,6 +1043,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       part.edges = new T.LineSegments(geometry, standardEdge);
       part.mesh.add(part.edges);
       fixLocalMatrix(part.edges);
+      worldMatricesCurrent = false;
       applyDisplay(part);
     }
     return part.edges.geometry;
@@ -1078,6 +1090,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const known = new Set<T.Object3D>(inputs.map(({ line }) => line));
     world.traverse(object => { if (!known.has(object)) updateOutlineBlocker(object); });
     outlineBatches = createViewerOutlineBatches(renderer, modelFrame, standardEdge, inputs);
+    if (outlineBatches) worldMatricesCurrent = false;
   }
 
   function refreshDimensions() {
@@ -1212,6 +1225,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (staticGraph) next.traverse(object => { object.matrixAutoUpdate = false; });
     fixLocalMatrix(root);
     model = root;
+    staticModelInstalled = staticGraph;
     rayCandidates = undefined;
     records = nextRecords;
     lines = nextLines;
@@ -1679,7 +1693,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (moving) updateMotionDisplay();
     const addedOutlines = addOutlines();
     controls.update();
-    if (cameraDirty || moving || addedOutlines || section?.pending()) renderNow();
+    if (cameraDirty || moving || addedOutlines || section?.pending()) renderNow(cameraDirty && !moving && !addedOutlines);
     else {
       prepareRayBounds();
       prepareOutlineBatches();

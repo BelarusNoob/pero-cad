@@ -41,8 +41,8 @@ vi.mock('three', async importOriginal => {
     }
     setAnimationLoop = hooks.animate;
     render(world: T.Scene, camera: Camera) {
-      world.updateMatrixWorld();
-      camera.updateMatrixWorld();
+      if (world.matrixWorldAutoUpdate) world.updateMatrixWorld();
+      if (camera.parent === null && camera.matrixWorldAutoUpdate) camera.updateMatrixWorld();
       if (this.shadowMap.enabled && (this.shadowMap.autoUpdate || this.shadowMap.needsUpdate)) {
         hooks.shadowFrame(world);
         this.shadowMap.needsUpdate = false;
@@ -148,12 +148,13 @@ function fixture(withPreview = true, reducedMotion = true, coarsePointer = false
   };
   vi.stubGlobal('document', { createElement: vi.fn(() => snapshot) });
   const paint = { setTransform() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, roundRect() {}, fill() {},
-    setLineDash() {}, save() {}, restore() {}, clearRect() { output.push('overlay'); },
+    setLineDash() {}, save() {}, restore() {}, arc() {}, clearRect() { output.push('overlay'); },
     fillText: vi.fn<(value: string, x: number, y: number) => void>(),
     measureText(text: string) { return { width: text.length * 5 }; } };
   const overlay = { width: 0, height: 0, getContext: () => paint } as unknown as HTMLCanvasElement;
   hooks.render.mockImplementation(() => { output.push('render'); });
-  const host = Object.assign(new EventTarget(), { clientWidth: 620, clientHeight: 480, append() {} });
+  const host = Object.assign(new EventTarget(), { clientWidth: 620, clientHeight: 480, append() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 620, height: 480 }) });
   const onState = vi.fn<(state: ViewerState) => void>();
   const onDimensions = vi.fn<(dimensions: ViewerDimensions) => void>();
   let resolve!: (value: unknown) => void;
@@ -171,7 +172,7 @@ function fixture(withPreview = true, reducedMotion = true, coarsePointer = false
     resolve({ scene: root, parser: { associations } });
     await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: modelScene.panels.length }));
   }
-  return { viewer, preview, attach, full, onDimensions, overlay, paint, snapshot, compositing, output, snapshots,
+  return { viewer, preview, attach, full, onDimensions, host, overlay, paint, snapshot, compositing, output, snapshots,
     close() { viewer.close(); active = undefined; } };
 }
 
@@ -301,6 +302,22 @@ it('объединяет изменения камеры в ближайший �
   expect(hooks.render).toHaveBeenCalledTimes(2);
   frame(48);
   expect(hooks.render).toHaveBeenCalledTimes(2);
+});
+
+it('первый кадр загруженного GLB при ожидающем повороте получает обновлённые матрицы', async () => {
+  const f = fixture(true, true, true);
+  const [world] = hooks.render.mock.lastCall!;
+  const walk = vi.spyOn(world, 'updateMatrixWorld');
+  const published: { auto: boolean; x: number }[] = [];
+  hooks.render.mockImplementation(world => {
+    if (f.full.door.parent?.parent) published.push({ auto: world.matrixWorldAutoUpdate, x: f.full.door.matrixWorld.elements[12] });
+  });
+  f.full.door.position.x = .79;
+  hooks.cameraChanged();
+  await f.attach();
+  expect(walk).toHaveBeenCalledOnce();
+  expect(published).toEqual([{ auto: true, x: .79 }]);
+  expect(f.preview.root.parent?.parent ?? null).toBeNull();
 });
 
 it('масштабирует в ближайшем кадре с сохранением ракурса и цели камеры', () => {
@@ -665,12 +682,14 @@ it('рисует номер детали только на 2D-слое и скр
   expect(count()).toBe(objectCount);
 });
 
-it('объединяет перекрывающиеся контуры с сохранением глубины и возвращает оригиналы в рентгене', async () => {
+async function outlineFixture(animated = false) {
   const panels = Array.from({ length: 128 }, (_, index) => {
     const z = 50 * index;
     return createPart(`outline-${index}`, 'module', [-200, -150, z - 10], [200, 150, z + 10]);
   });
-  const f = fixture(false, true, true, { ...scene, motions: [], panels });
+  const drawer: Motion = { id: 'slide', kind: 'drawer', label: 'Ящик', base: 0,
+    tracks: [{ type: 'slide', partIds: [panels[0].id], offset: [0, 0, 300] }] };
+  const f = fixture(false, !animated, true, { ...scene, motions: animated ? [drawer] : [], panels });
   const root = new T.Group();
   const meshes = panels.map((part, index) => {
     const mesh = new T.Mesh(new T.BoxGeometry(.4, .3, .02).translate(0, 0, index * .05), new T.MeshStandardMaterial());
@@ -680,6 +699,12 @@ it('объединяет перекрывающиеся контуры с сох
   });
   await f.attach(root);
   const frame = hooks.animate.mock.lastCall![0]!;
+  return { ...f, panels, meshes, frame };
+}
+
+it('объединяет перекрывающиеся контуры с сохранением глубины и возвращает оригиналы в рентгене', async () => {
+  const f = await outlineFixture();
+  const { panels, meshes, frame } = f;
   for (let frameNumber = 0; frameNumber < 24; frameNumber++) frame(frameNumber * 16);
   f.viewer.setView('front');
 
@@ -709,6 +734,144 @@ it('объединяет перекрывающиеся контуры с сох
   expect(batch.visible).toBe(false);
   expect(original.every(line => line.layers.test(camera.layers))).toBe(true);
   expect(hooks.transparentSort).toHaveBeenLastCalledWith(null);
+});
+
+it('обновляет мир при первом кадре общей сетки контуров и пропускает обход при следующем повороте', async () => {
+  const f = await outlineFixture();
+  f.viewer.setView('front');
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
+  f.frame(1000);
+  const [world, camera] = hooks.render.mock.lastCall!;
+  const previousObjects = new Set<T.Object3D>();
+  world.traverse(node => { previousObjects.add(node); });
+  hooks.render.mockClear();
+  f.frame(1016);
+  const newOutlines: T.LineSegments[] = [];
+  world.traverse(node => { if (node instanceof T.LineSegments && !previousObjects.has(node)) newOutlines.push(node); });
+  expect(newOutlines).toHaveLength(1);
+  const [outline] = newOutlines;
+  expect(outline.visible).toBe(false);
+  expect(outline.geometry.groups).toHaveLength(0);
+  expect(hooks.render).not.toHaveBeenCalled();
+
+  const walk = vi.spyOn(world, 'updateMatrixWorld');
+  const syncCamera = vi.spyOn(camera, 'updateMatrixWorld');
+  const renderFlags: boolean[] = [];
+  hooks.render.mockImplementation(world => { renderFlags.push(world.matrixWorldAutoUpdate); });
+  hooks.cameraChanged();
+  f.frame(1032);
+  expect(walk).toHaveBeenCalledTimes(1);
+  expect(renderFlags).toEqual([true]);
+  expect(outline.visible).toBe(true);
+  expect(outline.geometry.groups.length).toBeGreaterThan(0);
+
+  f.frame(1048);
+  expect(hooks.render).toHaveBeenCalledOnce();
+  hooks.cameraChanged();
+  f.frame(1064);
+  expect(hooks.render).toHaveBeenCalledTimes(2);
+  expect(syncCamera).toHaveBeenCalledTimes(2);
+  expect(world.matrixWorldAutoUpdate).toBe(true);
+  expect(walk, 'Кадр чистой камеры не должен повторно обходить статическое дерево.').toHaveBeenCalledOnce();
+  expect(renderFlags).toEqual([true, false]);
+});
+
+it('обновляет контур, который линейка создала между кадрами при двух готовых точках', async () => {
+  const panels = [
+    createPart('native', 'module', [-450, -150, -10], [-150, 150, 10]),
+    createPart('measured', 'module', [150, -150, -10], [450, 150, 10]),
+  ];
+  const f = fixture(false, true, true, { ...scene, motions: [], panels });
+  const root = new T.Group();
+  const native = new T.Mesh(new T.BoxGeometry(.3, .3, .02), new T.MeshStandardMaterial());
+  native.position.x = -.3;
+  native.userData = { partId: 'native', peroNativeEdges: null };
+  const measured = new T.Mesh(new T.BoxGeometry(.3, .3, .02), new T.MeshStandardMaterial());
+  measured.position.x = .3;
+  measured.userData.partId = 'measured';
+  root.add(native, measured);
+  await f.attach(root);
+  f.viewer.setView('front');
+
+  const onPick = vi.fn();
+  f.viewer.setMeasurementOptions({ enabled: true, showAuthored: false, onPick, points: [
+    { partId: 'measured', point: [200, 0, 0], snap: 'surface' },
+    { partId: 'measured', point: [400, 0, 0], snap: 'surface' },
+  ] });
+  expect(measured.children).toHaveLength(0);
+  const [world, camera] = hooks.render.mock.lastCall!;
+  const canvas = hooks.createRenderer.mock.lastCall![1];
+  const projected = measured.getWorldPosition(new T.Vector3()).project(camera);
+  const { width, height, left, top } = f.host.getBoundingClientRect();
+  const tap = { button: 0, isPrimary: true, pointerId: 7, pointerType: 'touch',
+    clientX: left + (projected.x + 1) * width / 2, clientY: top + (1 - projected.y) * height / 2 };
+  hooks.render.mockClear();
+  canvas.dispatchEvent(Object.assign(new Event('pointerdown'), tap));
+  canvas.dispatchEvent(Object.assign(new Event('pointerup'), tap));
+  expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ partId: 'measured' }));
+  expect(hooks.render).not.toHaveBeenCalled();
+  const [outline] = measured.children;
+  expect(outline).toBeInstanceOf(T.LineSegments);
+
+  const walk = vi.spyOn(world, 'updateMatrixWorld');
+  f.viewer.zoomBy(1.2);
+  // Подготовка контуров пропускает первую деталь и исчерпывает бюджет до второй.
+  vi.spyOn(performance, 'now').mockReturnValueOnce(100).mockReturnValue(104);
+  hooks.animate.mock.lastCall![0]!(116);
+  expect(hooks.render).toHaveBeenCalledOnce();
+  expect(walk).toHaveBeenCalledOnce();
+  expect(outline.matrixWorld.elements[12]).toBeCloseTo(.3);
+});
+
+it('обновляет мир при изменении настроек, разнесении, движении и с включёнными тенями', async () => {
+  const f = await outlineFixture(true);
+  f.viewer.setView('front');
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
+  f.frame(1000);
+  f.frame(1016);
+  f.viewer.setView('front');
+  const [world] = hooks.render.mock.lastCall!;
+  const walk = vi.spyOn(world, 'updateMatrixWorld');
+  const recorded: { auto: boolean; translation: number[] }[] = [];
+  hooks.render.mockImplementation(world => {
+    recorded.push({ auto: world.matrixWorldAutoUpdate, translation: f.meshes[0].matrixWorld.elements.slice(12, 15) });
+  });
+
+  hooks.cameraChanged();
+  f.viewer.setOptions({ ...initial, hidden: new Set([f.panels[1].id]) });
+  expect(walk).toHaveBeenCalledTimes(1);
+  expect(f.meshes[1].visible).toBe(false);
+  f.frame(1032);
+  expect(walk).toHaveBeenCalledTimes(1);
+
+  f.viewer.setExplosion(1);
+  expect(walk).toHaveBeenCalledTimes(2);
+  walk.mockClear();
+  hooks.cameraChanged();
+  f.frame(1048);
+  expect(walk).toHaveBeenCalledOnce();
+  expect(recorded.at(-1)?.auto).toBe(true);
+  f.viewer.setExplosion(0);
+
+  f.viewer.setOptions({ ...initial, motionTargets: new Map([['slide', 1]]) });
+  const before = recorded.at(-1)?.translation;
+  walk.mockClear();
+  hooks.cameraChanged();
+  f.frame(1160);
+  expect(walk).toHaveBeenCalledOnce();
+  expect(recorded.at(-1)?.auto).toBe(true);
+  expect(recorded.at(-1)?.translation).not.toEqual(before);
+
+  f.frame(1480);
+  f.viewer.setOptions({ ...initial, presentation: { ...presentation, shadows: true } });
+  f.frame(1980);
+  const recalculations = hooks.shadowFrame.mock.calls.length;
+  walk.mockClear();
+  hooks.cameraChanged();
+  f.frame(1996);
+  expect(walk).toHaveBeenCalledOnce();
+  expect(recorded.at(-1)?.auto).toBe(true);
+  expect(hooks.shadowFrame).toHaveBeenCalledTimes(recalculations);
 });
 
 it('на большой сенсорной сцене сохраняет выбор и скрытие и отключает объединение для специальных режимов', async () => {
