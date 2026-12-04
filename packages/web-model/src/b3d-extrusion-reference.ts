@@ -1,4 +1,5 @@
-import { checkImportBounds, readExtrusionReferenceRings, type GeometryBudget } from './b3d-import-geometry.js';
+import { checkImportBounds, readExtrusionReferenceRings, readFilledB3dExtrusion, type GeometryBudget,
+  type SolidShape } from './b3d-import-geometry.js';
 import type { B3dMeshBudget } from './b3d-triangle-mesh.js';
 import { distance, endpoint, projectedRange, sampleAtSag } from './contours.js';
 import { framePoint } from './frames.js';
@@ -6,7 +7,8 @@ import type { B3dImportProfile, NativeNode } from './native-artifact.js';
 import type { Frame, Segment, Vec2, Vec3 } from './spec.js';
 
 type ReferenceBudget = GeometryBudget & Pick<B3dMeshBudget, 'edgeSegments' | 'bytes'>;
-type ExtrusionReference = { edges: Float32Array; boundsMm: { min: Vec3; max: Vec3 } };
+type ExtrusionReference = { kind: 'lines'; edges: Float32Array; boundsMm: { min: Vec3; max: Vec3 } };
+type ComplexExtrusion = ExtrusionReference | { kind: 'solid'; shape: SolidShape };
 type Rectangle = [[number, number], [number, number]];
 const joinToleranceMm = 1e-8;
 const separationMm = .001;
@@ -75,8 +77,8 @@ function bounds3d(rings: Segment[][], frame: Frame, thickness: number): Extrusio
   return { min, max };
 }
 
-export function readB3dExtrusionReference(node: NativeNode, frame: Frame, budget: ReferenceBudget,
-  profile: B3dImportProfile): ExtrusionReference | undefined {
+export function readB3dComplexExtrusion(node: NativeNode, frame: Frame, budget: ReferenceBudget,
+  profile: B3dImportProfile): ComplexExtrusion | undefined {
   if (profile === '10.13' || node.name !== 'Obj' || node.value !== undefined) return;
   const fields = new Map(node.children.map(field => [field.name, field]));
   const type = fields.get('Type'), height = fields.get('Thickness'), outline = fields.get('Contour'), clips = fields.get('ClipPlanes');
@@ -95,7 +97,18 @@ export function readB3dExtrusionReference(node: NativeNode, frame: Frame, budget
       size + (segment.type === 'circle' ? 25 : segment.type === 'line' ? 33 : 50), 0), 0);
     if (outline.value.length !== contourBytes || rings.some(ring => ring.some((segment, index) =>
       distance(endpoint(segment, true), endpoint(ring[(index + 1) % ring.length], false)) > joinToleranceMm))) return;
-    if (!concentricRings(rings) && !disconnectedRings(rings, checked)) return;
+    const componentStarts = concentricRings(rings) ? [0, 2] : disconnectedRings(rings, checked) ? [0, 1] : undefined;
+    if (!componentStarts) return;
+    if (profile === '23.15') {
+      const solidBudget = { ...checked };
+      try {
+        const shape = readFilledB3dExtrusion(rings, componentStarts, frame, thickness, solidBudget);
+        Object.assign(budget, solidBudget);
+        return { kind: 'solid', shape };
+      } catch {
+        // Если проверка заливки не прошла, показываем исходные контуры торцов.
+      }
+    }
     const boundsMm = bounds3d(rings, frame, thickness);
     checkImportBounds(boundsMm);
     const lines = rings.map(ring => sampleAtSag(ring, .1));
@@ -116,7 +129,7 @@ export function readB3dExtrusionReference(node: NativeNode, frame: Frame, budget
     checked.edgeSegments -= edgeCount;
     checked.bytes -= edgeBytes;
     Object.assign(budget, checked);
-    return { edges, boundsMm };
+    return { kind: 'lines', edges, boundsMm };
   } catch {
     return undefined;
   }

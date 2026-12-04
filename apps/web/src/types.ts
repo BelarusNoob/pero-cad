@@ -82,7 +82,7 @@ export interface Panel extends Part {
 
 export interface Solid extends Part {
   frame: Frame;
-  geometry: { kind: 'extrusion'; height: number; contours: Segment[][] } |
+  geometry: { kind: 'extrusion'; height: number; contours: Segment[][]; componentStarts?: number[] } |
     { kind: 'revolution'; height: number; bottomRadius: number; topRadius: number } |
     { kind: 'turned'; profile: Segment[] };
 }

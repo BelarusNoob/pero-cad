@@ -1,6 +1,6 @@
 import { createFastenerCatalog, readFastenerCatalogReference, type B3dCatalogEntry } from './b3d-fastener-catalog.js';
 import { readB3dBendSurface } from './b3d-bend-surface.js';
-import { readB3dExtrusionReference } from './b3d-extrusion-reference.js';
+import { readB3dComplexExtrusion } from './b3d-extrusion-reference.js';
 import { checkImportBounds, isUnconfirmedArcSweep, readPanelGeometry, readSolidGeometry, type GeometryBudget } from './b3d-import-geometry.js';
 import { inferB3dDrawerMotions } from './b3d-import-motion.js';
 import { readB3dReferenceCurves } from './b3d-reference-objects.js';
@@ -634,8 +634,9 @@ function assembleB3dImport({ model, profile, furnitureList }: ReturnType<typeof 
       continue;
     }
     const auxiliary = type === 2002 || type === 8100;
+    const extrusion = type === 2004 && profile !== '10.13' ? readB3dComplexExtrusion(node, frame, budget, profile) : undefined;
     const lines = auxiliary ? readB3dReferenceCurves(node, frame, budget)
-      : type === 2004 && profile !== '10.13' ? readB3dExtrusionReference(node, frame, budget, profile) : undefined;
+      : extrusion?.kind === 'lines' ? extrusion : undefined;
     if (lines) {
       const { edges, boundsMm } = lines;
       const { id: materialId } = referenceMaterial(auxiliary);
@@ -688,7 +689,7 @@ function assembleB3dImport({ model, profile, furnitureList }: ReturnType<typeof 
       part = { id, name, moduleId, groupId, materialId: material.id, role: material.kind === 'front' ? 'front' : 'loose', ...shape };
       panels.push(part);
     } else {
-      const shape = readSolidGeometry(node, type, frame, budget, profile);
+      const shape = extrusion?.kind === 'solid' ? extrusion.shape : readSolidGeometry(node, type, frame, budget, profile);
       const material = materialFor(node, 'component', 0, properties);
       part = { id, name, moduleId, groupId, materialId: material.id, ...shape };
       solids.push(part);
