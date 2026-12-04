@@ -1,3 +1,6 @@
+import type { SceneAuxiliaryObject } from '../../../packages/web-model/src/auxiliary-object';
+export type { SceneAuxiliaryObject } from '../../../packages/web-model/src/auxiliary-object';
+
 export type Vec2 = [number, number];
 export type Vec3 = [number, number, number];
 export type Decimal = `${number}`;
@@ -127,6 +130,7 @@ export interface Scene {
   solids?: Solid[];
   previewParts?: PreviewPart[];
   authoredDimensions?: AuthoredDimension[];
+  auxiliaryObjects?: SceneAuxiliaryObject[];
   unresolvedB3dFasteners?: number;
   unresolvedB3dBendThickness?: number;
   unresolvedB3dSweepBodies?: number;

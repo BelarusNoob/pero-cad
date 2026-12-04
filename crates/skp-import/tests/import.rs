@@ -2,7 +2,7 @@ mod support;
 
 use glam::{Vec2, Vec3};
 use pero_skp_import::{INPUT_LIMIT, convert};
-use serde_json::Value;
+use serde_json::{Value, json};
 use skpwright::{
     Container, Definition, DefinitionKind, Document, GeometryRun, Layer, Material, Mesh, MeshEdge,
     MeshFace, Model, Owner, PlacedInstance, Record, Release, StreamDocument, Value as SkpValue,
@@ -521,6 +521,137 @@ fn keeps_the_native_line_in_a_legacy_document_without_faces() {
         let endpoints = [0, 1].map(|index| Vec3::from(vertex(&doc, bin, attribute, index)));
         assert!(endpoints.contains(&Vec3::ZERO), "{version}: {endpoints:?}");
         assert!(endpoints.contains(&Vec3::X), "{version}: {endpoints:?}");
+    }
+}
+
+#[test]
+fn opens_native_skp_with_only_auxiliary_points_or_guides() {
+    let title = "Вспомогательная геометрия SketchUp";
+    let mut rejected = Vec::new();
+    for version in ["2017", "2026"] {
+        for (file, id, kind, expected) in [
+            (
+                "construction-point.skp",
+                "skp-point-4742",
+                "point",
+                [1000., 3000., -2000.],
+            ),
+            (
+                "guide.skp",
+                "skp-guide-4740",
+                "guide",
+                [1139.498361583704, 0., -1000.],
+            ),
+        ] {
+            let converted = match convert(&fixture(version, file), title) {
+                Ok(converted) => converted,
+                Err(error) => {
+                    rejected.push(format!("{version}/{file}: {error}"));
+                    continue;
+                }
+            };
+            let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+            assert_eq!(
+                scene["modules"],
+                json!([{ "id": "skp-model", "name": title }])
+            );
+            for key in ["materials", "groups", "previewParts", "panels"] {
+                assert_eq!(scene[key], json!([]), "{version}/{file}: {key}");
+            }
+            let auxiliary = scene["auxiliaryObjects"].as_array().unwrap();
+            assert_eq!(auxiliary.len(), 1, "{version}/{file}");
+            let item = &auxiliary[0];
+            assert_eq!(item["id"], id);
+            assert_eq!(item["kind"], kind);
+            for (axis, expected) in expected.into_iter().enumerate() {
+                assert!((item["positionMm"][axis].as_f64().unwrap() - expected).abs() < 1e-8);
+            }
+            assert_eq!(scene["bounds"]["min"], item["positionMm"]);
+            assert_eq!(scene["bounds"]["max"], item["positionMm"]);
+            if kind == "guide" {
+                for (axis, expected) in [1., 0., 0.].into_iter().enumerate() {
+                    assert_eq!(item["direction"][axis].as_f64().unwrap(), expected);
+                }
+            } else {
+                assert!(item.get("direction").is_none());
+            }
+
+            let bytes = &converted.glb;
+            assert_eq!(&bytes[..4], b"glTF");
+            assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 2);
+            assert_eq!(
+                u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize,
+                bytes.len()
+            );
+            let json_length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            assert_eq!(&bytes[16..20], b"JSON");
+            assert_eq!(20 + json_length, bytes.len());
+            let doc: Value = serde_json::from_slice(&bytes[20..]).unwrap();
+            assert_eq!(
+                doc,
+                json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{}]})
+            );
+        }
+    }
+    assert!(rejected.is_empty(), "{}", rejected.join("\n"));
+}
+
+#[test]
+fn keeps_native_skp_glb_and_geometry_when_a_tape_point_is_present() {
+    let title = "Куб SketchUp";
+    for version in ["2017", "2026"] {
+        let cube = convert(&fixture(version, "box.skp"), title).unwrap();
+        let with_point = convert(&fixture(version, "guide-point-tape.skp"), title).unwrap();
+        assert!(with_point.glb == cube.glb, "{version}: GLB куба изменился");
+        let original: Value = serde_json::from_slice(&cube.scene_json).unwrap();
+        let mut scene: Value = serde_json::from_slice(&with_point.scene_json).unwrap();
+        assert!(original.get("auxiliaryObjects").is_none());
+        let point = scene
+            .as_object_mut()
+            .unwrap()
+            .remove("auxiliaryObjects")
+            .unwrap_or_else(|| panic!("{version}: контрольная точка отсутствует"));
+        assert_eq!(
+            point,
+            json!([{ "id": "skp-point-4849", "kind": "point", "positionMm": [500.0, 0.0, -0.0] }])
+        );
+        assert_eq!(scene, original, "{version}: метаданные куба изменились");
+    }
+}
+
+#[test]
+fn mixed_skp_bounds_follow_the_mesh_even_when_the_point_is_outside() {
+    let bytes = fixture("2026", "guide-point-tape.skp");
+    let mut model = Model::parse(&bytes).unwrap();
+    let root = model
+        .geometry
+        .iter_mut()
+        .find(|run| run.def_index.is_none())
+        .unwrap();
+    root.guide_points[0].point_m = [2., 3., 4.];
+    let bytes = Document::from_model(&model).unwrap().write().unwrap();
+    let converted = convert(&bytes, "Куб SketchUp").unwrap();
+    let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+    assert_eq!(
+        scene["bounds"],
+        json!({ "min": [0., 0., -1000.], "max": [1000., 1000., -0.] })
+    );
+    assert_eq!(
+        scene["auxiliaryObjects"][0]["positionMm"],
+        json!([2000., 4000., -3000.])
+    );
+}
+
+#[test]
+fn rejects_native_skp_without_any_geometry_or_auxiliary_objects() {
+    for version in ["2017", "2026"] {
+        for file in ["empty.skp", "empty-2.skp"] {
+            assert_eq!(
+                convert(&fixture(version, file), "Пустая модель").err(),
+                Some("В файле SKP нет видимых граней или самостоятельных рёбер."),
+                "{version}/{file}"
+            );
+        }
     }
 }
 

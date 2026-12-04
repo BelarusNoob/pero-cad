@@ -38,6 +38,23 @@ it('добавляет рентген в общую группу кнопок п
   } finally { vi.unstubAllGlobals(); }
 });
 
+it.each([true, false])('открывает инструменты сцены с одной вспомогательной точкой, компактный режим %s', compactWorkspace => {
+  vi.stubGlobal('window', { location: { search: '' } });
+  try {
+    const scene = {
+      name: 'Эскиз', units: 'mm' as const, modules: [], materials: [], panels: [],
+      auxiliaryObjects: [{ id: 'point', kind: 'point' as const, positionMm: [100, 200, 300] as [number, number, number] }],
+    };
+    const markup = renderToStaticMarkup(createElement(MantineProvider, null, createElement(ModelView, {
+      compactWorkspace, dark: false, revision: { id: 'revision', number: 1, scene },
+    })));
+    expect(markup).toContain('class="viewport-host"');
+    expect(markup).toContain(compactWorkspace ? 'aria-label="Меню инструментов 3D"' : 'aria-label="Инструменты 3D"');
+    expect(markup).not.toContain('aria-label="Структура модели"');
+    expect(markup).not.toContain('aria-label="Группы деталей"');
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it('показывает инструменты просмотра и защищает комментарий от разнесённой позы', async () => {
   const source = await readFile(new URL('../../apps/web/src/ModelView.tsx', import.meta.url), 'utf8');
   expect(source.includes('<ViewerTools')).toBe(true);

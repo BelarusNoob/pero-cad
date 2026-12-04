@@ -129,7 +129,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function fixture(withPreview = true, reducedMotion = true, coarsePointer = false, modelScene = scene) {
+function fixture(withPreview = true, reducedMotion = true, coarsePointer = false, modelScene = scene, display = initial) {
   vi.stubGlobal('window', Object.assign(new EventTarget(), { devicePixelRatio: 2,
     matchMedia: (query: string) => ({ matches: query === '(pointer: coarse)' ? coarsePointer : reducedMotion }) }));
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
@@ -157,12 +157,13 @@ function fixture(withPreview = true, reducedMotion = true, coarsePointer = false
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 620, height: 480 }) });
   const onState = vi.fn<(state: ViewerState) => void>();
   const onDimensions = vi.fn<(dimensions: ViewerDimensions) => void>();
+  const onSelect = vi.fn();
   let resolve!: (value: unknown) => void;
   hooks.load.mockReturnValue(new Promise(res => { resolve = res; }));
   const preview = makeModel();
   hooks.preview.mockReturnValue(withPreview ? preview.root : new T.Group());
-  const viewer = createViewer(host as unknown as HTMLDivElement, overlay, modelScene, '/fixture.glb', modelScene.motions ?? [], initial,
-    () => undefined, onDimensions, onState);
+  const viewer = createViewer(host as unknown as HTMLDivElement, overlay, modelScene, '/fixture.glb', modelScene.motions ?? [], display,
+    onSelect, onDimensions, onState);
   active = viewer;
 
   const full = makeModel();
@@ -172,12 +173,111 @@ function fixture(withPreview = true, reducedMotion = true, coarsePointer = false
     resolve({ scene: root, parser: { associations } });
     await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: modelScene.panels.length }));
   }
-  return { viewer, preview, attach, full, onDimensions, host, overlay, paint, snapshot, compositing, output, snapshots,
+  return { viewer, preview, attach, full, onDimensions, onSelect, onState, host, overlay, paint, snapshot, compositing, output, snapshots,
     close() { viewer.close(); active = undefined; } };
 }
 
 const position = (node: T.Object3D) => node.getWorldPosition(new T.Vector3());
 const sameVector = (actual: T.Vector3, expected: T.Vector3) => expect(actual.distanceTo(expected)).toBeLessThan(1e-9);
+
+it('показывает вспомогательные объекты отдельно и обрезает бесконечную направляющую по кадру', async () => {
+  const modelScene: Scene = { ...scene, referenceView: { direction: [1, 1, 1], flipDepth: false }, auxiliaryObjects: [
+    { id: 'point', kind: 'point', positionMm: [460, 200, 430] },
+    { id: 'guide', kind: 'guide', positionMm: [50_000, 600, 430], direction: [1, 0, 0] },
+    { id: 'outside', kind: 'guide', positionMm: [0, 100_000, 430], direction: [1, 0, 0] },
+  ] };
+  const f = fixture(false, true, true, modelScene);
+  await f.attach();
+  f.viewer.setView('front');
+  const [world, camera] = hooks.render.mock.lastCall!;
+  expect(world.getObjectByName('viewer-auxiliary')).toBeUndefined();
+
+  f.viewer.setOptions({ ...initial, auxiliaryObjectsVisible: true });
+  const layer = world.getObjectByName('viewer-auxiliary')!;
+  const points = layer?.children.find(node => node instanceof T.Points) as T.Points;
+  const lines = layer?.children.find(node => node instanceof T.LineSegments) as T.LineSegments;
+  expect(points).toBeInstanceOf(T.Points);
+  expect(lines).toBeInstanceOf(T.LineSegments);
+  expect(layer.visible).toBe(true);
+  expect(layer.children.every(node => !node.userData.partId)).toBe(true);
+  const marker = new T.Vector3().fromBufferAttribute(points.geometry.getAttribute('position'), 0);
+  expect(marker.distanceTo(new T.Vector3(.46, .2, .43))).toBeLessThan(1e-6);
+  expect(lines.geometry.drawRange.count).toBe(2);
+  const coordinates = lines.geometry.getAttribute('position') as T.BufferAttribute;
+  const span = Math.abs(coordinates.getX(1) - coordinates.getX(0));
+  expect(span).toBeGreaterThan(0);
+  for (const index of [0, 1]) {
+    const vertex = new T.Vector3().fromBufferAttribute(coordinates, index);
+    expect(vertex.y).toBeCloseTo(.6);
+    expect(vertex.z).toBeCloseTo(.43);
+    expect(Math.abs(vertex.project(camera).x)).toBeCloseTo(1);
+  }
+
+  const frame = hooks.animate.mock.lastCall![0]!;
+  f.viewer.zoomBy(2);
+  frame(16);
+  expect(Math.abs(coordinates.getX(1) - coordinates.getX(0))).toBeCloseTo(span / 2);
+
+  f.viewer.setView('perspective');
+  const perspective = hooks.render.mock.lastCall![1];
+  expect(perspective).toBeInstanceOf(T.PerspectiveCamera);
+  expect(lines.geometry.drawRange.count).toBe(2);
+  for (const index of [0, 1]) {
+    const clip = new T.Vector3().fromBufferAttribute(coordinates, index).project(perspective);
+    expect(Math.max(Math.abs(clip.x), Math.abs(clip.y), Math.abs(clip.z))).toBeCloseTo(1);
+  }
+  const unchanged = coordinates.version;
+  f.viewer.setOptions({ ...initial, auxiliaryObjectsVisible: true, dark: true });
+  expect(coordinates.version).toBe(unchanged);
+
+  f.viewer.setOptions(initial);
+  expect(layer.visible).toBe(false);
+  const version = coordinates.version;
+  f.viewer.zoomBy(.8);
+  frame(32);
+  expect(coordinates.version).toBe(version);
+  expect(hooks.load).toHaveBeenCalledOnce();
+  expect(hooks.createRenderer).toHaveBeenCalledOnce();
+
+  const release = vi.fn();
+  for (const object of [points, lines]) {
+    object.geometry.addEventListener('dispose', release);
+    const material = object.material as T.Material;
+    material.addEventListener('dispose', release);
+  }
+  f.close();
+  expect(world.getObjectByName('viewer-auxiliary')).toBeUndefined();
+  expect(release).toHaveBeenCalledTimes(4);
+});
+
+it.each(['point', 'guide'] as const)('открывает вспомогательную сцену %s без чтения пустого GLB', async kind => {
+  const positionMm: Vec3 = [1000, 3000, -2000];
+  const auxiliaryObjects = kind === 'point' ? [{ id: 'point', kind, positionMm }]
+    : [{ id: 'guide', kind, positionMm, direction: [1, 0, 0] as Vec3 }];
+  const f = fixture(false, true, true, { ...scene, panels: [], motions: [], auxiliaryObjects,
+    referenceView: { direction: [1, 1, 1], flipDepth: false }, bounds: { min: positionMm, max: positionMm },
+  }, { ...initial, auxiliaryObjectsVisible: true });
+  f.viewer.loadFullModel();
+  expect(hooks.load).not.toHaveBeenCalled();
+  expect(hooks.preview).not.toHaveBeenCalled();
+  expect(f.onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: 0 });
+  const [world, camera] = hooks.render.mock.lastCall!;
+  expect(world.getObjectByName('viewer-auxiliary')?.visible).toBe(true);
+  expect(camera.projectionMatrix.elements.every(Number.isFinite)).toBe(true);
+  const projected = new T.Vector3(1, 3, -2).project(camera);
+  expect(projected.x).toBeCloseTo(0);
+  expect(projected.y).toBeCloseTo(0);
+
+  const canvas = hooks.createRenderer.mock.lastCall![1];
+  const tap = { button: 0, isPrimary: true, pointerId: 7, pointerType: 'mouse', clientX: 310, clientY: 240 };
+  canvas.dispatchEvent(Object.assign(new Event('pointerdown'), tap));
+  canvas.dispatchEvent(Object.assign(new Event('pointerup'), tap));
+  expect(f.onSelect).toHaveBeenCalledExactlyOnceWith(undefined);
+  const png = f.viewer.capturePng();
+  const blob = new Blob(['снимок'], { type: 'image/png' });
+  f.snapshots[0]!(blob);
+  await expect(png).resolves.toBe(blob);
+});
 
 it('закрывает готовый просмотр и освобождает его ресурсы без синхронного сброса WebGL', async () => {
   const f = fixture();

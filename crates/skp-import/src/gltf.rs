@@ -63,6 +63,28 @@ fn put_u32(bytes: &mut Vec<u8>, value: usize) {
     bytes.extend_from_slice(&(value as u32).to_le_bytes());
 }
 
+fn encode_glb(doc: &Value, bin: Option<&[u8]>) -> Result<Vec<u8>> {
+    let mut json = serde_json::to_vec(doc).map_err(|_| "Не удалось записать 3D-модель SKP.")?;
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let length = 20 + json.len() + bin.map_or(0, |bytes| 8 + bytes.len());
+    if length > OUTPUT_LIMIT {
+        return Err("Готовая 3D-модель SKP превышает допустимый размер.");
+    }
+    let mut glb = Vec::with_capacity(length);
+    glb.extend_from_slice(b"glTF");
+    put_u32(&mut glb, 2);
+    put_u32(&mut glb, length);
+    put_u32(&mut glb, json.len());
+    glb.extend_from_slice(b"JSON");
+    glb.extend_from_slice(&json);
+    if let Some(bin) = bin {
+        put_u32(&mut glb, bin.len());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(bin);
+    }
+    Ok(glb)
+}
+
 fn linear(value: u8) -> f64 {
     let value = f64::from(value) / 255.;
     if value <= 0.04045 {
@@ -244,6 +266,13 @@ impl Gltf {
         index
     }
 
+    pub fn empty_scene() -> Result<Vec<u8>> {
+        encode_glb(
+            &json!({ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{}] }),
+            None,
+        )
+    }
+
     pub fn finish(mut self, name: &str, root: usize) -> Result<Vec<u8>> {
         self.bin.resize(self.bin.len().next_multiple_of(4), 0);
         let mut doc = json!({ "asset": { "version": "2.0", "generator": "PERO CAD SKP" },
@@ -263,23 +292,6 @@ impl Gltf {
             }
             doc["samplers"] = json!(samplers);
         }
-        let mut json =
-            serde_json::to_vec(&doc).map_err(|_| "Не удалось записать 3D-модель SKP.")?;
-        json.resize(json.len().next_multiple_of(4), b' ');
-        let length = 28 + json.len() + self.bin.len();
-        if length > OUTPUT_LIMIT {
-            return Err("Готовая 3D-модель SKP превышает допустимый размер.");
-        }
-        let mut glb = Vec::with_capacity(length);
-        glb.extend_from_slice(b"glTF");
-        put_u32(&mut glb, 2);
-        put_u32(&mut glb, length);
-        put_u32(&mut glb, json.len());
-        glb.extend_from_slice(b"JSON");
-        glb.extend_from_slice(&json);
-        put_u32(&mut glb, self.bin.len());
-        glb.extend_from_slice(b"BIN\0");
-        glb.extend_from_slice(&self.bin);
-        Ok(glb)
+        encode_glb(&doc, Some(&self.bin))
     }
 }

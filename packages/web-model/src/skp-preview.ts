@@ -50,8 +50,13 @@ const authoredDimension = z.object({
   valueMm: z.number().finite().positive().max(4_000_000), label: name.optional(), labelPosition: pointMm.optional(),
 }).strict();
 const float = z.number().finite();
+const unitVector = z.tuple([float, float, float]).refine(direction => Math.abs(Math.hypot(...direction) - 1) <= 1e-6);
+const auxiliaryObjects = z.array(z.discriminatedUnion('kind', [
+  z.object({ id: stableId, kind: z.literal('point'), positionMm: pointMm }).strict(),
+  z.object({ id: stableId, kind: z.literal('guide'), positionMm: pointMm, direction: unitVector }).strict(),
+])).min(1).max(maxParts);
 const sectionPlane = z.object({
-  normal: z.tuple([float, float, float]).refine(normal => Math.abs(Math.hypot(...normal) - 1) <= 1e-6),
+  normal: unitVector,
   constantMm: float,
   lineColor: z.string().regex(/^#[0-9a-f]{6}$/iu),
   lineWidthPx: z.number().int().min(0).max(0xffffffff),
@@ -75,9 +80,19 @@ const sceneSchema = z.object({
     production: production.optional(),
   })).min(1).max(maxParts),
   authoredDimensions: z.array(authoredDimension).max(maxParts).optional(),
+  auxiliaryObjects: auxiliaryObjects.optional(),
   sectionPlane: sectionPlane.optional(),
   groupSectionPlanes: z.array(sectionPlane.extend({ groupId: stableId })).max(maxGroups).optional(),
   bounds,
+}).strict();
+const auxiliarySceneSchema = sceneSchema.extend({
+  modules: z.tuple([identity]), materials: z.tuple([]), groups: z.tuple([]),
+  previewParts: z.tuple([]), auxiliaryObjects,
+});
+const auxiliaryGlbSchema = z.object({
+  asset: z.object({ version: z.literal('2.0') }).strict(),
+  scene: z.literal(0),
+  scenes: z.tuple([z.object({}).strict()]),
 }).strict();
 
 const index = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -152,8 +167,8 @@ function indexedById<T extends { id: string }>(items: readonly T[]) {
   return index;
 }
 
-function validateScene(scene: PreviewScene) {
-  indexedById([...scene.modules, ...scene.groups, ...scene.previewParts, ...(scene.authoredDimensions ?? [])]);
+function validateScene(scene: PreviewScene, auxiliaryOnly = false) {
+  indexedById([...scene.modules, ...scene.groups, ...scene.previewParts, ...(scene.authoredDimensions ?? []), ...(scene.auxiliaryObjects ?? [])]);
   for (const dimension of scene.authoredDimensions ?? []) {
     const distance = Math.hypot(...dimension.end.map((value, axis) => value - dimension.start[axis]));
     if (distance <= 0 || Math.abs(distance - dimension.valueMm) > toleranceMm ||
@@ -191,8 +206,11 @@ function validateScene(scene: PreviewScene) {
     if (part.primitive === 'lines' && part.appearanceEditable) invalid('Отрезки не поддерживают замену отделки.');
     part.appearanceEditable &&= isReviewDecorMaterial(material);
   }
-  if (!sameBounds(sceneBounds(scene.previewParts), scene.bounds) ||
-      scene.bounds.min.every((minimum, axis) => minimum === scene.bounds.max[axis])) invalid('Некорректные габариты модели.');
+  const expectedBounds = sceneBounds(auxiliaryOnly
+    ? (scene.auxiliaryObjects ?? []).map(({ positionMm }) => ({ min: positionMm, max: positionMm }))
+    : scene.previewParts);
+  if (!sameBounds(expectedBounds, scene.bounds) ||
+      !auxiliaryOnly && scene.bounds.min.every((minimum, axis) => minimum === scene.bounds.max[axis])) invalid('Некорректные габариты модели.');
 }
 
 function validateGlbResources(doc: GlbDoc, asset: GlbArtifact) {
@@ -461,8 +479,18 @@ export function readSkpPreview(sceneBytes: Buffer, glb: Buffer): Scene {
     invalid('Некорректные метаданные или контейнер GLB.');
   }
   const scene = sceneSchema.safeParse(data);
+  if (!scene.success) {
+    const auxiliary = auxiliarySceneSchema.safeParse(data);
+    const jsonEnd = glb.readUInt32LE(12) + 20;
+    if (!auxiliary.success || jsonEnd !== glb.length ||
+        !auxiliaryGlbSchema.safeParse(JSON.parse(glb.toString('utf8', 20, jsonEnd))).success) {
+      invalid('Некорректные поля метаданных или GLB.');
+    }
+    validateScene(auxiliary.data, true);
+    return { ...auxiliary.data, referenceView: { direction: [1.13, .78, 1.57], flipDepth: false } };
+  }
   const wire = glbSchema.safeParse(asset.doc);
-  if (!scene.success || !wire.success) invalid('Некорректные поля метаданных или GLB.');
+  if (!wire.success) invalid('Некорректные поля метаданных или GLB.');
   validateScene(scene.data);
   validateGlbResources(wire.data, asset);
   validateGlbParts(wire.data, asset, scene.data);

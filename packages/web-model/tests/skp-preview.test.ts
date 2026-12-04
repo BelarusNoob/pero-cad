@@ -10,11 +10,11 @@ const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
 const partId = 'skp-part/1.2';
 const stockId = 'skp-material-0';
 
-function glb(doc: object, bytes: Buffer) {
+function glb(doc: object, bytes?: Buffer) {
   const json = Buffer.from(JSON.stringify(doc));
   const jsonLength = Math.ceil(json.length / 4) * 4;
-  const binLength = Math.ceil(bytes.length / 4) * 4;
-  const out = Buffer.alloc(28 + jsonLength + binLength);
+  const binLength = bytes ? Math.ceil(bytes.length / 4) * 4 : 0;
+  const out = Buffer.alloc(20 + jsonLength + (bytes ? 8 + binLength : 0));
   out.write('glTF', 0);
   out.writeUInt32LE(2, 4);
   out.writeUInt32LE(out.length, 8);
@@ -22,9 +22,11 @@ function glb(doc: object, bytes: Buffer) {
   out.write('JSON', 16);
   out.fill(32, 20, 20 + jsonLength);
   json.copy(out, 20);
-  out.writeUInt32LE(binLength, 20 + jsonLength);
-  out.write('BIN\u0000', 24 + jsonLength, 'latin1');
-  bytes.copy(out, 28 + jsonLength);
+  if (bytes) {
+    out.writeUInt32LE(binLength, 20 + jsonLength);
+    out.write('BIN\u0000', 24 + jsonLength, 'latin1');
+    bytes.copy(out, 28 + jsonLength);
+  }
   return out;
 }
 
@@ -80,6 +82,54 @@ type Fixture = ReturnType<typeof fixture>;
 function read(model: Fixture) {
   return readSkpPreview(Buffer.from(JSON.stringify(model.scene)), glb(model.doc, model.bytes));
 }
+
+const nativeHelpers = [
+  { id: 'skp-point-4742', kind: 'point', positionMm: [1000, 3000, -2000] },
+  { id: 'skp-guide-4740', kind: 'guide', positionMm: [1139.498361583704, 0, -1000], direction: [1, 0, 0] },
+];
+const emptyDocument = { asset: { version: '2.0' }, scene: 0, scenes: [{}] };
+
+function helpersOnly() {
+  return {
+    units: 'mm', name: 'Разметка', modules: [{ id: 'skp-model', name: 'Модель' }],
+    materials: [], panels: [], groups: [], previewParts: [],
+    auxiliaryObjects: nativeHelpers,
+    bounds: { min: [1000, 0, -2000], max: [1139.498361583704, 3000, -1000] },
+  };
+}
+
+it('открывает вспомогательные объекты SKP с пустым GLB и сохраняет оси модели', () => {
+  const scene = helpersOnly();
+  const result = readSkpPreview(Buffer.from(JSON.stringify(scene)), glb(emptyDocument));
+  expect(result).toMatchObject({
+    auxiliaryObjects: nativeHelpers, bounds: scene.bounds, panels: [], previewParts: [], referenceView: { flipDepth: false },
+  });
+});
+
+it('сохраняет вспомогательные объекты смешанной сцены вне состава деталей', () => {
+  const model = fixture();
+  const scene = { ...model.scene, auxiliaryObjects: nativeHelpers };
+  const result = readSkpPreview(Buffer.from(JSON.stringify(scene)), glb(model.doc, model.bytes));
+  expect(result.auxiliaryObjects).toEqual(nativeHelpers);
+  expect(result.previewParts).toHaveLength(1);
+  expect(result.bounds).toEqual(model.scene.bounds);
+});
+
+it('проверяет направление, габариты, идентификаторы и пустой GLB сцены разметки', () => {
+  const scene = helpersOnly();
+  const readHelpers = (value: object, doc = emptyDocument, bytes?: Buffer) =>
+    readSkpPreview(Buffer.from(JSON.stringify(value)), glb(doc, bytes));
+  expect(() => readHelpers({ ...scene, auxiliaryObjects: [] })).toThrow(/поля|габарит/iu);
+  expect(() => readHelpers({ ...scene, auxiliaryObjects: [nativeHelpers[0], nativeHelpers[0]] })).toThrow();
+  expect(() => readHelpers({ ...scene, auxiliaryObjects: [nativeHelpers[0], { ...nativeHelpers[1], direction: [0, 0, 0] }] })).toThrow();
+  expect(() => readHelpers({ ...scene, bounds: { ...scene.bounds, max: [2000, 3000, -1000] } })).toThrow();
+  expect(() => readHelpers(scene, emptyDocument, Buffer.alloc(0))).toThrow();
+  const documentWithResources = { ...emptyDocument, images: [{ uri: 'https://example.test/texture.png' }] };
+  expect(() => readHelpers(scene, documentWithResources)).toThrow();
+  expect(() => readHelpers(scene, { ...emptyDocument, materials: [{ name: 'Лишний материал' }] })).toThrow();
+  expect(() => readHelpers(scene, { ...emptyDocument, nodes: { unexpected: true } })).toThrow();
+  expect(() => readHelpers(scene, { ...emptyDocument, scenes: [{ nodes: [] }] })).toThrow();
+});
 
 function appendScalar(model: Fixture, values: number[]) {
   const start = Math.ceil(model.bytes.length / 4) * 4;

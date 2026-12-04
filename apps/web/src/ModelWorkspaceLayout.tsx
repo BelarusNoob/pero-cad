@@ -8,7 +8,13 @@ import './model-workspace.css';
 type ViewerSection = 'ruler' | 'view' | 'motion';
 export type ModelToolSection = ViewerSection | 'drawings' | 'project' | 'analysis';
 type SectionHosts = Record<ViewerSection, HTMLDivElement | null>;
-type DesktopViewerTools = { hosts: SectionHosts; section: ModelToolSection; setSection: (section: ModelToolSection) => void };
+type DesktopViewerTools = {
+  hosts: SectionHosts;
+  section: ModelToolSection;
+  setSection: (section: ModelToolSection) => void;
+  partsToolsHidden: boolean;
+  setPartsToolsHidden: (hidden: boolean) => void;
+};
 type ModelTools = DesktopViewerTools & {
   attach: Record<ViewerSection, (host: HTMLDivElement | null) => void>;
 };
@@ -49,12 +55,14 @@ export function ModelWorkspaceLayout({ compact, className = '', label = 'Про�
 }) {
   const [hosts, setHosts] = useState(emptyHosts);
   const [section, setSection] = useState<ModelToolSection>('view');
+  const [partsToolsHidden, setPartsToolsHidden] = useState(false);
   const attach = useMemo(() => {
     const refFor = (id: ViewerSection) => (host: HTMLDivElement | null) =>
       setHosts(previous => previous[id] === host ? previous : { ...previous, [id]: host });
     return { ruler: refFor('ruler'), view: refFor('view'), motion: refFor('motion') };
   }, []);
-  const tools = useMemo(() => ({ hosts, attach, section, setSection }), [hosts, attach, section]);
+  const tools = useMemo(() => ({ hosts, attach, section, setSection, partsToolsHidden, setPartsToolsHidden }),
+    [hosts, attach, section, partsToolsHidden]);
   return <ModelToolsContext.Provider value={tools}>
     <section className={`workspace-panel cad-review-view model-workspace ${compact ? '' : 'model-workspace-desktop '}${className}`}
       aria-label={label} ref={ref}>
@@ -73,7 +81,9 @@ export function ModelToolsAside({ heading, drawings, project, analysis, viewExtr
 }) {
   const tools = useContext(ModelToolsContext);
   const extra = { drawings, project, analysis };
-  const sections = sectionLabels.filter(({ id }) => isViewerSection(id) || Boolean(extra[id]));
+  const sections = sectionLabels.filter(({ id }) => isViewerSection(id)
+    ? id === 'view' || !tools?.partsToolsHidden
+    : Boolean(extra[id]));
   const section = tools?.section ?? 'view';
   const active = sections.some(({ id }) => id === section) ? section : 'view';
   const select = tools?.setSection;
