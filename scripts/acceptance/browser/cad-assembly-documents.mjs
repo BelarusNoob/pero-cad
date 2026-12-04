@@ -208,14 +208,33 @@ async function checkCore(page) {
   await guestPage.goto(base + '/#review=' + guestToken);
   await guestPage.locator('[data-model-phase="ready"]').waitFor({ timeout: 45_000 });
   const trigger = guestPage.getByRole('button', { name: 'Сборочные виды', exact: true });
+  const menu = guestPage.getByRole('button', { name: 'Меню инструментов 3D', exact: true });
+  await menu.tap();
+  const guestTools = guestPage.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
+  await guestTools.waitFor();
+  const drawingsTab = guestTools.getByRole('tab', { name: 'Чертежи', exact: true });
   assert.equal(await trigger.count(), 0);
+  assert.equal(await drawingsTab.count(), 0);
   assert.equal((await allow(true)).status(), 200);
+  await drawingsTab.tap();
   await openAssembly(guestPage);
   const guestDialog = await preview(guestPage);
   assert.equal((await guest.request.get(api + '/review/source', { headers })).status(), 403);
   assert.equal((await allow(false)).status(), 200);
   await guestDialog.waitFor({ state: 'hidden' });
-  await trigger.waitFor({ state: 'hidden' });
+  await menu.tap();
+  await guestTools.waitFor();
+  await drawingsTab.waitFor({ state: 'hidden' });
+  assert.equal(await trigger.count(), 0);
+  assert.equal((await allow(true)).status(), 200);
+  await drawingsTab.tap();
+  await trigger.focus();
+  assert.equal((await allow(false)).status(), 200);
+  await drawingsTab.waitFor({ state: 'hidden' });
+  await guestTools.getByRole('tab', { name: 'Вид', exact: true, selected: true }).and(guestPage.locator(':focus')).waitFor();
+  await guestPage.keyboard.press('Escape');
+  await guestTools.waitFor({ state: 'hidden' });
+  await menu.and(guestPage.locator(':focus')).waitFor();
   return { project: project.id, revision, productParts: product.partIds.length, unitParts: unit.partIds.length,
     productViews: product.views.length, svgPngPdfZip: true, originalStayedPrivate: true, revoked: true, archive,
     widths: [320, 390] };

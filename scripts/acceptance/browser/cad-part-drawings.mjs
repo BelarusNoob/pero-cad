@@ -137,15 +137,35 @@ try {
   guestPage.setDefaultTimeout(15_000);
   await guestPage.goto(base + '/#review=' + token);
   await ready(guestPage);
+  const guestCanvas = guestPage.locator('.viewport-host canvas');
+  const initialCanvas = await guestCanvas.elementHandle();
+  const sceneReads = [];
+  guestPage.on('request', request => {
+    if (/\/cad\/review\/(scene|glb)$/u.test(new URL(request.url()).pathname)) sceneReads.push(request.url());
+  });
+  const menu = guestPage.getByRole('button', { name: 'Меню инструментов 3D', exact: true });
+  await menu.tap();
+  const guestTools = guestPage.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
+  await guestTools.waitFor();
+  const drawingsTab = guestTools.getByRole('tab', { name: 'Чертежи', exact: true });
   const trigger = guestPage.getByRole('button', { name: 'Чертежи деталей', exact: true });
   assert.equal(await trigger.count(), 0);
+  assert.equal(await drawingsTab.count(), 0);
   const setPermission = allowDrawings => owner.request.post(reviewUrl + '/permissions', {
     data: { allowDrawings, allowOriginal: false },
   });
   assert.equal((await setPermission(true)).status(), 200);
   assert.equal((await guest.request.get(api + '/review/source', { headers })).status(), 403);
+  await drawingsTab.tap();
   await trigger.tap();
   const guestDialog = await preview(guestPage);
+  await guestTools.waitFor({ state: 'hidden' });
+  await guestPage.setViewportSize({ width: 1280, height: 800 });
+  const toolsAside = guestPage.getByRole('complementary', { name: 'Инструменты модели', exact: true });
+  await toolsAside.waitFor();
+  await preview(guestPage);
+  assert.ok(await guestCanvas.evaluate((canvas, original) => canvas === original, initialCanvas));
+  assert.deepEqual(sceneReads, [], 'Перемещение инструментов сохраняет уже загруженную сцену.');
   const saving = guestPage.waitForEvent('download');
   await guestDialog.getByRole('button', { name: 'Скачать SVG', exact: true }).tap();
   const downloaded = await saving;
@@ -153,7 +173,7 @@ try {
   assert.equal(await readFile(await downloaded.path(), 'utf8'), a);
   assert.equal((await setPermission(false)).status(), 200);
   await guestDialog.waitFor({ state: 'hidden' });
-  await trigger.waitFor({ state: 'hidden' });
+  await toolsAside.getByRole('button', { name: 'Чертежи деталей', exact: true }).waitFor({ state: 'hidden' });
   assert.equal((await guest.request.get(guestIndex, { headers })).status(), 403);
   console.log(JSON.stringify({ scenario: 'cad-part-drawings', status: 'passed', project: project.id, revision,
     facesSeparated: true, originalStayedPrivate: true, revoked: true, widths: [320, 390] }));

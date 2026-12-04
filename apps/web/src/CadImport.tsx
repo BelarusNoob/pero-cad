@@ -1,4 +1,4 @@
-import { ActionIcon, Alert, Box as MantineBox, Button, Divider, Drawer, FileButton, Group, Progress, ScrollArea, Stack, Text, Title } from '@mantine/core';
+import { ActionIcon, Alert, Box as MantineBox, Button, Divider, Drawer, FileButton, Group, Progress, Stack, Text, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FilePenLine, FolderOpen, Layers, LoaderCircle, QrCode, ScanLine, Scissors, Upload, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -25,6 +25,7 @@ import type { OwnerDecorActions } from './use-owner-decor';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
 import type { PartLabelCandidate } from './label-scan-types';
 import { ModelAssignments } from './ModelAssignments';
+import { ModelToolsAside, ModelWorkspaceLayout } from './ModelWorkspaceLayout';
 import { MotionSettings } from './MotionSettings';
 import type { ImportMotionSetting } from './MotionSettings';
 import { useCommentFocus } from './review-comments';
@@ -669,35 +670,33 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
       Загруженные модели
     </Button>
   </Drawer>;
-  const desktopActions = (share: ReactNode) => <aside className="cad-import-sidebar" aria-label="Инструменты модели">
-    <ScrollArea type="auto" scrollbars="y" scrollbarSize={8} offsetScrollbars overscrollBehavior="contain" viewportProps={{ tabIndex: 0 }}>
-      <Stack gap="md" p="sm" className="cad-import-sidebar-content">
-        {revision && <Stack component="section" gap={6}>
-          <Text component="h2" size="sm" fw={650}>Редакции</Text>
-          <div className="cad-actions">{revisionActions(closeOwnerActions)}</div>
-        </Stack>}
-        {reportScope && <>
-          <Stack component="section" gap={6}>
-            <Text component="h2" size="sm" fw={650}>Чертежи и бирки</Text>
-            <div className="cad-actions">{drawingActions(closeOwnerActions)}</div>
-          </Stack>
-          <Stack component="section" gap={6}>
-            <Text component="h2" size="sm" fw={650}>Производство</Text>
-            <div className="cad-actions">{productionActions(closeOwnerActions)}</div>
-          </Stack>
-        </>}
+  const desktopActions = (share: ReactNode) => <ModelToolsAside>
+    <Stack gap="md" p="sm">
+      {revision && <Stack component="section" gap={6}>
+        <Text component="h2" size="sm" fw={650}>Редакции</Text>
+        <div className="cad-actions">{revisionActions(closeOwnerActions)}</div>
+      </Stack>}
+      {reportScope && <>
         <Stack component="section" gap={6}>
-          <Text component="h2" size="sm" fw={650}>Проект</Text>
-          <div className="cad-actions">{projectActions(closeOwnerActions)}</div>
+          <Text component="h2" size="sm" fw={650}>Чертежи и бирки</Text>
+          <div className="cad-actions">{drawingActions(closeOwnerActions)}</div>
         </Stack>
-        {share && <Stack component="section" gap={6}>
-          <Text component="h2" size="sm" fw={650}>Публикация</Text>
-          {share}
-        </Stack>}
-        <div ref={setSidebarNotices} className="cad-import-sidebar-notices" />
+        <Stack component="section" gap={6}>
+          <Text component="h2" size="sm" fw={650}>Производство</Text>
+          <div className="cad-actions">{productionActions(closeOwnerActions)}</div>
+        </Stack>
+      </>}
+      <Stack component="section" gap={6}>
+        <Text component="h2" size="sm" fw={650}>Проект</Text>
+        <div className="cad-actions">{projectActions(closeOwnerActions)}</div>
       </Stack>
-    </ScrollArea>
-  </aside>;
+      {share && <Stack component="section" gap={6}>
+        <Text component="h2" size="sm" fw={650}>Публикация</Text>
+        {share}
+      </Stack>}
+      <div ref={setSidebarNotices} className="cad-import-sidebar-notices" />
+    </Stack>
+  </ModelToolsAside>;
   const renderActions = (share: ReactNode) => {
     const slot = share ? <div ref={placePublication} /> : null;
     return <>
@@ -760,8 +759,9 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
     {uploadOpen && <CadUpload project={project} onExpired={onExpired} trackRequest={trackReviewRequest}
       onCancel={() => setUploadOpen(false)} onConflict={() => info.refresh()}
       onQueued={next => { info.refresh(next); setUploadOpen(false); onRevision(); }} />}
-    <section className={`workspace-panel cad-review-view cad-import-view${compactActions ? '' : ' cad-import-view-desktop'}`} aria-label="Просмотр модели">
-      <div className="cad-import-model">
+    <ModelWorkspaceLayout compact={compactActions} className="cad-import-view"
+      toolsSurface={revision ? <CadShare projectId={id} revisionId={revision.id} selectedRevisionNumber={revision.number} onExpired={onExpired}
+        trackReviewRequest={trackReviewRequest} originalDownloadAvailable prefillLibraryPrice renderContainer={renderActions} /> : renderActions(null)}>
         {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
           compactWorkspace={compactActions} compactActions={compactActions ? compactModelActions : undefined} sidebarNotices={sidebarNotices}
           scanAction={compactActions && reportScope && <ActionIcon ref={viewportScanTrigger} size={44} type="button" variant="default"
@@ -781,10 +781,7 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
           textureEditor={texturesOpen ? { initialFolder: textureScope.folder, compact, trackRequest: trackReviewRequest,
             onClose: closeTextures, onSaved: saveTextures, onConflict: () => info.refresh() } : undefined} /> :
           <div className="empty-state"><Box size={31} /><h2>{pending(project) ? 'Подготавливаем модель' : '3D-модель пока недоступна'}</h2></div>}
-      </div>
-      {revision ? <CadShare projectId={id} revisionId={revision.id} selectedRevisionNumber={revision.number} onExpired={onExpired}
-        trackReviewRequest={trackReviewRequest} originalDownloadAvailable prefillLibraryPrice renderContainer={renderActions} /> : renderActions(null)}
-    </section>
+    </ModelWorkspaceLayout>
   </main>;
 }
 

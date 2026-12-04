@@ -2,52 +2,42 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 12px;
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: clamp(10px, 2.5vw, 24px);
 }
 
 .pero-assigned-assembly-header {
+  flex: 0 0 auto;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
 }
 
-.pero-assigned-assembly-header button { min-height: 44px; }
-.pero-assigned-assembly-heading { min-width: 0; overflow-wrap: anywhere; }
-.pero-assigned-assembly-heading h1 { font-size: clamp(20px, 3.2vw, 28px); line-height: 1.15; }
+.pero-assigned-assembly-back { flex: 0 0 auto; }
+.pero-assigned-assembly-heading { flex: 1; min-inline-size: 0; }
+.pero-assigned-assembly-heading h1 {
+  font-size: clamp(16px, 2.4vw, 20px);
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pero-assigned-assembly-meta { display: flex; flex-wrap: wrap; gap: 0 8px; overflow-wrap: anywhere; }
+.pero-assigned-assembly-meta .pero-access-context { font-size: var(--mantine-font-size-xs); }
 .pero-assigned-assembly-offline { color: var(--muted); }
-.pero-assigned-assembly-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.pero-assigned-assembly-view {
-  flex: 1 0 310px;
-  min-width: 0;
-  min-height: 310px;
-  border: 1px solid var(--line-strong);
-  border-radius: 12px;
-  background: var(--surface);
-}
+.pero-assigned-assembly-actions .mantine-Button-label { line-height: 1.2; text-align: start; white-space: normal; }
+.pero-assigned-assembly-view:not(.model-workspace-desktop) { min-block-size: min(520px, 71dvh); }
+.pero-assigned-assembly-fallback { padding: 8px; }
+.pero-assigned-assembly-fallback .mantine-Button-root { min-height: 44px; }
+.pero-assigned-assembly-notices { display: flex; flex-direction: column; gap: 8px; }
+.pero-assigned-assembly-notices:empty { display: none; }
+.pero-assigned-assembly-notices :is(.cad-status, .cad-import-warning) { padding: 0; }
+.pero-assigned-assembly-notices .cad-import-warning-list { max-block-size: none; }
 
+.pero-assigned-assembly > .mantine-Alert-root,
+.pero-assigned-assembly-view .model-workspace-scene > .mantine-Alert-root { margin: 8px; }
 .pero-assigned-assembly .pero-access-loading { justify-content: center; padding: 18px; }
 .pero-assembler-assignment-link { min-height: 44px; }
-
-@media (max-width: 640px) {
-  .pero-assigned-assembly-header { gap: 8px; }
-  .pero-assigned-assembly-heading { flex: 1; }
-  :is(.pero-assigned-assembly-back, .pero-assigned-assembly-feedback).mantine-Button-root { flex: 0 0 44px; padding-inline: 0; }
-  :is(.pero-assigned-assembly-back, .pero-assigned-assembly-feedback) .mantine-Button-label { display: none; }
-  :is(.pero-assigned-assembly-back, .pero-assigned-assembly-feedback) .mantine-Button-section { margin: 0; }
-  .pero-assigned-assembly-actions {
-    flex-basis: 100%;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-  }
-  .pero-assigned-assembly-actions .mantine-Button-root { padding-inline: 8px; }
-  .pero-assigned-assembly-actions .mantine-Button-inner { justify-content: flex-start; }
-  .pero-assigned-assembly-actions .mantine-Button-section { margin-inline-end: 6px; }
-  .pero-assigned-assembly-actions .mantine-Button-label { line-height: 1.2; text-align: start; white-space: normal; }
-  .pero-assigned-assembly-view.workspace-panel { min-height: min(520px, 71dvh); }
-}

@@ -1,4 +1,4 @@
-import { Button, Text } from '@mantine/core';
+import { Button, Group, Stack, Text, Title } from '@mantine/core';
 import { usePeroAppearance } from './appearance';
 import { Download, FilePenLine, Layers, Link2Off, LoaderCircle } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -8,6 +8,8 @@ import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
 import { revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
+import type { CompactWorkspaceActions } from './ModelView';
+import { ModelToolsAside, ModelWorkspaceLayout, useCompactWorkspace } from './ModelWorkspaceLayout';
 import { PartDrawingDialog } from './PartDrawingDialog';
 import { createReviewDrawingGate } from './part-drawing-api';
 import type { PartDrawingTarget, ReviewDrawingGrant } from './part-drawing-api';
@@ -25,6 +27,7 @@ import { ReviewStageTimeline } from './ReviewStageTimeline';
 import type { Part, Scene } from './types';
 import { loadModelView } from './Workspace';
 import './cad-embed.css';
+import './review-workspace.css';
 
 type ReviewSnapshot = { review: ReviewMetadata; scene: Scene; glb: ArrayBuffer };
 type ReviewVersions = { appearanceVersion: number; commentsVersion: number; stageVersion: number };
@@ -265,37 +268,24 @@ export function CadReview({ token, mode = 'review' }: { token: string; mode?: Re
       </div>}
       {page.phase === 'loading' && opening}
       {page.phase === 'reconnecting' && <div className="empty-state" role="status"><LoaderCircle size={25} className="spin" />Проверяем доступ к обзору…</div>}
-      {page.phase === 'ready' && <>
-        <div className="cad-project-heading">
-          <div><h1>{page.snapshot.review.name}</h1><p className="muted">Редакция {revisionNumber(page.snapshot.review.number)}</p></div>
-          {!embedded && (page.documents.allowOriginal || page.documents.allowDrawings) && <div className="part-drawing-guest-actions">
-            {page.documents.allowOriginal && <ReviewOriginal key={`${page.publication.reviewId}/${page.attemptNumber}`}
-              publication={page.publication} canDownload={page.canDownloadOriginal} />}
-            {page.documents.allowDrawings && page.drawingGrant && <ReviewDrawings
-              key={`${page.publication.reviewId}/${page.attemptNumber}/${page.drawingGrant.generation}`}
-              publication={page.publication} revision={page.snapshot.review} grant={page.drawingGrant} denyDrawings={page.denyDrawings} />}
-          </div>}
-        </div>
-        {!embedded && page.versions.stageVersion > 0 && <ReviewStageTimeline
-          key={`${page.publication.reviewId}/${page.attemptNumber}`} publication={page.publication} version={page.versions.stageVersion} />}
-        <ReviewViewer key={`${page.publication.reviewId}/${page.attemptNumber}`} publication={page.publication} snapshot={page.snapshot} versions={page.versions}
-          draft={draft?.reviewId === reviewId ? draft : undefined} setDraft={setDraft} dark={dark} opening={opening} />
-      </>}
+      {page.phase === 'ready' && <ReviewViewer key={`${page.publication.reviewId}/${page.attemptNumber}`} page={page}
+        draft={draft?.reviewId === reviewId ? draft : undefined} setDraft={setDraft} dark={dark} opening={opening} />}
     </main>
   </div>;
 }
 
-function ReviewDrawings({ publication, revision, grant, denyDrawings }: {
+type DrawingKind = 'part' | 'assembly';
+type FocusTrigger = () => HTMLButtonElement | null;
+
+function ReviewDrawings({ publication, revision, grant, denyDrawings, kind, onClose, focusAfterClose }: {
   publication: ReviewPublication;
   revision: ReviewMetadata;
   grant: ReviewDrawingGrant;
   denyDrawings: (grant: ReviewDrawingGrant) => void;
+  kind: DrawingKind;
+  onClose: () => void;
+  focusAfterClose: FocusTrigger;
 }) {
-  const [open, setOpen] = useState<'part' | 'assembly'>();
-  const drawingTrigger = useRef<HTMLButtonElement>(null);
-  const assemblyTrigger = useRef<HTMLButtonElement>(null);
-  const focusAfterDrawing = useCallback(() => drawingTrigger.current, []);
-  const focusAfterAssembly = useCallback(() => assemblyTrigger.current, []);
   const target = useMemo<PartDrawingTarget>(() => ({ kind: 'review', revisionId: revision.revisionId, publication }),
     [publication, revision.revisionId]);
   const onAccessFailure = useCallback((failure: ApiError) => {
@@ -304,32 +294,32 @@ function ReviewDrawings({ publication, revision, grant, denyDrawings }: {
     else if (reviewDenied(failure)) publication.onAccessFailure(failure);
   }, [denyDrawings, grant, publication]);
 
-  return <>
-    <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger" aria-haspopup="dialog"
-      leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => { if (!grant.signal.aborted) setOpen('part'); }}>
-      Чертежи деталей
-    </Button>
-    <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger" aria-haspopup="dialog"
-      leftSection={<Layers size={16} aria-hidden="true" />} onClick={() => { if (!grant.signal.aborted) setOpen('assembly'); }}>
-      Сборочные виды
-    </Button>
-    {open === 'part' && <PartDrawingDialog target={target} number={revision.number} scopeSignal={grant.signal}
-      onAccessFailure={onAccessFailure} onClose={() => setOpen(undefined)} focusAfterClose={focusAfterDrawing} />}
-    {open === 'assembly' && <AssemblyDocumentsDialog target={target} number={revision.number} scopeSignal={grant.signal}
-      onAccessFailure={onAccessFailure} onClose={() => setOpen(undefined)} focusAfterClose={focusAfterAssembly} />}
-  </>;
+  return kind === 'part'
+    ? <PartDrawingDialog target={target} number={revision.number} scopeSignal={grant.signal}
+      onAccessFailure={onAccessFailure} onClose={onClose} focusAfterClose={focusAfterClose} />
+    : <AssemblyDocumentsDialog target={target} number={revision.number} scopeSignal={grant.signal}
+      onAccessFailure={onAccessFailure} onClose={onClose} focusAfterClose={focusAfterClose} />;
 }
 
-function ReviewOriginal({ publication, canDownload }: { publication: ReviewPublication; canDownload: () => boolean }) {
+function useReviewOriginal(publication: ReviewPublication, allowed: boolean, canDownload: () => boolean) {
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => pending.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (!allowed) {
+      setDownloading(false);
+      setError('');
+    }
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [allowed]);
 
   async function download() {
     if (!canDownload() || pending.current) return;
     const abort = new AbortController();
-    const current = () => !abort.signal.aborted && canDownload();
+    const current = () => pending.current === abort && !abort.signal.aborted && canDownload();
     pending.current = abort;
     setDownloading(true);
     setError('');
@@ -353,32 +343,53 @@ function ReviewOriginal({ publication, canDownload }: { publication: ReviewPubli
       else if (reviewDenied(failure)) publication.onAccessFailure(failure);
       else setError(errorText(failure));
     } finally {
-      pending.current = null;
-      if (current()) setDownloading(false);
+      if (pending.current === abort) {
+        pending.current = null;
+        if (!abort.signal.aborted) setDownloading(false);
+      }
     }
   }
 
-  return <div className="cad-review-original">
-    <Button type="button" variant="default" loading={downloading} disabled={downloading}
-      leftSection={<Download size={16} aria-hidden="true" />} onClick={() => { void download(); }}>Скачать исходник</Button>
+  return allowed && <div className="cad-review-original">
+    <Button type="button" variant="default" aria-disabled={downloading} aria-busy={downloading} fullWidth
+      leftSection={downloading ? <LoaderCircle size={16} className="spin" aria-hidden="true" /> : <Download size={16} aria-hidden="true" />}
+      onClick={() => { void download(); }}>Скачать исходник</Button>
     {error && <Text role="alert" size="sm" className="form-error">{error}</Text>}
   </div>;
 }
 
-function ReviewViewer({ publication, snapshot, versions, draft, setDraft, dark, opening }: {
-  publication: ReviewPublication;
-  snapshot: ReviewSnapshot;
-  versions: ReviewVersions;
+function ReviewViewer({ page, draft, setDraft, dark, opening }: {
+  page: Extract<ReviewPage, { phase: 'ready' }>;
   draft?: ReviewCommentDraft;
   setDraft: SetCommentDraft;
   dark: boolean;
   opening: ReactNode;
 }) {
+  const { publication, snapshot, versions } = page;
   const { review, scene, glb } = snapshot;
-  const allowAppearance = publication.mode !== 'embed' && review.allowAppearance === true;
-  const allowComments = publication.mode !== 'embed' && review.allowComments === true;
+  const embedded = publication.mode === 'embed';
+  const compact = useCompactWorkspace();
+  const compactControls = compact && !embedded;
+  const hasDocuments = !embedded && (page.documents.allowOriginal || page.documents.allowDrawings);
+  const allowOriginal = hasDocuments && page.documents.allowOriginal;
+  const drawingGrant = hasDocuments && page.documents.allowDrawings ? page.drawingGrant : undefined;
+  const allowAppearance = !embedded && review.allowAppearance === true;
+  const allowComments = !embedded && review.allowComments === true;
   const [part, setPart] = useState<Part>();
   const [commentsOpen, setCommentsOpen] = useState(!!draft);
+  const [drawing, setDrawing] = useState<{ kind: DrawingKind; grant: ReviewDrawingGrant }>();
+  const drawingTrigger = useRef<HTMLButtonElement>(null);
+  const assemblyTrigger = useRef<HTMLButtonElement>(null);
+  const drawingFocus = useRef<FocusTrigger | null>(null);
+  const workspace = useRef<HTMLElement>(null);
+  const toolsHost = useRef<HTMLDivElement>(null);
+  const commentHost = useRef<HTMLDivElement>(null);
+  const focusAfterDrawing = useCallback(() => {
+    const trigger = drawingFocus.current?.();
+    if (trigger?.isConnected && trigger.getClientRects().length) return trigger;
+    return workspace.current?.querySelector<HTMLButtonElement>('.viewer-tools-trigger') ?? null;
+  }, []);
+  const original = useReviewOriginal(publication, allowOriginal, page.canDownloadOriginal);
   const appearance = useReviewAppearance(publication, allowAppearance, versions.appearanceVersion);
   const readArchive = useCallback(async (signal: AbortSignal) => {
     try {
@@ -400,6 +411,16 @@ function ReviewViewer({ publication, snapshot, versions, draft, setDraft, dark, 
   const textures = useMemo(() => new Map([...base.textures, ...appearance.textures]), [base.textures, appearance.textures]);
   const comments = useReviewComments(publication, allowComments, versions.commentsVersion, draft, setDraft);
   const commentView = useCommentFocus();
+  const showDrawings = drawingGrant && !drawingGrant.signal.aborted;
+  const activeDrawing = drawing && showDrawings && drawing.grant === drawingGrant ? drawing.kind : undefined;
+
+  useLayoutEffect(() => {
+    if (!compact && commentsOpen && !draft) {
+      toolsHost.current?.querySelector<HTMLButtonElement>('[aria-label="Закрыть комментарии"]')?.focus({ preventScroll: true });
+    }
+  }, [compact, commentsOpen, draft]);
+
+  if (drawing && drawing.grant !== drawingGrant) setDrawing(undefined);
 
   function openDecor(next: Part) {
     setCommentsOpen(false);
@@ -410,12 +431,57 @@ function ReviewViewer({ publication, snapshot, versions, draft, setDraft, dark, 
     setCommentsOpen(true);
     comments.start(next, view);
   }
-  return <section className="workspace-panel cad-review-view" aria-label="Просмотр модели">
-    {allowComments && <ReviewCommentsButton open={commentsOpen} onClick={() => {
+
+  function closeComments() {
+    setCommentsOpen(false);
+    window.requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        commentHost.current?.querySelector('button')?.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  function documentActions(close?: () => void, menuTrigger?: FocusTrigger) {
+    if (!showDrawings) return null;
+    function open(kind: DrawingKind) {
+      if (!drawingGrant || drawingGrant.signal.aborted) return;
+      const ref = kind === 'part' ? drawingTrigger : assemblyTrigger;
+      drawingFocus.current = () => menuTrigger?.() ?? ref.current;
+      close?.();
+      setDrawing({ kind, grant: drawingGrant });
+    }
+    return <Stack gap="xs">
+      <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger" aria-haspopup="dialog"
+        leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => open('part')}>Чертежи деталей</Button>
+      <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger" aria-haspopup="dialog"
+        leftSection={<Layers size={16} aria-hidden="true" />} onClick={() => open('assembly')}>Сборочные виды</Button>
+    </Stack>;
+  }
+
+  const actions: CompactWorkspaceActions = {
+    ...(showDrawings && { drawings: documentActions }),
+    ...(allowOriginal && { project: () => original }),
+  };
+  const heading = <Stack gap={2} className="cad-review-heading">
+    <Title order={1} size="h3">{review.name}</Title>
+    <Text size="xs" c="dimmed">Редакция {revisionNumber(review.number)}</Text>
+  </Stack>;
+  const stages = !embedded && versions.stageVersion > 0 && <ReviewStageTimeline publication={publication} version={versions.stageVersion} />;
+  const commentsButton = (iconOnly = false) => allowComments && <div ref={commentHost}>
+    <ReviewCommentsButton iconOnly={iconOnly} open={commentsOpen} onClick={() => {
       setPart(undefined);
       setCommentsOpen(open => !open);
-    }} />}
-    <ImportMachiningNotice scene={scene} />
+    }} />
+  </div>;
+  const commentsPanel = allowComments && commentsOpen && <ReviewCommentsPanel items={comments.comments} error={comments.error}
+    drawerOpened={compactControls ? true : undefined}
+    onFocus={comment => { commentView.focus(comment); closeComments(); }} onClose={closeComments}>
+    {draft && <ReviewCommentForm draft={draft} submitting={comments.submitting} error={comments.submitError} notice={comments.targetNotice}
+      onText={text => setDraft(previous => !publication.signal.aborted && previous?.reviewId === publication.reviewId && !previous.key
+        ? { ...previous, text } : previous)}
+      onCancel={comments.cancel} onSubmit={() => void comments.submit()} />}
+  </ReviewCommentsPanel>;
+  const diagnostics = <>
     {(archive.error || base.failed) && <div className="cad-status">
       <p role="status">Не удалось показать сохранённые декоры.</p>
       <button className="button small secondary" type="button" onClick={archive.error ? () => archive.refresh() : base.retry}>Повторить</button>
@@ -425,27 +491,50 @@ function ReviewViewer({ publication, snapshot, versions, draft, setDraft, dark, 
       <p role="status">Не удалось показать часть декоров.</p>
       <button className="button small secondary" type="button" onClick={appearance.retryImages}>Повторить</button>
     </div>}
-    <Suspense fallback={opening}>
-      <ModelView key={review.revisionId} dark={dark} allowLegacyMaterials={false}
-        revision={{ id: review.revisionId, number: review.number, scene, glb: { url: reviewBasePath(publication.mode) + '/glb' } }}
-        preloadedGlb={glb}
-        reviewAppearance={allowAppearance || textures.size ? {
-          textures, onEdit: allowAppearance && appearance.ready ? openDecor : undefined,
-        } : undefined}
-        reviewComment={allowComments ? { onCreate: createComment, active: commentView.active } : undefined} />
-    </Suspense>
-    {allowAppearance && part && <ReviewDecorPanel publication={publication} part={part} selected={appearance.overrides.get(part.id)}
-      editing={appearance.ready && (!appearance.savingPart || appearance.savingPart === part.id)}
-      applying={appearance.savingPart === part.id} saved={appearance.savedPart === part.id}
-      saveError={appearance.saveError?.partId === part.id ? appearance.saveError.message : undefined}
-      onPick={decorId => void appearance.apply(part.id, decorId)}
-      onClose={() => setPart(undefined)} onDenied={publication.onAccessFailure} />}
-    {allowComments && commentsOpen && <ReviewCommentsPanel items={comments.comments} error={comments.error}
-      onFocus={comment => { commentView.focus(comment); setCommentsOpen(false); }} onClose={() => setCommentsOpen(false)}>
-      {draft && <ReviewCommentForm draft={draft} submitting={comments.submitting} error={comments.submitError} notice={comments.targetNotice}
-        onText={text => setDraft(previous => !publication.signal.aborted && previous?.reviewId === publication.reviewId && !previous.key
-          ? { ...previous, text } : previous)}
-        onCancel={comments.cancel} onSubmit={() => void comments.submit()} />}
-    </ReviewCommentsPanel>}
-  </section>;
+  </>;
+  const sidebar = !compact && !embedded && <ModelToolsAside>
+    <Stack ref={toolsHost} gap="md" p="sm" className="cad-review-tools-content">
+      {heading}
+      {stages}
+      {original}
+      {documentActions()}
+      {commentsButton()}
+      {commentsPanel}
+      <ImportMachiningNotice scene={scene} />
+      {diagnostics}
+    </Stack>
+  </ModelToolsAside>;
+
+  return <>
+    {(compact || embedded) && <div className="cad-project-heading">{heading}</div>}
+    {compactControls && stages}
+    <ModelWorkspaceLayout ref={workspace} compact={compact || embedded} className="cad-review-layout" label="Просмотр модели" toolsSurface={sidebar}>
+      {embedded && <ImportMachiningNotice scene={scene} />}
+      {(compactControls || embedded) && diagnostics}
+      <Suspense fallback={opening}>
+        <ModelView key={review.revisionId} dark={dark} allowLegacyMaterials={false}
+          revision={{ id: review.revisionId, number: review.number, scene, glb: { url: reviewBasePath(publication.mode) + '/glb' } }}
+          preloadedGlb={glb} compactWorkspace={compactControls} compactActions={compactControls ? actions : undefined}
+          viewportActions={compactControls && <Group gap={6} className="cad-viewport-utilities" data-viewport-obstacle>
+            {commentsButton(true)}
+            <ImportMachiningNotice scene={scene} iconOnly />
+          </Group>}
+          fallbackActions={compactControls && hasDocuments && <Stack gap="xs">{original}{documentActions()}</Stack>}
+          reviewAppearance={allowAppearance || textures.size ? {
+            textures, onEdit: allowAppearance && appearance.ready ? openDecor : undefined,
+          } : undefined}
+          reviewComment={allowComments ? { onCreate: createComment, active: commentView.active } : undefined} />
+      </Suspense>
+      {allowAppearance && part && <ReviewDecorPanel publication={publication} part={part} selected={appearance.overrides.get(part.id)}
+        editing={appearance.ready && (!appearance.savingPart || appearance.savingPart === part.id)}
+        applying={appearance.savingPart === part.id} saved={appearance.savedPart === part.id}
+        saveError={appearance.saveError?.partId === part.id ? appearance.saveError.message : undefined}
+        onPick={decorId => void appearance.apply(part.id, decorId)}
+        onClose={() => setPart(undefined)} onDenied={publication.onAccessFailure} />}
+      {compactControls && commentsPanel}
+    </ModelWorkspaceLayout>
+    {activeDrawing && page.documents.allowDrawings && page.drawingGrant && <ReviewDrawings key={page.drawingGrant.generation}
+      publication={publication} revision={review} grant={page.drawingGrant} denyDrawings={page.denyDrawings}
+      kind={activeDrawing} onClose={() => setDrawing(undefined)} focusAfterClose={focusAfterDrawing} />}
+  </>;
 }

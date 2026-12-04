@@ -65,16 +65,13 @@ function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
   return visible;
 }
 
-export type CompactWorkspaceActions = {
-  drawings: (close: () => void, menuTrigger: () => HTMLButtonElement | null) => ReactNode;
-  project: (close: () => void, menuTrigger: () => HTMLButtonElement | null) => ReactNode;
-  analysis: (close: () => void, menuTrigger: () => HTMLButtonElement | null) => ReactNode;
-};
+export type CompactWorkspaceActions = Partial<Record<'drawings' | 'project' | 'analysis',
+  (close: () => void, menuTrigger: () => HTMLButtonElement | null) => ReactNode>>;
 
 export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
   onMotionSettings, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
-  allowEmptyScene = false, focusPartId, focusPartKey, compactWorkspace = false, viewportActions, compactActions,
+  allowEmptyScene = false, focusPartId, focusPartKey, compactWorkspace = false, viewportActions, fallbackActions, compactActions,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
@@ -93,6 +90,7 @@ export default function ModelView({
   placementEditor?: PlacementEditor;
   compactWorkspace?: boolean;
   viewportActions?: ReactNode;
+  fallbackActions?: ReactNode;
   compactActions?: CompactWorkspaceActions;
 }) {
   const glbUrl = revision.glb?.url;
@@ -134,6 +132,9 @@ export default function ModelView({
   const [measurement, setMeasurement] = useState<{ scope: RulerScope; points: readonly ViewerMeasurementPoint[] }>();
   const [wallVisibility, setWallVisibility] = useState<{ revisionId: string; visible: boolean }>();
   const [menu, setMenu] = useState<Menu>();
+  const [toolsTab, setToolsTab] = useState<string | null>('view');
+  const roleTab = toolsTab === 'drawings' || toolsTab === 'project' || toolsTab === 'analysis';
+  const removedToolsTab = roleTab && !compactActions?.[toolsTab];
   const narrow = useMediaQuery('(max-width: 47.99375em)');
   const compact = compactWorkspace || narrow;
   const panel = typeof menu === 'string' && (menu !== 'tools' || !plannerEditing) ? menu : undefined;
@@ -151,7 +152,14 @@ export default function ModelView({
   const detailsButton = useRef<HTMLButtonElement>(null);
   const layersButton = useRef<HTMLButtonElement>(null);
   const toolsButton = useRef<HTMLButtonElement>(null);
+  const defaultToolsTab = useRef<HTMLButtonElement>(null);
   const getToolsTrigger = useCallback(() => toolsButton.current, []);
+  useLayoutEffect(() => {
+    if (panel === 'tools' && compactWorkspace && removedToolsTab) {
+      setToolsTab('view');
+      defaultToolsTab.current?.focus({ preventScroll: true });
+    }
+  }, [compactWorkspace, panel, removedToolsTab]);
   const rulerFeedback = useRef<HTMLElement>(null);
   const panelPopover = useRef<HTMLDivElement>(null);
   const controller = useRef<ReturnType<typeof createViewer> | null>(null);
@@ -495,6 +503,11 @@ export default function ModelView({
     trigger.current?.focus({ preventScroll: true });
   }
 
+  function toggleTools() {
+    setToolsTab('view');
+    setMenu(panel === 'tools' ? undefined : 'tools');
+  }
+
   function dismissMenu() {
     if (compactWorkspace && panel === 'tools') closePanel();
     else setMenu(undefined);
@@ -615,11 +628,13 @@ export default function ModelView({
   if (!scene || (!parts.length && !canShowEmpty)) return <div className="empty-state">
     <Box size={32} /><h2>Модель ещё не создана</h2><p>Опишите изделие в переписке, чтобы собрать первую редакцию.</p>
     {viewportActions && <MantineGroup gap="xs">{viewportActions}</MantineGroup>}
+    {fallbackActions}
   </div>;
   if (unavailable) return <div className="empty-state"><Box size={29} /><h2>{viewer.phase === 'failed' ? '3D-модель не загрузилась' : '3D недоступно в браузере'}</h2>
     {size && <p>Габариты Ш × В × Г {size.map(millimetres).join(' × ')} мм</p>}
     {onExport && revision.bazis?.status === 'ready' && <button type="button" className="button secondary" onClick={onExport}><Download size={16} /> В Базис</button>}
     {viewportActions && <MantineGroup gap="xs">{viewportActions}</MantineGroup>}
+    {fallbackActions}
   </div>;
 
   const canOpenAr = viewer.phase === 'ready' && !!arContext && parts.some(item => item.moduleId !== 'room-context' &&
@@ -675,6 +690,7 @@ export default function ModelView({
       </Stack>}
     {renderTools('view')}
   </Stack> : null;
+  const activeToolsTab = removedToolsTab ? 'view' : toolsTab;
   const panelContents = panel === 'groups' ? <div className="layer-options scrollable">
     {presentGroups.map(group => <Checkbox key={group} className="layer-option" size={compact ? 'sm' : 'xs'}
       label={groupNames[group]} checked={groups[group]} {...drawerEscape} onChange={event => showCategory(group, event.currentTarget.checked)} />)}
@@ -689,14 +705,14 @@ export default function ModelView({
     </Stack>}
     <PartTree scene={scene} compact={compact} selected={selected} visible={visibleParts} hiddenParts={hidden}
       hiddenGroups={hiddenGroups} onSelect={selectTreePart} onPartVisibility={showPart} onGroupVisibility={showGroup} />
-  </div> : panel === 'tools' ? compactWorkspace ? <Tabs defaultValue="view" keepMounted={false} className="viewer-compact-tabs">
+  </div> : panel === 'tools' ? compactWorkspace ? <Tabs value={activeToolsTab} onChange={setToolsTab} keepMounted={false} className="viewer-compact-tabs">
     <Tabs.List aria-label="Разделы инструментов 3D">
       <Tabs.Tab value="ruler">Линейка</Tabs.Tab>
-      <Tabs.Tab value="view">Вид</Tabs.Tab>
+      <Tabs.Tab ref={defaultToolsTab} value="view">Вид</Tabs.Tab>
       <Tabs.Tab value="motion">Анимации</Tabs.Tab>
-      <Tabs.Tab value="drawings" disabled={!compactActions}>Чертежи</Tabs.Tab>
-      <Tabs.Tab value="project" disabled={!compactActions}>Проект</Tabs.Tab>
-      <Tabs.Tab value="analysis" disabled={!compactActions}>Проверка модели</Tabs.Tab>
+      {compactActions?.drawings && <Tabs.Tab value="drawings">Чертежи</Tabs.Tab>}
+      {compactActions?.project && <Tabs.Tab value="project">Проект</Tabs.Tab>}
+      {compactActions?.analysis && <Tabs.Tab value="analysis">Проверка модели</Tabs.Tab>}
     </Tabs.List>
     <Tabs.Panel value="ruler" pt="sm">{renderTools('ruler')}</Tabs.Panel>
     <Tabs.Panel value="view" pt="sm">{viewTools}</Tabs.Panel>
@@ -706,9 +722,9 @@ export default function ModelView({
         {renderTools('motion')}
       </Stack>
     </Tabs.Panel>
-    <Tabs.Panel value="drawings" pt="sm">{compactActions?.drawings(closePanel, getToolsTrigger)}</Tabs.Panel>
-    <Tabs.Panel value="project" pt="sm">{compactActions?.project(closePanel, getToolsTrigger)}</Tabs.Panel>
-    <Tabs.Panel value="analysis" pt="sm">{compactActions?.analysis(closePanel, getToolsTrigger)}</Tabs.Panel>
+    {compactActions?.drawings && <Tabs.Panel value="drawings" pt="sm">{compactActions.drawings(closePanel, getToolsTrigger)}</Tabs.Panel>}
+    {compactActions?.project && <Tabs.Panel value="project" pt="sm">{compactActions.project(closePanel, getToolsTrigger)}</Tabs.Panel>}
+    {compactActions?.analysis && <Tabs.Panel value="analysis" pt="sm">{compactActions.analysis(closePanel, getToolsTrigger)}</Tabs.Panel>}
   </Tabs> : renderTools() : null;
 
   return <div className={compactWorkspace ? 'model-body model-body-compact' : 'model-body'}>
@@ -785,7 +801,7 @@ export default function ModelView({
           </button>}
           {!plannerEditing && <button ref={toolsButton} type="button" className="viewer-tool viewer-tools-trigger" aria-expanded={panel === 'tools'}
             aria-controls={panel === 'tools' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}
-            aria-label="Инструменты 3D" title="Инструменты 3D" onClick={() => setMenu(panel === 'tools' ? undefined : 'tools')}>
+            aria-label="Инструменты 3D" title="Инструменты 3D" onClick={toggleTools}>
             <SlidersHorizontal size={16} aria-hidden="true" />
           </button>}
         </div>}
@@ -873,7 +889,7 @@ export default function ModelView({
       <Button ref={toolsButton} className="viewer-tools-trigger" type="button" variant="default" fullWidth
         aria-label="Меню инструментов 3D" aria-haspopup="dialog" leftSection={<MenuIcon size={17} aria-hidden="true" />}
         disabled={plannerEditing} aria-expanded={panel === 'tools'} aria-controls={panel === 'tools' ? panelId : undefined}
-        onClick={() => setMenu(panel === 'tools' ? undefined : 'tools')}>Меню</Button>
+        onClick={toggleTools}>Меню</Button>
     </div> : <div className="model-info">
       <div className="model-stats">
         <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={panel === 'parts'}

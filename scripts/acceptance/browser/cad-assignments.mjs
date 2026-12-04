@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
 import { chromium } from 'playwright';
+import { revealViewButton, selectViewerTab } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' }, file: { type: 'string' },
@@ -226,10 +227,13 @@ try {
     await trigger.and(page.locator(':focus')).waitFor();
   }
 
-  await page.getByRole('button', { name: 'Инструменты 3D', exact: true }).tap();
+  const toolsTrigger = page.getByRole('button', { name: 'Меню инструментов 3D', exact: true });
+  await toolsTrigger.tap();
   const tools = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
+  await selectViewerTab(tools, 'Анимации');
   await tools.getByRole('slider', { name: 'Разнесение деталей', exact: true }).press('End');
   await page.locator('[data-explosion-percent="100"]').waitFor();
+  await selectViewerTab(tools, 'Вид');
   const taking = page.waitForEvent('download');
   await tools.getByRole('button', { name: 'Сохранить снимок PNG', exact: true }).tap();
   const snapshot = await taking;
@@ -249,7 +253,7 @@ try {
     assert.equal(productionData.sheet.unresolvedB3dFasteners, unresolvedFasteners);
     assert.equal(productionData.sheet.totals.panelCount, parts);
   }
-  await page.getByRole('button', { name: 'Ведомость деталей', exact: true }).tap();
+  await (await revealViewButton(page, 'Ведомость деталей', 'Чертежи')).tap();
   const sheet = page.getByRole('dialog', { name: 'Ведомость деталей', exact: true });
   await sheet.getByText('Редакция 01', { exact: true }).waitFor();
   await sheet.getByText('Площадь по контуру', { exact: true }).first().waitFor();
@@ -264,19 +268,29 @@ try {
   assert.ok(drawingList.parts.length > 1);
   const partDrawingUrl = drawingsUrl + '/' + encodeURIComponent(drawingList.parts[0].partId) + '?view=face-a';
   assert.equal((await assembler.request.get(partDrawingUrl)).status(), 200);
-  await page.getByRole('button', { name: 'Чертежи деталей', exact: true }).tap();
+  const portrait = page.viewportSize();
+  const assignmentCanvas = model.locator('canvas');
+  const initialCanvas = await assignmentCanvas.elementHandle();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const sidebar = page.getByRole('complementary', { name: 'Инструменты модели', exact: true });
+  await sidebar.getByRole('button', { name: 'Чертежи деталей', exact: true }).tap();
   const drawingDialog = page.getByRole('dialog', { name: 'Чертежи деталей', exact: true });
   const drawingImage = drawingDialog.getByRole('img', { name: 'Чертёж детали', exact: true });
   await drawingImage.waitFor();
   await drawingImage.evaluate(async image => { await image.decode(); });
+  await page.setViewportSize(portrait);
+  await sidebar.waitFor({ state: 'hidden' });
+  assert.ok(await assignmentCanvas.evaluate((canvas, previous) => canvas === previous, initialCanvas));
+  await drawingImage.evaluate(async image => { await image.decode(); });
   await page.keyboard.press('Escape');
   await drawingDialog.waitFor({ state: 'hidden' });
+  await toolsTrigger.and(page.locator(':focus')).waitFor();
 
   const assemblyUrl = api + 'assembly/assignments/' + assignment.id + '/assembly-documents';
   const assembly = await assembler.request.get(assemblyUrl);
   assert.equal(assembly.status(), 200);
   assert.equal((await assembly.json()).revisionId, revisionId);
-  await page.getByRole('button', { name: 'Сборочные виды', exact: true }).tap();
+  await (await revealViewButton(page, 'Сборочные виды', 'Чертежи')).tap();
   const assemblyDialog = page.getByRole('dialog', { name: 'Сборочные виды', exact: true });
   const assemblyImage = assemblyDialog.getByRole('img', { name: 'Сборочный вид', exact: true });
   await assemblyImage.waitFor();
@@ -376,6 +390,14 @@ try {
         }
       });
       assert.deepEqual(refreshed, { sameCanvas: true, modelReads: 0 }, 'Обновление того же комплекта сохраняет открытую 3D-модель.');
+      const offlineCanvas = model.locator('canvas');
+      const beforeRotate = await offlineCanvas.elementHandle();
+      const portraitViewport = page.viewportSize();
+      await page.setViewportSize({ width: 844, height: 390 });
+      await toolsTrigger.waitFor();
+      await page.setViewportSize(portraitViewport);
+      assert.ok(await offlineCanvas.evaluate((canvas, previous) => canvas === previous, beforeRotate),
+        'Холст офлайн-комплекта сохраняется при повороте.');
       const bounds = await model.boundingBox();
       const viewportHeight = page.viewportSize().height;
       const visibleModelHeight = Math.min(bounds.y + bounds.height, viewportHeight) - Math.max(bounds.y, 0);
@@ -383,38 +405,38 @@ try {
       if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-offline-model-${width}.png`), animations: 'disabled' });
 
       if (values['assembly-feedback']) {
-        const open = page.getByRole('button', { name: 'Замечания и готовность', exact: true });
         const feedback = page.getByRole('dialog', { name: 'Замечания и готовность', exact: true });
-        await open.tap();
+        await (await revealViewButton(page, 'Замечания и готовность', 'Проект')).tap();
         await feedback.getByRole('textbox', { name: 'Замечание', exact: true }).fill(assemblyComment);
         await feedback.getByRole('button', { name: 'Сохранить замечание', exact: true }).tap();
         await feedback.getByRole('button', { name: 'Отметить готовность', exact: true }).tap();
         await feedback.locator('[data-feedback-state="pending"]').nth(1).waitFor();
         await page.reload();
         await page.locator(`main[data-offline-active="${revisionId}"]`).waitFor();
-        await open.tap();
+        await model.waitFor();
+        await (await revealViewButton(page, 'Замечания и готовность', 'Проект')).tap();
         await feedback.locator('[data-feedback-state="pending"]').nth(1).waitFor();
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
         if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-offline-feedback-${width}.png`), animations: 'disabled' });
         await page.keyboard.press('Escape');
         await feedback.waitFor({ state: 'hidden' });
-        await open.and(page.locator(':focus')).waitFor();
+        await toolsTrigger.and(page.locator(':focus')).waitFor();
       }
 
-      await page.getByRole('button', { name: 'Ведомость деталей', exact: true }).tap();
+      await (await revealViewButton(page, 'Ведомость деталей', 'Чертежи')).tap();
       await sheet.getByText('Редакция 01', { exact: true }).waitFor();
       await sheet.getByText('Площадь по контуру', { exact: true }).first().waitFor();
       await page.keyboard.press('Escape');
       await sheet.waitFor({ state: 'hidden' });
 
-      await page.getByRole('button', { name: 'Чертежи деталей', exact: true }).tap();
+      await (await revealViewButton(page, 'Чертежи деталей', 'Чертежи')).tap();
       await drawingImage.waitFor();
       await drawingImage.evaluate(async image => { await image.decode(); });
       assert.match(await drawingImage.getAttribute('src'), /^blob:/u);
       await page.keyboard.press('Escape');
       await drawingDialog.waitFor({ state: 'hidden' });
 
-      await page.getByRole('button', { name: 'Сборочные виды', exact: true }).tap();
+      await (await revealViewButton(page, 'Сборочные виды', 'Чертежи')).tap();
       await assemblyImage.waitFor();
       await assemblyImage.evaluate(async image => { await image.decode(); });
       assert.match(await assemblyImage.getAttribute('src'), /^blob:/u);

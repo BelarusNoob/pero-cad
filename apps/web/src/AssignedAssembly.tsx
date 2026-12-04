@@ -1,6 +1,8 @@
-import { Alert, Button, Loader, Text, Title } from '@mantine/core';
+import { ActionIcon, Alert, Button, Drawer, Group, Loader, Stack, Text, Title } from '@mantine/core';
 import { ArrowLeft, ClipboardList, FilePenLine, Layers, MessageSquare, ScanLine } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { offlineTexturePath } from '../../../packages/web-model/src/assembly-offline-contract.js';
 import type { OfflinePackageRecord } from '../../../packages/web-model/src/assembly-offline-contract.js';
 import { ApiError, errorText, request } from './api';
@@ -12,6 +14,8 @@ import type { ArchivedAppearance } from './decor-assets';
 import { quantity, revisionNumber } from './format';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
 import type { PartLabelCandidate } from './label-scan-types';
+import type { CompactWorkspaceActions } from './ModelView';
+import { ModelToolsAside, ModelWorkspaceLayout, useCompactWorkspace } from './ModelWorkspaceLayout';
 import { readOfflineFile, touchOfflinePackage } from './offline-assembly';
 import type { OfflinePackageProgress } from './offline-assembly';
 import { PartDrawingDialog } from './PartDrawingDialog';
@@ -96,7 +100,8 @@ async function offlineAssemblyModel(record: OfflinePackageRecord, assignmentId: 
   return { scene, glb, appearance };
 }
 
-function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focusPartId, focusPartKey, scan, offline: initialOffline }: {
+function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focusPartId, focusPartKey, scan, offline: initialOffline,
+  compact, compactActions, fallbackActions, viewportScan, sidebarNotices }: {
   assignment: AssemblyAssignment;
   dark: boolean;
   onFailure: (revisionId: string, failure: unknown) => void;
@@ -105,6 +110,11 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focu
   focusPartKey?: number;
   offline?: OfflinePackageRecord;
   scan?: { onPick: (part: PartLabelCandidate) => void; onClose: () => void; focusAfterClose: () => HTMLButtonElement | null };
+  compact: boolean;
+  compactActions?: CompactWorkspaceActions;
+  fallbackActions?: ReactNode;
+  viewportScan?: ReactNode;
+  sidebarNotices: HTMLDivElement | null;
 }) {
   const { id, number } = assignment.revision;
   const path = `${assignmentPath(assignment.id)}/revisions/${encodeURIComponent(id)}`;
@@ -133,8 +143,8 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focu
         if (current()) setAssets({ scene, glb, appearance });
       } catch (failure) {
         if (current()) {
-          if (offline) setFailureMessage(errorText(failure));
-          else onFailure(id, failure);
+          if (!offline && accessDenied(failure)) onFailure(id, failure);
+          else setFailureMessage(errorText(failure));
         }
         abort.abort();
       }
@@ -162,31 +172,39 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focu
     }
   }, [path, id, onFailure, trackRequest, offline]);
   const { textures, failed, retry } = useArchivedTextures(assets?.appearance, readImage);
-  if (failureMessage) return <Alert color="red" role="alert" title="Не удалось открыть сохранённую модель">
-    <Text size="sm">{failureMessage}</Text>
-    <Button type="button" variant="subtle" size="sm" onClick={() => {
-      setFailureMessage('');
-      setAttempt(value => value + 1);
-    }}>Повторить</Button>
-  </Alert>;
-  if (!assets) return <ModelLoading />;
+  if (failureMessage) return <>
+    <Alert color="red" role="alert" title={offline ? 'Не удалось открыть сохранённую модель' : 'Не удалось открыть назначенную модель'}>
+      <Text size="sm">{failureMessage}</Text>
+      <Button type="button" variant="subtle" size="sm" onClick={() => {
+        setFailureMessage('');
+        setAttempt(value => value + 1);
+      }}>Повторить</Button>
+    </Alert>
+    {fallbackActions}
+  </>;
+  const loading = <><ModelLoading />{fallbackActions}</>;
+  if (!assets) return loading;
 
+  const machiningNotice = <ImportMachiningNotice scene={assets.scene} iconOnly={compact} />;
+  const textureNotice = failed && <Alert color="yellow">
+    <Text size="sm">Не удалось загрузить сохранённые декоры.</Text>
+    <Button type="button" variant="subtle" size="compact-sm" onClick={retry}>Повторить</Button>
+  </Alert>;
   return <>
-    <ImportMachiningNotice scene={assets.scene} />
+    {!compact && sidebarNotices && createPortal(<>{machiningNotice}{textureNotice}</>, sidebarNotices)}
+    {compact && textureNotice}
     {scan && <Suspense fallback={<div className="cad-status" role="status">Загружаем считывание бирок…</div>}>
       <LabelScanDialog scene={assets.scene} projectId={assignment.projectId} revisionId={id} number={number} {...scan} />
     </Suspense>}
-    <section className="workspace-panel pero-assigned-assembly-view" aria-label="Просмотр назначенной модели">
-      {failed && <Alert color="yellow">
-        <Text size="sm">Не удалось загрузить сохранённые декоры.</Text>
-        <Button type="button" variant="subtle" size="compact-sm" onClick={retry}>Повторить</Button>
-      </Alert>}
-      <Suspense fallback={<ModelLoading />}>
-        <ModelView revision={{ id, number, scene: assets.scene, glb: { url: '/api/web' + path + '/glb' } }}
-          dark={dark} allowLegacyMaterials={false} allowEmptyScene preloadedGlb={assets.glb} reviewAppearance={{ textures }}
-          focusPartId={focusPartId} focusPartKey={focusPartKey} />
-      </Suspense>
-    </section>
+    <Suspense fallback={loading}>
+      <ModelView revision={{ id, number, scene: assets.scene, glb: { url: '/api/web' + path + '/glb' } }}
+        dark={dark} allowLegacyMaterials={false} allowEmptyScene preloadedGlb={assets.glb} reviewAppearance={{ textures }}
+        focusPartId={focusPartId} focusPartKey={focusPartKey} compactWorkspace={compact} compactActions={compactActions}
+        fallbackActions={fallbackActions} viewportActions={compact &&
+          <Group gap={6} className="cad-viewport-utilities" data-viewport-obstacle>
+            {machiningNotice}{viewportScan}
+          </Group>} />
+    </Suspense>
   </>;
 }
 
@@ -203,22 +221,36 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   offline?: { active: boolean; record?: OfflinePackageRecord; progress?: OfflinePackageProgress };
   feedbackAccountKey?: string;
 }) {
+  const compact = useCompactWorkspace();
   const [access, setAccess] = useState<AssignmentAccess>({ phase: 'loading' });
   const [sheetOpenFor, setSheetOpenFor] = useState<string>();
   const [drawingOpen, setDrawingOpen] = useState<{ scope: string; kind: 'part' | 'assembly'; initialPartId?: string }>();
   const [scanOpenFor, setScanOpenFor] = useState<string>();
   const [feedbackOpenFor, setFeedbackOpenFor] = useState<string>();
+  const [fallbackOpenFor, setFallbackOpenFor] = useState<string>();
+  const [sidebarNotices, setSidebarNotices] = useState<HTMLDivElement | null>(null);
   const [scannedPart, setScannedPart] = useState<{ scope: string; partId: string; key: number }>();
   const scanKey = useRef(0);
   const sheetTrigger = useRef<HTMLButtonElement>(null);
   const drawingTrigger = useRef<HTMLButtonElement>(null);
   const assemblyTrigger = useRef<HTMLButtonElement>(null);
   const scanTrigger = useRef<HTMLButtonElement>(null);
+  const viewportScanTrigger = useRef<HTMLButtonElement>(null);
+  const feedbackTrigger = useRef<HTMLButtonElement>(null);
+  const fallbackTrigger = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
-  const focusAfterSheet = useCallback(() => sheetTrigger.current ?? backButton.current, []);
-  const focusAfterDrawing = useCallback(() => drawingTrigger.current ?? backButton.current, []);
-  const focusAfterAssembly = useCallback(() => assemblyTrigger.current ?? backButton.current, []);
-  const focusAfterScan = useCallback(() => scanTrigger.current ?? backButton.current, []);
+  const workspace = useRef<HTMLElement>(null);
+  const actionOrigin = useRef<(() => HTMLButtonElement | null) | null>(null);
+  const focusAfterAction = useCallback((fallback: HTMLButtonElement | null) => {
+    const toolsTrigger = workspace.current?.querySelector<HTMLButtonElement>('.viewer-tools-trigger');
+    return [actionOrigin.current?.(), fallback, fallbackTrigger.current, toolsTrigger]
+      .find(button => button?.getClientRects().length) ?? backButton.current;
+  }, []);
+  const focusAfterSheet = useCallback(() => focusAfterAction(sheetTrigger.current), [focusAfterAction]);
+  const focusAfterDrawing = useCallback(() => focusAfterAction(drawingTrigger.current), [focusAfterAction]);
+  const focusAfterAssembly = useCallback(() => focusAfterAction(assemblyTrigger.current), [focusAfterAction]);
+  const focusAfterScan = useCallback(() => focusAfterAction(scanTrigger.current ?? viewportScanTrigger.current), [focusAfterAction]);
+  const focusAfterFeedback = useCallback(() => focusAfterAction(feedbackTrigger.current), [focusAfterAction]);
   const activeRevision = useRef<string | undefined>(undefined);
   const observedRevision = useRef<string | undefined>(undefined);
   const blockedRevision = useRef<string | undefined>(undefined);
@@ -366,6 +398,7 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   if (drawingOpen && drawingOpen.scope !== reportScope) setDrawingOpen(undefined);
   if (scanOpenFor && scanOpenFor !== reportScope) setScanOpenFor(undefined);
   if (feedbackOpenFor && feedbackOpenFor !== reportScope) setFeedbackOpenFor(undefined);
+  if (fallbackOpenFor && fallbackOpenFor !== reportScope) setFallbackOpenFor(undefined);
   if (scannedPart && scannedPart.scope !== reportScope) setScannedPart(undefined);
   const openScan = reportScope && scanOpenFor === reportScope ? {
     onPick(part: PartLabelCandidate) {
@@ -377,40 +410,93 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   } : undefined;
   const scanned = scannedPart?.scope === reportScope ? scannedPart : undefined;
 
+  function openAction(open: () => void, close?: () => void, trigger?: () => HTMLButtonElement | null) {
+    actionOrigin.current = trigger ?? null;
+    close?.();
+    open();
+  }
+
+  function documentActions(close?: () => void, trigger?: () => HTMLButtonElement | null, includeScanner = true) {
+    if (!reportScope) return null;
+    return <Group gap={6} className="cad-actions pero-assigned-assembly-actions" role="group" aria-label="Документы и бирки">
+      <Button ref={sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
+        aria-haspopup="dialog" leftSection={<ClipboardList size={16} aria-hidden="true" />}
+        onClick={() => openAction(() => setSheetOpenFor(reportScope), close, trigger)}>Ведомость деталей</Button>
+      <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger"
+        aria-haspopup="dialog" leftSection={<FilePenLine size={16} aria-hidden="true" />}
+        onClick={() => openAction(() => setDrawingOpen({ scope: reportScope, kind: 'part' }), close, trigger)}>Чертежи деталей</Button>
+      <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger"
+        aria-haspopup="dialog" leftSection={<Layers size={16} aria-hidden="true" />}
+        onClick={() => openAction(() => setDrawingOpen({ scope: reportScope, kind: 'assembly' }), close, trigger)}>Сборочные виды</Button>
+      {includeScanner && <Button ref={scanTrigger} type="button" variant="default" className="production-sheet-trigger"
+        aria-haspopup="dialog" leftSection={<ScanLine size={16} aria-hidden="true" />}
+        onClick={() => openAction(() => setScanOpenFor(reportScope), close, trigger)}>Считать бирку</Button>}
+    </Group>;
+  }
+
+  function feedbackAction(close?: () => void, trigger?: () => HTMLButtonElement | null) {
+    return reportScope && feedbackAccountKey && <Button ref={feedbackTrigger} type="button" variant="default"
+      aria-haspopup="dialog" leftSection={<MessageSquare size={18} aria-hidden="true" />}
+      onClick={() => openAction(() => setFeedbackOpenFor(reportScope), close, trigger)}>Замечания и готовность</Button>;
+  }
+
+  const compactActions: CompactWorkspaceActions | undefined = compact && reportScope ? {
+    drawings: documentActions,
+    project: (close, trigger) => <Stack gap="xs">
+      {visibleAssignment && <Text size="sm" c="dimmed">Редакция {revisionNumber(visibleAssignment.revision.number)}</Text>}
+      {feedbackAction(close, trigger)}
+    </Stack>,
+  } : undefined;
+  const toolsSurface = !compact && reportScope ? <ModelToolsAside>
+    <Stack gap="md" p="sm">
+      <Stack component="section" gap={6}>
+        <Text component="h2" size="sm" fw={650}>Документы</Text>
+        {documentActions()}
+      </Stack>
+      {feedbackAction()}
+      <div ref={setSidebarNotices} className="pero-assigned-assembly-notices" />
+    </Stack>
+  </ModelToolsAside> : undefined;
+  const closeFallback = () => setFallbackOpenFor(undefined);
+  const fallbackActions = compact && reportScope ? <Group justify="center" className="pero-assigned-assembly-fallback">
+    <Button ref={fallbackTrigger} type="button" variant="default" aria-haspopup="dialog" onClick={() => {
+      actionOrigin.current = null;
+      setFallbackOpenFor(reportScope);
+    }}>Документы назначения</Button>
+  </Group> : undefined;
+  const viewportScan = compact && reportScope ? <ActionIcon ref={viewportScanTrigger} type="button" size={44} variant="default"
+    aria-label="Считать бирку" title="Считать бирку" aria-haspopup="dialog"
+    onClick={() => openAction(() => setScanOpenFor(reportScope), undefined, () => viewportScanTrigger.current)}>
+    <ScanLine size={18} aria-hidden="true" />
+  </ActionIcon> : undefined;
+
   return <main className="pero-assigned-assembly" aria-labelledby="assigned-assembly-title" data-offline-active={localModel?.manifest.assignment.revision.id}>
     <header className="pero-assigned-assembly-header">
-      <Button ref={backButton} type="button" variant="default" className="pero-assigned-assembly-back"
-        aria-label="К назначениям" leftSection={<ArrowLeft size={16} aria-hidden="true" />} onClick={onAssignments}>К назначениям</Button>
+      <ActionIcon ref={backButton} type="button" size={44} variant="default" className="pero-assigned-assembly-back"
+        aria-label="К назначениям" title="К назначениям" onClick={onAssignments}><ArrowLeft size={17} aria-hidden="true" /></ActionIcon>
       <div className="pero-assigned-assembly-heading">
-        <Title order={1} id="assigned-assembly-title">{visibleAssignment?.projectName ?? 'Назначение'}</Title>
-        {visibleAssignment && <Text size="sm" className="pero-access-context">Редакция {revisionNumber(visibleAssignment.revision.number)}</Text>}
-        {visibleAssignment && <OfflineAssignmentStatus assignment={visibleAssignment} record={cachedPackage}
-          progress={offlineOnly ? undefined : offline?.progress} />}
-        {offlineOnly && <Text size="xs" className="pero-assigned-assembly-offline" role="status">Работа без сети</Text>}
+        <Title order={1} id="assigned-assembly-title" title={visibleAssignment?.projectName}>{visibleAssignment?.projectName ?? 'Назначение'}</Title>
+        <div className="pero-assigned-assembly-meta">
+          {visibleAssignment && <Text size="xs" className="pero-access-context">Редакция {revisionNumber(visibleAssignment.revision.number)}</Text>}
+          {offlineOnly && <Text size="xs" className="pero-assigned-assembly-offline" role="status">Работа без сети</Text>}
+          {visibleAssignment && <OfflineAssignmentStatus assignment={visibleAssignment} record={cachedPackage}
+            progress={offlineOnly ? undefined : offline?.progress} />}
+        </div>
       </div>
-      {reportScope && feedbackAccountKey && <Button type="button" variant="default" className="pero-assigned-assembly-feedback"
-        aria-label="Замечания и готовность" title="Замечания и готовность" aria-haspopup="dialog"
-        leftSection={<MessageSquare size={18} aria-hidden="true" />}
-        onClick={() => setFeedbackOpenFor(reportScope)}>Замечания и готовность</Button>}
-      {reportScope && <div className="pero-assigned-assembly-actions" role="group" aria-label="Документы и бирки">
-        <Button ref={sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
-          aria-haspopup="dialog" leftSection={<ClipboardList size={16} aria-hidden="true" />}
-          onClick={() => setSheetOpenFor(reportScope)}>Ведомость деталей</Button>
-        <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger"
-          aria-haspopup="dialog" leftSection={<FilePenLine size={16} aria-hidden="true" />}
-          onClick={() => setDrawingOpen({ scope: reportScope, kind: 'part' })}>Чертежи деталей</Button>
-        <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger"
-          aria-haspopup="dialog" leftSection={<Layers size={16} aria-hidden="true" />}
-          onClick={() => setDrawingOpen({ scope: reportScope, kind: 'assembly' })}>Сборочные виды</Button>
-        <Button ref={scanTrigger} type="button" variant="default" className="production-sheet-trigger"
-          aria-haspopup="dialog" leftSection={<ScanLine size={16} aria-hidden="true" />}
-          onClick={() => setScanOpenFor(reportScope)}>Считать бирку</Button>
-      </div>}
     </header>
+    {compact && reportScope && <Drawer opened={fallbackOpenFor === reportScope} position="bottom" size="auto" radius="lg"
+      title="Документы назначения" onClose={() => {
+        closeFallback();
+        focusAfterAction(fallbackTrigger.current)?.focus({ preventScroll: true });
+      }} returnFocus={false} closeButtonProps={{ 'aria-label': 'Закрыть' }} classNames={{ content: 'cad-import-tools' }}>
+      {documentActions(closeFallback, () => fallbackTrigger.current, false)}
+      {feedbackAction(closeFallback, () => fallbackTrigger.current)}
+    </Drawer>}
     {visibleAssignment && feedbackAccountKey && feedbackOpenFor && feedbackOpenFor === reportScope &&
       <AssemblyFeedbackDialog key={`${feedbackAccountKey}/${reportScope}`} accountKey={feedbackAccountKey} assignmentId={assignmentId}
         revisionId={visibleAssignment.revision.id} number={visibleAssignment.revision.number} offline={offlineOnly}
-        trackRequest={trackDocumentRequest} onAccessFailure={onDrawingAccessFailure} onClose={() => setFeedbackOpenFor(undefined)} />}
+        trackRequest={trackDocumentRequest} onAccessFailure={onDrawingAccessFailure}
+        onClose={() => setFeedbackOpenFor(undefined)} focusAfterClose={focusAfterFeedback} />}
     {visibleAssignment && sheetOpenFor && sheetOpenFor === reportScope &&
       <ProductionSheetDialog key={`sheet/${reportScope}`} target={{ assignmentId, revisionId: visibleAssignment.revision.id, offline: localModel }}
         number={visibleAssignment.revision.number} trackRequest={trackDocumentRequest} onExpired={onExpired}
@@ -433,8 +519,12 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
       <Text size="sm">Не удалось загрузить назначенную модель.</Text>
       <Button type="button" variant="subtle" onClick={() => refreshAccess.current()}>Повторить</Button>
     </Alert>}
-    {visibleAssignment && <AssignedAssemblyModel key={`model/${reportScope}`} assignment={visibleAssignment} offline={localModel}
-      dark={dark} onFailure={onAssetFailure} trackRequest={trackRequest} focusPartId={scanned?.partId ?? focusPartId}
-      focusPartKey={scanned?.key} scan={openScan} />}
+    {visibleAssignment && <ModelWorkspaceLayout ref={workspace} compact={compact} className="pero-assigned-assembly-view"
+      label="Просмотр назначенной модели" toolsSurface={toolsSurface}>
+      <AssignedAssemblyModel key={`model/${reportScope}`} assignment={visibleAssignment} offline={localModel}
+        dark={dark} onFailure={onAssetFailure} trackRequest={trackRequest} focusPartId={scanned?.partId ?? focusPartId}
+        focusPartKey={scanned?.key} scan={openScan} compact={compact} compactActions={compactActions}
+        fallbackActions={fallbackActions} viewportScan={viewportScan} sidebarNotices={sidebarNotices} />
+    </ModelWorkspaceLayout>}
   </main>;
 }

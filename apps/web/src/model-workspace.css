@@ -1,0 +1,60 @@
+.model-workspace-scene { display: contents; }
+
+.workspace-panel.model-workspace.model-workspace-desktop {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(17rem, 26vw, 22rem);
+  grid-template-rows: minmax(0, 1fr);
+  min-block-size: 0;
+}
+
+.model-workspace-desktop > .model-workspace-scene {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+.model-workspace-desktop .viewport {
+  display: flex;
+  flex-direction: column;
+}
+
+.model-workspace-desktop .viewport-toolbar {
+  position: relative;
+  inset: auto;
+  order: -1;
+  flex-wrap: wrap;
+  margin: 11px 11px 0;
+}
+
+.model-workspace-desktop .viewport-load,
+.model-workspace-desktop .movement-warnings,
+.model-workspace-desktop .viewer-popover:not(.part-popover, .part-context) {
+  position: relative;
+  inset: auto;
+  margin: 6px 11px 0;
+  align-self: flex-end;
+}
+
+.model-workspace-desktop .viewport-load { align-self: flex-start; }
+
+.model-workspace-tools {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  border-inline-start: 1px solid var(--line);
+  background: var(--sidebar);
+}
+
+.model-workspace-tools > .mantine-ScrollArea-root { flex: 1; min-block-size: 0; }
+.model-workspace-tools .cad-actions > :is(.button, .cad-revision, .mantine-Button-root) { max-inline-size: 100%; }
+
+.model-workspace .viewport .cad-viewport-utilities {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+}
+
+.model-workspace .cad-viewport-warning { color: var(--warning); }

@@ -1,5 +1,5 @@
 import { Alert, Button, Group, Paper, Stack, Text, Textarea } from '@mantine/core';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { feedbackTextLimit, type AssemblyFeedbackHistory } from '../../../packages/web-model/src/assembly-feedback-contract';
 import { ApiError, errorText } from './api';
@@ -11,8 +11,9 @@ import { queueOfflineAssemblyFeedback, readOfflineAssemblyFeedback, watchOffline
 
 const entryStatus = { pending: 'Ожидает отправки', sent: 'Передано мастеру', rejected: 'Сервис отклонил отправку' };
 
-export function AssemblyFeedbackDialog({ assignmentId, revisionId, number, accountKey, offline, onClose, trackRequest, onAccessFailure }:
+export function AssemblyFeedbackDialog({ assignmentId, revisionId, number, accountKey, offline, onClose, focusAfterClose, trackRequest, onAccessFailure }:
   AssemblyFeedbackTarget & { number: number; accountKey: string; offline: boolean; onClose: () => void;
+    focusAfterClose?: () => HTMLButtonElement | null;
     trackRequest: (signal: AbortSignal) => () => boolean; onAccessFailure: (failure: ApiError) => void }) {
   const [entries, setEntries] = useState<QueuedAssemblyFeedback[]>([]);
   const [history, setHistory] = useState<AssemblyFeedbackHistory>();
@@ -24,6 +25,13 @@ export function AssemblyFeedbackDialog({ assignmentId, revisionId, number, accou
   const write = useRef<AbortController | undefined>(undefined);
   const page = useRef<AbortController | undefined>(undefined);
   const delivered = entries.filter(entry => entry.state === 'sent').map(entry => entry.operationId).join('/');
+
+  useLayoutEffect(() => () => {
+    if (!focusAfterClose) return;
+    window.requestAnimationFrame(() => {
+      if (document.activeElement === document.body) focusAfterClose()?.focus({ preventScroll: true });
+    });
+  }, [focusAfterClose]);
 
   useEffect(() => {
     const abort = new AbortController();

@@ -40,8 +40,15 @@ let token;
 let embedToken;
 
 async function verifyMachiningNotice(page) {
-  const notice = page.getByRole('complementary', { name: 'Пропущенные обработки в 3D' });
+  const trigger = page.getByRole('button', { name: 'Предупреждения модели', exact: true });
+  const compact = await trigger.isVisible();
+  if (compact) await trigger.click();
+  const notice = page.getByRole('complementary', { name: 'Пропущенные обработки в 3D', exact: true });
   await notice.getByRole('listitem').filter({ hasText: partName }).waitFor();
+  if (compact) {
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: 'Предупреждения модели', exact: true }).waitFor({ state: 'hidden' });
+  }
 }
 
 async function waitForPaint(canvas, baseline) {
