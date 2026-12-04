@@ -246,6 +246,17 @@ it('при смене выбора обновляет материалы тол�
   expect(touched).toEqual(['drawer']);
 });
 
+it('выделяет выбранную деталь оттенком PERO и обновляет его при смене темы', async () => {
+  const f = fixture(false);
+  await f.attach();
+  const original = f.full.drawer.material;
+  f.viewer.setSelected('door');
+  expect(f.full.door.material.color.getHexString()).toBe('746e68');
+  f.viewer.setOptions({ ...initial, selected: 'door', dark: true });
+  expect(f.full.door.material.color.getHexString()).toBe('ada7a1');
+  expect(f.full.drawer.material).toBe(original);
+});
+
 it('на большой сенсорной сцене сохраняет выбор и скрытие и отключает объединение для специальных режимов', async () => {
   const panels = Array.from({ length: 128 }, (_, index) =>
     createPart(`small-${index}`, 'module', [index * 80, 0, 0], [index * 80 + 60, 80, 40]));

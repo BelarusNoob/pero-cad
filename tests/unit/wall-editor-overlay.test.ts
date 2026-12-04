@@ -1,4 +1,4 @@
-import { Box3, OrthographicCamera, Raycaster } from 'three';
+import { Box3, Mesh, MeshBasicMaterial, OrthographicCamera, Raycaster } from 'three';
 import { describe, expect, it } from 'vitest';
 import { createWallEditorOverlay, floorPointAt, readWallLengthMm } from '../../apps/web/src/wall-editor-overlay.js';
 import type { WallEditor } from '../../apps/web/src/planner-wall-editor-types.js';
@@ -81,5 +81,25 @@ describe('Слой рисования стен в 3D', () => {
     expect(readWallLengthMm(' 125,35 ')).toBeCloseTo(1253.5);
     expect(readWallLengthMm('0')).toBeUndefined();
     expect(readWallLengthMm('1e3')).toBeUndefined();
+  });
+
+  it('показывает выделение и черновик стены в палитре текущей темы', () => {
+    const overlay = createWallEditorOverlay();
+    try {
+      overlay.update({ ...edit, selectedWallId: 'a-b', draft: {
+        start: { xMm: 0, zMm: 2000 }, end: { xMm: 0, zMm: 0 },
+      } }, true);
+      function color(name: string) {
+        const mesh = overlay.group.getObjectByName(name);
+        if (!(mesh instanceof Mesh) || !(mesh.material instanceof MeshBasicMaterial)) throw new Error('Нет материала стены.');
+        return mesh.material.color.getHexString();
+      }
+      overlay.setDark(false);
+      expect(color('a-b')).toBe('746e68');
+      expect(color('wall-editor-draft')).toBe('0b1012');
+      overlay.setDark(true);
+      expect(color('a-b')).toBe('ada7a1');
+      expect(color('wall-editor-draft')).toBe('f3f0ec');
+    } finally { overlay.close(); }
   });
 });

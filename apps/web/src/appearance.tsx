@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useState } from 
 import type { ReactNode } from 'react';
 import { Alert, Checkbox, createTheme, defaultVariantColorsResolver, MantineProvider, Radio, Switch } from '@mantine/core';
 import type { CSSVariablesResolver, MantineColorsTuple, MantineTheme } from '@mantine/core';
+import { pero } from './pero-colors';
 
 type Appearance = 'light' | 'dark' | 'system';
 type AppearanceState = { theme: Appearance; setTheme: (theme: Appearance) => void; dark: boolean };
@@ -18,10 +19,6 @@ function primaryIndicatorContrast(theme: MantineTheme, { color, variant = 'fille
     (autoContrast ?? theme.autoContrast) ? primaryContrast : undefined;
 }
 
-const pero: MantineColorsTuple = [
-  '#FAF8F5', '#F3F0EC', '#E6E2DD', '#D3CEC8', '#ADA7A1',
-  '#918A84', '#746E68', '#55514D', '#333130', '#0B1012',
-];
 const gray: MantineColorsTuple = [
   '#FAF8F5', '#EEEAE4', '#E7E2DC', '#DBD6D0', '#C9C7C4',
   '#A9A39D', '#7C7670', '#615C57', '#44403C', '#292725',
