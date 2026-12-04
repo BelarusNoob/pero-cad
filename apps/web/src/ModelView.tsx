@@ -1,9 +1,9 @@
-import { ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, Kbd, NativeSelect, SimpleGrid, Stack, Switch, Tabs, Text, UnstyledButton } from '@mantine/core';
+import { ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, Kbd, Loader, NativeSelect, SimpleGrid, Stack, Switch, Tabs, Text, UnstyledButton, VisuallyHidden } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Focus, Hash, Keyboard, Layers3, ListFilter, ListTree,
+import { BookOpen, Box, BrickWall, Camera, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Focus, Hash, Keyboard, Layers3, ListFilter, ListTree,
   LoaderCircle, Maximize, Menu as MenuIcon, Minimize, Minus, Mouse, Plus, RotateCcw, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { DecorPanel } from './DecorPanel';
 import { Dialog } from './Dialog';
@@ -30,7 +30,7 @@ import { setMechanismOpen, type MotionTargets } from './viewer-motion';
 import { hideGroupLabel, toggleHideGroup } from './viewer-hide-groups';
 import { collectPanelAreas, summarizePanelArea } from './viewer-panel-area';
 import { useViewerFullscreen } from './useViewerFullscreen';
-import { ViewerTools } from './ViewerTools';
+import { useViewerSnapshot, ViewerTools } from './ViewerTools';
 import type { ViewerToolsSection } from './ViewerTools';
 import { ViewerMeasurement } from './ViewerMeasurement';
 import { motionGroups } from './viewer-tools';
@@ -206,6 +206,8 @@ export default function ModelView({
   const rulerOrigin = useRef<HTMLElement | null>(null);
   const panelPopover = useRef<HTMLDivElement>(null);
   const controller = useRef<ReturnType<typeof createViewer> | null>(null);
+  const canCapture = !plannerEditing && (viewer.phase === 'ready' || viewer.phase === 'preview' || viewer.phase === 'limited');
+  const { snapshot, saveSnapshot } = useViewerSnapshot(canCapture, captureView);
   const appliedComment = useRef<{ key: string; viewer: ReturnType<typeof createViewer> } | null>(null);
   const activeComment = reviewComment?.active;
   const reviewTextures = reviewAppearance?.textures;
@@ -913,8 +915,14 @@ export default function ModelView({
       <span><i>Ш</i>{millimetres(size[0])}</span><span><i>В</i>{millimetres(size[1])}</span><span><i>Г</i>{millimetres(size[2])}</span><small>мм</small>
     </div>}
   </>;
-  const renderTools = (section?: ViewerToolsSection, host?: HTMLElement) => <ViewerTools section={section} explosion={explosion} onExplosion={spreadParts} capture={captureView}
-    canCapture={viewer.phase === 'ready' || viewer.phase === 'preview' || viewer.phase === 'limited'}
+  const snapshotButtonProps = {
+    'aria-label': 'Сохранить снимок PNG',
+    'aria-disabled': !canCapture || snapshot === 'capturing',
+    'aria-busy': snapshot === 'capturing',
+    onClick: (event: ReactMouseEvent<HTMLButtonElement>) => { void saveSnapshot(event.currentTarget); },
+  };
+  const snapshotIcon = snapshot === 'capturing' ? <Loader size="xs" aria-hidden="true" /> : <Camera size={16} aria-hidden="true" />;
+  const renderTools = (section?: ViewerToolsSection, host?: HTMLElement) => <ViewerTools section={section} explosion={explosion} onExplosion={spreadParts}
     motions={motions} groups={relatedMotions} targets={motionTargets} onMotion={moveBlocks}
     rulerEnabled={rulerActive} rulerAvailable={rulerAvailable} rulerExplanation={rulerExplanation}
     onRuler={() => toggleRuler(host?.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? toolsButton.current)} authored={showAuthored}
@@ -929,8 +937,13 @@ export default function ModelView({
     role="group" aria-label="Ракурсы модели" data-viewport-obstacle>
     {views.map(option => <UnstyledButton key={option.id} type="button" aria-label={option.label} aria-pressed={view === option.id}
       onClick={() => changeView(option.id)}>{option.id === 'perspective' ? '3D' : option.label}</UnstyledButton>)}
-    <ActionIcon type="button" variant="subtle" className="fit-view" title="Вписать модель" aria-label="Вписать модель"
-      onClick={fitView}><Focus size={16} aria-hidden="true" /></ActionIcon>
+    <MantineGroup gap={3} wrap="nowrap">
+      <ActionIcon type="button" variant="subtle" className="fit-view" title="Вписать модель" aria-label="Вписать модель"
+        onClick={fitView}><Focus size={16} aria-hidden="true" /></ActionIcon>
+      <ActionIcon type="button" variant="subtle" size={29} p={0} title="Сохранить снимок PNG" {...snapshotButtonProps}>
+        {snapshotIcon}
+      </ActionIcon>
+    </MantineGroup>
   </MantineGroup>;
   const presentationControls = <Stack component="section" gap={4} className="viewer-presentation"
     aria-labelledby={`${panelId}-presentation`}>
@@ -978,11 +991,12 @@ export default function ModelView({
   const renderViewTools = (host?: HTMLElement) => <Stack gap="sm">
     {!host && <Stack component="section" gap={6} aria-labelledby={`${panelId}-views`}>
       <Text component="h4" size="sm" fw={650} id={`${panelId}-views`}>Ракурс</Text>
-      <SimpleGrid cols={2} spacing={6}>
+      <SimpleGrid cols={2} spacing={6} role="group" aria-label="Ракурсы модели">
         {views.map(option => <Button key={option.id} type="button" variant={view === option.id ? 'filled' : 'default'}
           aria-pressed={view === option.id} onClick={() => changeView(option.id)}>{option.label}</Button>)}
         <Button type="button" variant="default" leftSection={<Focus size={16} aria-hidden="true" />}
           onClick={fitView}>Вписать модель</Button>
+        <Button type="button" variant="default" leftSection={snapshotIcon} {...snapshotButtonProps}>Сохранить снимок PNG</Button>
       </SimpleGrid>
     </Stack>}
     {shadingSettings}
@@ -1109,6 +1123,8 @@ export default function ModelView({
 
   return <div className={`model-body${compactWorkspace ? ' model-body-compact' : ''}${desktopChrome ? ' model-body-desktop-tools' : ''}${fullscreen.active ? ' model-body-fullscreen' : ''}`}
     onKeyDown={handleViewerKey}>
+    {snapshot === 'capturing' && <VisuallyHidden role="status">Готовим снимок PNG…</VisuallyHidden>}
+    {snapshot === 'ready' && <VisuallyHidden role="status">Снимок PNG готов.</VisuallyHidden>}
     {sharedDesktopTools && desktopTools?.hosts.ruler && createPortal(renderTools('ruler', desktopTools.hosts.ruler), desktopTools.hosts.ruler)}
     {sharedDesktopTools && desktopTools?.hosts.view && createPortal(renderViewTools(desktopTools.hosts.view), desktopTools.hosts.view)}
     {sharedDesktopTools && desktopTools?.hosts.motion && createPortal(motionTools, desktopTools.hosts.motion)}
@@ -1281,6 +1297,7 @@ export default function ModelView({
         {panelContents}
       </div>)}
       <div className="viewport-footer">
+        {snapshot === 'failed' && <Text size="xs" role="alert" className="form-error">Не удалось сохранить снимок PNG.</Text>}
         {compactWorkspace && selectedGroupLabels}
         {!compactWorkspace && hideActions}
         {!compactWorkspace && areaActions}

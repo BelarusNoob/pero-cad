@@ -71,16 +71,22 @@ it('группирует подтверждённые движения по об
 });
 
 it('предлагает шкалу, сброс, снимок и названия подтверждённых движений', async () => {
-  const source = await readFile(new URL('../../apps/web/src/ViewerTools.tsx', import.meta.url), 'utf8').catch(() => '');
-  expect(source.includes('Разнесение деталей')).toBe(true);
-  expect(source).toContain('Сбросить разнесение');
-  expect(source).toContain('Сохранить снимок PNG');
-  expect(source).toMatch(/motion\.label/u);
+  const [tools, model] = await Promise.all([
+    readFile(new URL('../../apps/web/src/ViewerTools.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../../apps/web/src/ModelView.tsx', import.meta.url), 'utf8'),
+  ]);
+  expect(tools).toContain('Разнесение деталей');
+  expect(tools).toContain('Сбросить разнесение');
+  expect(model).toContain('Сохранить снимок PNG');
+  expect(tools).toMatch(/motion\.label/u);
 });
 
 it('сохраняет фокус на сбросе и кнопке снимка для закрытия панели по Escape', async () => {
-  const source = await readFile(new URL('../../apps/web/src/ViewerTools.tsx', import.meta.url), 'utf8');
-  expect(source.includes('disabled={explosion === 0}')).toBe(false);
-  expect(source).toContain("aria-disabled={!canCapture || snapshot === 'capturing'}");
-  expect(source).not.toContain("loading={snapshot === 'capturing'}");
+  const [tools, model] = await Promise.all([
+    readFile(new URL('../../apps/web/src/ViewerTools.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../../apps/web/src/ModelView.tsx', import.meta.url), 'utf8'),
+  ]);
+  expect(tools).not.toContain('disabled={explosion === 0}');
+  expect(model).toContain("'aria-disabled': !canCapture || snapshot === 'capturing'");
+  expect(model).not.toContain("loading={snapshot === 'capturing'}");
 });
