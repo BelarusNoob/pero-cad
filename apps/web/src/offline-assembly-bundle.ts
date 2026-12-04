@@ -11,6 +11,9 @@ const issue = () => new Error('Комплект не прошёл проверк
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const digest = /^[a-f0-9]{64}$/u;
 
+export const offlineNetworkWaitMs = 30_000;
+export const offlineNetworkTimeout = () => new DOMException('Сервис долго не передаёт данные офлайн-комплекта.', 'TimeoutError');
+
 type LocalEntry = { path: string; offset: number; bytes: number; crc: number; header: Uint8Array<ArrayBuffer> };
 type ReceivedFile = { bytes: number; chunkSha256: string[] };
 type WriteBlock = (path: string, index: number, blob: Blob) => Promise<void>;
@@ -74,16 +77,34 @@ class ArchiveReader {
   constructor(private reader: ReadableStreamDefaultReader<Uint8Array>, private signal: AbortSignal,
     private length?: number, private progress?: (received: number) => void) {}
 
+  private async nextChunk(): Promise<Uint8Array | undefined> {
+    let expired: DOMException | undefined;
+    const timer = setTimeout(() => {
+      expired = offlineNetworkTimeout();
+      void this.reader.cancel(expired).catch(() => undefined);
+    }, offlineNetworkWaitMs);
+    try {
+      while (true) {
+        const read = await this.reader.read();
+        this.signal.throwIfAborted();
+        if (expired) throw expired;
+        if (read.done) return;
+        if (read.value.length) return read.value;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async part(limit: number): Promise<Uint8Array | undefined> {
     this.signal.throwIfAborted();
-    while (!this.chunk.length) {
-      const read = await this.reader.read();
-      this.signal.throwIfAborted();
-      if (read.done) {
+    if (!this.chunk.length) {
+      const next = await this.nextChunk();
+      if (!next) {
         if (this.length !== undefined && this.received !== this.length) throw issue();
         return;
       }
-      this.chunk = read.value;
+      this.chunk = next;
       this.received += this.chunk.length;
       if (this.received > offlineBundleByteLimit || (this.length !== undefined && this.received > this.length)) throw issue();
       this.progress?.(this.received);
