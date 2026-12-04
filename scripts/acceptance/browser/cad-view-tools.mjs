@@ -135,11 +135,23 @@ async function checkPresentation(page, normalFrame) {
   };
   page.on('request', observe);
   try {
+    const numbers = page.getByRole('group', { name: 'Быстрые действия 3D', exact: true })
+      .getByRole('button', { name: 'Номера деталей', exact: true });
+    assert.equal(await numbers.getAttribute('aria-pressed'), 'false');
+    await numbers.press('Space');
+    assert.equal(await numbers.getAttribute('aria-pressed'), 'true');
+    const numbersTools = await toolsPanel(page);
+    const numbersDiff = await pixelDifference(page, normalFrame, await snapshot(page, numbersTools));
+    assert.ok(numbersDiff.changed > 16, `Номера деталей меняют кадр 3D (${JSON.stringify(numbersDiff)}).`);
+    await page.keyboard.press('Escape');
+    await numbersTools.waitFor({ state: 'hidden' });
+    await numbers.press('Space');
+    assert.equal(await numbers.getAttribute('aria-pressed'), 'false');
+
     const tools = await toolsPanel(page);
     await selectViewerTab(tools, 'Вид');
-    const changed = {};
-    for (const [label, enabled] of [['Контуры деталей', true], ['Сетка основания', true],
-      ['Номера деталей', false], ['Тени', false]]) {
+    const changed = { 'Номера деталей': numbersDiff.changed };
+    for (const [label, enabled] of [['Контуры деталей', true], ['Сетка основания', true], ['Тени', false]]) {
       const option = tools.getByRole('switch', { name: label, exact: true });
       assert.equal(await option.isChecked(), enabled);
       await option.press('Space');

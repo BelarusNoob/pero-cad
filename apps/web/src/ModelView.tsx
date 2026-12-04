@@ -1,6 +1,6 @@
 import { ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, Kbd, SimpleGrid, Stack, Switch, Tabs, Text, UnstyledButton } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Focus, Keyboard, Layers3, ListFilter, ListTree,
+import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Focus, Hash, Keyboard, Layers3, ListFilter, ListTree,
   LoaderCircle, Maximize, Menu as MenuIcon, Minimize, Minus, Mouse, Plus, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
@@ -820,7 +820,8 @@ export default function ModelView({
   const presentationControls = <Stack component="section" gap={4} className="viewer-presentation"
     aria-labelledby={`${panelId}-presentation`}>
     <Text component="h2" size="sm" fw={650} id={`${panelId}-presentation`}>Отображение</Text>
-    {presentationSwitches.map(([key, label]) => <Switch key={key} label={label} labelPosition="left" checked={presentation[key]}
+    {presentationSwitches.filter(([key]) => key !== 'partNumbers' || !compactWorkspace && !desktopChrome)
+      .map(([key, label]) => <Switch key={key} label={label} labelPosition="left" checked={presentation[key]}
       onChange={event => {
         const checked = event.currentTarget.checked;
         setPresentation(previous => ({ ...previous, [key]: checked }));
@@ -830,7 +831,7 @@ export default function ModelView({
   const edgeSize = compactWorkspace ? 44 : 36;
   const fullscreenControl = <ActionIcon ref={fullscreen.triggerRef} type="button" className="viewer-fullscreen-trigger"
     size={compactWorkspace || desktopChrome ? edgeSize : 32} variant={compactWorkspace || desktopChrome ? 'default' : 'subtle'}
-    title={fullscreenLabel} aria-label={fullscreenLabel} onClick={fullscreen.toggle}>
+    title={fullscreenLabel} aria-label={fullscreenLabel} data-viewport-obstacle={compactWorkspace || undefined} onClick={fullscreen.toggle}>
     {fullscreen.active ? <Minimize size={17} aria-hidden="true" /> : <Maximize size={17} aria-hidden="true" />}
   </ActionIcon>;
   const openShortcutHelp = () => {
@@ -964,7 +965,10 @@ export default function ModelView({
         {glbUrl && <button type="button" className="text-action" onClick={() => controller.current?.loadFullModel()}>Повторить загрузку</button>}</div>}
       {!wallActive && placementStatus && <p className="viewer-placement-status" role="status"
         data-placement-valid={placementStatus.valid} data-placement-wall={placementStatus.wallId}>{placementStatus.label}</p>}
-      {viewportActions}
+      {compactWorkspace && parts.length > 0 ? <MantineGroup className="viewer-compact-top-actions" gap={6} wrap="nowrap">
+        {viewportActions}
+        {fullscreenControl}
+      </MantineGroup> : viewportActions}
       {desktopChrome && parts.length > 0 && <ActionIcon ref={detailsButton} className="details-button viewer-structure-trigger"
         type="button" size={edgeSize} variant="default" aria-label="Структура модели" title="Структура модели" aria-expanded={panel === 'parts'}
         aria-controls={panel === 'parts' ? panelId : undefined} data-viewport-obstacle
@@ -972,7 +976,7 @@ export default function ModelView({
       {(compactWorkspace || desktopChrome) && parts.length > 0 && <div
         className={`viewer-quick-actions${desktopChrome ? ' viewport-toolbar viewer-desktop-actions' : ''}${desktopChrome && viewportActions ? ' viewer-desktop-actions-with-utilities' : ''}`}
         role="group" aria-label="Быстрые действия 3D" data-viewport-obstacle>
-        {fullscreenControl}
+        {!compactWorkspace && fullscreenControl}
         <ActionIcon type="button" size={edgeSize} variant="default" aria-label="Приблизить" title="Приблизить"
           onClick={() => controller.current?.zoomBy(1.2)}><Plus size={18} aria-hidden="true" /></ActionIcon>
         <ActionIcon type="button" size={edgeSize} variant="default" aria-label="Отдалить" title="Отдалить"
@@ -980,6 +984,11 @@ export default function ModelView({
         {motions.length > 0 && <ActionIcon type="button" size={edgeSize} variant="default"
           aria-label={allOpen ? 'Закрыть все блоки' : 'Открыть все блоки'} title={allOpen ? 'Закрыть все блоки' : 'Открыть все блоки'}
           onClick={toggleAllMotions}>{allOpen ? <DoorClosed size={18} aria-hidden="true" /> : <DoorOpen size={18} aria-hidden="true" />}</ActionIcon>}
+        <ActionIcon type="button" size={edgeSize} variant={presentation.partNumbers ? 'filled' : 'default'}
+          aria-label="Номера деталей" title="Номера деталей" aria-pressed={presentation.partNumbers}
+          onClick={() => setPresentation(previous => ({ ...previous, partNumbers: !previous.partNumbers }))}>
+          <Hash size={18} aria-hidden="true" />
+        </ActionIcon>
         <ActionIcon type="button" size={edgeSize} variant={panelStyle === 'xray' ? 'filled' : 'default'}
           aria-label="Рентген" title="Рентген" aria-pressed={panelStyle === 'xray'}
           onClick={toggleXray}><Eye size={18} aria-hidden="true" /></ActionIcon>

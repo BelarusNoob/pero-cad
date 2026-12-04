@@ -52,15 +52,13 @@ async function installReadOnlyFixture(context, base, failedRevision = false) {
     bounds: { min: [0, 0, 0], max: [1270, 400, 18] },
     materials: [{ id: board, name: 'Фанера', color: '#b59f76', kind: 'board', thickness: 18, unit: 'м²' }],
     importWarnings: [{ code: 'UNSUPPORTED_B3D_MACHINING', partId: 'left', count: 1 }],
+    motions: [{ id: 'left-drawer', label: 'Ящик', kind: 'drawer', base: 0,
+      tracks: [{ type: 'slide', partIds: ['left'], offset: [0, 0, 120] }] }],
     panels: parts.map((part, index) => ({ id: part.partId, name: part.name, role: 'loose', moduleId: 'm', materialId: board,
       plane: 'xy', min: [index * 650, 0, 0], max: [index * 650 + 620, 400, 18], holes: [], edges: [] })) };
   const project = { id: projectId, name: scene.name, kind: 'import', status: failedRevision ? 'failed' : 'ready', updatedAt,
     error: failedRevision ? failedRevisionError : null,
     revisions: [{ id: revisionId, number: 1, createdAt: updatedAt, sourceName: 'Контрольные панели.b3d', sourceFormat: 'b3d' }] };
-  if (failedRevision) {
-    scene.motions = [{ id: 'left-drawer', label: 'Ящик', kind: 'drawer', base: 0,
-      tracks: [{ type: 'slide', partIds: ['left'], offset: [0, 0, 120] }] }];
-  }
   const responses = new Map([
     ['/api/web/session', { authenticated: true, role: 'master', demoAvailable: false,
       organization: { id: 'responsive-fixture', name: 'Проверочная мастерская' } }],
@@ -151,15 +149,21 @@ async function expectViewportHelpClear(canvas, withSelection = false) {
       .map(line => Math.min(line.bottom, card.bottom) - Math.max(line.top, card.top)));
     const helpPassesPointer = lines.every(line =>
       document.elementFromPoint((line.left + line.right) / 2, (line.top + line.bottom) / 2) === element);
-    return { start, lines: lines.length, inside, card: !!card, overlap, helpPassesPointer };
+    const footer = card ? [...lines, card] : lines;
+    const quickActionsClear = [...viewport.querySelectorAll('.viewer-quick-actions button')].every(button => {
+      const box = button.getBoundingClientRect();
+      return footer.every(rect => rect.right <= box.left || rect.left >= box.right || rect.bottom <= box.top || rect.top >= box.bottom);
+    });
+    return { start, lines: lines.length, inside, card: !!card, overlap, helpPassesPointer, quickActionsClear };
   });
   assert.ok(measured.lines > 0 && measured.start >= 70 && measured.inside,
     `Текст подсказки полностью помещается справа от области осей (${JSON.stringify(measured)}).`);
   if (withSelection) {
     assert.ok(measured.card && measured.overlap === 0,
       `Карточка выбранной детали не перекрывает текст подсказки (${JSON.stringify(measured)}).`);
-    assert.ok(measured.helpPassesPointer, 'Текст подсказки пропускает указатель к холсту.');
   }
+  assert.ok(measured.helpPassesPointer, 'Указатель над подсказкой достигает холста.');
+  assert.ok(measured.quickActionsClear, 'Быстрые действия не перекрывают выбранную деталь и подсказку.');
   return measured;
 }
 
@@ -348,7 +352,9 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     assert.ok(await outlineLabel.isVisible(), 'Контуры можно переключить в боковой панели.');
     assert.ok(await tools.getByRole('switch', { name: 'Текстуры', exact: true }).isChecked());
     assert.equal(await tools.getByRole('switch', { name: 'Тени', exact: true }).isChecked(), false);
-    assert.equal(await tools.getByRole('switch', { name: 'Номера деталей', exact: true }).isChecked(), false);
+    const numbers = page.getByRole('group', { name: 'Быстрые действия 3D', exact: true })
+      .getByRole('button', { name: 'Номера деталей', exact: true });
+    assert.equal(await numbers.getAttribute('aria-pressed'), 'false');
     await outlines.click();
     assert.equal(await outlines.isChecked(), false);
     assert.ok(await grid.isChecked(), 'Выключение контуров сохраняет сетку.');
@@ -528,6 +534,23 @@ try {
   const toolsTrigger = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
   await page.getByRole('button', { name: 'Приблизить', exact: true }).tap();
   await page.getByRole('button', { name: 'Отдалить', exact: true }).tap();
+  const quickActions = page.getByRole('group', { name: 'Быстрые действия 3D', exact: true });
+  const numbers = quickActions.getByRole('button', { name: 'Номера деталей', exact: true });
+  assert.equal(await numbers.count(), 1, 'Номера деталей доступны у холста.');
+  assert.equal(await numbers.getAttribute('aria-pressed'), 'false');
+  await numbers.tap();
+  assert.equal(await numbers.getAttribute('aria-pressed'), 'true');
+  await numbers.tap();
+  assert.equal(await numbers.getAttribute('aria-pressed'), 'false');
+  const topActions = page.locator('.viewer-compact-top-actions');
+  const fullscreen = topActions.getByRole('button', { name: 'На весь экран', exact: true });
+  const exitFullscreen = topActions.getByRole('button', { name: 'Выйти из полноэкранного режима', exact: true });
+  await fullscreen.tap();
+  await page.locator('.model-body-fullscreen').waitFor();
+  await exitFullscreen.tap();
+  await page.locator('.model-body-fullscreen').waitFor({ state: 'hidden' });
+  assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas),
+    'Полноэкранный режим сохраняет тот же холст.');
   const quickXray = page.getByRole('button', { name: 'Рентген', exact: true });
   await quickXray.tap();
   assert.equal(await quickXray.getAttribute('aria-pressed'), 'true');
@@ -600,6 +623,14 @@ try {
   const selectedLight = await expectViewportHelpClear(canvas, true);
   await hidePart.tap({ trial: true });
   await capture('selection-320-light');
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await fitPage(page, 320);
+  await expectViewportHelpClear(canvas, true);
+  await hidePart.tap({ trial: true });
+  await capture('selection-320x568-light');
+  await page.setViewportSize({ width: 320, height: 780 });
 
   await mainMenu.tap();
   await menu.getByRole('menuitemradio', { name: 'Тёмная', exact: true }).tap();
