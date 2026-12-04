@@ -375,7 +375,7 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
   const base = useArchivedTextures(archive.data, readImage);
   const editor = useOwnerDecor(appearance && { ...appearance, editable: appearance.editable && !!archive.data && !archive.error,
     mode: 'import', saved: archive.data?.overrides ?? [] }, onExpired, base.textures);
-  const [motionPart, setMotionPart] = useState<Part>();
+  const [motionTarget, setMotionTarget] = useState<{ part: Part; motionId?: string }>();
   const commentView = useCommentFocus();
   const checksPanel = checks && <ProductionChecksDialog projectId={projectId} revision={revision}
     scene={model.data} onExpired={onExpired} {...checks} />;
@@ -401,12 +401,13 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
         viewportActions={(compactWorkspace || scanAction) && <Group gap={6} className="cad-viewport-utilities" data-viewport-obstacle>
           {compactWorkspace && <>{comments}{notices}</>}{scanAction}
         </Group>}
-        onMotionSettings={motions?.editable && !motions.busy && !editor.panel ? setMotionPart : undefined}
+        onMotionSettings={motions?.editable && !motions.busy && !editor.panel
+          ? (part, motionId) => setMotionTarget({ part, motionId }) : undefined}
         reviewComment={{ active: commentView.active }} />
     </Suspense>
     {editor.panel}
-    {motions?.editable && motionPart && <MotionSettings part={motionPart} scene={model.data}
-      busy={motions.busy} onSave={motions.onSave} onClose={() => setMotionPart(undefined)} />}
+    {motions?.editable && motionTarget && <MotionSettings {...motionTarget} scene={model.data}
+      busy={motions.busy} onSave={motions.onSave} onClose={() => setMotionTarget(undefined)} />}
     {textureEditor && <CadTextureFolder<CadProject> projectId={projectId} baseRevisionId={revision.id} scene={model.data}
       onExpired={onExpired} {...textureEditor} />}
   </>;
