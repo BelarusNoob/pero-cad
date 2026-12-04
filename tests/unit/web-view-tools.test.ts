@@ -19,22 +19,19 @@ it('распознаёт клавиши просмотра при двух ра�
   expect(viewerShortcut({ code: '', key: 'Escape', shiftKey: false })).toBeUndefined();
 });
 
-it('добавляет рентген в общую группу кнопок просмотра', () => {
+it.each([false, true])('оставляет одну быструю кнопку рентгена, компактный режим %s', compactWorkspace => {
   vi.stubGlobal('window', { location: { search: '' } });
   try {
     const markup = renderToStaticMarkup(createElement(MantineProvider, null, createElement(ModelView, {
-      dark: false,
+      compactWorkspace, dark: false,
       revision: { id: 'revision', number: 1, scene: {
         name: 'Шкаф', units: 'mm', modules: [{ id: 'm', name: 'Шкаф' }], materials: [],
         panels: [{ id: 'p', moduleId: 'm', materialId: 'board', name: 'Полка', plane: 'xy', min: [0, 0, 0], max: [400, 250, 18] }],
       } },
     })));
-    const shading = markup.match(/role="group" aria-label="Отображение панелей">(.*?)<\/div>/su)?.[1] ?? '';
-    const buttons = [...shading.matchAll(/<button\b(?=[^>]*type="button")(?=[^>]*aria-pressed="(true|false)")[^>]*>([^<]+)<\/button>/gu)]
-      .map(([, pressed, label]) => [label, pressed]);
-    expect(buttons).toEqual([
-      ['Каркас', 'false'], ['Белые панели', 'false'], ['Закрашенные панели', 'true'], ['Рентген', 'false'],
-    ]);
+    expect(markup).not.toMatch(/Отображение панелей|Каркас|Белые панели|Закрашенные панели/u);
+    const quickXray = [...markup.matchAll(/<button\b(?=[^>]*aria-label="Рентген")(?=[^>]*aria-pressed="false")[^>]*>/gu)];
+    expect(quickXray).toHaveLength(1);
   } finally { vi.unstubAllGlobals(); }
 });
 

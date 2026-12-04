@@ -32,6 +32,13 @@ export async function revealDesktopSection(page, name) {
   return panel;
 }
 
+async function revealCompactSection(page, panel, name) {
+  const tools = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
+  if (await tools.getAttribute('aria-expanded') !== 'true') await tools.click();
+  await panel.waitFor();
+  await selectViewerTab(panel, name);
+}
+
 export async function revealViewButton(page, name, section = 'Вид') {
   const desktop = await revealDesktopSection(page, section);
   const desktopControl = desktop?.getByRole('button', { name, exact: true });
@@ -39,10 +46,7 @@ export async function revealViewButton(page, name, section = 'Вид') {
   const panel = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
   const control = page.getByRole('button', { name, exact: true });
   if (await panel.isVisible() || !await control.isVisible()) {
-    const tools = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
-    if (await tools.getAttribute('aria-expanded') !== 'true') await tools.click();
-    await panel.waitFor();
-    await selectViewerTab(panel, section);
+    await revealCompactSection(page, panel, section);
     return panel.getByRole('button', { name, exact: true });
   }
   return control;
@@ -54,6 +58,44 @@ async function dismissViewTools(page) {
     await page.keyboard.press('Escape');
     await tools.waitFor({ state: 'hidden' });
   }
+}
+
+async function checkSurfaceOption(page, model, name) {
+  const panel = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
+  const option = panel.getByRole('region', { name: 'Отображение', exact: true }).getByRole('switch', { name, exact: true });
+  const canvas = model.locator('canvas').first();
+  const original = await canvas.elementHandle();
+  const reloads = [];
+  const observe = request => {
+    if (new URL(request.url()).pathname.endsWith('/glb')) reloads.push(request.url());
+  };
+  const frame = async () => {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    return canvas.screenshot({ animations: 'disabled' });
+  };
+  const setEnabled = async enabled => {
+    await revealCompactSection(page, panel, 'Вид');
+    assert.equal(await option.isChecked(), !enabled);
+    await option.press('Space');
+    assert.equal(await option.isChecked(), enabled);
+    await dismissViewTools(page);
+  };
+
+  page.on('request', observe);
+  try {
+    await dismissViewTools(page);
+    const initial = await frame();
+    await setEnabled(false);
+    const changed = await pixelDifference(page, initial, await frame());
+    assert.ok(changed.changed > 16, `«${name}» меняет кадр 3D (${JSON.stringify(changed)}).`);
+    await setEnabled(true);
+    const restored = await pixelDifference(page, initial, await frame());
+    assert.ok(restored.changed <= restored.pixels * .001 && restored.meanRgbDelta <= .015 && restored.alpha === 0,
+      `«${name}» восстанавливает кадр 3D (${JSON.stringify(restored)}).`);
+    assert.ok(await canvas.evaluate((current, initialCanvas) => current === initialCanvas, original));
+    assert.deepEqual(reloads, []);
+    return { changed, restored };
+  } finally { page.off('request', observe); }
 }
 
 export async function fingerprintFile(file) {
@@ -481,22 +523,22 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       }
     }
 
-    if (screenshots) {
-      await mkdir(screenshots, { recursive: true });
+    if (screenshots || skpImageTextureSha || b3dPreviewMesh) {
       await page.setViewportSize({ width: 390, height: 844 });
-      await model.locator('canvas').waitFor({ state: 'visible' });
-      await page.screenshot({ path: join(screenshots, 'cad-view-390.png'), animations: 'disabled' });
+      await model.locator('canvas').first().waitFor({ state: 'visible' });
+      if (screenshots) {
+        await mkdir(screenshots, { recursive: true });
+        await page.screenshot({ path: join(screenshots, 'cad-view-390.png'), animations: 'disabled' });
+      }
       if (skpImageTextureSha) {
         await page.setViewportSize({ width: 320, height: 780 });
         await (await revealViewButton(page, 'Сверху')).click();
-        await page.screenshot({ path: join(screenshots, 'cad-image-320.png'), animations: 'disabled' });
+        skpImage.textures = await checkSurfaceOption(page, model, 'Текстуры');
+        if (screenshots) await page.screenshot({ path: join(screenshots, 'cad-image-320.png'), animations: 'disabled' });
       }
       if (b3dPreviewMesh) {
-        await (await revealViewButton(page, 'Каркас')).click();
-        await dismissViewTools(page);
-        await page.screenshot({ path: join(screenshots, 'cad-edges-390.png'), animations: 'disabled' });
-        await (await revealViewButton(page, 'Закрашенные панели')).click();
-        await dismissViewTools(page);
+        nativeMesh.outlines = await checkSurfaceOption(page, model, 'Контуры деталей');
+        if (screenshots) await page.screenshot({ path: join(screenshots, 'cad-edges-390.png'), animations: 'disabled' });
       }
       await page.setViewportSize({ width: 1440, height: 900 });
     }

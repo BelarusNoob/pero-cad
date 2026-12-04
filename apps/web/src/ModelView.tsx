@@ -23,7 +23,7 @@ import type { ReviewCamera } from './review-camera';
 import { editableReviewParts } from './review-materials';
 import type { ReviewSurfaceTexture } from './review-materials';
 import { createViewer, viewerDisplayDefaults } from './three-viewer';
-import type { DisplayOptions, PanelStyle, ViewerContext, ViewerDimensions, ViewerDisplayPreferences, ViewerPick, ViewerState } from './three-viewer';
+import type { DisplayOptions, ViewerContext, ViewerDimensions, ViewerDisplayPreferences, ViewerPick, ViewerState } from './three-viewer';
 import type { CameraAngle } from './three-assets';
 import type { DecorItem, Motion, Part, Revision, Scene } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
@@ -48,12 +48,6 @@ const ArPlacementDialog = lazy(() => import('./ArPlacementDialog').then(module =
 type Group = keyof typeof groupNames;
 const allGroups = Object.keys(groupNames) as Group[];
 const shown = { board: true, front: true, back: true, component: true };
-const panelStyles: { id: PanelStyle; label: string }[] = [
-  { id: 'wire', label: 'Каркас' },
-  { id: 'white', label: 'Белые панели' },
-  { id: 'color', label: 'Закрашенные панели' },
-  { id: 'xray', label: 'Рентген' },
-];
 const presentationSwitches = [
   ['shadows', 'Тени'],
   ['outlines', 'Контуры деталей'],
@@ -153,8 +147,8 @@ export default function ModelView({
   const draftLength = draft && wallLengthMm(draft.start, draft.end);
   const manualLength = wallLengthInput !== undefined ? readWallLengthMm(wallLengthInput) : undefined;
   const [dimensions, setDimensions] = useState(true);
-  const [panelStyle, setPanelStyle] = useState<PanelStyle>('color');
-  const lastNonXrayPanelStyle = useRef<Exclude<PanelStyle, 'xray'>>('color');
+  const [xray, setXray] = useState(false);
+  const panelStyle = xray ? 'xray' : 'color';
   const [groups, setGroups] = useState(shown);
   const [hiddenGroups, setHiddenGroups] = useState(new Set<string>());
   const [selected, setSelected] = useState<string>();
@@ -258,7 +252,7 @@ export default function ModelView({
   const listedPanel = areaListId && panelAreas.has(areaListId) ? areaListId : areaOptions[0]?.value;
   const hasAuthored = !!scene?.authoredDimensions?.length;
   const showAuthored = authoredShown && hasAuthored;
-  const rulerAvailable = !plannerEditing && panelStyle !== 'wire' && viewer.parts > 0 && viewer.phase === 'ready';
+  const rulerAvailable = !plannerEditing && viewer.parts > 0 && viewer.phase === 'ready';
   const rulerExplanation = viewer.phase === 'limited' ? 'Точный замер доступен после загрузки полной 3D-модели.' : undefined;
   const rulerActive = rulerEnabled && rulerAvailable;
   const rulerScope = useMemo<RulerScope>(() => ({ revisionId: revision.id, pose: motionTargets }), [revision.id, motionTargets]);
@@ -626,13 +620,8 @@ export default function ModelView({
     controller.current?.fitView();
   }
 
-  function changePanelStyle(next: PanelStyle) {
-    if (next !== 'xray') lastNonXrayPanelStyle.current = next;
-    setPanelStyle(next);
-  }
-
   function toggleXray() {
-    changePanelStyle(panelStyle === 'xray' ? lastNonXrayPanelStyle.current : 'xray');
+    setXray(enabled => !enabled);
   }
 
   function toggleFasteners() {
@@ -1004,6 +993,8 @@ export default function ModelView({
   const presentationControls = <Stack component="section" gap={4} className="viewer-presentation"
     aria-labelledby={`${panelId}-presentation`}>
     <Text component="h2" size="sm" fw={650} id={`${panelId}-presentation`}>Отображение</Text>
+    {hasParts && <Switch label="Рентген" labelPosition="left" checked={xray}
+      onChange={event => setXray(event.currentTarget.checked)} />}
     {canToggleEnvironment && <Switch label="Окружение помещения" labelPosition="left" checked={environmentVisible}
       onChange={event => showEnvironment(event.currentTarget.checked)} />}
     {fasteners.length > 0 && !plannerEditing && <Switch label="Крепёж и фурнитура" labelPosition="left" checked={fastenersVisible}
@@ -1024,18 +1015,14 @@ export default function ModelView({
     title={fullscreenLabel} aria-label={fullscreenLabel} data-viewport-obstacle={compactWorkspace || undefined} onClick={fullscreen.toggle}>
     {fullscreen.active ? <Minimize size={17} aria-hidden="true" /> : <Maximize size={17} aria-hidden="true" />}
   </ActionIcon>;
+  const xrayControl = hasParts && <ActionIcon type="button" size={edgeSize} variant={xray ? 'filled' : 'default'}
+    aria-label="Рентген" title="Рентген" aria-pressed={xray}
+    onClick={toggleXray}><Eye size={18} aria-hidden="true" /></ActionIcon>;
   const openShortcutHelp = () => {
     if (panel === 'tools') closePanel();
     else dismissMenu();
     setShortcutHelp(true);
   };
-  const shadingSettings = !auxiliaryOnly && <Stack component="section" gap={6} role="group" aria-labelledby={`${panelId}-surfaces`}>
-    <Text component="h4" size="sm" fw={650} id={`${panelId}-surfaces`}>Отображение панелей</Text>
-    <SimpleGrid type="container" cols={{ base: 1, '18rem': 2 }} spacing={6} className="viewer-surface-options">
-      {panelStyles.map(style => <Button key={style.id} type="button" variant={style.id === panelStyle ? 'filled' : 'default'}
-        aria-pressed={style.id === panelStyle} onClick={() => changePanelStyle(style.id)}>{style.label}</Button>)}
-    </SimpleGrid>
-  </Stack>;
   const areaTools = panelAreas.size > 0 && !plannerEditing && <Stack component="section" gap={6}
     aria-labelledby={`${panelId}-panel-area`}>
     <Text component="h4" size="sm" fw={650} id={`${panelId}-panel-area`}>Площадь панелей</Text>
@@ -1061,7 +1048,6 @@ export default function ModelView({
         <Button type="button" variant="default" leftSection={snapshotIcon} {...snapshotButtonProps}>Сохранить снимок PNG</Button>
       </SimpleGrid>
     </Stack>}
-    {shadingSettings}
     {presentationControls}
     {areaTools}
     {(canShowDimensions || canToggleWalls || fasteners.length > 0 || credits.length > 0) &&
@@ -1168,7 +1154,6 @@ export default function ModelView({
     {compactActions?.project && <Tabs.Panel value="project" pt="sm">{compactActions.project(closePanel, getToolsTrigger)}</Tabs.Panel>}
     {compactActions?.analysis && <Tabs.Panel value="analysis" pt="sm">{compactActions.analysis(closePanel, getToolsTrigger)}</Tabs.Panel>}
   </Tabs> : <Stack gap="md">
-    {fullscreen.active && shadingSettings}
     {!auxiliaryOnly && renderTools()}
     {presentationControls}
     {areaTools}
@@ -1243,11 +1228,7 @@ export default function ModelView({
       <ArPlacementDialog key={revision.id} context={arContext}
         number={revision.number} onClose={() => setArRevision(undefined)} focusAfterClose={getArOrigin} />
     </Suspense>}
-    {!compactWorkspace && !desktopChrome && parts.length > 0 && <div className="model-commands">
-      <div className="model-shading" role="group" aria-label="Отображение панелей">
-        {panelStyles.map(style => <UnstyledButton key={style.id} type="button" aria-pressed={style.id === panelStyle}
-          onClick={() => changePanelStyle(style.id)}>{style.label}</UnstyledButton>)}
-      </div>
+    {!compactWorkspace && !desktopChrome && hasParts && (canToggleWalls || motions.length > 0) && <div className="model-commands">
       {canToggleWalls && <button className="button small secondary" type="button" onClick={toggleWalls}>
         <BrickWall size={16} aria-hidden="true" />{wallsVisible ? 'Скрыть стены' : 'Показать стены'}
       </button>}
@@ -1299,9 +1280,7 @@ export default function ModelView({
           onClick={() => setPresentation(previous => ({ ...previous, partNumbers: !previous.partNumbers }))}>
           <Hash size={18} aria-hidden="true" />
         </ActionIcon>}
-        {hasParts && <ActionIcon type="button" size={edgeSize} variant={panelStyle === 'xray' ? 'filled' : 'default'}
-          aria-label="Рентген" title="Рентген" aria-pressed={panelStyle === 'xray'}
-          onClick={toggleXray}><Eye size={18} aria-hidden="true" /></ActionIcon>}
+        {xrayControl}
         {compactWorkspace && hasParts && <ActionIcon ref={detailsButton} className="details-button" type="button" size={edgeSize} variant="default"
           aria-label="Детали редакции" title="Поиск детали" aria-haspopup="dialog" aria-expanded={panel === 'parts'}
           aria-controls={panel === 'parts' ? panelId : undefined}
@@ -1321,6 +1300,7 @@ export default function ModelView({
       {!compactWorkspace && !desktopChrome && <div className="viewport-toolbar">
         {cameraInToolbar && cameraPresets}
         {hasSceneObjects && <div className="view-tools">
+          {xrayControl}
           {credits.length > 0 && <button className="viewer-tool" type="button" aria-label="Модели и лицензии" title="Модели и лицензии"
             onClick={() => setCreditsOpen(true)}><BookOpen size={16} aria-hidden="true" /></button>}
           {canShowDimensions && <button type="button" className="viewer-tool" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}><Ruler size={16} /><span>Размеры</span></button>}

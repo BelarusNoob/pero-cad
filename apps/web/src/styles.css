@@ -20,9 +20,8 @@
   --accent-surface: #393633;
   --warning: #e4b674;
   --error: #f0a29a;
-  --viewport: #172027;
-  --viewport-glow: #24323b;
-  --viewport-dot: #8aa9b217;
+  --viewport: var(--bg);
+  --viewport-glow: var(--surface);
   --shadow: #0005;
   --code: var(--mantine-font-family-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace);
   background: var(--bg);
@@ -48,9 +47,6 @@
   --accent-surface: var(--mantine-color-pero-2, #E6E2DD);
   --warning: #7c501a;
   --error: #9a392e;
-  --viewport: #e7e0d6;
-  --viewport-glow: #f6f1e9;
-  --viewport-dot: #574c3c21;
   --shadow: #39342b25;
 }
 
@@ -154,16 +150,9 @@ svg { flex-shrink: 0; }
 
 .model-body { flex: 1; min-height: 0; padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 8px; }
 .model-commands { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
-.model-shading { flex: 0 0 auto; display: flex; flex-wrap: wrap; max-width: 100%; align-items: stretch; gap: 4px; }
-.model-shading button { flex: 0 0 auto; min-height: 31px; padding: 4px 9px; color: var(--muted); background: transparent; border: 1px solid var(--line-strong); border-radius: 6px; font-size: 11.5px; }
-.model-shading button:hover { background: var(--hover); color: var(--text); }
-.model-shading button:focus-visible { outline-offset: 1px; }
-.model-shading button[aria-pressed='true'] { color: var(--text); background: var(--raised); border-color: var(--quiet); }
 .motion-all { width: 115px; margin-left: auto; color: var(--accent-ink) !important; }
 .viewport { flex: 1; min-height: 0; position: relative; background-color: var(--viewport); border: 1px solid var(--line-strong); border-radius: 12px; isolation: isolate;
-  background-image: radial-gradient(var(--viewport-dot) 1px, transparent 1px), radial-gradient(ellipse at 47% 44%, var(--viewport-glow) 0%, var(--viewport) 75%);
-  background-position: center;
-  background-size: 22px 22px, 100% 100%; }
+  background-image: radial-gradient(ellipse at 48% 46%, var(--viewport-glow), var(--viewport) 80%); }
 .viewport-host, .dimension-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .viewport-host { overflow: hidden; border-radius: inherit; }
 .viewport-host canvas { width: 100%; height: 100%; display: block; cursor: grab; }
@@ -496,7 +485,6 @@ svg { flex-shrink: 0; }
   .workspace-tab svg { width: 14px; height: 14px; }
   .workspace-tab small { display: none; }
   .model-body { padding: 8px 7px 6px; }
-  .model-shading button { font-size: 11px; padding-inline: 4px; }
   .motion-all { width: 104px; padding-inline: 5px; }
   .view-tools span { display: none !important; }
   .viewport-toolbar { inset-inline: 6px; top: 7px; }

@@ -93,15 +93,15 @@ function visiblyChanged(diff, message) {
 
 async function checkXray(page, normalFrame) {
   const width = page.viewportSize().width;
-  const group = page.getByRole('group', { name: 'Отображение панелей', exact: true });
-  const xray = group.getByRole('button', { name: 'Рентген', exact: true });
   const revision = await modelOf(page).getAttribute('data-model-revision');
-  const insideTools = !await group.isVisible();
-  const alreadyOpen = insideTools ? await toolsPanel(page) : undefined;
-  await xray.press('Enter');
-  assert.equal(await xray.getAttribute('aria-pressed'), 'true');
+  const tools = await toolsPanel(page);
+  await selectViewerTab(tools, 'Вид');
+  const xray = tools.getByRole('region', { name: 'Отображение', exact: true })
+    .getByRole('switch', { name: 'Рентген', exact: true });
+  assert.equal(await xray.isChecked(), false);
+  await xray.press('Space');
+  assert.equal(await xray.isChecked(), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-  const tools = alreadyOpen ?? await toolsPanel(page);
   await selectViewerTab(tools, 'Линейка');
   assert.equal(await tools.getByRole('button', { name: 'Линейка', exact: true }).isEnabled(), true);
   await selectViewerTab(tools, 'Вид');
@@ -110,17 +110,16 @@ async function checkXray(page, normalFrame) {
   visiblyChanged(changed, 'Рентген должен заметно изменить изображение модели');
   await page.keyboard.press('Escape');
   await tools.waitFor({ state: 'hidden' });
-  const reopened = insideTools ? await toolsPanel(page) : undefined;
-  const opaque = group.getByRole('button', { name: 'Закрашенные панели', exact: true });
-  await opaque.click();
-  assert.equal(await opaque.getAttribute('aria-pressed'), 'true');
-  assert.equal(await xray.getAttribute('aria-pressed'), 'false');
-  const after = reopened ?? await toolsPanel(page);
-  const restored = await pixelDifference(page, normalFrame, await snapshot(page, after));
+  await toolsPanel(page);
+  await selectViewerTab(tools, 'Вид');
+  assert.equal(await xray.isChecked(), true);
+  await xray.press('Space');
+  assert.equal(await xray.isChecked(), false);
+  const restored = await pixelDifference(page, normalFrame, await snapshot(page, tools));
   assert.ok(restored.changed <= restored.pixels * .001 && restored.meanRgbDelta <= .015 && restored.alpha === 0,
-    `Переключение восстанавливает прежнее оформление (${JSON.stringify(restored)})`);
+    'Выключение рентгена восстанавливает прежнее оформление (' + JSON.stringify(restored) + ')');
   await page.keyboard.press('Escape');
-  await after.waitFor({ state: 'hidden' });
+  await tools.waitFor({ state: 'hidden' });
   assert.equal(await modelOf(page).getAttribute('data-model-revision'), revision);
   return { changed, transparentFrame };
 }

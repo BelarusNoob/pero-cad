@@ -70,7 +70,7 @@
   min-inline-size: 0;
   min-block-size: 0;
   border-inline-start: 1px solid var(--line);
-  background: var(--sidebar);
+  background: var(--surface);
 }
 
 .model-workspace-tools > .model-workspace-tabs {
@@ -93,7 +93,11 @@
   min-block-size: 44px;
   min-inline-size: 0;
   padding-inline: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
+.model-workspace-tabs .mantine-Tabs-tab:not([data-active]) { background: var(--bg); }
+.model-workspace-tabs .mantine-Tabs-tab:not([data-active]):hover { background: var(--hover); }
 .model-workspace-tabs .mantine-Tabs-tabLabel {
   line-height: 1.2;
   text-align: center;
