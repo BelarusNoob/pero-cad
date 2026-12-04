@@ -33,4 +33,11 @@ it('переходит из бирки только к проверенному 
     'https://cad.peromebel.by', signal)).rejects.toMatchObject({ status: 404 });
   expect(io.readOfflineFile).not.toHaveBeenCalled();
   expect(io.touchOfflinePackage).toHaveBeenCalledOnce();
+
+  const mayRead = vi.fn(() => false);
+  await expect(readOfflinePartLabel(key(revisionId), record.accountKey, 'https://cad.peromebel.by', signal, mayRead))
+    .rejects.toMatchObject({ status: 404 });
+  expect(mayRead).toHaveBeenCalledExactlyOnceWith('assigned', revisionId);
+  expect(io.readOfflineFile).not.toHaveBeenCalled();
+  expect(io.touchOfflinePackage).toHaveBeenCalledOnce();
 });

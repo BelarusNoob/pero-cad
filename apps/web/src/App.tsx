@@ -20,7 +20,7 @@ import { useCompactWorkspace } from './ModelWorkspaceLayout';
 import { readOfflineIdentity, setOfflineIdentity, useOfflineAssemblies, withOfflineRequestTimeout } from './offline-assembly';
 import { forgetAssemblyPushBinding } from './pwa-assembly-push';
 import { readOfflinePartLabel } from './offline-label';
-import { offlineAssemblerIdentity, restoreOfflineAssembler } from './offline-session';
+import { offlineAssemblerIdentity, restoreOfflineAssembler, useOfflineAssemblyAccess } from './offline-session';
 import { PwaHelp } from './PwaHelp';
 import { Brand } from './ProjectList';
 import { Workspace, loadModelView } from './Workspace';
@@ -363,8 +363,10 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   }, [failRead]);
   const offlineAssemblies = useOfflineAssemblies(offlineIdentity?.key,
     !offlineAssemblyActive && !starting && !switchingAccount, offlineAccessDenied);
+  const assemblyAccess = useOfflineAssemblyAccess(offlineIdentity?.key);
   const loadOfflineLabel = useCallback((key: string, signal: AbortSignal) =>
-    readOfflinePartLabel(key, offlineIdentity?.key, window.location.origin, signal), [offlineIdentity?.key]);
+    readOfflinePartLabel(key, offlineIdentity?.key, window.location.origin, signal, assemblyAccess.mayRead),
+  [offlineIdentity?.key, assemblyAccess.mayRead]);
 
   const refreshCompletedTurn = useCallback((projectId: string, turnId: string) => {
     const poll = workPoll.current;
@@ -819,7 +821,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       <Loader size="sm" /><Text size="sm">Загрузка…</Text>
     </div></main>;
   } else if (route.label !== undefined && signedIn && !confirming && !session?.mustChangePassword) {
-    content = <CadLabelPage key={route.label} labelKey={route.label} onHome={goHome} onExpired={failRead}
+    content = <CadLabelPage key={`${offlineIdentity?.key ?? ''}/${route.label}`} labelKey={route.label} onHome={goHome} onExpired={failRead}
       loadLabel={offlineAssemblyActive ? loadOfflineLabel : undefined}
       onOpen={result => {
         const part = result.label.kind === 'part' ? result.label.partId : undefined;
@@ -829,9 +831,9 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   } else if (assembler) {
     content = session?.mustChangePassword
       ? <ChangeTemporaryPassword busy={accountBusy} onChangePassword={changeTemporaryPassword} />
-      : <AssemblerWorkspace assignmentId={route.assignment} dark={dark} trackRequest={assemblyRequest} onExpired={failRead}
+      : <AssemblerWorkspace key={offlineIdentity?.key} assignmentId={route.assignment} dark={dark} trackRequest={assemblyRequest} onExpired={failRead}
         expectedRevisionId={route.revision} focusPartId={route.part}
-        offline={{ active: offlineAssemblyActive, ...offlineAssemblies }} feedbackAccountKey={offlineIdentity?.key}
+        offline={{ active: offlineAssemblyActive, ...offlineAssemblies }} feedbackAccountKey={offlineIdentity?.key} access={assemblyAccess}
         onAssignment={id => navigate({ assignment: id })} onAssignments={goHome} />;
   } else if (confirming) {
     content = <ConfirmEmail key={confirmationToken} token={confirmationToken}

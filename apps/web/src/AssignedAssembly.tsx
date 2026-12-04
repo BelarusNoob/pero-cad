@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { offlineTexturePath } from '../../../packages/web-model/src/assembly-offline-contract.js';
 import type { OfflinePackageRecord } from '../../../packages/web-model/src/assembly-offline-contract.js';
-import { ApiError, errorText, request } from './api';
+import { ApiError, errorText, request, unconfirmedResponse } from './api';
 import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
 import { AssemblyFeedbackDialog } from './AssemblyFeedbackDialog';
 import { exactOfflineAssignment, readOfflineAssemblyJson } from './assembly-offline-assets';
@@ -16,8 +16,9 @@ import { ImportMachiningNotice } from './ImportMachiningNotice';
 import type { PartLabelCandidate } from './label-scan-types';
 import type { CompactWorkspaceActions } from './ModelView';
 import { ModelToolsAside, ModelWorkspaceLayout, useCompactWorkspace } from './ModelWorkspaceLayout';
-import { readOfflineFile, touchOfflinePackage } from './offline-assembly';
+import { readOfflineFile, touchOfflinePackage, withOfflineRequestTimeout } from './offline-assembly';
 import type { OfflinePackageProgress } from './offline-assembly';
+import { isOfflineAssignment } from './offline-assembly-bundle';
 import { PartDrawingDialog } from './PartDrawingDialog';
 import type { PartDrawingTarget } from './part-drawing-api';
 import { ProductionSheetDialog } from './ProductionSheetDialog';
@@ -40,11 +41,17 @@ export type AssemblyAssignment = {
 
 const collectionPath = '/assembly/assignments';
 const assignmentPath = (id: string) => `${collectionPath}/${encodeURIComponent(id)}`;
+const accessWaitMs = 10_000;
 const ModelView = lazy(loadModelView);
 const LabelScanDialog = lazy(() => import('./LabelScanDialog').then(module => ({ default: module.LabelScanDialog })));
 
 export function readAssignments(signal: AbortSignal) {
-  return request<{ assignments: AssemblyAssignment[] }>(collectionPath, { signal, redirect: 'error' });
+  return withOfflineRequestTimeout(signal, async read => {
+    const result = await request<{ assignments: AssemblyAssignment[] }>(collectionPath, { signal: read, redirect: 'error' });
+    if (!Array.isArray(result.assignments) || !result.assignments.every(isOfflineAssignment))
+      throw new ApiError(200, 'Не удалось прочитать список назначений.');
+    return result;
+  }, accessWaitMs);
 }
 
 function accessDenied(failure: unknown): failure is ApiError {
@@ -208,14 +215,17 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focu
   </>;
 }
 
-type AssignmentAccess = { phase: 'loading' | 'unavailable' | 'denied' } | { phase: 'ready'; assignment: AssemblyAssignment };
+type AssignmentAccess = { phase: 'loading' | 'offline' | 'unavailable' | 'denied' } | { phase: 'ready'; assignment: AssemblyAssignment };
 
-export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, onAssignments, expectedRevisionId, focusPartId, offline, feedbackAccountKey }: {
+export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, onAssignments, onAccessRead, onAssetDenied, expectedRevisionId, focusPartId, offline,
+  feedbackAccountKey }: {
   assignmentId: string;
   dark: boolean;
   trackRequest: TrackAssignmentRequest;
   onExpired: SessionExpired;
   onAssignments: () => void;
+  onAccessRead: (id: string, allowed: boolean) => void;
+  onAssetDenied: (id: string, revisionId: string) => void;
   expectedRevisionId?: string;
   focusPartId?: string;
   offline?: { active: boolean; record?: OfflinePackageRecord; progress?: OfflinePackageProgress };
@@ -262,7 +272,8 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   const blockedRevision = useRef<string | undefined>(undefined);
   const denied = useRef(false);
   const refreshAccess = useRef<() => void>(() => {});
-  const offlineOnly = offline?.active === true;
+  const networkOffline = offline?.active === true;
+  const offlineOnly = networkOffline || access.phase === 'offline';
   const record = offline?.record;
   const cachedPackage = record?.manifest.assignment.id === assignmentId &&
     (feedbackAccountKey === undefined || record.accountKey === feedbackAccountKey) ? record : undefined;
@@ -273,7 +284,7 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
     return () => revisionId !== undefined && activeRevision.current === revisionId && current();
   }, [trackRequest]);
 
-  const hide = useCallback((phase: 'unavailable' | 'denied') => {
+  const hide = useCallback((phase: 'offline' | 'unavailable' | 'denied') => {
     activeRevision.current = undefined;
     setAccess({ phase });
   }, []);
@@ -281,6 +292,7 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   const onAssetFailure = useCallback((revisionId: string, failure: unknown) => {
     if (activeRevision.current !== revisionId) return;
     if (accessDenied(failure)) {
+      onAssetDenied(assignmentId, revisionId);
       blockedRevision.current = revisionId;
       hide('denied');
       if (failure.status === 401) {
@@ -290,7 +302,7 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
         refreshAccess.current();
       }
     } else hide('unavailable');
-  }, [hide, onExpired]);
+  }, [assignmentId, hide, onAssetDenied, onExpired]);
 
   const onSheetAccessFailure = useCallback((revisionId: string, failure: ApiError) => {
     if (failure.status === 409) refreshAccess.current();
@@ -303,62 +315,62 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   }, [onAssetFailure]);
 
   useLayoutEffect(() => {
-    if (offlineOnly) {
+    if (networkOffline) {
       activeRevision.current = undefined;
       return;
     }
-    blockedRevision.current = undefined;
-    denied.current = false;
     if (!assignmentId) {
       denied.current = true;
       hide('denied');
       return;
     }
+    if (denied.current) return;
     activeRevision.current = undefined;
-    setAccess({ phase: 'loading' });
+    if (!blockedRevision.current) setAccess({ phase: 'loading' });
     const scope = new AbortController();
     const current = trackRequest(scope.signal);
-    let checking: { read: AbortController; timeout: number } | undefined;
+    let checking: AbortController | undefined;
 
     function cancelCheck() {
-      if (!checking) return;
-      window.clearTimeout(checking.timeout);
-      checking.read.abort();
+      checking?.abort();
       checking = undefined;
     }
 
     function disconnected() {
       cancelCheck();
-      if (current() && !denied.current && !blockedRevision.current) hide('unavailable');
+      if (current() && !denied.current && !blockedRevision.current) hide('offline');
     }
 
     async function refresh() {
       if (!current() || checking || denied.current) return;
       if (!navigator.onLine) { disconnected(); return; }
       const read = new AbortController();
-      const timeout = window.setTimeout(disconnected, 10_000);
-      checking = { read, timeout };
+      checking = read;
       try {
-        const { assignment } = await request<{ assignment: AssemblyAssignment }>(assignmentPath(assignmentId), {
-          signal: read.signal, redirect: 'error',
-        });
+        const { assignment } = await withOfflineRequestTimeout(read.signal, active =>
+          request<{ assignment: AssemblyAssignment }>(assignmentPath(assignmentId), {
+            signal: active, redirect: 'error',
+          }), accessWaitMs);
         if (!current() || read.signal.aborted || denied.current) return;
+        if (!isOfflineAssignment(assignment)) throw new ApiError(200, 'Не удалось прочитать назначение.');
         if (assignment.id !== assignmentId) throw new ApiError(404, 'Назначение недоступно.');
         if (assignment.revision.id === blockedRevision.current) { hide('denied'); return; }
         blockedRevision.current = undefined;
         activeRevision.current = assignment.revision.id;
         observedRevision.current = assignment.revision.id;
+        onAccessRead(assignmentId, true);
         setAccess({ phase: 'ready', assignment });
       } catch (failure) {
         if (!current() || read.signal.aborted || denied.current) return;
         if (accessDenied(failure)) {
           denied.current = true;
+          onAccessRead(assignmentId, false);
           hide('denied');
           if (failure.status === 401) onExpired(failure);
-        } else hide('unavailable');
+        } else if (blockedRevision.current) hide('denied');
+        else hide(unconfirmedResponse(failure) ? 'offline' : 'unavailable');
       } finally {
-        window.clearTimeout(timeout);
-        if (checking?.read === read) checking = undefined;
+        if (checking === read) checking = undefined;
       }
     }
 
@@ -381,7 +393,7 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
       window.removeEventListener('offline', disconnected);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [assignmentId, feedbackAccountKey, hide, onExpired, trackRequest, offlineOnly]);
+  }, [assignmentId, feedbackAccountKey, hide, onAccessRead, onExpired, trackRequest, networkOffline]);
 
   const closed = !assignmentId || access.phase === 'denied' || offlineOnly && (denied.current || !!blockedRevision.current);
   const liveAssignment = access.phase === 'ready' && access.assignment.id === assignmentId && activeRevision.current === access.assignment.revision.id
