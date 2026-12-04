@@ -383,23 +383,40 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     const active = published.json();
     const guest = { authorization: `Bearer ${active.token}`, 'x-pero-review-id': active.review.id };
     const view = { position: [1, 2, 3], target: [0, 0, 0], up: [0, 1, 0], zoom: 1 };
-    const note = (ids: string[] | undefined, key: string) => app.inject({
+    const note = (ids: string[] | undefined, key: string, camera: object = view) => app.inject({
       method: 'POST', url: prefix + '/review/comments', headers: { ...guest, 'idempotency-key': key },
-      payload: { partId: part.id, text: 'Проверить дверцу открытой', view: { ...view, openMotionIds: ids } },
+      payload: { partId: part.id, text: 'Проверить дверцу открытой', view: { ...camera, openMotionIds: ids } },
     });
     expect((await note(['motion-not-in-revision'], 'outside-pose')).statusCode).toBe(422);
     expect((await note(['import-motion-b3d-path-' + '1'.repeat(214)], 'outside-long-pose')).statusCode).toBe(422);
     expect((await note([motionId, motionId], 'duplicate-pose')).statusCode).toBe(400);
     const placed = await note([motionId], 'visible-pose');
     expect(placed.statusCode).toBe(200);
-    expect(placed.json().comments[0].view.openMotionIds).toEqual([motionId]);
-    expect((await note(undefined, 'old-client-camera')).json().comments[1].view.openMotionIds).toBeUndefined();
+    expect(placed.json().comments[0].view).toStrictEqual({ ...view, openMotionIds: [motionId] });
+    expect((await note(undefined, 'old-client-camera')).json().comments[1].view).toStrictEqual(view);
+    const perspective = { ...view, zoom: 1.7, projection: 'perspective' };
+    const rotated = await note([], 'perspective-camera', perspective);
+    expect(rotated.statusCode, rotated.body).toBe(200);
+    expect(rotated.json().comments[2].view).toStrictEqual({ ...perspective, openMotionIds: [] });
+    expect((await note([], 'perspective-camera', perspective)).json()).toStrictEqual(rotated.json());
+    expect((await note(undefined, 'perspective-camera', perspective)).statusCode).toBe(409);
+    expect((await note([], 'perspective-camera', { ...view, zoom: perspective.zoom })).statusCode).toBe(409);
+    const defaultPose = await note(undefined, 'perspective-default-pose', perspective);
+    expect(defaultPose.statusCode, defaultPose.body).toBe(200);
+    expect(defaultPose.json().comments[3].view).toStrictEqual(perspective);
+    for (const projection of ['unknown', 'orthographic', null]) {
+      expect((await note([], 'invalid-projection', { ...view, projection })).statusCode).toBe(400);
+    }
+    const guestComments = await app.inject({ url: prefix + '/review/comments', headers: guest });
+    expect(guestComments.statusCode).toBe(200);
+    expect(guestComments.json()).toStrictEqual(defaultPose.json());
     const reset = await edit(after, null, 'owner-hinge-reset');
     expect(reset.statusCode).toBe(201);
     const current: Scene = (await app.inject({ url: rev(reset.json().project.revisions[0].id) + '/scene', headers: owner })).json();
     expect(current.motions ?? []).toEqual([]);
     const comments = await app.inject({ url: rev(after) + '/comments', headers: owner });
-    expect(comments.json().comments[0].view.openMotionIds).toEqual([motionId]);
+    expect(comments.statusCode).toBe(200);
+    expect(comments.json().comments).toStrictEqual(guestComments.json().comments);
     const remembered: Scene = (await app.inject({ url: prefix + '/review/scene', headers: guest })).json();
     expect(remembered.motions?.[0].id).toBe(motionId);
   });

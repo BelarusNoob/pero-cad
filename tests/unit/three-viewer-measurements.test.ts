@@ -4,9 +4,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createViewer } from '../../apps/web/src/three-viewer.js';
 import type { DisplayOptions, ViewerMeasurementPoint, ViewerState } from '../../apps/web/src/three-viewer.js';
 import type { Motion, Panel, Scene, SectionPlane, Vec3 } from '../../apps/web/src/types.js';
+import { snapMeasurement } from '../../apps/web/src/viewer-measurements.js';
 
+type Camera = T.OrthographicCamera | T.PerspectiveCamera;
 const hooks = vi.hoisted(() => ({
-  load: vi.fn(), preview: vi.fn(), render: vi.fn<(camera: T.OrthographicCamera, world: T.Scene) => void>(),
+  load: vi.fn(), preview: vi.fn(), render: vi.fn<(camera: Camera, world: T.Scene) => void>(),
   animate: vi.fn<(frame: ((time: number) => void) | null) => void>(), dom: vi.fn<(canvas: EventTarget) => void>(),
 }));
 
@@ -20,7 +22,7 @@ vi.mock('three', async importOriginal => {
     setClearColor() {}
     setSize() {}
     setAnimationLoop = hooks.animate;
-    render(world: T.Scene, camera: T.OrthographicCamera) {
+    render(world: T.Scene, camera: Camera) {
       world.updateMatrixWorld();
       camera.updateMatrixWorld();
       hooks.render(camera, world);
@@ -37,8 +39,8 @@ vi.mock('three/addons/controls/OrbitControls.js', async () => {
     target = new Vector3();
     mouseButtons = {};
     touches = {};
-    constructor(private readonly camera: T.OrthographicCamera) { super(); }
-    update() { this.camera.lookAt(this.target); return false; }
+    constructor(public object: Camera) { super(); }
+    update() { this.object.lookAt(this.target); return false; }
     dispose() {}
   }
   return { OrbitControls: Controls };
@@ -94,10 +96,10 @@ afterEach(() => {
 type TestRect = Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom' | 'width' | 'height'> & { selector?: string };
 
 function fixture(reducedMotion = true, width = 650, source = scene, controls?: readonly TestRect[],
-  wire?: T.LineSegments) {
+  wire?: T.LineSegments, height = 480) {
   vi.stubGlobal('window', Object.assign(new EventTarget(), { devicePixelRatio: 1, matchMedia: () => ({ matches: reducedMotion }) }));
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
-  const rect = { left: 30, top: 50, width, height: 480 };
+  const rect = { left: 30, top: 50, width, height };
   const viewport = controls && Object.assign(new EventTarget(), {
     querySelectorAll: (selector: string) => controls.filter(control => !control.selector || selector.includes(control.selector))
       .map(control => ({ getBoundingClientRect: () => control })),
@@ -158,6 +160,28 @@ function fixture(reducedMotion = true, width = 650, source = scene, controls?: r
   }
   return { viewer, preview, attach, rejectGlb, full, onSelect, paint, tap };
 }
+
+it('привязка перспективной линейки пересчитывает экранную долю ребра в мировую', () => {
+  const scene = new T.Group();
+  const geometry = new T.BufferGeometry().setAttribute('position',
+    new T.Float32BufferAttribute([0, 0, -1, 2, 0, -3, 0, 2, -1], 3));
+  const mesh = new T.Mesh(geometry);
+  const outline = new T.EdgesGeometry(geometry);
+  scene.add(mesh);
+  const camera = new T.PerspectiveCamera(45, 1, .001, 20);
+  const project = (point: T.Vector3) => {
+    const ndc = point.clone().project(camera);
+    return [ndc.x * 200, ndc.y * 200] as const;
+  };
+  const expected = new T.Vector3(.5, 0, -1.5);
+  const projected = project(expected);
+  const result = snapMeasurement('edge', { object: mesh, point: expected, distance: 1.5,
+    face: { a: 0, b: 1, c: 2, normal: new T.Vector3(), materialIndex: 0 } }, [projected[0], projected[1] + 2],
+  8, project, scene, () => outline, undefined, { near: camera.near, far: camera.far, depth: point => -point.z });
+  expect(result.snap).toBe('edge');
+  expect(result.point[0]).toBeCloseTo(500, 7);
+  expect(result.point[2]).toBeCloseTo(-1500, 7);
+});
 
 it('проверяет лучом только близкие кандидаты при выборе и замере в большой сцене', async () => {
   const scattered = Array.from({ length: 128 }, (_, index) => {
@@ -476,6 +500,35 @@ it('показывает отдельный контур, выбирает ег�
   expect(wire.visible).toBe(false);
   f.tap(wire, [0, 0, 0]);
   expect(onPick).toHaveBeenCalledTimes(2);
+});
+
+it('выбирает и измеряет наклонный перспективный отрезок по экранной близости', async () => {
+  const line = new T.LineSegments(new T.BufferGeometry()
+    .setAttribute('position', new T.Float32BufferAttribute([.01, 0, -1, .02, 0, -10], 3)).setIndex([1, 0]),
+  new T.LineBasicMaterial());
+  line.userData.partId = 'reference';
+  const source: Scene = { ...scene, panels: [], motions: undefined, authoredDimensions: undefined,
+    previewParts: [{ id: 'reference', name: 'Отрезок', moduleId: 'module', materialId: 'stock',
+      primitive: 'lines', role: 'component', appearanceEditable: false, min: [10, 0, -10_000], max: [20, 0, -1_000] }],
+  };
+  const f = fixture(true, 800, source, undefined, line, 800);
+  await f.attach();
+  expect(f.viewer.setReviewCamera({ projection: 'perspective', position: [0, 0, 0], target: [0, 0, -1],
+    up: [0, 1, 0], zoom: 1 }, 'reference')).toBe('bookmark');
+
+  f.tap(line, [0, 0, -1], { touch: true });
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'reference', touch: true }));
+  f.tap(line, [-.02, 0, -1]);
+  expect(f.onSelect).toHaveBeenLastCalledWith(undefined);
+
+  const onPick = vi.fn<(point: ViewerMeasurementPoint) => void>();
+  f.viewer.setMeasurementOptions({ enabled: true, showAuthored: false, points: [], onPick });
+  f.tap(line, [0, 0, -1]);
+  expect(onPick).toHaveBeenCalledOnce();
+  const hit = onPick.mock.lastCall![0];
+  expect(hit.snap).toBe('vertex');
+  expect(hit.point[0]).toBeCloseTo(20, 4);
+  expect(hit.point[2]).toBeCloseTo(-10_000, 4);
 });
 
 it('применяет местное сечение к самостоятельному отрезку и его привязкам', async () => {

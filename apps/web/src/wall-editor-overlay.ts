@@ -12,7 +12,7 @@ const floorPlane = new T.Plane(new T.Vector3(0, 1, 0), 0);
 const centimetres = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 const floorOrientation = new T.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
 
-export function floorPointAt(ray: T.Raycaster, camera: T.OrthographicCamera, rect: CanvasRect,
+export function floorPointAt(ray: T.Raycaster, camera: T.OrthographicCamera | T.PerspectiveCamera, rect: CanvasRect,
   clientX: number, clientY: number, depthSign: number): { point: WallPoint; toleranceMm: number } | undefined {
   if (rect.width <= 0 || rect.height <= 0) return;
   const x = (clientX - rect.left) / rect.width * 2 - 1;
@@ -22,7 +22,15 @@ export function floorPointAt(ray: T.Raycaster, camera: T.OrthographicCamera, rec
   ray.setFromCamera(new T.Vector2(x, y), camera);
   const onFloor = ray.ray.intersectPlane(floorPlane, new T.Vector3());
   if (!onFloor) return;
-  const toleranceMm = (camera.top - camera.bottom) * millimetresPerMetre * snapPixels / (rect.height * camera.zoom);
+  let toleranceMm: number;
+  if (camera instanceof T.PerspectiveCamera) {
+    const depth = -onFloor.clone().applyMatrix4(camera.matrixWorldInverse).z;
+    if (depth < camera.near || depth > camera.far) return;
+    const height = camera.getViewSize(depth, new T.Vector2()).y;
+    toleranceMm = height * millimetresPerMetre * snapPixels / rect.height;
+  } else {
+    toleranceMm = (camera.top - camera.bottom) * millimetresPerMetre * snapPixels / (rect.height * camera.zoom);
+  }
   return { point: { xMm: onFloor.x * millimetresPerMetre, zMm: onFloor.z * depthSign * millimetresPerMetre }, toleranceMm };
 }
 

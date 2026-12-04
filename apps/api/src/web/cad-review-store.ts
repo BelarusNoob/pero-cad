@@ -42,6 +42,7 @@ export interface CadReviewCommentView {
   position: [number, number, number];
   target: [number, number, number];
   up: [number, number, number];
+  projection?: 'perspective';
   zoom: number;
   openMotionIds?: string[];
 }

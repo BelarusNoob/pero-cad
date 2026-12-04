@@ -224,23 +224,27 @@ function commentView(value: unknown): CadReviewCommentView {
     return [input[0], input[1], input[2]];
   }
   if (!value || typeof value !== 'object') throw invalid();
-  const data = value as { position?: unknown; target?: unknown; up?: unknown; zoom?: unknown; openMotionIds?: unknown };
+  const data = value as { position?: unknown; target?: unknown; up?: unknown; zoom?: unknown;
+    projection?: unknown; openMotionIds?: unknown };
   const position = vector(data.position);
   const target = vector(data.target);
   const up = vector(data.up);
-  const { zoom } = data;
-  if (typeof zoom !== 'number' || !Number.isFinite(zoom) || zoom < .0001 || zoom > 10_000 ||
+  const { zoom, projection } = data;
+  if ((projection !== undefined && projection !== 'perspective') ||
+      typeof zoom !== 'number' || !Number.isFinite(zoom) || zoom < .0001 || zoom > 10_000 ||
       Math.hypot(...position.map((point, index) => point - target[index])) < .000001 || Math.hypot(...up) < .000001) {
     throw invalid();
   }
+  const view: CadReviewCommentView = { position, target, up, zoom };
+  if (projection === 'perspective') view.projection = projection;
   const pose = data.openMotionIds;
-  if (pose === undefined) return { position, target, up, zoom };
+  if (pose === undefined) return view;
   if (!Array.isArray(pose) || pose.length > 512 || pose.some((entry: unknown) =>
     typeof entry !== 'string' || entry.length < 1 || entry.length > 248 || entry.trim() !== entry ||
     /[\u0000-\u001f]/u.test(entry)) || new Set(pose).size !== pose.length) {
     throw new WebError(400, 'Не удалось сохранить положение дверец и ящиков.');
   }
-  return { position, target, up, zoom, openMotionIds: [...pose].sort() };
+  return { ...view, openMotionIds: [...pose].sort() };
 }
 
 export async function registerWebRoutes(app: FastifyInstance, pool: Pool, options: WebOptions) {

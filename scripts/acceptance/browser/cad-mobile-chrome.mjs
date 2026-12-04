@@ -284,6 +284,16 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     const originalCanvas = await canvas.elementHandle();
     const measured = await expectVisibleCanvas(canvas, 650);
     await fitPage(page, 1440);
+    const newViews = [['Перспектива', 'perspective'], ['Сзади', 'back'], ['Снизу', 'bottom']];
+    for (const [label, view] of newViews) {
+      const preset = page.getByRole('button', { name: label, exact: true });
+      assert.ok(await preset.isVisible(), `Доступен ракурс «${label}».`);
+      await preset.click();
+      await model.and(page.locator(`[data-camera-view="${view}"]`)).waitFor();
+    }
+    await page.getByRole('button', { name: 'Вписать модель', exact: true }).click();
+    await model.and(page.locator('[data-camera-view="bottom"]')).waitFor();
+    await page.getByRole('button', { name: 'Изометрия', exact: true }).click();
     const tools = page.getByRole('complementary', { name: 'Инструменты модели', exact: true });
     const sceneBox = await canvas.boundingBox();
     const toolsBox = await tools.boundingBox();
@@ -446,6 +456,12 @@ try {
   await toolsTrigger.and(page.locator(':focus')).waitFor();
   await (await revealViewButton(page, 'Изометрия')).tap();
   await model.and(page.locator('[data-camera-view="iso"]')).waitFor();
+  await (await revealViewButton(page, 'Перспектива')).tap();
+  await model.and(page.locator('[data-camera-view="perspective"]')).waitFor();
+  await (await revealViewButton(page, 'Вписать модель')).tap();
+  await toolPanel.waitFor({ state: 'hidden' });
+  await model.and(page.locator('[data-camera-view="perspective"]')).waitFor();
+  await (await revealViewButton(page, 'Изометрия')).tap();
 
   const commentTrigger = page.getByRole('button', { name: 'Комментарии', exact: true });
   await commentTrigger.tap();
