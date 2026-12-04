@@ -17,7 +17,7 @@ import { Chat } from './Chat';
 import { clearTabChatDrafts, loadChatDraft, removeChatDraft, saveChatDraft } from './chat-draft';
 import { Dialog } from './Dialog';
 import { useCompactWorkspace } from './ModelWorkspaceLayout';
-import { readOfflineIdentity, setOfflineIdentity, useOfflineAssemblies } from './offline-assembly';
+import { readOfflineIdentity, setOfflineIdentity, useOfflineAssemblies, withOfflineRequestTimeout } from './offline-assembly';
 import { forgetAssemblyPushBinding } from './pwa-assembly-push';
 import { readOfflinePartLabel } from './offline-label';
 import { offlineAssemblerIdentity, restoreOfflineAssembler } from './offline-session';
@@ -419,7 +419,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     const currentAccount = () => !abort.signal.aborted && account === sessionVersion.current;
     async function initialize() {
       try {
-        const found = await api.session(abort.signal);
+        const found = await withOfflineRequestTimeout(abort.signal, api.session, 10_000);
         if (!currentAccount()) return;
         const identity = offlineAssemblerIdentity(found);
         await setOfflineIdentity(identity).catch(() => undefined);
@@ -455,14 +455,26 @@ export function App({ confirmationToken, onCloseConfirmation }: {
 
   useEffect(() => {
     const disconnected = () => { if (offlineAssemblerIdentity(session)) setOfflineAssemblyActive(true); };
-    const connected = () => { if (offlineAssemblyActive) setStarting(true); };
     window.addEventListener('offline', disconnected);
-    window.addEventListener('online', connected);
-    return () => {
-      window.removeEventListener('offline', disconnected);
-      window.removeEventListener('online', connected);
+    return () => window.removeEventListener('offline', disconnected);
+  }, [session]);
+
+  useEffect(() => {
+    if (!offlineAssemblyActive) return;
+    const retryVisible = () => {
+      if (navigator.onLine && !document.hidden && !changingAccount.current) setStarting(true);
     };
-  }, [session, offlineAssemblyActive]);
+    window.addEventListener('online', retryVisible);
+    window.addEventListener('focus', retryVisible);
+    document.addEventListener('visibilitychange', retryVisible);
+    const interval = window.setInterval(retryVisible, 45_000);
+    return () => {
+      window.removeEventListener('online', retryVisible);
+      window.removeEventListener('focus', retryVisible);
+      document.removeEventListener('visibilitychange', retryVisible);
+      window.clearInterval(interval);
+    };
+  }, [offlineAssemblyActive]);
 
   // Загружаем код просмотра одновременно с данными проекта при открытии 3D.
   useEffect(() => {
