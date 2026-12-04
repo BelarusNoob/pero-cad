@@ -11,6 +11,10 @@ const hooks = vi.hoisted(() => ({
   load: vi.fn(), preview: vi.fn(), render: vi.fn<(world: T.Scene, camera: Camera) => void>(),
   createRenderer: vi.fn<(options: T.WebGLRendererParameters, canvas: HTMLCanvasElement) => void>(),
   animate: vi.fn<(frame: ((time: number) => void) | null) => void>(),
+  removeCanvas: vi.fn(),
+  disposeRenderer: vi.fn(),
+  forceContextLoss: vi.fn(),
+  getContext: vi.fn(),
   cameraChanged: vi.fn<() => void>(),
   damping: vi.fn<() => boolean>(),
   shadowFrame: vi.fn<(world: T.Scene) => void>(),
@@ -24,11 +28,12 @@ vi.mock('three', async importOriginal => {
     shadowMap = { enabled: false, autoUpdate: true, needsUpdate: false };
     sortObjects = true;
     setTransparentSort = hooks.transparentSort;
-    domElement = Object.assign(new EventTarget(), { style: {}, setAttribute() {}, remove() {}, width: 0, height: 0,
+    domElement = Object.assign(new EventTarget(), { style: {}, setAttribute() {}, remove: hooks.removeCanvas, width: 0, height: 0,
       ownerDocument: document });
     constructor(options: T.WebGLRendererParameters) { hooks.createRenderer(options, this.domElement as unknown as HTMLCanvasElement); }
     setPixelRatio(value: number) { this.pixelRatio = value; }
     getPixelRatio() { return this.pixelRatio; }
+    getContext() { return hooks.getContext() ?? { isContextLost: () => false, getExtension: () => null }; }
     setClearColor() {}
     setSize(width: number, height: number) {
       this.domElement.width = width * this.pixelRatio;
@@ -44,8 +49,8 @@ vi.mock('three', async importOriginal => {
       }
       hooks.render(world, camera);
     }
-    dispose() {}
-    forceContextLoss() {}
+    dispose = hooks.disposeRenderer;
+    forceContextLoss = hooks.forceContextLoss;
   }
   return { ...actual, WebGLRenderer: Renderer };
 });
@@ -172,6 +177,110 @@ function fixture(withPreview = true, reducedMotion = true, coarsePointer = false
 
 const position = (node: T.Object3D) => node.getWorldPosition(new T.Vector3());
 const sameVector = (actual: T.Vector3, expected: T.Vector3) => expect(actual.distanceTo(expected)).toBeLessThan(1e-9);
+
+it('закрывает готовый просмотр и освобождает его ресурсы без синхронного сброса WebGL', async () => {
+  const f = fixture();
+  await f.attach();
+  const releaseGeometry = vi.fn();
+  const releaseMaterial = vi.fn();
+  f.full.door.geometry.addEventListener('dispose', releaseGeometry);
+  f.full.door.material.addEventListener('dispose', releaseMaterial);
+
+  f.close();
+
+  expect(hooks.load.mock.lastCall?.[1].aborted).toBe(true);
+  expect(hooks.animate).toHaveBeenLastCalledWith(null);
+  expect(releaseGeometry).toHaveBeenCalledTimes(1);
+  expect(releaseMaterial).toHaveBeenCalledTimes(1);
+  expect(hooks.disposeRenderer).toHaveBeenCalledTimes(1);
+  expect(hooks.removeCanvas).toHaveBeenCalledTimes(1);
+  expect(hooks.forceContextLoss).not.toHaveBeenCalled();
+});
+
+it.each([
+  { outcome: 'завершённой очереди', ready: true, delay: 50 },
+  { outcome: 'просроченного ожидания', ready: false, delay: 12_000 },
+])('завершает освобождение контекста после $outcome', async ({ ready, delay }) => {
+  const f = fixture();
+  await f.attach();
+  const sync = {};
+  const loseContext = vi.fn();
+  const context = {
+    COLOR_BUFFER_BIT: 0x4000,
+    SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+    ALREADY_SIGNALED: 0x911a,
+    TIMEOUT_EXPIRED: 0x911b,
+    CONDITION_SATISFIED: 0x911c,
+    isContextLost: () => false,
+    getExtension: vi.fn(() => ({ loseContext })),
+    clear: vi.fn(),
+    fenceSync: vi.fn(() => sync),
+    flush: vi.fn(),
+    clientWaitSync: vi.fn(),
+    deleteSync: vi.fn(),
+  };
+  context.clientWaitSync.mockReturnValueOnce(context.TIMEOUT_EXPIRED)
+    .mockReturnValue(ready ? context.CONDITION_SATISFIED : context.TIMEOUT_EXPIRED);
+  hooks.getContext.mockReturnValue(context);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  try {
+    f.close();
+    expect(hooks.removeCanvas).toHaveBeenCalledTimes(1);
+    expect(context.clear).not.toHaveBeenCalled();
+    expect(context.fenceSync).not.toHaveBeenCalled();
+
+    vi.advanceTimersToNextTimer();
+
+    expect(context.clear).toHaveBeenCalledWith(context.COLOR_BUFFER_BIT);
+    expect(context.clear.mock.invocationCallOrder[0]).toBeLessThan(context.fenceSync.mock.invocationCallOrder[0]);
+    expect(context.fenceSync).toHaveBeenCalledWith(context.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    expect(context.flush).toHaveBeenCalledTimes(1);
+    expect(context.clientWaitSync).not.toHaveBeenCalled();
+    expect(loseContext).not.toHaveBeenCalled();
+
+    vi.advanceTimersToNextTimer();
+    vi.advanceTimersByTime(delay);
+
+    expect(context.clientWaitSync).toHaveBeenLastCalledWith(sync, 0, 0);
+    expect(context.deleteSync).toHaveBeenCalledExactlyOnceWith(sync);
+    expect(loseContext).toHaveBeenCalledTimes(ready ? 1 : 0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('освобождает текстуры декоров при закрытии просмотра и при поздней загрузке', async () => {
+  const pending = new Map<string, (texture: T.Texture) => void>();
+  const load = vi.spyOn(T.TextureLoader.prototype, 'load').mockImplementation((url, onLoad) => {
+    if (onLoad) pending.set(url, onLoad);
+    return new T.Texture();
+  });
+  const f = fixture();
+  await f.attach();
+  const thumbnail = new T.Texture(), full = new T.Texture(), late = new T.Texture();
+  const releaseThumbnail = vi.spyOn(thumbnail, 'dispose');
+  const releaseFull = vi.spyOn(full, 'dispose');
+  const releaseLate = vi.spyOn(late, 'dispose');
+
+  f.viewer.setPartPreview('door', { url: '/full', thumbUrl: '/thumb' });
+  pending.get('/thumb')!(thumbnail);
+  await vi.waitFor(() => expect(f.full.door.material.map).toBe(thumbnail));
+  pending.get('/full')!(full);
+  await vi.waitFor(() => expect(f.full.door.material.map).toBe(full));
+  expect(releaseThumbnail).not.toHaveBeenCalled();
+  f.viewer.setPartPreview('door', { url: '/late' });
+
+  f.close();
+  expect(releaseThumbnail).toHaveBeenCalledTimes(1);
+  expect(releaseFull).toHaveBeenCalledTimes(1);
+  expect(releaseLate).not.toHaveBeenCalled();
+  hooks.render.mockClear();
+  pending.get('/late')!(late);
+  await vi.waitFor(() => expect(releaseLate).toHaveBeenCalledTimes(1));
+  expect(hooks.render).not.toHaveBeenCalled();
+  expect(load).toHaveBeenCalledTimes(3);
+});
 
 it('объединяет изменения камеры в ближайший кадр отрисовки', () => {
   const f = fixture();

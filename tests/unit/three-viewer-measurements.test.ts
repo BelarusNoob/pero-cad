@@ -28,7 +28,7 @@ vi.mock('three', async importOriginal => {
       hooks.render(camera, world);
     }
     dispose() {}
-    forceContextLoss() {}
+    getContext() { return { isContextLost: () => false, getExtension: () => null }; }
   }
   return { ...actual, WebGLRenderer: Renderer };
 });
