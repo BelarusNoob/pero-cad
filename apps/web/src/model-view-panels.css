@@ -211,15 +211,6 @@
   pointer-events: none;
 }
 .viewer-quick-actions .mantine-ActionIcon-root { pointer-events: auto; }
-.model-body-compact .selected-part:has(> .mantine-Button-root) { flex-wrap: wrap; }
-.model-body-compact .selected-part:has(> .mantine-Button-root) > .selected-label { flex: 1 1 100%; }
-.model-body-compact .selected-part:has(> .mantine-Button-root) > .part-measures {
-  flex: 1 1 0;
-  min-inline-size: 0;
-  margin-inline-start: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 .model-body-desktop-tools {
   --viewer-edge-top: var(--viewer-fullscreen-top, 8px);
   --viewer-edge-left: var(--viewer-fullscreen-left, 8px);
@@ -343,6 +334,15 @@
 @media (orientation: portrait) {
   .model-body.model-body-compact > .viewport .viewport-footer {
     inset-inline-end: calc(var(--viewer-fullscreen-right, 8px) + 52px);
+  }
+  .model-body-compact .selected-part:has(> .mantine-Button-root) { flex-wrap: wrap; }
+  .model-body-compact .selected-part:has(> .mantine-Button-root) > .selected-label { flex: 1 1 100%; }
+  .model-body-compact .selected-part:has(> .mantine-Button-root) > .part-measures {
+    flex: 1 1 0;
+    min-inline-size: 0;
+    margin-inline-start: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 
