@@ -32,7 +32,7 @@ import { collectPanelAreas, summarizePanelArea } from './viewer-panel-area';
 import { quickHideParts } from './viewer-quick-hide';
 import { useViewerFullscreen } from './useViewerFullscreen';
 import { useViewerSnapshot, ViewerTools } from './ViewerTools';
-import type { ViewerToolsSection } from './ViewerTools';
+import type { NativeMotionRead, ViewerToolsSection } from './ViewerTools';
 import { ViewerMeasurement } from './ViewerMeasurement';
 import { motionGroups } from './viewer-tools';
 import type { ViewerMeasurementPoint } from './viewer-measurements';
@@ -83,7 +83,7 @@ export type CompactWorkspaceActions = Partial<Record<'drawings' | 'project' | 'a
 
 export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
-  onMotionSettings, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
+  onMotionSettings, nativeMotionRead, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
   roomVisibilityMode = 'environment', allowEmptyScene = false, focusPartId, focusPartKey, compactWorkspace = false,
   viewportActions, fallbackActions, compactActions,
 }: {
@@ -94,6 +94,7 @@ export default function ModelView({
   reviewAppearance?: { textures: ReadonlyMap<string, ReviewSurfaceTexture>; onEdit?: (part: Part) => void };
   reviewComment?: { onCreate?: (part: Part, view: ReviewCamera) => void; active?: { key: string; partId: string; view: ReviewCamera } };
   onMotionSettings?: (part: Part, motionId?: string) => void;
+  nativeMotionRead?: NativeMotionRead;
   onPartPick?: (part: Part | undefined) => void;
   onReady?: () => void;
   allowEmptyScene?: boolean;
@@ -968,7 +969,7 @@ export default function ModelView({
   };
   const snapshotIcon = snapshot === 'capturing' ? <Loader size="xs" aria-hidden="true" /> : <Camera size={16} aria-hidden="true" />;
   const renderTools = (section?: ViewerToolsSection, host?: HTMLElement) => <ViewerTools section={section} explosion={explosion} onExplosion={spreadParts}
-    motions={motions} groups={relatedMotions} targets={motionTargets} onMotion={moveBlocks}
+    motions={motions} groups={relatedMotions} targets={motionTargets} onMotion={moveBlocks} nativeMotionRead={nativeMotionRead}
     rulerEnabled={rulerActive} rulerAvailable={rulerAvailable} rulerExplanation={rulerExplanation}
     onRuler={() => toggleRuler(host?.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? toolsButton.current)} authored={showAuthored}
     authoredDimensions={scene.authoredDimensions} onAuthored={hasAuthored ? setAuthoredShown : undefined}

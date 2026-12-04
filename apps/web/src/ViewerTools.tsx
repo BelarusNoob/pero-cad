@@ -1,4 +1,4 @@
-import { Button, Checkbox, Slider, Stack, Text } from '@mantine/core';
+import { Button, Checkbox, Loader, Slider, Stack, Text } from '@mantine/core';
 import { RotateCcw, Scan } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { millimetres } from './format';
@@ -7,6 +7,9 @@ import type { MotionTargets } from './viewer-motion';
 import type { MotionGroup } from './viewer-tools';
 
 export type ViewerToolsSection = 'ruler' | 'view' | 'motion';
+export type NativeMotionRead = {
+  status: 'ready' | 'reading'; disabled: boolean; error?: string; read: (beforeNoop: () => void) => void;
+} | { status: 'done' };
 
 export function useViewerSnapshot(canCapture: boolean, capture: (signal: AbortSignal) => Promise<Blob | undefined>) {
   const [snapshot, setSnapshot] = useState<'idle' | 'capturing' | 'ready' | 'failed'>('idle');
@@ -57,7 +60,7 @@ export function useViewerSnapshot(canCapture: boolean, capture: (signal: AbortSi
 }
 
 export function ViewerTools({ explosion, onExplosion, motions, groups, targets, onMotion,
-  rulerEnabled, rulerAvailable, rulerExplanation, onRuler, authored, authoredDimensions, onAuthored, onAr, section }: {
+  rulerEnabled, rulerAvailable, rulerExplanation, onRuler, authored, authoredDimensions, onAuthored, onAr, section, nativeMotionRead }: {
   explosion: number;
   onExplosion: (value: number) => void;
   motions: readonly Motion[];
@@ -73,8 +76,11 @@ export function ViewerTools({ explosion, onExplosion, motions, groups, targets, 
   onAuthored?: (shown: boolean) => void;
   onAr?: () => void;
   section?: ViewerToolsSection;
+  nativeMotionRead?: NativeMotionRead;
 }) {
   const id = useId();
+  const motionPanel = useRef<HTMLElement>(null);
+  const readingNativeMotion = nativeMotionRead?.status === 'reading';
   const showRuler = !section || section === 'ruler';
   const showView = !section || section === 'view';
   const showMotion = !section || section === 'motion';
@@ -94,7 +100,21 @@ export function ViewerTools({ explosion, onExplosion, motions, groups, targets, 
         })}
       </ul>}
     </div>}
-    {showMotion && <section aria-labelledby={id + '-explosion'}>
+    {showMotion && nativeMotionRead && (nativeMotionRead.status === 'done'
+      ? <Text size="sm" role="status">Движения из БАЗИС прочитаны.</Text>
+      : <Stack gap={6}>
+        <Button type="button" variant="default" aria-disabled={readingNativeMotion || nativeMotionRead.disabled}
+          aria-busy={readingNativeMotion} leftSection={readingNativeMotion ? <Loader size="xs" aria-hidden="true" /> : undefined}
+          onClick={event => {
+            if (readingNativeMotion || nativeMotionRead.disabled) return;
+            const button = event.currentTarget;
+            nativeMotionRead.read(() => {
+              if (button.ownerDocument.activeElement === button) motionPanel.current?.focus({ preventScroll: true });
+            });
+          }}>Добавить движения из БАЗИС</Button>
+        {nativeMotionRead.error && <Text size="sm" role="alert" className="form-error">{nativeMotionRead.error}</Text>}
+      </Stack>)}
+    {showMotion && <section ref={motionPanel} tabIndex={nativeMotionRead ? -1 : undefined} aria-labelledby={id + '-explosion'}>
       <div className="viewer-tools-heading">
         <Text component="h4" size="sm" fw={650} id={id + '-explosion'}>Разнесение деталей</Text>
         <Text size="sm" className="muted">{explosion}%</Text>

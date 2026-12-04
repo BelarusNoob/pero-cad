@@ -25,7 +25,7 @@ import { CadAssemblyStore } from './cad-assembly-store.js';
 import { compressGlbOnSend } from './cad-asset-encoding.js';
 import { registerCadCuttingRoutes } from './cad-cutting-routes.js';
 import { CadCuttingStore } from './cad-cutting-store.js';
-import { createCadImportWorker } from './cad-import-worker.js';
+import { createCadImportGate, createCadImportWorker } from './cad-import-worker.js';
 import { registerCadLabelRoutes } from './cad-label-routes.js';
 import { CadLabelStore } from './cad-label-store.js';
 import { registerCadLibraryRoutes } from './cad-library-routes.js';
@@ -376,6 +376,8 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   }
 
   if (options.convertCadImport) {
+    const convertCadImport = options.convertCadImport;
+    const importGate = createCadImportGate();
     registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, 'design'),
       options.runtime.exportB3d, new CadPlannerSources(pool), options.callPlannerModel);
     const cad = new CadStore(pool, objects);
@@ -404,7 +406,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       },
     });
     registerCadTextureFolderRoutes(app, { cad, requireOwner: request => requireSession(request, 'write') });
-    const importWorker = createCadImportWorker(cad, options.convertCadImport);
+    const importWorker = createCadImportWorker(cad, convertCadImport, importGate);
     app.addHook('onReady', async () => { importWorker.start(); });
     app.addHook('onClose', async () => { await importWorker.stop(); });
     if (objects && options.cadObjectRoot) {
@@ -684,6 +686,19 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
           }
         });
         return reply.code(201).send({ project });
+      },
+    );
+    app.post<{ Params: { projectId: string }; Body: { baseRevisionId?: unknown } }>(
+      '/cad/projects/:projectId/native-motions', { bodyLimit: 1024 }, async request => {
+        const owner = await requireSession(request, 'write');
+        const projectId = id(request.params.projectId, 'Проект не найден.');
+        const baseRevisionId = id(stringValue(request.body?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
+        const project = await cad.readNativeMotions(owner, projectId, baseRevisionId, convertCadImport, read => {
+          const pending = importGate.queue(read);
+          if (!pending) throw new WebError(503, 'Сейчас обрабатываются другие модели. Повторите чтение движений позже.');
+          return pending;
+        });
+        return { project };
       },
     );
     app.get<{ Params: { projectId: string; revisionId: string } }>(

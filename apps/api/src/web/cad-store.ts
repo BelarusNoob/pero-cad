@@ -2,11 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalHash } from '@bazis/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { assignedRevisionScope, assignmentNotFound } from './cad-assembly-store.js';
+import type { CadImportConvert } from './cad-import-process.js';
 import { loadCadBytes, loadCadScene, openCadBytes, type CadObjects } from './cad-objects.js';
 import type { Readable } from 'node:stream';
 import { activeEmbedPublicationJoin } from './cad-review-store.js';
 import { WebError } from './types.js';
 import type { Scene } from './types.js';
+import { compatibleNativeMotionAdditions } from '../../../../packages/web-model/src/b3d-native-motion-refresh.js';
+import { maxImportedMotions } from '../../../../packages/web-model/src/imported-motion.js';
 import { isReviewDecorMaterial } from '../../../../packages/web-model/src/review-decor-material.js';
 
 export const CAD_UPLOAD_LIMIT = 32 * 1024 * 1024;
@@ -20,6 +23,9 @@ const appearanceDecorId = /^facade-[a-z0-9-]{1,56}$/u;
 const appearanceImageHash = /^[0-9a-f]{64}$/u;
 const expiredImport = 'Импорт прервался несколько раз. Загрузите файл повторно.';
 const staleRevision = 'Редакция проекта изменилась. Выберите актуальную и загрузите файл повторно.';
+const nativeMotionReadPrefix = 'server/native-motions-v1/';
+const staleMotionRevision = 'Редакция проекта изменилась. Выберите актуальную перед чтением движений.';
+const changedMotionSource = 'Исходный файл модели изменился. Откройте актуальную редакцию.';
 
 export type CadSourceFormat = 'b3d' | 'skp';
 export type CadImportStatus = 'queued' | 'running' | 'ready' | 'failed';
@@ -46,6 +52,7 @@ export interface CadRevision {
   createdAt: string;
   sourceName: string;
   sourceFormat: CadSourceFormat;
+  nativeMotionsRead?: true;
 }
 
 export interface CadProject extends CadProjectSummary {
@@ -80,7 +87,8 @@ export interface CadImportJob {
 
 export type CadStreamImportJob = Omit<CadImportJob, 'source'> & { source: Buffer | Readable };
 
-export type CadImportOutcome = { scene: Scene; glb: Buffer } | { error: string };
+export type CadImportOutcome = { scene: Scene; glb: Buffer; nativeMotionsRead?: true } | { error: string };
+type ScheduleNativeMotionRead = (read: () => Promise<Scene>) => Promise<Scene>;
 export type CadAssetKind = 'scene' | 'glb' | 'source';
 export interface CadRevisionAsset {
   data: Scene | Buffer;
@@ -132,6 +140,7 @@ type ProjectRow = {
 };
 type ProjectDetailRow = ProjectRow & { error: string | null; revisions: CadRevision[] };
 type Queryable = Pick<Pool, 'query'>;
+type ImportedRevisionWriteOptions = { modelSha256?: string; nativeMotionJobId?: string };
 type AppearanceScope = { owner: string; projectId: string } | { reviewId: string; embedId?: string } |
   { sessionHash: string; assignmentId: string };
 
@@ -153,6 +162,11 @@ function summary(row: ProjectRow): CadProjectSummary {
 
 export function cadImportFingerprintPrefix(input: CadImportIdentity): string {
   return JSON.stringify([input.projectId ?? null, input.baseRevisionId ?? null, input.sourceName, input.sourceFormat]);
+}
+
+function nativeMotionReadIdentity(projectId: string, importJobId: string, sourceSha256: string) {
+  const requestKey = nativeMotionReadPrefix + importJobId;
+  return { requestKey, requestHash: canonicalHash({ requestKey, projectId, sourceSha256 }) };
 }
 
 function safeError(value: string) {
@@ -186,6 +200,8 @@ function invalidPreparedAppearance(): WebError {
 }
 
 export class CadStore {
+  private readonly nativeMotionReads = new Map<string, Promise<CadProject>>();
+
   constructor(private readonly pool: Pool, private readonly objects?: CadObjects) {}
 
   async list(owner: string): Promise<CadProjectSummary[]> {
@@ -292,7 +308,7 @@ export class CadStore {
       }
       if (unbound.size) throw new WebError(422, 'Для выбранного исходного материала нет доступных поверхностей.');
       await this.saveOwnerAppearance(client, owner, projectId, baseRevisionId, requested, prepared);
-    }, modelSha256);
+    }, { modelSha256 });
   }
 
   async setImportedMotion(owner: string, projectId: string, baseRevisionId: string, requestKey: string,
@@ -303,10 +319,100 @@ export class CadStore {
     });
   }
 
+  readNativeMotions(owner: string, projectId: string, baseRevisionId: string,
+    convert: CadImportConvert, schedule?: ScheduleNativeMotionRead): Promise<CadProject> {
+    const key = JSON.stringify([owner, projectId, baseRevisionId]);
+    const running = this.nativeMotionReads.get(key);
+    if (running) return running;
+    const pending = this.refreshNativeMotions(owner, projectId, baseRevisionId, convert, schedule)
+      .finally(() => { this.nativeMotionReads.delete(key); });
+    this.nativeMotionReads.set(key, pending);
+    return pending;
+  }
+
+  private async refreshNativeMotions(owner: string, projectId: string, baseRevisionId: string,
+    convert: CadImportConvert, schedule?: ScheduleNativeMotionRead) {
+    const { rows } = await this.pool.query<{
+      import_job_id: string; source_format: CadSourceFormat; source_sha256: string;
+      is_current: boolean; same_import: boolean; import_pending: boolean; marker_hash: string | null;
+    }>(`
+      SELECT j.id AS import_job_id, j.source_format,
+        COALESCE(j.source_object_sha256, encode(sha256(j.source),'hex')) AS source_sha256,
+        head.id=r.id AS is_current, head.import_job_id=j.id AS same_import,
+        marker.request_hash AS marker_hash,
+        EXISTS (SELECT 1 FROM cad_import_jobs active WHERE active.project_id=p.id AND active.status IN ('queued','running')) AS import_pending
+      FROM cad_projects p
+      JOIN cad_revisions r ON r.project_id=p.id AND r.id=$3 AND r.kind='import'
+      JOIN cad_import_jobs j ON j.project_id=p.id AND j.id=r.import_job_id AND j.status='ready'
+      JOIN LATERAL (
+        SELECT id, import_job_id FROM cad_revisions WHERE project_id=p.id ORDER BY number DESC LIMIT 1
+      ) head ON true
+      LEFT JOIN cad_owner_appearance_requests marker ON marker.owner_key=p.owner_key
+        AND marker.project_id=p.id AND marker.request_key=$4 || j.id::text
+      WHERE p.owner_key=$1 AND p.id=$2 AND p.kind='import'
+    `, [owner, projectId, baseRevisionId, nativeMotionReadPrefix]);
+    const source = rows[0];
+    if (!source) throw new WebError(404, 'Редакция не найдена.');
+    if (source.source_format !== 'b3d') throw new WebError(415, 'Чтение движений доступно только для моделей B3D.');
+    const { requestKey, requestHash } = nativeMotionReadIdentity(projectId, source.import_job_id, source.source_sha256);
+    if (source.marker_hash && source.same_import) {
+      if (source.marker_hash !== requestHash) throw new WebError(409, changedMotionSource);
+      return this.project(owner, projectId);
+    }
+    if (!source.is_current) throw new WebError(409, staleMotionRevision);
+    if (source.import_pending) throw new WebError(409, 'Модель уже обрабатывается.');
+
+    const read = () => this.decodeMotionSource(owner, projectId, baseRevisionId, source.import_job_id, source.source_sha256, convert);
+    const decoded = await (schedule ? schedule(read) : read());
+    return this.writeImportedRevision(owner, projectId, baseRevisionId, requestKey, requestHash, 'открывания', async (client, scene) => {
+      const available = maxImportedMotions - (scene.motions?.length ?? 0);
+      if (available <= 0) return;
+      const candidates = compatibleNativeMotionAdditions(scene, decoded);
+      if (!candidates.length) return;
+      const reset = await this.nativeMotionResets(client, owner, projectId, source.import_job_id,
+        candidates.map(candidate => candidate.targetId));
+      const added = candidates.filter(candidate => !reset.has(candidate.targetId)).slice(0, available).map(candidate => candidate.motion);
+      if (added.length) await this.appendDerivedRevision(client, projectId, baseRevisionId,
+        { scene: { ...scene, motions: [...(scene.motions ?? []), ...added] } });
+    }, { modelSha256: source.source_sha256, nativeMotionJobId: source.import_job_id });
+  }
+
+  private async decodeMotionSource(owner: string, projectId: string, revisionId: string,
+    jobId: string, sourceSha256: string, convert: CadImportConvert): Promise<Scene> {
+    const row = await this.revisionAssetRow(owner, projectId, revisionId, 'source');
+    const inline = row.inline as Buffer | null;
+    const digest = row.object_sha256 ?? (inline && createHash('sha256').update(inline).digest('hex'));
+    if (digest !== sourceSha256 || row.sourceFormat !== 'b3d') throw new WebError(409, changedMotionSource);
+    const source = await openCadBytes(this.objects, inline, row.object_sha256);
+    try {
+      if (!source.size || source.size > CAD_RESUMABLE_LIMIT)
+        throw new WebError(422, 'Размер сохранённого B3D выходит за допустимые пределы.');
+      const result = await convert({ id: jobId, leaseToken: randomUUID(), sourceName: row.sourceName,
+        sourceFormat: 'b3d', source: source.data });
+      if ('error' in result) throw new WebError(422, safeError(result.error));
+      return result.scene;
+    } finally {
+      if (!Buffer.isBuffer(source.data)) source.data.destroy();
+    }
+  }
+
+  private async nativeMotionResets(client: PoolClient, owner: string, projectId: string, importJobId: string, targets: readonly string[]) {
+    const { rows: [history] } = await client.query<{ revisions: string[]; hashes: string[] }>(`
+      SELECT ARRAY(SELECT id FROM cad_revisions WHERE project_id=$2 AND import_job_id=$3) AS revisions,
+        ARRAY(SELECT request_hash FROM cad_owner_appearance_requests WHERE owner_key=$1 AND project_id=$2) AS hashes
+    `, [owner, projectId, importJobId]);
+    const hashes = new Set(history.hashes);
+    return new Set(targets.filter(targetId => history.revisions.some(baseRevisionId => hashes.has(canonicalHash({
+      operation: 'motion', projectId, baseRevisionId, change: { targetId, motion: null },
+    })))));
+  }
+
   private async writeImportedRevision(owner: string, projectId: string, baseRevisionId: string, requestKey: string,
     requestHash: string, subject: 'декора' | 'открывания', apply: (client: PoolClient, scene: Scene) => Promise<void>,
-    modelSha256?: string): Promise<CadProject> {
-    if (!/^[a-z0-9._:-]{1,128}$/iu.test(requestKey))
+    { modelSha256, nativeMotionJobId }: ImportedRevisionWriteOptions = {}): Promise<CadProject> {
+    const validKey = nativeMotionJobId === undefined ? /^[a-z0-9._:-]{1,128}$/iu.test(requestKey)
+      : requestKey === nativeMotionReadPrefix + nativeMotionJobId;
+    if (!validKey)
       throw new WebError(400, 'Для сохранения требуется заголовок Idempotency-Key.');
     return this.transaction(async client => {
       // Прежний журнал остаётся общим для точных повторов обеих правок.
@@ -327,19 +433,22 @@ export class CadStore {
       );
       if (!gate[0] || gate[0].paused) throw new WebError(503, 'Сайт обновляется. Повторите сохранение через минуту.');
       await this.lockProjectForImport(client, owner, projectId, baseRevisionId,
-        `Редакция проекта изменилась. Выберите актуальную перед сохранением ${subject}.`);
+        nativeMotionJobId ? staleMotionRevision : `Редакция проекта изменилась. Выберите актуальную перед сохранением ${subject}.`);
       const { rows: source } = await client.query<{
         scene: Scene | null; scene_object_sha256: string | null; source_sha256: string | null;
+        import_job_id: string; source_format: CadSourceFormat;
       }>(`
-        SELECT r.scene, r.scene_object_sha256,
+        SELECT r.scene, r.scene_object_sha256, r.import_job_id, j.source_format,
           CASE WHEN $3::boolean THEN COALESCE(j.source_object_sha256, encode(sha256(j.source),'hex')) END AS source_sha256
         FROM cad_revisions r
         JOIN cad_import_jobs j ON j.project_id=r.project_id AND j.id=r.import_job_id AND j.status='ready'
         WHERE r.project_id=$1 AND r.id=$2 AND r.kind='import'
       `, [projectId, baseRevisionId, modelSha256 !== undefined]);
       if (!source[0]) throw new WebError(404, 'Редакция не найдена.');
+      if (nativeMotionJobId && (source[0].import_job_id !== nativeMotionJobId || source[0].source_format !== 'b3d'))
+        throw new WebError(409, changedMotionSource);
       if (modelSha256 !== undefined && source[0].source_sha256 !== modelSha256) {
-        throw new WebError(409, 'Пакет текстур относится к другому исходному файлу модели.');
+        throw new WebError(409, nativeMotionJobId ? changedMotionSource : 'Пакет текстур относится к другому исходному файлу модели.');
       }
       await apply(client, await loadCadScene(this.objects, source[0].scene, source[0].scene_object_sha256));
       await client.query(`
@@ -455,6 +564,7 @@ export class CadStore {
   }
 
   async finishImport(job: Pick<CadImportJob, 'id' | 'leaseToken'>, result: CadImportOutcome): Promise<boolean> {
+    const nativeMotionsRead = !('error' in result) && result.nativeMotionsRead === true;
     const prepared = 'error' in result ? { error: safeError(result.error) }
       : await this.prepareImportedProjection(result).catch(error => this.retryStorageFailure(job, error));
     return this.transaction(async client => {
@@ -465,11 +575,13 @@ export class CadStore {
       `, [job.id, job.leaseToken]);
       if (!projects[0]) return false;
       const projectId = projects[0].id;
-      const { rows: jobs } = await client.query<{ base_revision_id: string | null }>(`
-        SELECT base_revision_id FROM cad_import_jobs
+      const { rows: jobs } = await client.query<{ base_revision_id: string | null; owner_key: string; source_sha256: string | null }>(`
+        SELECT base_revision_id, owner_key, CASE WHEN $4::boolean AND source_format='b3d'
+          THEN COALESCE(source_object_sha256, encode(sha256(source),'hex')) END AS source_sha256
+        FROM cad_import_jobs
         WHERE id=$1 AND project_id=$2 AND status='running' AND lease_token=$3 AND lease_until>clock_timestamp()
         FOR UPDATE
-      `, [job.id, projectId, job.leaseToken]);
+      `, [job.id, projectId, job.leaseToken, nativeMotionsRead]);
       if (!jobs[0]) return false;
 
       let error: string | null = null;
@@ -485,6 +597,12 @@ export class CadStore {
             VALUES ($1,$2,$3,$4,$5,$6,$7)
           `, [projectId, job.id, (head?.number ?? 0) + 1, prepared.scene, prepared.glb,
             prepared.sceneObject, prepared.glbObject]);
+          if (jobs[0].source_sha256) {
+            const { requestKey, requestHash } = nativeMotionReadIdentity(projectId, job.id, jobs[0].source_sha256);
+            await client.query(`
+              INSERT INTO cad_owner_appearance_requests (owner_key, request_key, request_hash, project_id) VALUES ($1,$2,$3,$4)
+            `, [jobs[0].owner_key, requestKey, requestHash, projectId]);
+          }
         }
       }
       await client.query(`
@@ -690,14 +808,16 @@ export class CadStore {
           SELECT jsonb_agg(jsonb_build_object(
             'id', r.id, 'number', r.number, 'createdAt', r.created_at,
             'sourceName', j.source_name, 'sourceFormat', j.source_format
-          ) ORDER BY r.number DESC)
+          ) || CASE WHEN marker.request_key IS NULL THEN '{}'::jsonb ELSE '{"nativeMotionsRead":true}'::jsonb END ORDER BY r.number DESC)
           FROM cad_revisions r
           JOIN cad_import_jobs j ON j.id=r.import_job_id AND j.project_id=r.project_id
+          LEFT JOIN cad_owner_appearance_requests marker ON j.source_format='b3d' AND marker.owner_key=p.owner_key
+            AND marker.project_id=p.id AND marker.request_key=$3 || j.id::text
           WHERE r.project_id=p.id
         ), '[]'::jsonb) AS revisions
       ${latestJob}
       WHERE p.owner_key=$1 AND p.id=$2 AND p.kind='import'
-    `, [owner, projectId]);
+    `, [owner, projectId, nativeMotionReadPrefix]);
     const row = rows[0];
     if (!row) throw new WebError(404, 'Проект не найден.');
     return {
