@@ -201,7 +201,7 @@ function PlannerRevisionModel({ projectId, revision, preview, dark, showComments
       model.data ? <Suspense fallback={loading}>
         <ModelView revision={{ id: preview?.id ?? revision.id, number: revision.number, createdAt: revision.createdAt,
           scene: model.data, glb: { url: preview ? plannerApi.proposalGlb(projectId, preview.id) : plannerApi.glb(projectId, revision.id) } }}
-          dark={dark} allowLegacyMaterials={false} allowEmptyScene={!!preview}
+          dark={dark} allowLegacyMaterials={false} allowEmptyScene={!!preview} roomVisibilityMode="walls"
           showOverallDimensions={false} reviewAppearance={editor.reviewAppearance} reviewComment={{ active: commentView.active }}
           wallEditor={wallEditor} placementEditor={placementEditor} plannerPartSettings={settings}
           onPartPick={placement && (part => placement.onPick(part, part && placementEditor?.byPartId.get(part.id)))} onReady={onReady} />

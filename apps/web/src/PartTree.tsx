@@ -18,13 +18,27 @@ function partialBranches(nodes: PartTreeNode[], visible: ReadonlySet<string>) {
   return result;
 }
 
-export function PartTree({ scene, compact, selected, visible, hiddenParts, hiddenGroups, onSelect, onPartVisibility, onGroupVisibility }: {
+function branchesHiddenByEnvironment(nodes: PartTreeNode[], hiddenEnvironment: ReadonlySet<string>) {
+  const result = new Set<string>();
+  function visit(node: PartTreeNode): boolean {
+    if (node.kind === 'part') return hiddenEnvironment.has(node.part.id);
+    let hidden = true;
+    for (const child of node.children) if (!visit(child)) hidden = false;
+    if (hidden) result.add(node.value);
+    return hidden;
+  }
+  for (const root of nodes) visit(root);
+  return result;
+}
+
+export function PartTree({ scene, compact, selected, visible, hiddenParts, hiddenGroups, hiddenEnvironment, onSelect, onPartVisibility, onGroupVisibility }: {
   scene: Scene;
   compact: boolean;
   selected?: string;
   visible: ReadonlySet<string>;
   hiddenParts: ReadonlySet<string>;
   hiddenGroups: ReadonlySet<string>;
+  hiddenEnvironment?: ReadonlySet<string>;
   onSelect: (part: Part) => void;
   onPartVisibility: (id: string, shown: boolean) => void;
   onGroupVisibility: (id: string, shown: boolean) => void;
@@ -35,6 +49,8 @@ export function PartTree({ scene, compact, selected, visible, hiddenParts, hidde
   const nodes = useMemo(() => buildPartTree(scene), [scene]);
   const result = useMemo(() => filterPartTree(nodes, query), [nodes, query]);
   const partVisibility = useMemo(() => partialBranches(nodes, visible), [nodes, visible]);
+  const hiddenBranches = useMemo(() => hiddenEnvironment?.size ? branchesHiddenByEnvironment(nodes, hiddenEnvironment) : undefined,
+    [nodes, hiddenEnvironment]);
   const searching = !!query.trim();
   const tree = useTree({
     expandedState: searching ? result.expanded : manualExpansion ?? result.expanded,
@@ -61,6 +77,7 @@ export function PartTree({ scene, compact, selected, visible, hiddenParts, hidde
           if (item.kind === 'part') {
             const shown = visible.has(item.part.id);
             const locallyShown = !hiddenParts.has(item.part.id);
+            const hiddenWithEnvironment = hiddenEnvironment?.has(item.part.id);
             const numberId = `${id}-${item.ordinal}`;
             return <div {...elementProps} className={elementProps.className + ' part-tree-row'}>
               <button type="button" className="part-tree-select" data-part-select aria-label={item.part.name}
@@ -73,18 +90,21 @@ export function PartTree({ scene, compact, selected, visible, hiddenParts, hidde
                 {selected === item.part.id ? <Check size={14} aria-hidden="true" /> : !shown ? <EyeOff size={14} aria-hidden="true" /> : null}
               </button>
               <label className="part-tree-visibility" onClick={event => event.stopPropagation()}>
-                <Checkbox size={compact ? 'sm' : 'xs'} checked={locallyShown} indeterminate={locallyShown && !shown}
+                <Checkbox size={compact ? 'sm' : 'xs'} checked={locallyShown && !hiddenWithEnvironment}
+                  indeterminate={locallyShown && !shown && !hiddenWithEnvironment} disabled={hiddenWithEnvironment}
                   aria-label={`Показывать деталь ${item.part.name}`} {...drawerEscape}
                   onChange={event => onPartVisibility(item.part.id, event.currentTarget.checked)} />
               </label>
             </div>;
           }
           const groupId = item.groupId;
+          const hiddenWithEnvironment = hiddenBranches?.has(item.value);
+          const locallyShown = groupId !== undefined && !hiddenGroups.has(groupId);
           return <div {...elementProps} className={elementProps.className + ' part-tree-row part-tree-branch'} data-open={expanded || undefined}>
-            <span className="part-tree-branch-name"><ChevronRight size={14} aria-hidden="true" />{item.label}</span>
+            <span className={`part-tree-branch-name${hiddenWithEnvironment ? ' muted' : ''}`}><ChevronRight size={14} aria-hidden="true" />{item.label}</span>
             {groupId !== undefined && <label className="part-tree-visibility" onClick={event => event.stopPropagation()}>
-              <Checkbox size={compact ? 'sm' : 'xs'} checked={!hiddenGroups.has(groupId)}
-                indeterminate={!hiddenGroups.has(groupId) && partVisibility.has(item.value)}
+              <Checkbox size={compact ? 'sm' : 'xs'} checked={locallyShown && !hiddenWithEnvironment}
+                indeterminate={locallyShown && partVisibility.has(item.value) && !hiddenWithEnvironment} disabled={hiddenWithEnvironment}
                 aria-label={`Показывать группу ${item.label}`} {...drawerEscape}
                 onChange={event => onGroupVisibility(groupId, event.currentTarget.checked)} />
             </label>}

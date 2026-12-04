@@ -9,7 +9,7 @@ import { DecorPanel } from './DecorPanel';
 import { Dialog } from './Dialog';
 import { api } from './api';
 import { millimetres, count, quantity } from './format';
-import { bounds, displayRoomWalls, floorY, groupHierarchy, partGroup, sceneParts, views } from './geometry';
+import { bounds, displayRoomWalls, floorY, groupHierarchy, partGroup, roomEnvironmentPartIds, sceneParts, views } from './geometry';
 import type { View } from './geometry';
 import { PartActions } from './PartActions';
 import { PartTree } from './PartTree';
@@ -90,7 +90,8 @@ export type CompactWorkspaceActions = Partial<Record<'drawings' | 'project' | 'a
 export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
   onMotionSettings, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
-  allowEmptyScene = false, focusPartId, focusPartKey, compactWorkspace = false, viewportActions, fallbackActions, compactActions,
+  roomVisibilityMode = 'environment', allowEmptyScene = false, focusPartId, focusPartKey, compactWorkspace = false,
+  viewportActions, fallbackActions, compactActions,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
@@ -107,6 +108,7 @@ export default function ModelView({
   plannerPartSettings?: { isEditable(part: Part): boolean; onEdit(part: Part): void };
   wallEditor?: WallEditor;
   placementEditor?: PlacementEditor;
+  roomVisibilityMode?: 'environment' | 'walls';
   compactWorkspace?: boolean;
   viewportActions?: ReactNode;
   fallbackActions?: ReactNode;
@@ -162,6 +164,7 @@ export default function ModelView({
   const [authoredShown, setAuthoredShown] = useState(false);
   const [measurement, setMeasurement] = useState<{ scope: RulerScope; points: readonly ViewerMeasurementPoint[] }>();
   const [wallVisibility, setWallVisibility] = useState<{ revisionId: string; visible: boolean }>();
+  const [environmentVisibility, setEnvironmentVisibility] = useState<{ revisionId: string; visible: boolean }>();
   const [menu, setMenu] = useState<Menu>();
   const [toolsTab, setToolsTab] = useState<string | null>('view');
   const roleTab = toolsTab === 'drawings' || toolsTab === 'project' || toolsTab === 'analysis';
@@ -264,11 +267,15 @@ export default function ModelView({
   const highlightedFasteners = highlightFasteners ? fasteners : noFastenerHighlight;
   const currentFastenerHighlight = useRef(highlightedFasteners);
   currentFastenerHighlight.current = highlightedFasteners;
-  const preferredWalls = wallVisibility?.revisionId === revision.id ? wallVisibility.visible : undefined;
+  const environmentIds = useMemo(() => roomEnvironmentPartIds(parts), [parts]);
+  const canToggleEnvironment = roomVisibilityMode === 'environment' && !plannerEditing && !replaceRoom && environmentIds.size > 0;
+  const environmentVisible = environmentVisibility?.revisionId !== revision.id || environmentVisibility.visible;
+  const hiddenEnvironment = canToggleEnvironment && !environmentVisible ? environmentIds : undefined;
+  const savedWalls = wallVisibility?.revisionId === revision.id ? wallVisibility.visible : undefined;
+  const preferredWalls = roomVisibilityMode === 'walls' ? savedWalls : true;
   const { wallIds, wallsVisible, displayHidden: normalHidden } = useMemo(() => displayRoomWalls(parts, hidden, preferredWalls), [parts, hidden, preferredWalls]);
-  const roomHidden = useMemo(() => replaceRoom ? new Set([...normalHidden,
-    ...parts.filter(part => part.moduleId === 'room-context' && (part.role === 'room-wall' || part.role === 'room-floor')).map(part => part.id),
-  ]) : normalHidden, [normalHidden, parts, replaceRoom]);
+  const hiddenRoom = replaceRoom ? environmentIds : hiddenEnvironment;
+  const roomHidden = useMemo(() => hiddenRoom?.size ? new Set([...normalHidden, ...hiddenRoom]) : normalHidden, [normalHidden, hiddenRoom]);
   const viewHidden = useMemo(() => fastenersVisible || plannerEditing || !fasteners.length
     ? roomHidden : new Set([...roomHidden, ...fasteners]), [roomHidden, fasteners, fastenersVisible, plannerEditing]);
   const displayHidden = useMemo(() => {
@@ -485,10 +492,11 @@ export default function ModelView({
     appliedPartFocus.current = key;
     setSelected(focusPartId);
     if (fasteners.includes(focusPartId)) setFastenersVisible(true);
+    if (canToggleEnvironment && environmentIds.has(focusPartId)) setEnvironmentVisibility({ revisionId: revision.id, visible: true });
     setGroups(previous => previous[layer.category] ? previous : { ...previous, [layer.category]: true });
     setHidden(previous => reveal(previous, [focusPartId]));
     setHiddenGroups(previous => reveal(previous, layer.hierarchy));
-  }, [focusPartId, focusPartKey, revision.id, classification, viewer.phase, fasteners]);
+  }, [focusPartId, focusPartKey, revision.id, classification, viewer.phase, fasteners, canToggleEnvironment, environmentIds]);
 
   useEffect(() => {
     const instance = controller.current;
@@ -514,8 +522,9 @@ export default function ModelView({
     setGroups(previous => previous[layer.category] ? previous : { ...previous, [layer.category]: true });
     setHidden(previous => reveal(previous, [activeComment.partId]));
     setHiddenGroups(previous => reveal(previous, layer.hierarchy));
-    if (wallIds.has(activeComment.partId)) setWallVisibility({ revisionId: revision.id, visible: true });
-  }, [activeComment, classification, motions, viewer, wallIds, revision.id, fasteners]);
+    if (canToggleEnvironment && environmentIds.has(activeComment.partId)) setEnvironmentVisibility({ revisionId: revision.id, visible: true });
+    else if (wallIds.has(activeComment.partId)) setWallVisibility({ revisionId: revision.id, visible: true });
+  }, [activeComment, classification, motions, viewer, wallIds, revision.id, fasteners, canToggleEnvironment, environmentIds]);
 
   useEffect(() => {
     if (panel && !compact) panelPopover.current?.querySelector<HTMLElement>('[role="slider"], input:not([type="hidden"]), button:not(:disabled)')
@@ -859,6 +868,13 @@ export default function ModelView({
     setMenu(previous => typeof previous === 'object' && fasteners.includes(previous.id) ? undefined : previous);
   }
 
+  function showEnvironment(shown: boolean) {
+    setEnvironmentVisibility({ revisionId: revision.id, visible: shown });
+    if (shown) return;
+    if (selected && environmentIds.has(selected)) setSelected(undefined);
+    setMenu(previous => typeof previous === 'object' && environmentIds.has(previous.id) ? undefined : previous);
+  }
+
   function selectTreePart(item: Part) {
     if (!visibleParts.has(item.id)) return;
     if (areaActive) { togglePanelArea(item.id); return; }
@@ -921,7 +937,7 @@ export default function ModelView({
 
   const canOpenAr = viewer.phase === 'ready' && !!arContext && parts.some(item => item.moduleId !== 'room-context' &&
     !('primitive' in item && item.primitive === 'lines'));
-  const canToggleWalls = !replaceRoom && wallIds.size > 0;
+  const canToggleWalls = roomVisibilityMode === 'walls' && !replaceRoom && wallIds.size > 0;
   const motionStatus = motions.length > 0 && <span className="sr-only" role="status" aria-live="polite">
     Открыто {openCount} из {motions.length}
   </span>;
@@ -973,6 +989,8 @@ export default function ModelView({
   const presentationControls = <Stack component="section" gap={4} className="viewer-presentation"
     aria-labelledby={`${panelId}-presentation`}>
     <Text component="h2" size="sm" fw={650} id={`${panelId}-presentation`}>Отображение</Text>
+    {canToggleEnvironment && <Switch label="Окружение помещения" labelPosition="left" checked={environmentVisible}
+      onChange={event => showEnvironment(event.currentTarget.checked)} />}
     {fasteners.length > 0 && !plannerEditing && <Switch label="Крепёж и фурнитура" labelPosition="left" checked={fastenersVisible}
       onChange={event => showFasteners(event.currentTarget.checked)} />}
     {presentationSwitches.filter(([key]) => key !== 'partNumbers' || !compactWorkspace && !desktopChrome)
@@ -1112,7 +1130,8 @@ export default function ModelView({
       {compactWorkspace && hidden.size > 0 && <Button type="button" variant="default" onClick={restoreHidden}>Вернуть скрытые ({hidden.size})</Button>}
     </Stack>}
     <PartTree scene={scene} compact={compact} selected={selected} visible={visibleParts} hiddenParts={hidden}
-      hiddenGroups={hiddenGroups} onSelect={selectTreePart} onPartVisibility={showPart} onGroupVisibility={showGroup} />
+      hiddenGroups={hiddenGroups} hiddenEnvironment={hiddenEnvironment} onSelect={selectTreePart}
+      onPartVisibility={showPart} onGroupVisibility={showGroup} />
   </div> : panel === 'tools' ? compactWorkspace ? <Tabs value={activeToolsTab} onChange={value => {
     setToolsTab(value);
     if (value !== 'view') finishPanelArea();
