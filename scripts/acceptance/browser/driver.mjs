@@ -599,6 +599,11 @@ export async function waitForViewerModel(page, scene, revision) {
   return canvas;
 }
 
+export function waitForViewerMotions(page, opened, expected) {
+  return page.locator('.model-body').getByRole('status').filter({ hasText: new RegExp(`^Открыто ${opened} из ${expected}$`, 'u') })
+    .waitFor({ state: 'attached' });
+}
+
 export async function verifyViewer(page, base, revision, scene) {
   const url = safePath(base, revision.glb.url);
   const downloaded = page.waitForResponse(response => {
@@ -635,16 +640,13 @@ export async function verifyViewer(page, base, revision, scene) {
   await page.mouse.click(pointer.x, pointer.y);
   await menu.getByRole('menuitem', { name: 'Открыть', exact: true }).click();
   const expected = scene.motions.length;
-  const status = page.locator('.model-body').getByRole('status');
-  const verifyCount = opened => status.filter({ hasText: new RegExp(`^Открыто ${opened} из ${expected}$`, 'u') })
-    .waitFor({ state: 'attached' });
-  await verifyCount(1);
+  await waitForViewerMotions(page, 1, expected);
   await delay(430);
   await page.getByRole('button', { name: 'Открыть всё', exact: true }).click();
-  await verifyCount(expected);
+  await waitForViewerMotions(page, expected, expected);
   await delay(430);
   await page.getByRole('button', { name: 'Закрыть всё', exact: true }).click();
-  await verifyCount(0);
+  await waitForViewerMotions(page, 0, expected);
   const isometry = page.getByRole('button', { name: 'Изометрия', exact: true });
   await isometry.click();
   await visible(isometry.and(page.locator('[aria-pressed="true"]')));
