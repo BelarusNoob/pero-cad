@@ -333,6 +333,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let loadingFullModel = false;
   let pointer: { id: number; x: number; y: number } | undefined;
   let pendingTouchPick: { id: number; x: number; y: number; pick: ViewerPick } | undefined;
+  let selectablePartIds: ReadonlySet<string> | undefined;
   let wallEditor: WallEditor | undefined;
   let wallLayer: ReturnType<typeof createWallEditorOverlay> | undefined;
   let lengthEditing = false;
@@ -1469,12 +1470,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   // Общий луч для выбора кликом и для контекстного меню; координаты — внутри вьювера.
-  const pickAt = (clientX: number, clientY: number) => {
+  const pickAt = (clientX: number, clientY: number, eligible?: ReadonlySet<string>) => {
     const tolerance = 6;
     const point = pointerRay(clientX, clientY, tolerance);
     if (!point) return;
     const hits = pointerHits(point, tolerance);
-    const touched = section ? hits.find(hit => containsHit(hit.point, hit.object)) : hits[0];
+    const touched = section || eligible ? hits.find(hit => (!section || containsHit(hit.point, hit.object)) &&
+      (!eligible || eligible.has(partRecord(hit.object)?.id ?? ''))) : hits[0];
     const part = touched && partRecord(touched.object);
     return part ? { id: part.id, point } : undefined;
   };
@@ -1570,7 +1572,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       return;
     }
     if (measurements.enabled) { measureAt(event); return; }
-    const picked = pickAt(event.clientX, event.clientY);
+    const picked = pickAt(event.clientX, event.clientY, selectablePartIds);
     if (picked && event.pointerType === 'touch') {
       // Меню открывается после фиксации цели click, чтобы действие не получило первый тап.
       pendingTouchPick = { id: event.pointerId, x: event.clientX, y: event.clientY, pick: { ...picked, touch: true } };
@@ -1703,6 +1705,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     zoomBy,
     setSelected,
     setMarkedParts,
+    setPickFilter: (ids: ReadonlySet<string> | undefined) => {
+      selectablePartIds = ids;
+      pendingTouchPick = undefined;
+    },
     setOptions,
     setFastenerHighlight,
     setMeasurementOptions,

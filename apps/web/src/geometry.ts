@@ -80,6 +80,23 @@ export function cameraDirection(scene: Scene, view: View): Vec3 {
 export const panelAxes = (plane: Panel['plane']): [number, number, number] =>
   plane === 'xy' ? [0, 1, 2] : plane === 'xz' ? [0, 2, 1] : [1, 2, 0];
 
+export const maxGeometryMm = 2_000_000;
+
+export function panelLocalSize(panel: Panel): Vec3 | undefined {
+  let size: Vec3;
+  if (panel.bend) {
+    size = [panel.bend.outerRadius * Math.abs(panel.bend.arcDegrees) * Math.PI / 180,
+      panel.max[1] - panel.min[1], panel.bend.thickness];
+  } else if (panel.frame) {
+    size = [panel.frame.width, panel.frame.height, panel.frame.thickness];
+  } else {
+    if (panel.plane !== 'xy' && panel.plane !== 'xz' && panel.plane !== 'yz') return;
+    const [u, v, t] = panelAxes(panel.plane);
+    size = [panel.max[u] - panel.min[u], panel.max[v] - panel.min[v], panel.max[t] - panel.min[t]];
+  }
+  return size.every(value => Number.isFinite(value) && value > 0 && value <= maxGeometryMm) ? size : undefined;
+}
+
 export function partGroup(part: ScenePart, scene: Scene): 'board' | 'front' | 'back' | 'component' {
   const materialKind = scene.materials.find(material => material.id === part.materialId)?.kind;
   if ('geometry' in part || 'appearanceEditable' in part) return 'component';
