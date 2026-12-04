@@ -281,7 +281,7 @@
   --viewer-tree-offset: calc(var(--viewer-tree-top, var(--viewer-edge-top)) + 42px);
   inset-block: var(--viewer-tree-offset) auto;
   inset-inline: var(--viewer-edge-left) auto;
-  max-block-size: calc(100% - var(--viewer-tree-offset) - var(--viewer-dock-clearance));
+  max-block-size: min(calc(50% - var(--viewer-tree-offset)), calc(100% - var(--viewer-tree-offset) - var(--viewer-dock-clearance)));
   overflow: auto;
   overscroll-behavior: contain;
 }

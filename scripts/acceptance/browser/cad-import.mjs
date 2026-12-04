@@ -22,6 +22,14 @@ export async function selectViewerTab(tools, name) {
   if (await tab.isVisible() && await tab.getAttribute('aria-selected') !== 'true') await tab.click();
 }
 
+export async function revealPartTree(page) {
+  const trigger = page.locator('.details-button');
+  if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click();
+  const tree = page.locator('.part-options');
+  await tree.waitFor();
+  return tree;
+}
+
 export async function revealDesktopSection(page, name) {
   const aside = page.getByRole('complementary', { name: 'Инструменты модели', exact: true });
   const tab = aside.getByRole('tab', { name, exact: true });
@@ -561,7 +569,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       await page.setViewportSize({ width: 1440, height: 900 });
     }
 
-    await page.locator('.details-button').click();
+    await revealPartTree(page);
     await page.locator('.part-options button').first().click();
     await page.locator('.selected-part').waitFor();
     await revealDesktopSection(page, 'Проект');

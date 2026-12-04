@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { revealDesktopSection } from './cad-import.mjs';
+import { revealDesktopSection, revealPartTree } from './cad-import.mjs';
 import { pixelDifference } from './viewer-pixels.mjs';
 
 const { values } = parseArgs({
@@ -347,8 +347,8 @@ async function runPlannerReview(page, context, project, revision) {
     throw new Error('Вторая сессия не показала выбранный декор кухни.');
   }
   async function selectPart() {
-    await guest.locator('.details-button').click();
-    await guest.locator('.part-options').getByRole('button', { name: part.name, exact: true }).first().click();
+    const parts = await revealPartTree(guest);
+    await parts.getByRole('button', { name: part.name, exact: true }).first().click();
   }
   try {
     await Promise.all([guest.goto(link.href), second.goto(link.href)]);

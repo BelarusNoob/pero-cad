@@ -315,6 +315,30 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     const originalCanvas = await canvas.elementHandle();
     const measured = await expectVisibleCanvas(canvas, 650);
     await fitPage(page, 1440);
+    const tree = page.getByRole('button', { name: 'Структура модели', exact: true });
+    const partTree = page.getByRole('group', { name: 'Детали редакции', exact: true });
+    assert.equal(await tree.getAttribute('aria-expanded'), 'true', 'На широком экране дерево открыто при входе в модель.');
+    assert.ok(await partTree.getByRole('tree', { name: 'Дерево деталей', exact: true }).isVisible());
+    await model.focus();
+    await page.setViewportSize({ width: 1023, height: 900 });
+    await tree.and(page.locator('[aria-expanded="false"]')).waitFor();
+    await partTree.waitFor({ state: 'hidden' });
+    assert.ok(await model.and(page.locator(':focus')).count(), 'Сужение не забирает фокус с холста.');
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await tree.and(page.locator('[aria-expanded="true"]')).waitFor();
+    await partTree.waitFor();
+    await partTree.getByLabel('Поиск деталей', { exact: true }).focus();
+    await page.setViewportSize({ width: 1023, height: 900 });
+    await partTree.waitFor({ state: 'hidden' });
+    await tree.and(page.locator(':focus')).waitFor();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const orbitBox = await canvas.boundingBox();
+    const orbitX = orbitBox.x + orbitBox.width * .58, orbitY = orbitBox.y + orbitBox.height * .44;
+    await page.mouse.move(orbitX, orbitY);
+    await page.mouse.down();
+    await page.mouse.move(orbitX + 80, orbitY + 28, { steps: 4 });
+    await page.mouse.up();
+    assert.ok(await partTree.isVisible(), 'Вращение не закрывает дерево.');
     const newViews = [['Перспектива', 'perspective'], ['Сзади', 'back'], ['Снизу', 'bottom']];
     for (const [label, view] of newViews) {
       const preset = page.getByRole('button', { name: label, exact: true });
@@ -362,16 +386,27 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await model.and(page.locator('[data-filter-visible-parts="1"]')).waitFor();
     await page.keyboard.press('Shift+h');
     await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
-    const tree = page.getByRole('button', { name: 'Структура модели', exact: true });
-    await tree.click();
-    const partTree = page.getByRole('group', { name: 'Детали редакции', exact: true });
-    await partTree.getByLabel('Поиск деталей', { exact: true }).press('x');
+    const search = partTree.getByLabel('Поиск деталей', { exact: true });
+    await search.press('x');
     assert.equal(await xray.getAttribute('aria-pressed'), 'false', 'Ввод в поиске не переключает рентген.');
+    await search.fill(parts[0].name);
+    await partTree.getByRole('button', { name: parts[0].name, exact: true }).click();
+    await model.and(page.locator('[data-selected-part="left"]')).waitFor();
+    const partMenu = page.getByRole('menu', { name: 'Действия с деталью ' + parts[0].name, exact: true });
+    await partMenu.waitFor();
+    await page.keyboard.press('Escape');
+    await partMenu.waitFor({ state: 'hidden' });
+    assert.ok(await partTree.isVisible(), 'Выбор детали и Escape из её меню сохраняют дерево.');
     const overlayBox = await partTree.boundingBox();
     const anglesBox = await page.getByRole('group', { name: 'Ракурсы модели', exact: true }).boundingBox();
     assert.ok(overlayBox && anglesBox && overlayBox.y + overlayBox.height <= anglesBox.y - 2,
-      'Дерево деталей оставляет ракурсы доступными.');
-    await page.keyboard.press('Escape');
+      'Дерево деталей оставляет ракурсы доступными при выделении.');
+    const visiblePart = partTree.getByRole('checkbox', { name: 'Показывать деталь ' + parts[0].name, exact: true });
+    await visiblePart.uncheck();
+    await model.and(page.locator('[data-filter-visible-parts="1"]')).waitFor();
+    await visiblePart.check();
+    await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+    await search.clear();
     await page.getByRole('button', { name: 'Изометрия', exact: true }).click();
     const tools = page.getByRole('complementary', { name: 'Инструменты модели', exact: true });
     const tabs = (await tools.getByRole('tab').allTextContents()).map(label => label.trim());
@@ -404,6 +439,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await grid.click();
     assert.equal(await grid.isChecked(), true);
     assert.equal(await outlines.isChecked(), false, 'Переключение сетки сохраняет настройки контуров.');
+    assert.ok(await partTree.isVisible(), 'Команды боковой панели сохраняют дерево.');
     const sceneBox = await canvas.boundingBox();
     const toolsBox = await tools.boundingBox();
     assert.ok(sceneBox && toolsBox && toolsBox.x >= sceneBox.x + sceneBox.width && toolsBox.y <= sceneBox.y + 55,
@@ -442,8 +478,17 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     await drawingButton.and(page.locator(':focus')).waitFor();
+    await search.press('Escape');
+    await partTree.waitFor({ state: 'hidden' });
+    await tree.and(page.locator(':focus')).waitFor();
+    await tree.press('Enter');
+    await partTree.waitFor();
+    await tree.click();
+    await partTree.waitFor({ state: 'hidden' });
     await page.setViewportSize({ width: 390, height: 844 });
     await tools.waitFor({ state: 'hidden' });
+    const mobileTree = page.getByRole('button', { name: 'Детали редакции', exact: true });
+    assert.equal(await mobileTree.getAttribute('aria-expanded'), 'false', 'Мобильный Drawer закрыт по умолчанию.');
     await page.getByRole('button', { name: 'Меню инструментов 3D', exact: true }).click();
     const viewTools = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
     await selectViewerTab(viewTools, 'Вид');
@@ -459,6 +504,8 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await mobileActions.waitFor({ state: 'hidden' });
     await page.setViewportSize({ width: 1440, height: 900 });
     await tools.waitFor();
+    await tree.and(page.locator('[aria-expanded="false"]')).waitFor();
+    assert.equal(await partTree.isVisible(), false, 'Учитывается ручное закрытие после сужения окна.');
     await selectViewerTab(tools, 'Вид');
     assert.ok(await outlines.isChecked(), 'Боковая панель отражает мобильную настройку.');
     await selectViewerTab(tools, 'Проект');
@@ -532,7 +579,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     assert.deepEqual(unexpectedReads, []);
     assert.deepEqual(errors, []);
     return { ...measured, modelReadsDuringResize, drawingFocusRestored: true, publicationDraftPreserved: true,
-      stageDraftPreserved: true, recoveredGlb: true, fullscreen: true, shortcuts: true };
+      stageDraftPreserved: true, recoveredGlb: true, fullscreen: true, shortcuts: true, persistentTree: true };
   } finally {
     await context.close();
   }
