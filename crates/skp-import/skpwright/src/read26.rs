@@ -824,6 +824,42 @@ pub(crate) fn read_dictionaries(attrs: Option<Rec<'_>>) -> Vec<crate::Dictionary
     out
 }
 
+/// У списка база содержит только полностью прочитанные словари без идентификатора.
+pub(crate) fn is_list_attribute_base(rec: Rec<'_>) -> bool {
+    if rec.tag != ENTITY {
+        return false;
+    }
+    let Ok(base) = Node::of(rec) else {
+        return false;
+    };
+    let [attributes] = base.kids.as_slice() else {
+        return false;
+    };
+    if attributes.tag != ENTITY_ATTRS {
+        return false;
+    }
+
+    let dictionaries = read_dictionaries(Some(*attributes));
+    let mut names = HashSet::new();
+    for dictionary in &dictionaries {
+        let mut keys = HashSet::new();
+        if !names.insert(&dictionary.name)
+            || dictionary.entries.iter().any(|(key, _)| !keys.insert(key))
+        {
+            return false;
+        }
+    }
+
+    // Сверка с записью словаря исключает поля, пропущенные при обычном чтении.
+    let mut lost = 0;
+    let Some(encoded) = crate::build26::attribute_record(&dictionaries, None, &mut lost) else {
+        return false;
+    };
+    lost == 0
+        && encoded.payload_len() == attributes.data.len()
+        && encoded.to_bytes()[6..] == *attributes.data
+}
+
 /// A typed value record: one child naming the type, none for nil.
 fn dictionary_value(r: Rec<'_>) -> crate::Value {
     dictionary_value_at(r, 0)

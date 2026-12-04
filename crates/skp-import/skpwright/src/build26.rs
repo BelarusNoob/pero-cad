@@ -158,6 +158,25 @@ fn dictionary_record(d: &crate::Dictionary, lost: &mut usize) -> Record {
     )
 }
 
+pub(crate) fn attribute_record(
+    dictionaries: &[crate::Dictionary],
+    more: Option<Record>,
+    lost: &mut usize,
+) -> Option<Record> {
+    if dictionaries.is_empty() && more.is_none() {
+        return None;
+    }
+    let mut set: Vec<_> = dictionaries
+        .iter()
+        .map(|dictionary| dictionary_record(dictionary, lost))
+        .collect();
+    set.extend(more);
+    Some(Record::kids(
+        0x05DD,
+        vec![Record::kids(0x36B1, vec![Record::kids(0x36B2, set)])],
+    ))
+}
+
 /// A value of the model as a typed value record: none for a value of a
 /// type the container is not known to hold.
 fn model_value(v: &crate::Value, lost: &mut usize) -> Option<Record> {
@@ -707,19 +726,12 @@ impl Tables {
     /// The attribute record of an owner (§16.8): its dictionaries, and
     /// `more` (a face's texture placement); none when there is nothing.
     fn attributes(&mut self, owner: crate::Owner, more: Option<Record>) -> Option<Record> {
-        let dicts = self.dicts.get(&owner).cloned().unwrap_or_default();
-        if dicts.is_empty() && more.is_none() {
-            return None;
-        }
-        let mut set: Vec<Record> = dicts
-            .iter()
-            .map(|d| dictionary_record(d, &mut self.lost_values))
-            .collect();
-        set.extend(more);
-        Some(Record::kids(
-            0x05DD,
-            vec![Record::kids(0x36B1, vec![Record::kids(0x36B2, set)])],
-        ))
+        let dictionaries = self
+            .dicts
+            .get(&owner)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        attribute_record(dictionaries, more, &mut self.lost_values)
     }
 
     fn note(&mut self, pid: u32, id: u64, is_root: bool) {
