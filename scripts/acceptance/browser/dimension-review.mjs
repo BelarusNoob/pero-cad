@@ -31,8 +31,10 @@ async function exercise(browser, base, width) {
   cabinet.messages = [{ id: originTurn, role: 'user', text: 'Соберите мебель по приложенным исходникам.', images: storedAttachments },
     { id: originTurn + '-reply', role: 'assistant', text: 'Укажите глубину корпуса.', dimensionPrompt: { missing: ['depth'], canEstimate: true } }];
   const actions = [];
+  let phase = 'открытие проекта';
   const keys = new Set();
   let catalogUnavailable = false;
+  const correctionAccepted = Promise.withResolvers();
   let releaseCorrection;
   const waitingCorrection = new Promise(resolve => { releaseCorrection = resolve; });
   const openStatus = status => Object.assign(cabinet, { status, pending: status === 'pending', updatedAt: new Date().toISOString() });
@@ -84,6 +86,7 @@ async function exercise(browser, base, width) {
             } else assert.equal(catalogUnavailable, true);
             catalogUnavailable = false;
             openStatus('pending');
+            correctionAccepted.resolve();
             await waitingCorrection;
             previous.state = 'superseded';
             replyTo(key, review(2, 'pending'), { userText: String(form.get('text')) });
@@ -145,11 +148,13 @@ async function exercise(browser, base, width) {
     await page.goto(new URL(`/?project=${cabinet.id}`, base).href);
     await show('Чат');
     const choice = chat.getByRole('region', { name: 'Уточните размеры', exact: true });
+    phase = 'фокус на поле размера';
     await choice.getByRole('button', { name: 'Ввести размер', exact: true }).click();
     await page.waitForFunction(() => document.activeElement?.getAttribute('placeholder') === 'Напишите размер в миллиметрах…');
     assert.equal(await chat.getByText('Укажите глубину корпуса.', { exact: true }).count(), 1);
     assert.equal(actions.length, 0);
     assert.equal(cabinet.revisions.length, 0);
+    phase = 'оценка размера по фотографии';
     await choice.getByRole('button', { name: 'Оценить по фото', exact: true }).click();
     await choice.waitFor({ state: 'hidden' });
     await card('pending').getByText('По пропорциям на целевом фото', { exact: true }).waitFor();
@@ -157,6 +162,7 @@ async function exercise(browser, base, width) {
     assert.equal(await card('pending').getByText('Измерено', { exact: true }).count(), 2);
     assert.ok(await card('pending').evaluate(element => element.scrollWidth <= element.clientWidth + 1));
     assert.equal(cabinet.revisions.length, 0);
+    phase = 'переход к уточнению';
     await card('pending').getByRole('button', { name: 'Нет, уточнить', exact: true }).click();
     const editor = chat.getByRole('textbox', { name: 'Напишите поправку', exact: true });
     await card('declined').waitFor();
@@ -165,6 +171,7 @@ async function exercise(browser, base, width) {
     const upload = { name: 'Новый фрагмент.png', mimeType: 'image/png', buffer: photo.buffer };
     const photoInput = chat.getByLabel('Выбрать изображения');
     const sendCorrection = chat.getByRole('button', { name: 'Отправить сообщение', exact: true });
+    phase = 'подготовка поправки';
     if (mobile) {
       await editor.fill(correction);
       await photoInput.setInputFiles(upload);
@@ -179,7 +186,14 @@ async function exercise(browser, base, width) {
       await chat.getByRole('button', { name: 'Удалить Новый фрагмент.png', exact: true }).click();
       assert.equal(await sendCorrection.isEnabled(), true, 'A text correction can be submitted without the catalog.');
     }
-    await sendCorrection.click();
+    phase = 'отправка поправки';
+    const acceptanceDeadline = setTimeout(() => correctionAccepted.reject(new Error('Запрос поправки не принят.')), 13_000);
+    try {
+      await Promise.all([sendCorrection.click(), correctionAccepted.promise]);
+    } finally {
+      clearTimeout(acceptanceDeadline);
+    }
+    phase = 'переход в другой проект и отправка сообщения';
     await open(other);
     const ordinary = chat.getByRole('textbox', { name: 'Сообщение', exact: true });
     await ordinary.fill('Сохраняю работу в другом проекте.');
@@ -191,6 +205,7 @@ async function exercise(browser, base, width) {
     await chat.locator('.status-chip').getByText('Ответ', { exact: true }).waitFor();
     assert.equal(cabinet.pending, true);
     releaseCorrection();
+    phase = 'открытие обновлённого согласования';
     await open(cabinet);
     await card('pending').getByText('Задано вами', { exact: true }).waitFor();
     // A historical retry can place the actionable proposal before a later inactive one in message order.
@@ -203,6 +218,7 @@ async function exercise(browser, base, width) {
     assert.equal(await chat.getByRole('button', { name: 'Да, построить', exact: true }).count(), 1);
     assert.deepEqual(cabinet.messages[0].images, storedAttachments);
     assert.equal(cabinet.revisions.length, 0);
+    phase = 'подтверждение размеров';
     if (mobile) {
       await editor.fill('Да, построить.');
       await editor.press('Enter');
@@ -217,6 +233,10 @@ async function exercise(browser, base, width) {
     return { width, confirmedOnce: true, correctionVersion: 2, originalAttachments: storedAttachments.length,
       otherProjectIndependent: true, dimensionChoice: true, answerWithoutRevision: true,
       ...(mobile ? { correctionWithPhoto: true } : { correctionWithoutAvailableModel: true }) };
+  } catch (failure) {
+    const reason = failure instanceof Error ? failure.message.split(/\r?\n/u, 1)[0] : 'Неизвестная ошибка';
+    throw new Error(`Согласование размеров на ${width} px, этап «${phase}», статус ${cabinet.status}, действия [${actions.join(', ')}]. ${reason}`,
+      { cause: failure });
   } finally {
     releaseCorrection();
     await context.close();
