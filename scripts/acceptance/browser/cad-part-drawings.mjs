@@ -173,7 +173,7 @@ try {
   assert.equal(await readFile(await downloaded.path(), 'utf8'), a);
   assert.equal((await setPermission(false)).status(), 200);
   await guestDialog.waitFor({ state: 'hidden' });
-  await toolsAside.getByRole('button', { name: 'Чертежи деталей', exact: true }).waitFor({ state: 'hidden' });
+  await toolsAside.getByRole('tab', { name: 'Чертежи', exact: true }).waitFor({ state: 'detached' });
   assert.equal((await guest.request.get(guestIndex, { headers })).status(), 403);
   console.log(JSON.stringify({ scenario: 'cad-part-drawings', status: 'passed', project: project.id, revision,
     facesSeparated: true, originalStayedPrivate: true, revoked: true, widths: [320, 390] }));

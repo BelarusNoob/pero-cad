@@ -350,11 +350,12 @@ type TextureEditor = {
 };
 
 function CadRevisionView({ projectId, revision, dark, appearance, motions, textureEditor, checks, onExpired, focusPartId,
-  focusPartKey, scan, scanAction, compactWorkspace, compactActions, sidebarNotices }: {
+  focusPartKey, scan, scanAction, compactWorkspace, compactActions, sidebarNotices, sidebarComments }: {
   projectId: string; revision: CadRevision; dark: boolean; onExpired: SessionExpired;
   compactWorkspace: boolean;
   compactActions?: CompactWorkspaceActions;
   sidebarNotices: HTMLDivElement | null;
+  sidebarComments: HTMLDivElement | null;
   scanAction?: ReactNode;
   focusPartId?: string;
   focusPartKey?: number;
@@ -381,14 +382,13 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
   const loading = <div className="empty-state" role="status"><LoaderCircle size={26} className="spin" />Открываем 3D…</div>;
   if (model.error) return <>{checksPanel}<CadReadError message={model.error} onRetry={() => model.refresh()} /></>;
   if (!model.data) return <>{checksPanel}{loading}</>;
-  const notices = <>
-    <OwnerReviewComments projectId={projectId} revisionId={revision.id} onFocus={commentView.focus} onExpired={onExpired}
-      compactTrigger={compactWorkspace} />
-    <ImportMachiningNotice scene={model.data} iconOnly={compactWorkspace} />
-  </>;
+  const comments = <OwnerReviewComments projectId={projectId} revisionId={revision.id} onFocus={commentView.focus} onExpired={onExpired}
+    compactTrigger={compactWorkspace} />;
+  const notices = <ImportMachiningNotice scene={model.data} iconOnly={compactWorkspace} />;
   return <>
     {checksPanel}
     {!compactWorkspace && sidebarNotices && createPortal(notices, sidebarNotices)}
+    {!compactWorkspace && sidebarComments && createPortal(comments, sidebarComments)}
     {archive.error && <CadReadError message={archive.error} onRetry={() => archive.refresh()} />}
     {base.failed && <CadReadError message="Не удалось показать сохранённые декоры." onRetry={base.retry} />}
     {scan && <Suspense fallback={<div className="cad-status" role="status">Загружаем считывание бирок…</div>}>
@@ -398,8 +398,8 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
       <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
         dark={dark} allowLegacyMaterials={false} reviewAppearance={editor.reviewAppearance} focusPartId={focusPartId}
         focusPartKey={focusPartKey} compactWorkspace={compactWorkspace} compactActions={compactActions}
-        viewportActions={compactWorkspace && <Group gap={6} className="cad-viewport-utilities" data-viewport-obstacle>
-          {notices}{scanAction}
+        viewportActions={(compactWorkspace || scanAction) && <Group gap={6} className="cad-viewport-utilities" data-viewport-obstacle>
+          {compactWorkspace && <>{comments}{notices}</>}{scanAction}
         </Group>}
         onMotionSettings={motions?.editable && !motions.busy && !editor.panel ? setMotionPart : undefined}
         reviewComment={{ active: commentView.active }} />
@@ -433,6 +433,7 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
   const [uploadOpen, setUploadOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [sidebarNotices, setSidebarNotices] = useState<HTMLDivElement | null>(null);
+  const [sidebarComments, setSidebarComments] = useState<HTMLDivElement | null>(null);
   const publicationHostRef = useRef<HTMLDivElement | null>(null);
   const [publicationHost, setPublicationHost] = useState<HTMLDivElement | null>(null);
   const placePublication = useCallback((slot: HTMLDivElement | null) => {
@@ -670,33 +671,23 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
       Загруженные модели
     </Button>
   </Drawer>;
-  const desktopActions = (share: ReactNode) => <ModelToolsAside>
-    <Stack gap="md" p="sm">
-      {revision && <Stack component="section" gap={6}>
-        <Text component="h2" size="sm" fw={650}>Редакции</Text>
-        <div className="cad-actions">{revisionActions(closeOwnerActions)}</div>
-      </Stack>}
-      {reportScope && <>
-        <Stack component="section" gap={6}>
-          <Text component="h2" size="sm" fw={650}>Чертежи и бирки</Text>
-          <div className="cad-actions">{drawingActions(closeOwnerActions)}</div>
-        </Stack>
-        <Stack component="section" gap={6}>
-          <Text component="h2" size="sm" fw={650}>Производство</Text>
-          <div className="cad-actions">{productionActions(closeOwnerActions)}</div>
-        </Stack>
-      </>}
-      <Stack component="section" gap={6}>
-        <Text component="h2" size="sm" fw={650}>Проект</Text>
-        <div className="cad-actions">{projectActions(closeOwnerActions)}</div>
-      </Stack>
+  const noticeSlot = <div ref={setSidebarNotices} className="cad-import-sidebar-notices" />;
+  const desktopActions = (share: ReactNode) => <ModelToolsAside
+    drawings={reportScope && <div className="cad-actions">{drawingActions(closeOwnerActions)}</div>}
+    analysis={reportScope && <Stack gap="md">
+      <div className="cad-actions">{productionActions(closeOwnerActions)}</div>
+      {noticeSlot}
+    </Stack>}
+    viewExtras={!reportScope && noticeSlot}
+    project={<Stack gap="md">
+      {revision && <div className="cad-actions">{revisionActions(closeOwnerActions)}</div>}
+      <div className="cad-actions">{projectActions(closeOwnerActions)}</div>
       {share && <Stack component="section" gap={6}>
         <Text component="h2" size="sm" fw={650}>Публикация</Text>
         {share}
       </Stack>}
-      <div ref={setSidebarNotices} className="cad-import-sidebar-notices" />
-    </Stack>
-  </ModelToolsAside>;
+      <div ref={setSidebarComments} className="cad-import-sidebar-notices" />
+    </Stack>} />;
   const renderActions = (share: ReactNode) => {
     const slot = share ? <div ref={placePublication} /> : null;
     return <>
@@ -763,8 +754,9 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
       toolsSurface={revision ? <CadShare projectId={id} revisionId={revision.id} selectedRevisionNumber={revision.number} onExpired={onExpired}
         trackReviewRequest={trackReviewRequest} originalDownloadAvailable prefillLibraryPrice renderContainer={renderActions} /> : renderActions(null)}>
         {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
-          compactWorkspace={compactActions} compactActions={compactActions ? compactModelActions : undefined} sidebarNotices={sidebarNotices}
-          scanAction={compactActions && reportScope && <ActionIcon ref={viewportScanTrigger} size={44} type="button" variant="default"
+          compactWorkspace={compactActions} compactActions={compactActions ? compactModelActions : undefined}
+          sidebarNotices={sidebarNotices} sidebarComments={sidebarComments}
+          scanAction={reportScope && <ActionIcon ref={viewportScanTrigger} size={44} type="button" variant="default"
             title="Считать бирку" aria-label="Считать бирку" aria-haspopup="dialog" onClick={() => {
               actionOrigin.current = () => viewportScanTrigger.current;
               setScanOpenFor(reportScope);

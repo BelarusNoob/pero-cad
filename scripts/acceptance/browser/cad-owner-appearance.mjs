@@ -4,6 +4,7 @@ import { basename } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
+import { revealDesktopSection } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
@@ -151,6 +152,7 @@ try {
   const approval = owner.getByRole('dialog', { name: 'Согласование', exact: true });
   const sharing = values.planner ? approval : owner;
   if (values.planner) await owner.getByRole('button', { name: 'Согласование', exact: true }).click();
+  else await revealDesktopSection(owner, 'Проект');
   await sharing.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
   const linkField = sharing.getByRole('textbox', { name: 'Ссылка на обзор' });
   await linkField.waitFor();
@@ -178,6 +180,7 @@ try {
   assert.equal(await guest.locator(ready).getAttribute('data-model-revision'), latest);
   let guestReset;
   if (sourceFormat === 'b3d') {
+    await revealDesktopSection(owner, 'Проект');
     await owner.getByRole('button', { name: 'Отключить обзор', exact: true }).click();
     await guest.locator(ready).waitFor({ state: 'detached' });
     const editable = await ownerContext.request.post(reviewUrl, {

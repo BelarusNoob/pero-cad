@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
+import { revealDesktopSection } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
@@ -179,6 +180,7 @@ try {
   const approval = owner.getByRole('dialog', { name: 'Согласование', exact: true });
   const sharing = values.planner ? approval : owner;
   if (values.planner) await approvalButton.click();
+  else await revealDesktopSection(owner, 'Проект');
   await sharing.getByRole('checkbox', { name: 'Разрешить комментарии' }).check();
   await sharing.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
   const linkField = sharing.getByRole('textbox', { name: 'Ссылка на обзор' });

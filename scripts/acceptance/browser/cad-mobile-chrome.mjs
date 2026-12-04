@@ -324,12 +324,24 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await model.and(page.locator('[data-filter-visible-parts="1"]')).waitFor();
     await page.keyboard.press('Shift+h');
     await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
-    await page.locator('.details-button').click();
-    await page.getByLabel('Поиск деталей', { exact: true }).press('x');
+    const tree = page.getByRole('button', { name: 'Структура модели', exact: true });
+    await tree.click();
+    const partTree = page.getByRole('group', { name: 'Детали редакции', exact: true });
+    await partTree.getByLabel('Поиск деталей', { exact: true }).press('x');
     assert.equal(await xray.getAttribute('aria-pressed'), 'false', 'Ввод в поиске не переключает рентген.');
+    const overlayBox = await partTree.boundingBox();
+    const anglesBox = await page.getByRole('group', { name: 'Ракурсы модели', exact: true }).boundingBox();
+    assert.ok(overlayBox && anglesBox && overlayBox.y + overlayBox.height <= anglesBox.y - 2,
+      'Дерево деталей оставляет ракурсы доступными.');
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Изометрия', exact: true }).click();
     const tools = page.getByRole('complementary', { name: 'Инструменты модели', exact: true });
+    const tabs = (await tools.getByRole('tab').allTextContents()).map(label => label.trim());
+    assert.deepEqual(tabs, ['Линейка', 'Вид', 'Анимации', 'Чертежи', 'Проект', 'Проверка модели']);
+    const treeBox = await tree.boundingBox();
+    const initialCanvasBox = await canvas.boundingBox();
+    assert.ok(treeBox && initialCanvasBox && treeBox.x >= initialCanvasBox.x && treeBox.x < initialCanvasBox.x + 45 &&
+      treeBox.y >= initialCanvasBox.y && treeBox.y < initialCanvasBox.y + 55, 'Структура модели открывается у левого края холста.');
     const outlines = tools.getByRole('switch', { name: 'Контуры деталей', exact: true });
     const grid = tools.getByRole('switch', { name: 'Сетка основания', exact: true });
     const outlineLabel = tools.getByText('Контуры деталей', { exact: true });
@@ -349,14 +361,16 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     const toolsBox = await tools.boundingBox();
     assert.ok(sceneBox && toolsBox && toolsBox.x >= sceneBox.x + sceneBox.width && toolsBox.y <= sceneBox.y + 55,
       'Инструменты находятся рядом с холстом на первом экране.');
+    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'workspace-1440x900.png'), animations: 'disabled' });
+    await selectViewerTab(tools, 'Проверка модели');
+    await tools.getByText('Пропущенные обработки в 3D', { exact: true }).waitFor();
+    await selectViewerTab(tools, 'Проект');
     assert.equal(await tools.getByLabel('Редакция', { exact: true }).inputValue(), revisionId);
     assert.equal(await tools.getByRole('link', { name: 'Скачать исходник', exact: true }).getAttribute('download'), 'Контрольные панели.b3d');
     await tools.getByRole('button', { name: 'Назначения сборщиков', exact: true }).waitFor();
-    await tools.getByText('Пропущенные обработки в 3D', { exact: true }).waitFor();
     const commentsTrigger = tools.getByRole('button', { name: 'Комментарии', exact: true });
     const publication = tools.getByRole('region', { name: 'Обзор по ссылке', exact: true });
     const permission = publication.getByRole('checkbox', { name: 'Разрешить комментарии', exact: true });
-    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'workspace-1440x900.png'), animations: 'disabled' });
     await permission.setChecked(true);
     await commentsTrigger.click();
     const comments = tools.getByRole('dialog', { name: 'Комментарии', exact: true });
@@ -364,6 +378,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await comments.getByRole('button', { name: 'Закрыть комментарии', exact: true }).focus();
     await page.keyboard.press('Escape');
     await comments.waitFor({ state: 'hidden' });
+    await selectViewerTab(tools, 'Чертежи');
     const drawingButton = tools.getByRole('button', { name: 'Чертежи деталей', exact: true });
     await drawingButton.click();
     const dialog = page.getByRole('dialog', { name: 'Чертежи деталей', exact: true });
@@ -389,7 +404,9 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await mobileActions.waitFor({ state: 'hidden' });
     await page.setViewportSize({ width: 1440, height: 900 });
     await tools.waitFor();
+    await selectViewerTab(tools, 'Вид');
     assert.ok(await outlines.isChecked(), 'Боковая панель отражает мобильную настройку.');
+    await selectViewerTab(tools, 'Проект');
     assert.ok(await permission.isChecked(), 'Настройки публикации сохраняются при смене ширины.');
     assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas),
       'Переход между боковой панелью и выдвижным меню сохраняет исходный холст.');
@@ -398,6 +415,11 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     const tabletNavigation = page.getByRole('button', { name: 'Меню PERO CAD', exact: true });
     assert.ok(await tabletNavigation.isVisible(), 'Для ширины 768 px основная навигация помещается в одну кнопку.');
     await tools.waitFor();
+    await selectViewerTab(tools, 'Вид');
+    const shadingLabels = shading.getByRole('button').locator('.mantine-Button-label');
+    assert.deepEqual(await shadingLabels.evaluateAll(labels => labels.filter(label =>
+      label.scrollWidth > label.clientWidth + 1 || label.scrollHeight > label.clientHeight + 1)
+      .map(label => label.textContent)), [], 'На 768 px подписи режимов отображения видны целиком.');
     await fitPage(page, 768);
     const modelReadsDuringResize = modelReads;
     assert.equal(modelReadsDuringResize, 1, 'После смены ширины не нужно повторно скачивать модель.');
@@ -410,12 +432,13 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     });
     await page.reload();
     const retry = page.getByRole('button', { name: 'Повторить загрузку', exact: true });
-    const cameraToolbar = await page.locator('.viewport-toolbar').boundingBox();
+    const treeAfterReload = await tree.boundingBox();
     const retryBox = await retry.boundingBox();
-    assert.ok(cameraToolbar && retryBox && retryBox.y >= cameraToolbar.y + cameraToolbar.height,
-      'Повторная загрузка полной 3D-модели доступна под командами камеры.');
+    assert.ok(treeAfterReload && retryBox && retryBox.y >= treeAfterReload.y + treeAfterReload.height,
+      'Повторная загрузка полной 3D-модели доступна под структурой модели.');
     await retry.click();
     await readyModel(page);
+    await selectViewerTab(tools, 'Проект');
     await publication.getByText('Этапы проекта', { exact: true }).click();
     const stage = publication.getByLabel('Название этапа', { exact: true });
     const stageComment = publication.getByLabel('Комментарий к этапу', { exact: true });
@@ -432,6 +455,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await mobileActions.waitFor({ state: 'hidden' });
     await page.setViewportSize({ width: 1440, height: 900 });
     await tools.waitFor();
+    await selectViewerTab(tools, 'Проект');
     assert.equal(await stage.inputValue(), 'Согласование материалов');
     assert.equal(await stageComment.inputValue(), 'Выбрали фанеру.');
     assert.ok(drawingReads.some(([part]) => part === 'right'));

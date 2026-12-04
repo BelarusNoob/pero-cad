@@ -54,12 +54,35 @@
   background: var(--sidebar);
 }
 
-.model-workspace-tools > .mantine-ScrollArea-root { flex: 1; min-block-size: 0; }
+.model-workspace-tabs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+.model-workspace-tabs > .mantine-ScrollArea-root { flex: 1; min-block-size: 0; }
+.model-workspace-tabs .mantine-Tabs-list {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: var(--mantine-spacing-sm);
+  border-block-end: 1px solid var(--line);
+}
+.model-workspace-tabs .mantine-Tabs-tab {
+  justify-content: center;
+  min-block-size: 44px;
+  min-inline-size: 0;
+  padding-inline: 8px;
+}
+.model-workspace-tabs .mantine-Tabs-tabLabel {
+  line-height: 1.2;
+  text-align: center;
+  white-space: normal;
+}
 .model-workspace-tools .cad-actions > :is(.button, .cad-revision, .mantine-Button-root) { max-inline-size: 100%; }
-.model-workspace-tools-heading,
-.model-workspace-display-controls { padding: var(--mantine-spacing-sm); }
-.model-workspace-display-controls { border-block-end: 1px solid var(--line); }
-.model-workspace-display-controls:empty { display: none; }
+.model-workspace-tools-heading { padding: var(--mantine-spacing-sm) var(--mantine-spacing-sm) 0; }
+.model-workspace-viewer-controls:empty { display: none; }
 
 .model-workspace .viewport .cad-viewport-utilities {
   position: absolute;

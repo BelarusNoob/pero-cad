@@ -119,6 +119,8 @@
 }
 
 .viewer-tools-panel { min-width: 0; }
+.viewer-surface-options .mantine-Button-root { padding-inline: 8px; }
+.viewer-surface-options .mantine-Button-label { white-space: normal; line-height: 1.15; text-align: center; }
 .viewer-presentation .mantine-Switch-body {
   align-items: center;
   justify-content: space-between;
@@ -162,6 +164,60 @@
   pointer-events: none;
 }
 .viewer-quick-actions .mantine-ActionIcon-root { pointer-events: auto; }
+.model-body-desktop-tools {
+  --viewer-edge-top: var(--viewer-fullscreen-top, 8px);
+  --viewer-edge-left: var(--viewer-fullscreen-left, 8px);
+  --viewer-edge-right: var(--viewer-fullscreen-right, 8px);
+  --viewer-dock-clearance: 84px;
+}
+.model-body-desktop-tools.model-body-fullscreen {
+  --viewer-dock-clearance: calc(var(--viewer-fullscreen-bottom) + 118px);
+}
+.model-body-desktop-tools .viewer-structure-trigger {
+  position: relative;
+  z-index: 3;
+  order: -1;
+  align-self: flex-start;
+  margin-block-start: var(--viewer-edge-top);
+  margin-inline-start: var(--viewer-edge-left);
+}
+.model-body.model-body-desktop-tools > .viewport .viewer-desktop-actions {
+  position: absolute;
+  inset-block-start: var(--viewer-edge-top);
+  inset-inline: auto var(--viewer-edge-right);
+  margin: 0;
+  flex-flow: column nowrap;
+}
+.model-body.model-body-desktop-tools > .viewport .viewer-desktop-actions-with-utilities {
+  inset-block-start: calc(var(--viewer-edge-top) + 52px);
+}
+.model-body.model-body-desktop-tools > .viewport .viewer-popover.part-popover {
+  --viewer-tree-offset: calc(var(--viewer-edge-top) + 42px);
+  inset-block: var(--viewer-tree-offset) auto;
+  inset-inline: var(--viewer-edge-left) auto;
+  max-block-size: calc(100% - var(--viewer-tree-offset) - var(--viewer-dock-clearance));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.model-body.model-body-desktop-tools > .viewport:has(> .viewport-load) .viewer-popover.part-popover {
+  --viewer-tree-offset: calc(var(--viewer-edge-top) + 77px);
+}
+.model-body-desktop-tools .viewer-popover.part-popover .part-options {
+  max-block-size: none;
+  overflow: visible;
+}
+.model-body.model-body-desktop-tools > .viewport .viewer-popover:not(.part-popover, .part-context) {
+  position: absolute;
+  inset-block: var(--viewer-edge-top) auto;
+  inset-inline: auto calc(var(--viewer-edge-right) + 42px);
+  max-inline-size: calc(100% - var(--viewer-edge-right) - var(--viewer-edge-left) - 48px);
+  margin: 0;
+}
+.model-body-desktop-tools > .viewport .movement-warnings {
+  margin-inline-end: calc(var(--viewer-edge-right) + 44px);
+  max-inline-size: calc(100% - var(--viewer-edge-right) - var(--viewer-edge-left) - 54px);
+}
+.model-body-desktop-tools .model-stats { flex-wrap: wrap; }
 .model-body-compact .movement-warnings { inset-inline-end: 60px; width: min(275px, calc(100% - 72px)); }
 .viewer-compact-details .model-size { margin-inline-start: 0; flex-wrap: wrap; }
 .viewer-compact-panel .mantine-Button-root { min-height: 44px; }

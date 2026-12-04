@@ -1,16 +1,36 @@
-import { ScrollArea } from '@mantine/core';
+import { ScrollArea, Tabs } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { createContext, useContext, useMemo, useState } from 'react';
+import { Box, ClipboardCheck, FilePenLine, FolderOpen, Play, Ruler } from 'lucide-react';
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode, Ref } from 'react';
 import './model-workspace.css';
 
-const ModelDisplayContext = createContext<{
-  host: HTMLDivElement | null;
-  attach: (host: HTMLDivElement | null) => void;
-} | null>(null);
+type ViewerSection = 'ruler' | 'view' | 'motion';
+export type ModelToolSection = ViewerSection | 'drawings' | 'project' | 'analysis';
+type SectionHosts = Record<ViewerSection, HTMLDivElement | null>;
+type DesktopViewerTools = { hosts: SectionHosts; setSection: (section: ModelToolSection) => void };
+type ModelTools = DesktopViewerTools & {
+  section: ModelToolSection;
+  attach: Record<ViewerSection, (host: HTMLDivElement | null) => void>;
+};
 
-export function useModelDisplayHost() {
-  return useContext(ModelDisplayContext)?.host;
+const ModelToolsContext = createContext<ModelTools | null>(null);
+const emptyHosts: SectionHosts = { ruler: null, view: null, motion: null };
+const sectionLabels = [
+  { id: 'ruler', label: 'Линейка', icon: Ruler },
+  { id: 'view', label: 'Вид', icon: Box },
+  { id: 'motion', label: 'Анимации', icon: Play },
+  { id: 'drawings', label: 'Чертежи', icon: FilePenLine },
+  { id: 'project', label: 'Проект', icon: FolderOpen },
+  { id: 'analysis', label: 'Проверка модели', icon: ClipboardCheck },
+] as const;
+
+function isViewerSection(section: ModelToolSection): section is ViewerSection {
+  return section === 'ruler' || section === 'view' || section === 'motion';
+}
+
+export function useDesktopViewerTools(): DesktopViewerTools | null {
+  return useContext(ModelToolsContext);
 }
 
 export function useCompactWorkspace() {
@@ -28,24 +48,68 @@ export function ModelWorkspaceLayout({ compact, className = '', label = 'Про�
   toolsSurface?: ReactNode;
   ref?: Ref<HTMLElement>;
 }) {
-  const [host, attach] = useState<HTMLDivElement | null>(null);
-  const display = useMemo(() => ({ host, attach }), [host]);
-  return <ModelDisplayContext.Provider value={display}>
+  const [hosts, setHosts] = useState(emptyHosts);
+  const [section, setSection] = useState<ModelToolSection>('view');
+  const attach = useMemo(() => {
+    const refFor = (id: ViewerSection) => (host: HTMLDivElement | null) =>
+      setHosts(previous => previous[id] === host ? previous : { ...previous, [id]: host });
+    return { ruler: refFor('ruler'), view: refFor('view'), motion: refFor('motion') };
+  }, []);
+  const tools = useMemo(() => ({ hosts, attach, section, setSection }), [hosts, attach, section]);
+  return <ModelToolsContext.Provider value={tools}>
     <section className={`workspace-panel cad-review-view model-workspace ${compact ? '' : 'model-workspace-desktop '}${className}`}
-    aria-label={label} ref={ref}>
+      aria-label={label} ref={ref}>
       <div className="model-workspace-scene">{children}</div>
       {toolsSurface}
     </section>
-  </ModelDisplayContext.Provider>;
+  </ModelToolsContext.Provider>;
 }
 
-export function ModelToolsAside({ heading, children }: { heading?: ReactNode; children: ReactNode }) {
-  const display = useContext(ModelDisplayContext);
+export function ModelToolsAside({ heading, drawings, project, analysis, viewExtras }: {
+  heading?: ReactNode;
+  drawings?: ReactNode;
+  project?: ReactNode;
+  analysis?: ReactNode;
+  viewExtras?: ReactNode;
+}) {
+  const tools = useContext(ModelToolsContext);
+  const extra = { drawings, project, analysis };
+  const sections = sectionLabels.filter(({ id }) => isViewerSection(id) || Boolean(extra[id]));
+  const section = tools?.section ?? 'view';
+  const active = sections.some(({ id }) => id === section) ? section : 'view';
+  const select = tools?.setSection;
+  const viewTab = useRef<HTMLButtonElement>(null);
+  const scrollViewport = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (active === section) return;
+    select?.(active);
+    if (document.activeElement === document.body) viewTab.current?.focus({ preventScroll: true });
+  }, [active, section, select]);
+  useLayoutEffect(() => {
+    scrollViewport.current?.scrollTo({ top: 0 });
+  }, [active]);
+
   return <aside className="model-workspace-tools" aria-label="Инструменты модели">
-    <ScrollArea type="auto" scrollbars="y" scrollbarSize={8} offsetScrollbars overscrollBehavior="contain" viewportProps={{ tabIndex: 0 }}>
-      {heading && <div className="model-workspace-tools-heading">{heading}</div>}
-      {display && <div ref={display.attach} className="model-workspace-display-controls" />}
-      {children}
-    </ScrollArea>
+    {heading && <div className="model-workspace-tools-heading">{heading}</div>}
+    <Tabs variant="pills" value={active} keepMounted keepMountedMode="display-none" className="model-workspace-tabs"
+      onChange={value => {
+        const next = sections.find(({ id }) => id === value);
+        if (next) select?.(next.id);
+      }}>
+      <Tabs.List aria-label="Разделы инструментов 3D">
+        {sections.map(({ id, label, icon: Icon }) => <Tabs.Tab key={id} value={id} data-model-tool-section={id}
+          ref={id === 'view' ? viewTab : undefined} leftSection={<Icon size={16} aria-hidden="true" />}>{label}</Tabs.Tab>)}
+      </Tabs.List>
+      <ScrollArea type="auto" scrollbars="y" scrollbarSize={8} offsetScrollbars overscrollBehavior="contain"
+        viewportRef={scrollViewport} viewportProps={{ tabIndex: 0 }}>
+        {sections.map(({ id }) => <Tabs.Panel key={id} value={id} p="sm">
+          {isViewerSection(id) ? <>
+            <div ref={tools?.attach[id]} className="model-workspace-viewer-controls" />
+            {id === 'view' && viewExtras}
+          </> : extra[id]}
+        </Tabs.Panel>)}
+      </ScrollArea>
+    </Tabs>
   </aside>;
 }

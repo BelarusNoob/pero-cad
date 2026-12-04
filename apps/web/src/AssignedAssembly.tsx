@@ -241,16 +241,22 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   const backButton = useRef<HTMLButtonElement>(null);
   const workspace = useRef<HTMLElement>(null);
   const actionOrigin = useRef<(() => HTMLButtonElement | null) | null>(null);
-  const focusAfterAction = useCallback((fallback: HTMLButtonElement | null) => {
-    const toolsTrigger = workspace.current?.querySelector<HTMLButtonElement>('.viewer-tools-trigger');
-    return [actionOrigin.current?.(), fallback, fallbackTrigger.current, toolsTrigger]
-      .find(button => button?.getClientRects().length) ?? backButton.current;
+  const focusAfterAction = useCallback((fallback: HTMLButtonElement | null, section: 'drawings' | 'project' = 'drawings') => {
+    const root = workspace.current;
+    return [
+      actionOrigin.current?.(),
+      fallback,
+      fallbackTrigger.current,
+      root?.querySelector<HTMLButtonElement>(`[data-model-tool-section="${section}"]`),
+      root?.querySelector<HTMLButtonElement>('.model-workspace-tools [role="tab"][aria-selected="true"]'),
+      root?.querySelector<HTMLButtonElement>('.viewer-tools-trigger'),
+    ].find(button => button?.isConnected && !button.closest('[inert]') && button.getClientRects().length) ?? backButton.current;
   }, []);
   const focusAfterSheet = useCallback(() => focusAfterAction(sheetTrigger.current), [focusAfterAction]);
   const focusAfterDrawing = useCallback(() => focusAfterAction(drawingTrigger.current), [focusAfterAction]);
   const focusAfterAssembly = useCallback(() => focusAfterAction(assemblyTrigger.current), [focusAfterAction]);
   const focusAfterScan = useCallback(() => focusAfterAction(scanTrigger.current ?? viewportScanTrigger.current), [focusAfterAction]);
-  const focusAfterFeedback = useCallback(() => focusAfterAction(feedbackTrigger.current), [focusAfterAction]);
+  const focusAfterFeedback = useCallback(() => focusAfterAction(feedbackTrigger.current, 'project'), [focusAfterAction]);
   const activeRevision = useRef<string | undefined>(undefined);
   const observedRevision = useRef<string | undefined>(undefined);
   const blockedRevision = useRef<string | undefined>(undefined);
@@ -419,44 +425,41 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   function documentActions(close?: () => void, trigger?: () => HTMLButtonElement | null, includeScanner = true) {
     if (!reportScope) return null;
     return <Group gap={6} className="cad-actions pero-assigned-assembly-actions" role="group" aria-label="Документы и бирки">
-      <Button ref={sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
+      <Button ref={trigger ? undefined : sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
         aria-haspopup="dialog" leftSection={<ClipboardList size={16} aria-hidden="true" />}
         onClick={() => openAction(() => setSheetOpenFor(reportScope), close, trigger)}>Ведомость деталей</Button>
-      <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger"
+      <Button ref={trigger ? undefined : drawingTrigger} type="button" variant="default" className="production-sheet-trigger"
         aria-haspopup="dialog" leftSection={<FilePenLine size={16} aria-hidden="true" />}
         onClick={() => openAction(() => setDrawingOpen({ scope: reportScope, kind: 'part' }), close, trigger)}>Чертежи деталей</Button>
-      <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger"
+      <Button ref={trigger ? undefined : assemblyTrigger} type="button" variant="default" className="production-sheet-trigger"
         aria-haspopup="dialog" leftSection={<Layers size={16} aria-hidden="true" />}
         onClick={() => openAction(() => setDrawingOpen({ scope: reportScope, kind: 'assembly' }), close, trigger)}>Сборочные виды</Button>
-      {includeScanner && <Button ref={scanTrigger} type="button" variant="default" className="production-sheet-trigger"
+      {includeScanner && <Button ref={trigger ? undefined : scanTrigger} type="button" variant="default" className="production-sheet-trigger"
         aria-haspopup="dialog" leftSection={<ScanLine size={16} aria-hidden="true" />}
         onClick={() => openAction(() => setScanOpenFor(reportScope), close, trigger)}>Считать бирку</Button>}
     </Group>;
   }
 
   function feedbackAction(close?: () => void, trigger?: () => HTMLButtonElement | null) {
-    return reportScope && feedbackAccountKey && <Button ref={feedbackTrigger} type="button" variant="default"
+    return reportScope && feedbackAccountKey && <Button ref={trigger ? undefined : feedbackTrigger} type="button" variant="default"
       aria-haspopup="dialog" leftSection={<MessageSquare size={18} aria-hidden="true" />}
       onClick={() => openAction(() => setFeedbackOpenFor(reportScope), close, trigger)}>Замечания и готовность</Button>;
   }
 
-  const compactActions: CompactWorkspaceActions | undefined = compact && reportScope ? {
-    drawings: documentActions,
-    project: (close, trigger) => <Stack gap="xs">
+  function projectActions(close?: () => void, trigger?: () => HTMLButtonElement | null) {
+    return <Stack gap="xs">
       {visibleAssignment && <Text size="sm" c="dimmed">Редакция {revisionNumber(visibleAssignment.revision.number)}</Text>}
       {feedbackAction(close, trigger)}
-    </Stack>,
+    </Stack>;
+  }
+  const compactActions: CompactWorkspaceActions | undefined = compact && reportScope ? {
+    drawings: documentActions,
+    project: projectActions,
   } : undefined;
-  const toolsSurface = !compact && reportScope ? <ModelToolsAside>
-    <Stack gap="md" p="sm">
-      <Stack component="section" gap={6}>
-        <Text component="h2" size="sm" fw={650}>Документы</Text>
-        {documentActions()}
-      </Stack>
-      {feedbackAction()}
-      <div ref={setSidebarNotices} className="pero-assigned-assembly-notices" />
-    </Stack>
-  </ModelToolsAside> : undefined;
+  const toolsSurface = !compact && reportScope ? <ModelToolsAside
+    drawings={documentActions()}
+    project={projectActions()}
+    viewExtras={<div ref={setSidebarNotices} className="pero-assigned-assembly-notices" />} /> : undefined;
   const closeFallback = () => setFallbackOpenFor(undefined);
   const fallbackActions = compact && reportScope ? <Group justify="center" className="pero-assigned-assembly-fallback">
     <Button ref={fallbackTrigger} type="button" variant="default" aria-haspopup="dialog" onClick={() => {

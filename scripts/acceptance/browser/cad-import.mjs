@@ -18,10 +18,23 @@ export function cadAcceptanceOrigin(value) {
 
 export async function selectViewerTab(tools, name) {
   const tab = tools.getByRole('tab', { name, exact: true });
-  if (await tab.isVisible()) await tab.click();
+  if (await tab.isVisible() && await tab.getAttribute('aria-selected') !== 'true') await tab.click();
+}
+
+export async function revealDesktopSection(page, name) {
+  const aside = page.getByRole('complementary', { name: 'Инструменты модели', exact: true });
+  const tab = aside.getByRole('tab', { name, exact: true });
+  if (!await tab.isVisible()) return undefined;
+  await selectViewerTab(aside, name);
+  const panel = aside.getByRole('tabpanel', { name, exact: true });
+  await panel.waitFor();
+  return panel;
 }
 
 export async function revealViewButton(page, name, section = 'Вид') {
+  const desktop = await revealDesktopSection(page, section);
+  const desktopControl = desktop?.getByRole('button', { name, exact: true });
+  if (desktopControl && await desktopControl.isVisible()) return desktopControl;
   const panel = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
   const control = page.getByRole('button', { name, exact: true });
   if (await panel.isVisible() || !await control.isVisible()) {
@@ -195,6 +208,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     assert.equal(sceneReply.status(), 200);
     const scene = await sceneReply.json();
     if (scene.materials.some(material => material.appearanceEstimate)) {
+      if (!await revealDesktopSection(page, 'Проверка модели')) await revealDesktopSection(page, 'Вид');
       await page.getByText('Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.').waitFor();
     }
     const actual = scene.bounds.max.map((value, i) => value - scene.bounds.min[i]);
@@ -476,6 +490,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     await page.locator('.details-button').click();
     await page.locator('.part-options button').first().click();
     await page.locator('.selected-part').waitFor();
+    await revealDesktopSection(page, 'Проект');
     const downloading = page.waitForEvent('download');
     await page.getByRole('link', { name: 'Скачать исходник' }).click();
     const saved = await downloading;
@@ -522,7 +537,10 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     await tools.waitFor({ state: 'hidden' });
     await actions.and(page.locator(':focus')).waitFor();
     await page.setViewportSize({ width: 844, height: 390 });
-    const comments = page.getByRole('checkbox', { name: 'Разрешить комментарии' });
+    const sidebar = page.getByRole('complementary', { name: 'Инструменты модели', exact: true });
+    await sidebar.getByRole('tab', { name: 'Проект', exact: true }).waitFor();
+    await selectViewerTab(sidebar, 'Проект');
+    const comments = sidebar.getByRole('checkbox', { name: 'Разрешить комментарии' });
     await comments.waitFor();
     assert.equal(await comments.isChecked(), true, 'Поворот экрана сохраняет настройки публикации');
     await page.setViewportSize({ width: 390, height: 844 });
