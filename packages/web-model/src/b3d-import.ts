@@ -473,9 +473,9 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
       const referenceContour = profile === '23.15' && (sourceType === 2002 || sourceType === 8100);
       if (placementOnly || referenceContour) validateReferenceObject(node, sourceType, parentType);
       if (placementOnly) continue;
-      const extended = sourceType === 3001 && profile === '23.15';
+      const catalogReference = sourceType === 3001 && (profile === '23.15' || (profile === '10.13' && !parent));
       let catalogEntry: B3dCatalogEntry | undefined;
-      if (extended) {
+      if (catalogReference) {
         const fastId = readFastenerCatalogReference(node, parentType);
         catalog ??= createFastenerCatalog(furnitureList);
         catalogEntry = catalog(fastId);
@@ -483,7 +483,7 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
       }
       const body = modern && (sourceType === 2001 || sourceType === 2004);
       if (body) validateModernBody(node, sourceType);
-      const type = modern && !extended && !body && !referenceContour && sourceType !== 9000 && sourceType !== 10000
+      const type = modern && !catalogReference && !body && !referenceContour && sourceType !== 9000 && sourceType !== 10000
         ? previewObjectType(node, sourceType, parentType, profile) : sourceType;
       if (type === undefined && modern) continue;
       if (!(type === 3001 || type === 4001 || type === 4002 || type === 2001 || type === 2004 ||
@@ -617,7 +617,7 @@ function assembleB3dImport({ model, profile, furnitureList }: ReturnType<typeof 
   function catalogMesh(entry: B3dCatalogEntry) {
     const saved = catalogMeshes.get(entry.fastId);
     if (saved) return saved;
-    const { primitives, edges } = readB3dCatalogMeshGeometry(entry.node, budget);
+    const { primitives, edges } = readB3dCatalogMeshGeometry(entry.node, budget, profile);
     const materialId = materialFor(entry.node, 'component', 0, undefined, label(entry.name, 'Каталожный крепёж')).id;
     const decoded = { primitives: primitives.map(primitive => ({ ...primitive, materialId })), edges, materialId,
       triangles: primitives.reduce((sum, primitive) => sum + primitive.positions.length / 9, 0) };

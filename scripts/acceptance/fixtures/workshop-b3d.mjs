@@ -136,7 +136,7 @@ export function makeExpandedTreeB3dFixture() {
   return nativeDocument(23, 15, node('Model', root));
 }
 
-function nativeMeshFixtureData() {
+function nativeMeshFixtureData(legacyEdgeCount, openRing = false) {
   const matrix = doubles([.001, 0, 0, 0, 0, -.001, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   const vertices = [[0, 0, 0], [100, 0, 0], [0, 60, 0], [0, 0, 20]];
   const faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
@@ -156,8 +156,10 @@ function nativeMeshFixtureData() {
     return Buffer.concat([integer(text.length / 2), text, matrix, Buffer.of(0), integer(2), ...faces.slice(index * 2, index * 2 + 2).map(face)]);
   });
   const triData = Buffer.concat([integer(surfaces.length), ...surfaces]);
-  const edgeData = Buffer.concat([integer(2), integer(1), integer(2), doubles([...vertices[0], ...vertices[1]]),
-    integer(4), integer(3), doubles([...vertices[1], ...vertices[2], ...vertices[3]])]);
+  const firstLine = legacyEdgeCount === undefined ? [vertices[0], vertices[1]] : [vertices[1], vertices[0]];
+  const secondEdgeHeader = openRing ? [integer(3), doubles([0, 0, 0, 0, 0, 1])] : [integer(4)];
+  const edgeData = Buffer.concat([integer(legacyEdgeCount ?? 2), integer(1), integer(2), doubles(firstLine.flat()),
+    ...secondEdgeHeader, integer(3), doubles([...vertices[1], ...vertices[2], ...vertices[3]])]);
   return { triData, edgeData };
 }
 
@@ -173,20 +175,27 @@ export function makeNativeMeshB3dFixture() {
   return nativeDocument(23, 15, node('Model', group));
 }
 
-export function makeCatalogMeshB3dFixture({ missingEntry = false } = {}) {
-  const { triData, edgeData } = nativeMeshFixtureData();
+export function makeCatalogMeshB3dFixture({
+  missingEntry = false, root = false, legacy = false, legacyEdgeCount = 3, openRing = false,
+} = {}) {
+  const { triData, edgeData } = nativeMeshFixtureData(legacy ? legacyEdgeCount : undefined, openRing);
   const fitting = node('F800', ...fields([['FastID', 800], ['Name', 'Контрольный крепёж'], ['DatumMode', 1], ['ParamOffset', 0],
     ['MinX', 0], ['MinY', 0], ['MinZ', 0], ['MaxX', 100], ['MaxY', 60], ['MaxZ', 20],
-    ['RotTriIndex', 2], ['RotEdgeIndex', 2], ['RotHoleIndex', 1]]),
-    node('Holes', node('Hole', ...fields([['X', 12], ['Y', 8], ['Z', 20], ['DirX', 0], ['DirY', 0], ['DirZ', -1],
-      ['Radius', 2], ['Depth', 4], ['DrillMode', 2]]))), field('TriData', triData), field('Edges', edgeData));
+    ['RotTriIndex', 2], ['RotEdgeIndex', 2], ['RotHoleIndex', legacy ? -1 : 1]]),
+    ...(legacy ? [] : [node('Holes', node('Hole', ...fields([['X', 12], ['Y', 8], ['Z', 20], ['DirX', 0], ['DirY', 0], ['DirZ', -1],
+      ['Radius', 2], ['Depth', 4], ['DrillMode', 2]])))]), field('TriData', triData), field('Edges', edgeData));
   const instance = (id, fastId, x) => node('Obj', ...fields([['ID', id], ['Type', 3001], ['FastID', fastId],
-    ['Name', 'Контрольный крепёж'], ['SalonType', 0], ['BazisFlags', 2]]), node('Params'), transform(x, 0, 0));
+    ['Name', 'Контрольный крепёж'], ['SalonType', 0]]), ...(legacy ? [] : [field('BazisFlags', 2)]),
+    node('Params'), transform(x, 0, 0));
+  const catalog = node('FurnList', ...(missingEntry ? [] : [fitting]), catalogEntry());
+  if (root || legacy) {
+    return nativeDocument(legacy ? 10 : 23, legacy ? 13 : 15,
+      node('Model', stockPanel(0, 0), instance(702, 800, 0), instance(703, 800, 150)), catalog);
+  }
   const nested = node('Obj', ...fields([['ID', 704], ['Type', 4004], ['Name', 'Контрольная группа крепежа']]), node('Params'),
     node('Objs', instance(703, 800, 120), instance(705, catalogId, 0)));
   const group = node('Obj', ...fields([['ID', 700], ['Type', 1005], ['Name', 'Контрольный узел'], ['JointLength', 0]]), node('Params'),
     node('Objs', instance(702, 800, 0), nested));
-  const catalog = node('FurnList', ...(missingEntry ? [] : [fitting]), catalogEntry());
   return nativeDocument(23, 15, node('Model', group), catalog);
 }
 

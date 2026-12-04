@@ -112,7 +112,6 @@ function readDocument(uncompressed: Buffer, profile: Profile, budget?: NodeBudge
     badNative('неверная версия документа.');
   const model = nativeChild(document.root, 'Model');
   if (!model?.children.length) return badNative('в файле нет модели.');
-  if (!profile.previewOnly) return { model, profile: profile.name };
   const furnitureLists = document.root.children.filter(node => node.name === 'FurnList');
   return { model, profile: profile.name, furnitureList: furnitureLists.length === 1 ? furnitureLists[0] : undefined };
 }

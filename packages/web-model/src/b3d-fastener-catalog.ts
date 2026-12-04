@@ -34,7 +34,7 @@ function instanceParams(node: NativeNode) {
 
 export function readFastenerCatalogReference(node: NativeNode, parentType: unknown): number {
   const invalid = () => badNative('неподдерживаемая структура каталожной фурнитуры 3001.');
-  if ((parentType !== 1005 && parentType !== 4001 && parentType !== 4004) || node.name !== 'Obj' ||
+  if ((parentType !== undefined && parentType !== 1005 && parentType !== 4001 && parentType !== 4004) || node.name !== 'Obj' ||
     !uniqueFields(node, instanceFields, ['Trans', 'Params']) || nativeValue(node, 'Type') !== 3001) return invalid();
   const fastId = nativeValue(node, 'FastID');
   const trans = nativeChild(node, 'Trans'), params = nativeChild(node, 'Params');
