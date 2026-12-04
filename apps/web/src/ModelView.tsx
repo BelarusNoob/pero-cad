@@ -1,4 +1,4 @@
-import { ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, Kbd, Loader, NativeSelect, SimpleGrid, Stack, Switch, Tabs, Text, UnstyledButton, VisuallyHidden } from '@mantine/core';
+import { Accordion, ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, Kbd, Loader, NativeSelect, SimpleGrid, Stack, Switch, Tabs, Text, TextInput, UnstyledButton, VisuallyHidden } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { BookOpen, Box, BrickWall, Camera, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Focus, Hash, Keyboard, Layers3, ListFilter, ListTree,
   LoaderCircle, Maximize, Menu as MenuIcon, Minimize, Minus, Mouse, Plus, RotateCcw, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
@@ -29,6 +29,7 @@ import type { DecorItem, Motion, Part, Revision, Scene } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
 import { hideGroupLabel, toggleHideGroup } from './viewer-hide-groups';
 import { collectPanelAreas, summarizePanelArea } from './viewer-panel-area';
+import { quickHideParts } from './viewer-quick-hide';
 import { useViewerFullscreen } from './useViewerFullscreen';
 import { useViewerSnapshot, ViewerTools } from './ViewerTools';
 import type { ViewerToolsSection } from './ViewerTools';
@@ -118,6 +119,7 @@ export default function ModelView({
   const [shortcutHelp, setShortcutHelp] = useState(false);
   const [hideSelection, setHideSelection] = useState<HideSelection>();
   const [showGroupChoices, setShowGroupChoices] = useState(false);
+  const [backThickness, setBackThickness] = useState('5');
   const [areaSelection, setAreaSelection] = useState<Set<string>>();
   const [lastArea, setLastArea] = useState<PanelAreaTotal>();
   const [areaListId, setAreaListId] = useState<string>();
@@ -340,6 +342,9 @@ export default function ModelView({
   const visibleParts = useMemo(() => new Set([...classification].flatMap(([id, layer]) =>
     groups[layer.category] && !displayHidden.has(id) && !layer.hierarchy.some(group => hiddenGroups.has(group)) ? [id] : [])),
   [classification, groups, displayHidden, hiddenGroups]);
+  const backLimit = backThickness === '' ? undefined : Number(backThickness);
+  const quickHide = useMemo(() => canBatchHide && panel === 'groups' ? quickHideParts(scene, visibleParts, backLimit) : undefined,
+    [canBatchHide, panel, scene, visibleParts, backLimit]);
   const markedParts = useMemo(() => {
     if (areaSelection) return areaSelection;
     if (!hideSelection) return noMarkedParts;
@@ -695,6 +700,14 @@ export default function ModelView({
     setMenu(undefined);
   }
 
+  function hideQuickParts(ids: readonly string[], preventScroll: boolean) {
+    choosePartsButton.current?.focus({ preventScroll });
+    finishPanelArea();
+    setHideSelection(undefined);
+    setSelected(undefined);
+    setHidden(previous => new Set([...previous, ...ids]));
+  }
+
   function focusViewport() {
     cameraHost.current?.focus({ preventScroll: true });
   }
@@ -1042,11 +1055,36 @@ export default function ModelView({
         <Button type="button" variant="default" onClick={() => startHideSelection('groups')}>Выбрать на модели</Button>
         <Text size="xs" c="dimmed">Касание выбирает ближайшую группу. Целый блок можно выбрать по названию.</Text>
       </> : <Text size="xs" c="dimmed">Касайтесь деталей на модели. Повторное касание снимает отметку.</Text>}
-      <Button type="button" variant="default" disabled={!hiddenCount} onClick={() => {
-        choosePartsButton.current?.focus({ preventScroll: true });
+      {quickHide && <>
+        <Button type="button" variant="default" disabled={!quickHide.facades.length}
+          onClick={event => hideQuickParts(quickHide.facades, event.detail !== 0)}>
+          Скрыть фасады{quickHide.facades.length > 0 && ` · ${quickHide.facades.length}`}
+        </Button>
+        <TextInput className="viewer-back-thickness" label="Задние стенки: толщина до" type="number"
+          inputMode="decimal" min={0.1} max={100} step={0.1} value={backThickness}
+          rightSection={<Text size="xs" c="dimmed">мм</Text>} rightSectionPointerEvents="none"
+          onChange={event => setBackThickness(event.currentTarget.value)} />
+        <Button type="button" variant="default" disabled={!quickHide.backs.length}
+          onClick={event => hideQuickParts(quickHide.backs, event.detail !== 0)}>
+          Скрыть задние стенки{quickHide.backs.length > 0 && ` · ${quickHide.backs.length}`}
+        </Button>
+        <Accordion className="viewer-hide-criteria" variant="contained">
+          <Accordion.Item value="criteria">
+            <Accordion.Control>Какие детали скрываются</Accordion.Control>
+            <Accordion.Panel>
+              <Text size="xs">Фасады и двери, включая рамочные профили, стёкла и заполнения фасадных блоков.</Text>
+              <Text size="xs" mt={4}>Задние стенки, задники, ЗС, ХДФ и ДВП учитываются до указанной толщины включительно.</Text>
+            </Accordion.Panel>
+          </Accordion.Item>
+        </Accordion>
+      </>}
+      <Button type="button" variant="default" disabled={!hiddenCount} onClick={event => {
+        choosePartsButton.current?.focus({ preventScroll: event.detail !== 0 });
         restoreHideTools();
       }}>Показать скрытое</Button>
-      {canHideGroups && <Text size="xs" c="dimmed">Скрыто деталей: {hidden.size} · блоков и групп: {hiddenGroups.size}</Text>}
+      {(canHideGroups || hidden.size > 0) && <Text size="xs" c="dimmed" role="status">
+        Скрыто деталей: {hidden.size}{canHideGroups && ` · блоков и групп: ${hiddenGroups.size}`}
+      </Text>}
     </Stack>}
     {presentGroups.map(group => <Checkbox key={group} className="layer-option" size={compact ? 'sm' : 'xs'}
       label={groupNames[group]} checked={groups[group]} {...drawerEscape} onChange={event => showCategory(group, event.currentTarget.checked)} />)}

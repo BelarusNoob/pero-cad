@@ -10,7 +10,7 @@ const revisionId = '15bc3d01-f0a4-4d27-988e-522de7ebb0b9';
 const projectPath = `/api/web/cad/projects/${projectId}`;
 const revisionPath = `${projectPath}/revisions/${revisionId}`;
 const parts = ['left', 'right'].map((partId, index) => ({ partId, number: `${index + 1}`,
-  name: index ? 'Правая панель' : 'Левая панель', materialName: 'Фанера', sizeMm: [620, 400, 18], bent: false,
+  name: index ? 'Правая панель' : 'Левая панель', materialName: 'Фанера', sizeMm: [620, 400, index ? 3 : 18], bent: false,
   edges: [{ index: 0, lengthMm: 620 }] }));
 const failedRevisionError = 'Не удалось прочитать B3D. Проверка B3D — неверный заголовок BZ85.';
 
@@ -23,7 +23,8 @@ function fixtureGlb() {
   const mesh = Buffer.concat([Buffer.from(positions.buffer), Buffer.from(indices.buffer)]);
   const document = JSON.stringify({
     asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0, 1] }],
-    nodes: parts.map((part, index) => ({ mesh: 0, translation: [index * .65, 0, 0], extras: { partId: part.partId } })),
+    nodes: parts.map((part, index) => ({ mesh: 0, translation: [index * .65, 0, 0],
+      scale: [1, 1, part.sizeMm[2] / 18], extras: { partId: part.partId } })),
     meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
     buffers: [{ byteLength: mesh.length }], bufferViews: [
       { buffer: 0, byteLength: positions.byteLength }, { buffer: 0, byteOffset: positions.byteLength, byteLength: indices.byteLength },
@@ -55,13 +56,16 @@ async function installReadOnlyFixture(context, base, failedRevision = false) {
       { id: 'left-block', name: 'Левый блок', moduleId: 'm', parentId: 'cabinet' },
       { id: 'right-block', name: 'Правый блок', moduleId: 'm', parentId: 'cabinet' },
     ],
-    materials: [{ id: board, name: 'Фанера', color: '#b59f76', kind: 'board', thickness: 18, unit: 'м²' }],
+    materials: [
+      { id: board, name: 'Фанера', color: '#b59f76', kind: 'board', thickness: 18, unit: 'м²' },
+      { id: 'back', name: 'Фанера', color: '#b59f76', kind: 'back', thickness: 3, unit: 'м²' },
+    ],
     importWarnings: [{ code: 'UNSUPPORTED_B3D_MACHINING', partId: 'left', count: 1 }],
     motions: [{ id: 'left-drawer', label: 'Ящик', kind: 'drawer', base: 0,
       tracks: [{ type: 'slide', partIds: ['left'], offset: [0, 0, 120] }] }],
-    panels: parts.map((part, index) => ({ id: part.partId, name: part.name, role: 'loose', moduleId: 'm',
-      groupId: `${part.partId}-block`, materialId: board,
-      plane: 'xy', min: [index * 650, 0, 0], max: [index * 650 + 620, 400, 18], holes: [], edges: [] })) };
+    panels: parts.map((part, index) => ({ id: part.partId, name: part.name, role: index ? 'back_panel' : 'facade', moduleId: 'm',
+      groupId: `${part.partId}-block`, materialId: index ? 'back' : board,
+      plane: 'xy', min: [index * 650, 0, 0], max: [index * 650 + part.sizeMm[0], part.sizeMm[1], part.sizeMm[2]], holes: [], edges: [] })) };
   const project = { id: projectId, name: scene.name, kind: 'import', status: failedRevision ? 'failed' : 'ready', updatedAt,
     error: failedRevision ? failedRevisionError : null,
     revisions: [{ id: revisionId, number: 1, createdAt: updatedAt, sourceName: 'Контрольные панели.b3d', sourceFormat: 'b3d' }] };
@@ -951,6 +955,62 @@ try {
     'Расчёт площади сохраняет исходный холст.');
   assert.equal(modelReads, 1, 'Расчёт площади сохраняет одну загрузку GLB.');
 
+  const beforeQuickHide = await canvas.boundingBox();
+  assert.ok(beforeQuickHide);
+  await quickHide.tap();
+  await hideTools.waitFor();
+  const hideFronts = hideTools.getByRole('button', { name: 'Скрыть фасады · 1', exact: true });
+  assert.equal(await hideFronts.count(), 1, 'Панель «Скрыть» предлагает команду для одного фасада.');
+  const choosePanels = hideTools.getByRole('button', { name: 'Несколько деталей', exact: true });
+  await hideFronts.tap();
+  await hideTools.getByText('Скрыто деталей: 1 · блоков и групп: 0', { exact: true }).waitFor();
+  await model.and(page.locator('[data-filter-visible-parts="1"]')).waitFor();
+  await choosePanels.and(page.locator(':focus')).waitFor();
+
+  const thickness = hideTools.getByLabel('Задние стенки: толщина до', { exact: true });
+  const hideNoBacks = hideTools.getByRole('button', { name: 'Скрыть задние стенки', exact: true });
+  const hideOneBack = hideTools.getByRole('button', { name: 'Скрыть задние стенки · 1', exact: true });
+  async function setBackThreshold(value) {
+    await thickness.tap();
+    await thickness.fill(value);
+    await thickness.press('Tab');
+    assert.equal(Number(await thickness.inputValue()), Number(value));
+  }
+  await setBackThreshold('2.9');
+  assert.ok(await thickness.evaluate(input => input.closest('.viewer-back-thickness')?.textContent?.includes('мм')),
+    'Порог отображается в миллиметрах.');
+  assert.equal(await hideNoBacks.isDisabled(), true);
+  await setBackThreshold('3');
+  await hideOneBack.waitFor();
+  assert.equal(await hideOneBack.isEnabled(), true);
+  await hideOneBack.tap();
+  await hideTools.getByText('Скрыто деталей: 2 · блоков и групп: 0', { exact: true }).waitFor();
+  await model.and(page.locator('[data-filter-visible-parts="0"]')).waitFor();
+  await choosePanels.and(page.locator(':focus')).waitFor();
+  await capture('quick-hide-two-panels-390');
+
+  await setBackThreshold('2.9');
+  await hideTools.getByText('Скрыто деталей: 2 · блоков и групп: 0', { exact: true }).waitFor();
+  await hideTools.getByRole('button', { name: 'Закрыть', exact: true }).tap();
+  await hideTools.waitFor({ state: 'hidden' });
+  await restoreParts.tap();
+  await restoreParts.waitFor({ state: 'hidden' });
+  await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+  await quickHide.tap();
+  await hideFronts.waitFor();
+  assert.equal(Number(await thickness.inputValue()), 2.9, 'Возвращение деталей сохраняет порог задних стенок.');
+  assert.equal(await hideNoBacks.isDisabled(), true);
+  await hideTools.getByRole('button', { name: 'Закрыть', exact: true }).tap();
+  await hideTools.waitFor({ state: 'hidden' });
+  await capture('quick-hide-restored-390');
+  const afterQuickHide = await canvas.boundingBox();
+  assert.ok(afterQuickHide);
+  assert.deepEqual([afterQuickHide.width, afterQuickHide.height], [beforeQuickHide.width, beforeQuickHide.height],
+    'Быстрое скрытие и возврат сохраняют размер холста.');
+  assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas),
+    'Быстрое скрытие и возврат сохраняют исходный холст.');
+  assert.equal(modelReads, 1, 'Быстрое скрытие и возврат сохраняют одну загрузку GLB.');
+
   await page.setViewportSize({ width: 844, height: 390 });
   const documentStart = await page.evaluate(() => performance.timeOrigin);
   await mainMenu.tap();
@@ -974,7 +1034,7 @@ try {
   console.log(JSON.stringify({ scenario: 'cad-mobile-chrome', status: 'passed', data: 'synthetic', widths: [320, 390, 844],
     landscapeHeight: 390, scrolled, help, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true,
     selection: { light: selectedLight, dark: selectedDark, landscape: selectedLandscape, hideWorks: true, multiHideTouch: true, groupHideTouch: true },
-    panelAreaTouch: true, snapshotBesideFit: true, portraitCanvas, largerPortraitCanvas, firstLandscapeCanvas,
+    panelAreaTouch: true, quickHideThreshold: true, snapshotBesideFit: true, portraitCanvas, largerPortraitCanvas, firstLandscapeCanvas,
     failedRevision, desktop }));
 } finally {
   await browser.close();
