@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { readSkpPreview } from '../../../../packages/web-model/src/skp-preview.js';
 import { WebError, type Scene } from './types.js';
-import type { CadStreamImportJob } from './cad-store.js';
+import type { CadImportOutcome, CadStreamImportJob } from './cad-store.js';
 
 const run = promisify(execFile);
 const b3dConverter = fileURLToPath(new URL('./cad-import-cli.ts', import.meta.url));
@@ -21,7 +21,7 @@ const defaultSkpConverter = process.platform === 'win32'
   ? join(root, 'crates', 'skp-import', 'target', 'release', 'pero-skp-import.exe')
   : 'pero-skp-import';
 
-export type CadImportResult = { scene: Scene; glb: Buffer } | { error: string };
+export type CadImportResult = CadImportOutcome;
 export type CadImportConvert = (job: CadStreamImportJob) => Promise<CadImportResult>;
 
 function converterEnvironment() {
@@ -90,7 +90,7 @@ export function createCadImportConverter(skpConverter = process.env.BAZIS_SKP_IM
       ]);
       if (glb.subarray(0, 4).toString('ascii') !== 'glTF') return { error: fallback };
       const scene = skp ? readSkpPreview(sceneBytes, glb) : JSON.parse(sceneBytes.toString('utf8')) as Scene;
-      return { scene, glb };
+      return skp ? { scene, glb } : { scene, glb, nativeMotionsRead: true };
     } catch (failure) {
       if (failure instanceof WebError && failure.statusCode === 503) throw failure;
       return { error: (skp && skpFailure(failure)) || fallback };
