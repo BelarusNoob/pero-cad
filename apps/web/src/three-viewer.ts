@@ -96,6 +96,21 @@ const maxFixedLabelOffset = 48;
 const minRayCandidateMeshes = 128;
 const xrayOpacity = .22;
 
+function staticModelNode(node: T.Object3D) {
+  const { constructor } = node;
+  const base = T.Object3D.prototype;
+  return (constructor === T.Object3D || constructor === T.Group || constructor === T.Mesh ||
+      constructor === T.Line || constructor === T.LineSegments || constructor === T.LineLoop || constructor === T.Points) &&
+    !node.animations.length && node.onBeforeRender === base.onBeforeRender && node.onAfterRender === base.onAfterRender &&
+    node.updateMatrix === base.updateMatrix && node.updateMatrixWorld === base.updateMatrixWorld &&
+    node.updateWorldMatrix === base.updateWorldMatrix;
+}
+
+function fixLocalMatrix(node: T.Object3D) {
+  node.updateMatrix();
+  node.matrixAutoUpdate = false;
+}
+
 export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, scene: Scene, url: string | undefined,
   motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => void,
   onDimensions: (dimensions: ViewerDimensions) => void, onState: (state: ViewerState) => void,
@@ -175,6 +190,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   rim.position.set(4, 1, -3);
   fill.position.set(4, 2, 5);
   world.add(hemisphere, key, rim, fill);
+  for (const node of [world, modelFrame, grid, hemisphere, key, rim, fill]) fixLocalMatrix(node);
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
 
@@ -776,6 +792,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       }
       part.edges = new T.LineSegments(geometry, standardEdge);
       part.mesh.add(part.edges);
+      fixLocalMatrix(part.edges);
       applyDisplay(part);
     }
     return part.edges.geometry;
@@ -872,12 +889,14 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     for (const record of lines) record.line.material = record.original;
   }
 
-  function install(next: T.Object3D, primary?: (mesh: T.Mesh) => boolean, native?: GlbNativeEdges) {
+  function install(next: T.Object3D, primary?: (mesh: T.Mesh) => boolean, native?: GlbNativeEdges, animated = false) {
     const nextRecords: PartMesh[] = [];
     const nextLines: PartLine[] = [];
     const nativeGeometry = new Map<T.Object3D, T.BufferGeometry | null>();
+    let staticGraph = !animated;
     next.updateMatrixWorld(true);
     next.traverse(object => {
+      staticGraph &&= staticModelNode(object);
       const line = (object as T.LineSegments).isLineSegments ? object as T.LineSegments : undefined;
       const mesh = (object as T.Mesh).isMesh ? object as T.Mesh : undefined;
       if (!line && !mesh) return;
@@ -925,6 +944,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     }
     const root = new T.Group();
     root.add(next);
+    // Матрицы модели рассчитаны выше. Флаг нового корня обновит мировые матрицы после присоединения.
+    // Узлы с костями и пользовательским поведением могут менять позу других узлов импортированного дерева.
+    if (staticGraph) next.traverse(object => { object.matrixAutoUpdate = false; });
+    fixLocalMatrix(root);
     model = root;
     rayCandidates = undefined;
     records = nextRecords;
@@ -936,7 +959,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     recordsByMesh = new Map(records.map(record => [record.mesh, record]));
     recordsByLine = new Map(lines.map(record => [record.line, record]));
     for (const record of records) {
-      if (record.edges) record.anchor.add(record.edges);
+      if (record.edges) {
+        record.anchor.add(record.edges);
+        fixLocalMatrix(record.edges);
+      }
       for (const material of Array.isArray(record.original) ? record.original : [record.original]) {
         material.polygonOffset = true;
         material.polygonOffsetFactor = 1;
@@ -1314,7 +1340,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
         try { native = await readGlbNativeEdges(gltf, abort.signal); }
         catch (failure) { disposeScene(gltf.scene, sharedMaterials); throw failure; }
         if (abort.signal.aborted) disposeScene(gltf.scene, sharedMaterials);
-        else report(install(gltf.scene, mesh => isPrimaryGlbPrimitive(gltf, mesh), native) ? 'ready' : model ? 'limited' : 'failed');
+        else report(install(gltf.scene, mesh => isPrimaryGlbPrimitive(gltf, mesh), native, Boolean(gltf.animations?.length))
+          ? 'ready' : model ? 'limited' : 'failed');
       })
       .catch(() => { if (!abort.signal.aborted) report(model ? 'limited' : 'failed'); })
       .finally(() => { loadingFullModel = false; });
