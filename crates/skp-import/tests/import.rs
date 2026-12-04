@@ -5,7 +5,8 @@ use pero_skp_import::{INPUT_LIMIT, convert};
 use serde_json::Value;
 use skpwright::{
     Container, Definition, DefinitionKind, Document, GeometryRun, Layer, Material, Mesh, MeshEdge,
-    MeshFace, Model, PlacedInstance, Release, StreamDocument, detect_container,
+    MeshFace, Model, Owner, PlacedInstance, Record, Release, StreamDocument, Value as SkpValue,
+    detect_container,
 };
 use support::fixture;
 
@@ -323,6 +324,107 @@ fn legacy_support_respects_the_stream_version_and_container() {
         convert(&mislabeled, "Куб SketchUp").err(),
         Some("Эта версия документа SKP пока не поддерживается.")
     );
+}
+
+#[test]
+fn opens_native_zip_list_dictionaries_without_changing_cube() {
+    let title = "Куб SketchUp";
+    let plain = convert(&fixture("2027", "n-base.skp"), title).unwrap();
+    for (name, owner) in [
+        ("n-attr-environments.skp", Owner::Environments),
+        ("n-attr-hatchpatterns.skp", Owner::HatchPatterns),
+    ] {
+        let bytes = fixture("2027", name);
+        let converted = convert(&bytes, title).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(converted.glb == plain.glb, "{name}: GLB куба изменился");
+        assert!(
+            converted.scene_json == plain.scene_json,
+            "{name}: сцена куба изменилась"
+        );
+
+        let model = Model::parse(&bytes).unwrap();
+        let attrs = model
+            .dictionaries
+            .iter()
+            .find(|attrs| attrs.owner == owner)
+            .unwrap();
+        let [dictionary] = attrs.dictionaries.as_slice() else {
+            panic!("{name}: состав словарей изменился")
+        };
+        assert_eq!(dictionary.name, "d", "{name}");
+        assert_eq!(
+            dictionary.entries,
+            [("k".to_owned(), SkpValue::Text("v".to_owned()))],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn rejects_unknown_or_partial_zip_list_dictionaries() {
+    let mut document = Document::open(&fixture("2027", "n-attr-environments.skp")).unwrap();
+    let tree = document.tree().unwrap();
+    let cases: [(&str, fn(&mut Record)); 10] = [
+        ("блок после списка", |list| {
+            list.children_mut().unwrap().swap(0, 1)
+        }),
+        ("повтор блока", |list| {
+            let children = list.children_mut().unwrap();
+            children.insert(1, children[0].clone());
+        }),
+        ("повтор списка", |list| {
+            let children = list.children_mut().unwrap();
+            children.push(children[1].clone());
+        }),
+        ("усечённое тело блока", |list| {
+            list.set(Record::leaf(0x05dc, [0]));
+        }),
+        ("идентификатор у списка", |list| {
+            list.get_mut(0x05dc).unwrap().set(Record::u32(0x05de, 7));
+        }),
+        ("неизвестный сосед", |list| {
+            list.set(Record::empty(0xffff));
+        }),
+        ("неизвестное поле словаря", |list| {
+            list.path_mut(&[0x05dc, 0x05dd, 0x36b1, 0x36b2, 0x36b3])
+                .unwrap()
+                .set(Record::empty(0x36ff));
+        }),
+        (
+            "неизвестное типизированное значение",
+            |list| {
+                *list
+                    .path_mut(&[0x05dc, 0x05dd, 0x36b1, 0x36b2, 0x36b3, 0x36b5, 0x38a4])
+                    .unwrap() = Record::kids(0x38a4, vec![Record::empty(0x38ff)]);
+            },
+        ),
+        ("повтор ключа", |list| {
+            let pairs = list
+                .path_mut(&[0x05dc, 0x05dd, 0x36b1, 0x36b2, 0x36b3, 0x36b5])
+                .unwrap()
+                .children_mut()
+                .unwrap();
+            pairs.extend_from_within(..);
+        }),
+        ("повтор имени словаря", |list| {
+            list.path_mut(&[0x05dc, 0x05dd, 0x36b1, 0x36b2])
+                .unwrap()
+                .children_mut()
+                .unwrap()
+                .extend_from_within(..);
+        }),
+    ];
+    for (name, edit) in cases {
+        let mut changed = tree.clone();
+        edit(changed.path_mut(&[0x0210, 0x7918]).unwrap());
+        document.set_tree(&changed);
+        let bytes = document.write().unwrap();
+        assert_eq!(
+            convert(&bytes, "Куб SketchUp").err(),
+            Some("Структуру или материалы документа SKP не удалось прочитать полностью."),
+            "{name}"
+        );
+    }
 }
 
 #[test]

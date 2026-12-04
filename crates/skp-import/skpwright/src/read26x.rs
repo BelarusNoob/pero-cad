@@ -10,7 +10,9 @@ use crate::features::{
     LayerFolder, PageEnvironment, PageExtras, PbrMaterial, PbrTexture, Procedure, ProcedureKind,
     ProcedureResult, RenderHatch, Snap,
 };
-use crate::read26::{entity_id, pool, report_unknown, section, text, uint, Node, Rec};
+use crate::read26::{
+    entity_id, is_list_attribute_base, pool, report_unknown, section, text, uint, Node, Rec,
+};
 use crate::settings26::{ids, ids_checked};
 use crate::zip::Entries;
 use crate::{Diagnostic, Features, PlacedInstance};
@@ -100,6 +102,22 @@ fn skipped(diags: &mut Vec<Diagnostic>, class: impl Into<String>, at: usize, byt
     });
 }
 
+fn report_unknown_in_list(n: &Node<'_>, known: &[u16], where_: &str, diags: &mut Vec<Diagnostic>) {
+    if let [base, items @ ..] = n.kids.as_slice() {
+        let ordered = !items.is_empty()
+            && known.get(..items.len()).is_some_and(|tags| {
+                items
+                    .iter()
+                    .map(|record| record.tag)
+                    .eq(tags.iter().copied())
+            });
+        if ordered && is_list_attribute_base(*base) {
+            return;
+        }
+    }
+    report_unknown(n, known, where_, diags);
+}
+
 /// The folder of the first definition (`<prefix><folder><suffix>`) that
 /// carries each name, built by one pass over the archive the first time a
 /// fallback needs it. Every candidate entry is inflated once, however many
@@ -169,7 +187,7 @@ pub(crate) fn hatch_patterns(
     let Some(wrapper) = pool(&list, HATCH_WRAPPER, diags) else {
         return table;
     };
-    report_unknown(&wrapper, &[HATCH_ITEMS], "hatch list", diags);
+    report_unknown_in_list(&wrapper, &[HATCH_ITEMS], "hatch list", diags);
     let Some(items) = pool(&wrapper, HATCH_ITEMS, diags) else {
         return table;
     };
@@ -1074,7 +1092,7 @@ fn environments(
     let Some(coll) = section(top, ENV_SECTION, &[ENV_COLLECTION], diags) else {
         return index;
     };
-    report_unknown(&coll, &[ENV_LIST, ENV_CURRENT], "environments", diags);
+    report_unknown_in_list(&coll, &[ENV_LIST, ENV_CURRENT], "environments", diags);
     if let Some(list) = pool(&coll, ENV_LIST, diags) {
         report_unknown(&list, &[ENV_ITEM], "environment list", diags);
         let mut names = NameIndex::default();
