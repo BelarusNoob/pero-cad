@@ -345,8 +345,8 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas));
     await page.getByRole('button', { name: 'Спереди', exact: true }).click();
     await model.focus();
-    const shading = page.getByRole('group', { name: 'Отображение панелей', exact: true });
-    const xray = shading.getByRole('button', { name: 'Рентген', exact: true });
+    const xray = page.getByRole('group', { name: 'Быстрые действия 3D', exact: true })
+      .getByRole('button', { name: 'Рентген', exact: true });
     await page.keyboard.press('x');
     assert.equal(await xray.getAttribute('aria-pressed'), 'true');
     await page.keyboard.press('x');
@@ -380,7 +380,14 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     const initialCanvasBox = await canvas.boundingBox();
     assert.ok(treeBox && initialCanvasBox && treeBox.x >= initialCanvasBox.x && treeBox.x < initialCanvasBox.x + 45 &&
       treeBox.y >= initialCanvasBox.y && treeBox.y < initialCanvasBox.y + 55, 'Структура модели открывается у левого края холста.');
-    const outlines = tools.getByRole('switch', { name: 'Контуры деталей', exact: true });
+    const display = tools.getByRole('region', { name: 'Отображение', exact: true });
+    const xrayToggle = display.getByRole('switch', { name: 'Рентген', exact: true });
+    assert.equal(await xrayToggle.isChecked(), false);
+    await xrayToggle.press('Space');
+    assert.equal(await xray.getAttribute('aria-pressed'), 'true');
+    await xrayToggle.press('Space');
+    assert.equal(await xray.getAttribute('aria-pressed'), 'false');
+    const outlines = display.getByRole('switch', { name: 'Контуры деталей', exact: true });
     const grid = tools.getByRole('switch', { name: 'Сетка основания', exact: true });
     const outlineLabel = tools.getByText('Контуры деталей', { exact: true });
     assert.ok(await outlineLabel.isVisible(), 'Контуры можно переключить в боковой панели.');
@@ -464,21 +471,22 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     assert.ok(await tabletNavigation.isVisible(), 'Для ширины 768 px основная навигация помещается в одну кнопку.');
     await tools.waitFor();
     await selectViewerTab(tools, 'Вид');
-    const shadingLabels = shading.getByRole('button').locator('.mantine-Button-label');
-    const clippedShadingLabels = () => shadingLabels.evaluateAll(labels => labels.flatMap(label => {
-      const bounds = label.closest('button').getBoundingClientRect();
+    const displayLabels = display.locator('.mantine-Switch-label');
+    assert.ok(await displayLabels.count() > 0, 'На 768 px в разделе отображения есть подписи переключателей.');
+    const clippedDisplayLabels = () => displayLabels.evaluateAll(labels => labels.flatMap(label => {
+      const bounds = label.closest('.mantine-Switch-body').getBoundingClientRect();
       const text = document.createRange();
       text.selectNodeContents(label);
       const lines = Array.from(text.getClientRects());
       const { overflowX, overflowY } = getComputedStyle(label);
       const clipped = (overflowX !== 'visible' && label.scrollWidth > label.clientWidth + 1) ||
         (overflowY !== 'visible' && label.scrollHeight > label.clientHeight + 1) ||
-        lines.some(line => line.left < bounds.left || line.right > bounds.right || line.top < bounds.top || line.bottom > bounds.bottom);
-      return clipped ? [{ label: label.textContent, button: bounds.toJSON(), lines: lines.map(line => line.toJSON()) }] : [];
+        lines.some(line => line.left < bounds.left - 1 || line.right > bounds.right + 1 || line.top < bounds.top - 1 || line.bottom > bounds.bottom + 1);
+      return clipped ? [{ label: label.textContent, switchBody: bounds.toJSON(), lines: lines.map(line => line.toJSON()) }] : [];
     }));
-    assert.deepEqual(await clippedShadingLabels(), [], 'На 768 px подписи режимов отображения видны целиком.');
-    const largerFont = await page.addStyleTag({ content: '.viewer-surface-options { --mantine-font-size-sm: 1.125rem; }' });
-    assert.deepEqual(await clippedShadingLabels(), [], 'Подписи помещаются и при увеличенном шрифте.');
+    assert.deepEqual(await clippedDisplayLabels(), [], 'На 768 px подписи переключателей видны целиком.');
+    const largerFont = await page.addStyleTag({ content: '.viewer-presentation .mantine-Switch-label { font-size: 1.125rem; }' });
+    assert.deepEqual(await clippedDisplayLabels(), [], 'Подписи помещаются и при увеличенном шрифте.');
     await largerFont.evaluate(style => style.remove());
     await snapshotBesideFit(page);
     await fitPage(page, 768);
@@ -598,7 +606,7 @@ try {
   await page.locator('.model-body-fullscreen').waitFor({ state: 'hidden' });
   assert.ok(await canvas.evaluate((current, original) => current === original, originalCanvas),
     'Полноэкранный режим сохраняет тот же холст.');
-  const quickXray = page.getByRole('button', { name: 'Рентген', exact: true });
+  const quickXray = quickActions.getByRole('button', { name: 'Рентген', exact: true });
   await quickXray.tap();
   assert.equal(await quickXray.getAttribute('aria-pressed'), 'true');
   await quickXray.tap();
@@ -609,17 +617,31 @@ try {
     ['Линейка', 'Вид', 'Анимации', 'Чертежи', 'Проект', 'Проверка модели']);
   await selectViewerTab(toolPanel, 'Проект');
   await toolPanel.getByRole('button', { name: 'Назначения сборщиков', exact: true }).waitFor();
-  await (await revealViewButton(page, 'Белые панели')).tap();
+  await selectViewerTab(toolPanel, 'Вид');
+  assert.equal(await toolPanel.getByRole('button', { name: /^(Каркас|Белые панели|Закрашенные панели)$/u }).count(), 0);
+  const display = toolPanel.getByRole('region', { name: 'Отображение', exact: true });
+  const xray = display.getByRole('switch', { name: 'Рентген', exact: true });
+  const textures = display.getByRole('switch', { name: 'Текстуры', exact: true });
+  assert.equal(await xray.count(), 1);
+  assert.equal(await xray.isChecked(), false);
+  assert.equal(await textures.isChecked(), true);
+  await textures.tap();
+  assert.equal(await textures.isChecked(), false);
   await page.keyboard.press('Escape');
   await toolPanel.waitFor({ state: 'hidden' });
   await quickXray.tap();
-  await quickXray.tap();
+  assert.equal(await quickXray.getAttribute('aria-pressed'), 'true');
   await toolsTrigger.tap();
-  assert.equal(await (await revealViewButton(page, 'Белые панели')).getAttribute('aria-pressed'), 'true');
-  const xray = await revealViewButton(page, 'Рентген');
+  await selectViewerTab(toolPanel, 'Вид');
+  assert.equal(await xray.isChecked(), true);
+  assert.equal(await textures.isChecked(), false, 'Рентген не меняет состояние текстур.');
   await xray.tap();
-  assert.equal(await xray.getAttribute('aria-pressed'), 'true');
-  await (await revealViewButton(page, 'Закрашенные панели')).tap();
+  assert.equal(await xray.isChecked(), false);
+  await textures.tap();
+  assert.equal(await textures.isChecked(), true);
+  await page.keyboard.press('Escape');
+  await toolPanel.waitFor({ state: 'hidden' });
+  assert.equal(await quickXray.getAttribute('aria-pressed'), 'false');
   await (await revealViewButton(page, 'Сверху')).tap();
   await page.getByRole('dialog', { name: 'Инструменты 3D', exact: true }).waitFor({ state: 'hidden' });
   await model.and(page.locator('[data-camera-view="top"]')).waitFor();

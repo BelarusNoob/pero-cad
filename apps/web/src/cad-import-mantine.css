@@ -49,6 +49,12 @@
 .cad-import-view .model-body-desktop-tools:not(.model-body-fullscreen) {
   --viewer-tree-top: calc(var(--viewer-edge-top) + 46px);
 }
+@media (max-height: 540px) {
+  .cad-import-view .model-workspace-scene > .cad-import-desktop-heading {
+    /* В коротком окне полный экран и считывание бирки стоят рядом. */
+    max-inline-size: min(32rem, calc(100% - 13rem));
+  }
+}
 .cad-import-sidebar-notices { display: flex; flex-direction: column; gap: 8px; }
 .cad-import-sidebar-notices:empty { display: none; }
 .cad-import-sidebar-notices :is(.cad-status, .cad-import-warning) { padding: 0; }

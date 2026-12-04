@@ -231,12 +231,11 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const center = fitBox.getCenter(new T.Vector3());
   const fitDiagonal = fitBox.getSize(new T.Vector3()).length();
   const diameter = Math.max(...size) * .001;
-  const step = diameter > 4 ? .5 : diameter < .4 ? .05 : .1;
-  const grid = new T.GridHelper(step * 48, 48);
+  const grid = new T.GridHelper(Math.max(.4, diameter * 1.7), 48);
   grid.position.set(center.x, floor - .003, center.z);
   const gridPaint = grid.material as T.LineBasicMaterial;
   gridPaint.transparent = true;
-  gridPaint.opacity = .38;
+  gridPaint.opacity = .18;
   gridPaint.depthWrite = false;
   world.add(grid);
 
@@ -594,7 +593,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       if (!context) return;
       // Копируем WebGL сразу после отрисовки, пока браузер не очистил буфер кадра.
       renderNow();
-      context.fillStyle = options.dark ? '#172027' : '#e7e0d6';
+      const background = host.parentElement ? getComputedStyle(host.parentElement).backgroundColor : '';
+      context.fillStyle = background || (options.dark ? '#202223' : pero[1]);
       context.fillRect(0, 0, width, height);
       context.drawImage(source, 0, 0, width, height);
       context.drawImage(overlay, 0, 0, width, height);

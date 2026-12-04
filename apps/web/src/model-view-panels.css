@@ -119,19 +119,6 @@
 }
 
 .viewer-tools-panel { min-width: 0; }
-.viewer-surface-options .mantine-Button-root {
-  block-size: auto;
-  min-block-size: var(--button-height);
-  padding: 5px 8px;
-}
-.viewer-surface-options .mantine-Button-label {
-  display: block;
-  block-size: auto;
-  overflow: visible;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.2;
-}
 .viewer-presentation .mantine-Switch-body {
   align-items: center;
   justify-content: space-between;
@@ -247,7 +234,21 @@
   inset-inline: auto var(--viewer-edge-right);
   margin: 0;
   flex-flow: column nowrap;
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: 0 2px 8px var(--shadow);
+  overflow: clip;
 }
+.viewer-desktop-actions > .mantine-ActionIcon-root {
+  border: 0;
+  border-radius: 0;
+}
+.viewer-desktop-actions > .mantine-ActionIcon-root + .mantine-ActionIcon-root {
+  border-block-start: 1px solid var(--line);
+}
+.viewer-desktop-actions > .mantine-ActionIcon-root:focus-visible { outline-offset: -2px; }
 .model-body.model-body-desktop-tools > .viewport .viewer-desktop-actions-with-utilities {
   inset-block-start: calc(var(--viewer-edge-top) + 104px);
 }

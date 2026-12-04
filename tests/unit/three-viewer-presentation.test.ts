@@ -180,6 +180,22 @@ function fixture(withPreview = true, reducedMotion = true, coarsePointer = false
 const position = (node: T.Object3D) => node.getWorldPosition(new T.Vector3());
 const sameVector = (actual: T.Vector3, expected: T.Vector3) => expect(actual.distanceTo(expected)).toBeLessThan(1e-9);
 
+it('показывает лёгкую сетку основания в масштабе изделия', () => {
+  const f = fixture();
+  const [world] = hooks.render.mock.lastCall!;
+  const grid = world.children.find(node => node instanceof T.GridHelper);
+  expect(grid).toBeInstanceOf(T.GridHelper);
+  grid!.geometry.computeBoundingBox();
+  const size = grid!.geometry.boundingBox!.getSize(new T.Vector3());
+  expect(size.x).toBeGreaterThan(2);
+  expect(size.x).toBeLessThan(4);
+  expect(size.x).toBeCloseTo(size.z);
+  expect(size.y).toBe(0);
+  expect(grid!.material.opacity).toBeLessThan(.25);
+  f.viewer.setOptions({ ...initial, presentation: { ...presentation, grid: false } });
+  expect(grid!.visible).toBe(false);
+});
+
 it('показывает вспомогательные объекты отдельно и обрезает бесконечную направляющую по кадру', async () => {
   const modelScene: Scene = { ...scene, referenceView: { direction: [1, 1, 1], flipDepth: false }, auxiliaryObjects: [
     { id: 'point', kind: 'point', positionMm: [460, 200, 430] },
@@ -1127,9 +1143,12 @@ it('копирует свежий кадр 3D и размеры до асинх�
   expect(hooks.createRenderer.mock.lastCall![0].preserveDrawingBuffer).toBeFalsy();
   f.output.length = 0;
   f.paint.fillText.mockClear();
+  Object.assign(f.host, { parentElement: {} });
+  vi.stubGlobal('getComputedStyle', () => ({ backgroundColor: 'rgb(36, 34, 33)' }));
 
   const promise = f.viewer.capturePng();
   expect(f.output).toEqual(['render', 'overlay', 'background', 'render-copy', 'overlay-copy', 'encode']);
+  expect(f.compositing.fillStyle).toBe('rgb(36, 34, 33)');
   expect(f.paint.fillText.mock.calls.some(([label]) => label.endsWith('мм'))).toBe(true);
   expect(f.compositing.drawImage.mock.calls[0]?.[0]).toBe(renderCanvas);
   expect(f.compositing.drawImage.mock.calls[1]?.[0]).toBe(f.overlay);

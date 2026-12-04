@@ -696,6 +696,13 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
     </>;
   };
   const backLabel = compactActions ? 'К загруженным моделям' : 'Загруженные модели';
+  const viewportScanProps = {
+    ref: viewportScanTrigger, type: 'button', variant: 'default', 'aria-haspopup': 'dialog',
+    onClick: () => {
+      actionOrigin.current = () => viewportScanTrigger.current;
+      setScanOpenFor(reportScope);
+    },
+  } as const;
   const projectHeading = <div className={`cad-project-heading${compactActions ? ' cad-import-compact-heading' : ' cad-import-desktop-heading'}`}>
       <ActionIcon size={44} type="button" variant="default" aria-label={backLabel}
         title={backLabel} onClick={onModels}><ArrowLeft size={17} aria-hidden="true" /></ActionIcon>
@@ -758,13 +765,13 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
         {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
           compactWorkspace={compactActions} compactActions={compactActions ? compactModelActions : undefined}
           sidebarNotices={sidebarNotices} sidebarComments={sidebarComments}
-          scanAction={reportScope && <ActionIcon ref={viewportScanTrigger} size={44} type="button" variant="default"
-            title="Считать бирку" aria-label="Считать бирку" aria-haspopup="dialog" onClick={() => {
-              actionOrigin.current = () => viewportScanTrigger.current;
-              setScanOpenFor(reportScope);
-            }}>
-            <ScanLine size={18} aria-hidden="true" />
-          </ActionIcon>}
+          scanAction={reportScope && (compactActions
+            ? <ActionIcon {...viewportScanProps} size={44} title="Считать бирку" aria-label="Считать бирку">
+              <ScanLine size={18} aria-hidden="true" />
+            </ActionIcon>
+            : <Button {...viewportScanProps} leftSection={<ScanLine size={17} aria-hidden="true" />}>
+              Считать бирку
+            </Button>)}
           focusPartId={scanned?.partId ?? (revisionId === revision.id ? focusPartId : undefined)} focusPartKey={scanned?.key} scan={openScan}
           checks={checksOpenFor && checksOpenFor === reportScope ? {
             trackRequest: trackAssignmentRequest, onClose: () => setChecksOpenFor(undefined), focusAfterClose: focusAfterChecks,
