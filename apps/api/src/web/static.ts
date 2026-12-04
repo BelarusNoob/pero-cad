@@ -56,9 +56,10 @@ export function registerWebStatic(app: FastifyInstance, staticRoot: string) {
   app.get<{ Params: { '*': string } }>('/assets/*', { config }, async (request, reply) => {
     const file = request.params['*'];
     if (!/^[a-z0-9_-][a-z0-9_.-]*$/i.test(file)) return reply.code(404).send({ error: 'Файл сайта не найден.' });
-    if (/^pero-pwa-(?:192|512|maskable|apple)\.png$/u.test(file)) {
+    const icon = /^pero-pwa-(?:v2-)?(192|512|maskable|apple)\.png$/u.exec(file)?.[1];
+    if (icon) {
       reply.header('X-Robots-Tag', 'noindex, nofollow');
-      return sendFile(reply, join(staticRoot, 'assets', file), 'no-cache');
+      return sendFile(reply, join(staticRoot, 'assets', `pero-pwa-v2-${icon}.png`), 'no-cache');
     }
     return sendFile(reply, join(staticRoot, 'assets', file), 'public, max-age=31536000, immutable');
   });

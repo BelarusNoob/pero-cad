@@ -5,10 +5,10 @@ import { join } from 'node:path';
 export const publicShellAssets = Object.freeze([
   'favicon.svg',
   'manifest.webmanifest',
-  'assets/pero-pwa-192.png',
-  'assets/pero-pwa-512.png',
-  'assets/pero-pwa-maskable.png',
-  'assets/pero-pwa-apple.png',
+  'assets/pero-pwa-v2-192.png',
+  'assets/pero-pwa-v2-512.png',
+  'assets/pero-pwa-v2-maskable.png',
+  'assets/pero-pwa-v2-apple.png',
 ]);
 
 const hashedFrontendFile = /^assets\/[a-zA-Z0-9._-]+-[a-zA-Z0-9_-]{8,}\.(?:js|mjs|css|woff2?|ttf|otf)$/u;
