@@ -24,6 +24,7 @@ interface PartNumberOptions {
 const labelHalfHeight = 8;
 const labelPadding = 4;
 const edgeMargin = 2;
+const labelFont = '600 11px ui-monospace, Consolas, monospace';
 const collisionGap = 2;
 const maxLabels = 128;
 const maxCachedWidths = 2_048;
@@ -34,6 +35,33 @@ type NumberLayoutCache = {
   drawn: Set<string>;
 };
 const overlayCache = new WeakMap<CanvasRenderingContext2D, NumberLayoutCache>();
+const numberCellSize = (width: number, height: number) => Math.max(6, Math.ceil(Math.max(width, height) / 256));
+
+function measureNumber(context: CanvasRenderingContext2D, number: string, widths?: Map<string, number>) {
+  let measured = widths?.get(number);
+  if (measured === undefined) {
+    measured = context.measureText(number).width;
+    if (widths && widths.size < maxCachedWidths) widths.set(number, measured);
+  }
+  return measured;
+}
+
+export function numberFitsViewport(context: CanvasRenderingContext2D, number: string, x: number, y: number,
+  width: number, height: number, obstacles: readonly ScreenRect[]) {
+  const font = context.font;
+  context.font = labelFont;
+  const measured = measureNumber(context, number, overlayCache.get(context)?.widths);
+  context.font = font;
+  const halfWidth = Math.min(measured, width - (edgeMargin + labelPadding) * 2) / 2 + labelPadding;
+  const left = x - halfWidth, right = x + halfWidth, top = y - labelHalfHeight, bottom = y + labelHalfHeight;
+  if (left < edgeMargin || right > width - edgeMargin || top < edgeMargin || bottom > height - edgeMargin) return false;
+  const size = numberCellSize(width, height);
+  return !obstacles.some(box => box.left < box.right && box.top < box.bottom &&
+    Math.floor(left / size) < Math.ceil((box.right + collisionGap) / size) &&
+    Math.ceil(right / size) > Math.floor((box.left - collisionGap) / size) &&
+    Math.floor(top / size) < Math.ceil((box.bottom + collisionGap) / size) &&
+    Math.ceil(bottom / size) > Math.floor((box.top - collisionGap) / size));
+}
 
 export function drawViewerPartNumbers(context: CanvasRenderingContext2D, {
   candidates, width, height, obstacles, occluded, visitLayout, dark,
@@ -42,7 +70,7 @@ export function drawViewerPartNumbers(context: CanvasRenderingContext2D, {
       width <= (labelPadding + edgeMargin) * 2 || height < (labelHalfHeight + edgeMargin) * 2) return;
 
   // Сетка коллизий ограничена 256 ячейками на сторону при любом размере окна.
-  const cellSize = Math.max(6, Math.ceil(Math.max(width, height) / 256));
+  const cellSize = numberCellSize(width, height);
   const columns = Math.ceil(width / cellSize), rows = Math.ceil(height / cellSize);
   const size = columns * rows;
   let cache = overlayCache.get(context);
@@ -93,18 +121,13 @@ export function drawViewerPartNumbers(context: CanvasRenderingContext2D, {
   const maxTextWidth = width - (edgeMargin + labelPadding) * 2;
   context.save();
   try {
-    context.font = '600 11px ui-monospace, Consolas, monospace';
+    context.font = labelFont;
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     for (const candidate of visible) {
       const { id, number, x, y, selected } = candidate;
       if (drawn.has(id) || anchorOccupied(x, y)) continue;
-      let measuredWidth = widths.get(number);
-      if (measuredWidth === undefined) {
-        measuredWidth = context.measureText(number).width;
-        if (widths.size < maxCachedWidths) widths.set(number, measuredWidth);
-      }
-      const textWidth = Math.min(measuredWidth, maxTextWidth);
+      const textWidth = Math.min(measureNumber(context, number, widths), maxTextWidth);
       const halfWidth = textWidth / 2 + labelPadding;
       const left = x - halfWidth, right = x + halfWidth;
       const top = y - labelHalfHeight, bottom = y + labelHalfHeight;

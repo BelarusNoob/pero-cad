@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { drawViewerPartNumbers } from '../../apps/web/src/viewer-part-numbers.js';
+import { drawViewerPartNumbers, numberFitsViewport } from '../../apps/web/src/viewer-part-numbers.js';
 import type { ViewerPartNumberCandidate } from '../../apps/web/src/viewer-part-numbers.js';
 import type { ScreenRect } from '../../apps/web/src/viewer-measurement-overlay.js';
 
@@ -25,7 +25,7 @@ function overlay(width = 390, height = 844) {
     drawViewerPartNumbers(context, { candidates, width, height, obstacles, dark: false, occluded, visitLayout });
     return [...captions];
   }
-  return { draw, measureText, fill };
+  return { context, draw, measureText, fill };
 }
 
 function overlap(a: ScreenRect, b: ScreenRect) {
@@ -72,6 +72,15 @@ it('учитывает прямоугольники кнопок, подписе
   ], obstacles);
   expect(captions.map(item => item.text)).toEqual(['028', '028']);
   expect(captions.every(({ box }) => obstacles.every(obstacle => !overlap(box, obstacle)))).toBe(true);
+});
+
+it.each([270, 276])('проверяет рамку запасной пробы рядом с препятствием на x=%i', left => {
+  const { context, draw } = overlay();
+  const obstacles = [{ left, top: 125, right: 284, bottom: 153 }];
+  for (const [x, fits] of [[259.5, false], [241.06, true]] as const) {
+    expect(numberFitsViewport(context, 'П-02', x, 140, 390, 844, obstacles)).toBe(fits);
+    expect(draw([candidate('П-02', x, 140, 0)], obstacles)).toHaveLength(Number(fits));
+  }
 });
 
 it('возвращает только фактически размещённые подписи в сухом проходе без отрисовки', () => {
