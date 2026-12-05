@@ -718,10 +718,12 @@ try {
   const canvas = model.locator('canvas');
   const originalCanvas = await canvas.elementHandle();
   assert.equal(await model.getAttribute('data-camera-view'), 'perspective', 'Просмотр открывается сразу в перспективе.');
-  const portraitCanvas = await expectVisibleCanvas(canvas, 585);
+  const portraitCanvas = await expectVisibleCanvas(canvas, 650);
   await fitPage(page, 320);
-  assert.equal(await page.locator('.viewer-compact-actions').getByRole('button').count(), 1,
-    'Под холстом одна кнопка меню инструментов модели.');
+  const toolsTrigger = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
+  assert.equal(await toolsTrigger.count(), 1, 'У модели одна кнопка инструментов.');
+  assert.ok(await toolsTrigger.evaluate(element => element.closest('.viewport') !== null),
+    'Кнопка инструментов находится на холсте.');
   const help = await expectViewportHelpClear(canvas);
   const header = page.locator('.pero-shell-header');
   const mainMenu = header.getByRole('button', { name: 'Меню PERO CAD', exact: true });
@@ -738,10 +740,15 @@ try {
   await menu.waitFor({ state: 'hidden' });
   await mainMenu.and(page.locator(':focus')).waitFor();
 
-  const toolsTrigger = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
   await page.getByRole('button', { name: 'Приблизить', exact: true }).tap();
   await page.getByRole('button', { name: 'Отдалить', exact: true }).tap();
   const quickActions = page.getByRole('group', { name: 'Быстрые действия 3D', exact: true });
+  assert.equal(await quickActions.getAttribute('data-orientation'), 'vertical', 'Быстрые действия собраны в группу Mantine.');
+  const actionSizes = await quickActions.getByRole('button').evaluateAll(buttons => buttons.map(button => {
+    const { width, height } = button.getBoundingClientRect();
+    return Math.min(width, height);
+  }));
+  assert.ok(actionSizes.length >= 6 && actionSizes.every(size => size >= 44), 'У рейки сохраняются зоны касания 44 px.');
   const numbers = quickActions.getByRole('button', { name: 'Номера деталей', exact: true });
   assert.equal(await numbers.count(), 1, 'Номера деталей доступны у холста.');
   assert.equal(await numbers.getAttribute('aria-pressed'), 'false');
@@ -839,11 +846,13 @@ try {
   const selectedModel = model.and(page.locator('[data-selected-part="left"]'));
   await selectedModel.waitFor();
   const partMenu = await checkPartMenu(page, parts[0].name);
+  const card = page.locator('.selected-part');
+  assert.equal(await card.getByRole('button', { name: /^(Открыть|Скрыть деталь)$/u }).count(), 0,
+    'Карточка не повторяет команды открытого меню детали.');
   await capture('part-menu-320');
   await partMenu.getByRole('menuitem', { name: 'Открыть', exact: true }).tap();
   await partMenu.waitFor({ state: 'hidden' });
   await page.getByRole('status').filter({ hasText: 'Открыто 1 из 1' }).waitFor({ state: 'attached' });
-  const card = page.locator('.selected-part');
   await card.getByRole('button', { name: 'Закрыть', exact: true }).tap();
   await page.getByRole('status').filter({ hasText: 'Открыто 0 из 1' }).waitFor({ state: 'attached' });
   const hidePart = card.getByRole('button', { name: 'Скрыть деталь', exact: true });
@@ -921,6 +930,7 @@ try {
   assert.ok(await page.getByRole('button', { name: 'Предупреждения модели', exact: true }).isVisible(),
     'Предупреждения готовой модели доступны в компактной панели на первом ландшафтном экране.');
   const firstLandscapeCanvas = await expectVisibleCanvas(canvas, 120);
+  assert.equal(await quickActions.getAttribute('data-orientation'), 'horizontal', 'В короткой ориентации рейка лежит вдоль холста.');
   await capture('viewport-start-844x390');
   await canvas.scrollIntoViewIfNeeded();
   await expectVisibleCanvas(canvas, 120);

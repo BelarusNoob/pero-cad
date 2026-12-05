@@ -37,21 +37,16 @@
 
 .model-body-fullscreen > .model-commands { display: none; }
 
-.model-body-fullscreen > :is(.model-info, .viewer-compact-actions, .viewer-measurement) {
+.model-body-fullscreen > :is(.model-info, .viewer-measurement) {
   position: absolute;
   z-index: 4;
   inset-inline: var(--viewer-fullscreen-left) var(--viewer-fullscreen-right);
 }
 
-.model-body-fullscreen > :is(.model-info, .viewer-compact-actions) {
+.model-body-fullscreen > .model-info {
   inset-block-end: var(--viewer-fullscreen-bottom);
   inset-inline-start: auto;
   max-inline-size: calc(100% - var(--viewer-fullscreen-left) - var(--viewer-fullscreen-right) - 74px);
-}
-
-.model-body-fullscreen > .viewer-compact-actions:has(> :is(.viewer-hide-selection, .viewer-restore-hidden, .viewer-panel-area-actions)) {
-  inset-inline-start: var(--viewer-fullscreen-left);
-  max-inline-size: none;
 }
 
 .model-body-fullscreen > .model-info .model-stats {
@@ -73,6 +68,9 @@
 .model-body-fullscreen > .viewport .viewport-footer {
   inset-inline: var(--viewer-fullscreen-left) var(--viewer-fullscreen-right);
   inset-block-end: calc(var(--viewer-fullscreen-bottom) + 48px);
+}
+.model-body-fullscreen.model-body-compact > .viewport .viewport-footer {
+  inset-block-end: var(--viewer-fullscreen-bottom);
 }
 
 .model-body-fullscreen > .viewport .viewport-toolbar {
