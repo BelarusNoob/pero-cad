@@ -1414,6 +1414,18 @@ pub(crate) fn parse_entries(
             .into_iter()
             .map(|detail| Diagnostic::MalformedMeta { detail }),
     );
+    if meta.revision == Some(0)
+        && zip
+            .list()
+            .iter()
+            .filter(|(name, _)| name == "meta/meta.dat")
+            .nth(1)
+            .is_some()
+    {
+        m.diagnostics.push(Diagnostic::MalformedMeta {
+            detail: "archive contains more than one meta/meta.dat entry".into(),
+        });
+    }
     m.save_history = meta.history;
     // The revision is `0x74`; the header byte repeats it in every file
     // SketchUp wrote, and SketchUp 2027 reads past a header byte that

@@ -103,8 +103,10 @@ pub(crate) struct Meta {
 pub(crate) fn read_meta(meta: &[u8]) -> (Meta, Vec<String>) {
     let mut out = Meta::default();
     let mut problems = Vec::new();
-    let Some(top) = (match records(meta, 0) {
-        Ok(r) => r.first().copied(),
+    let Some((top, valid_root)) = (match records(meta, 0) {
+        Ok(records) => records
+            .first()
+            .map(|&record| (record, records.len() == 1 && record.tag == 0x64)),
         Err(e) => {
             problems.push(format!("meta.dat does not parse as records: {e}"));
             None
@@ -130,6 +132,14 @@ pub(crate) fn read_meta(meta: &[u8]) -> (Meta, Vec<String>) {
                 r.data.len()
             )),
         },
+    }
+    if out.revision == Some(0) {
+        if !valid_root {
+            problems.push("zero model revision requires a single meta.dat root (0x64)".into());
+        }
+        if top.all(0x74).nth(1).is_some() {
+            problems.push("meta.dat has more than one model revision record (0x74)".into());
+        }
     }
     let list = match top.node(0x78) {
         Ok(Some(n)) => match n

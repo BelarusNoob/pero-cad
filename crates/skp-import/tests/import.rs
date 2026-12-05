@@ -4,9 +4,9 @@ use glam::{Vec2, Vec3};
 use pero_skp_import::{INPUT_LIMIT, convert};
 use serde_json::{Value, json};
 use skpwright::{
-    Container, Definition, DefinitionKind, Document, GeometryRun, Layer, Material, Mesh, MeshEdge,
-    MeshFace, Model, Owner, PlacedInstance, Record, Release, StreamDocument, Value as SkpValue,
-    detect_container,
+    Container, Definition, DefinitionKind, Diagnostic, Document, GeometryRun, Layer, Material,
+    Mesh, MeshEdge, MeshFace, Model, Owner, PlacedInstance, Record, Release, StreamDocument,
+    Value as SkpValue, detect_container,
 };
 use support::fixture;
 
@@ -295,34 +295,200 @@ fn opens_legacy_native_metadata_fixtures() {
 }
 
 #[test]
-fn legacy_support_respects_the_stream_version_and_container() {
-    // В контрольном ZIP ревизия meta равна 0 при внешней ревизии 17.
-    let revision_mismatch = fixture("2027", "rev-r74-0-box.skp");
-    assert_eq!(detect_container(&revision_mismatch), Container::Zip);
-    assert_eq!(
-        convert(&revision_mismatch, "Контроль ревизии ZIP").err(),
-        Some("Эта версия документа SKP пока не поддерживается.")
-    );
+fn opens_sketchup_26_2_zero_meta_revision_without_changing_cube() {
+    let bytes = fixture("2027", "rev-r74-0-box.skp");
+    assert_eq!(detect_container(&bytes), Container::Zip);
+    let model = Model::parse(&bytes).unwrap();
+    assert_eq!(model.version, "{26.2.0}");
+    assert_eq!(model.revision.map(|revision| revision.0), Some(0));
+    assert!(matches!(
+        model.diagnostics.as_slice(),
+        [Diagnostic::RevisionMismatch {
+            meta: 0,
+            header: 17
+        }]
+    ));
 
-    // У архива меняется только версия в наружном заголовке, сам контейнер остаётся ZIP.
-    let mut mislabeled = fixture("2026", "box.skp");
+    let title = "Контроль ревизии ZIP";
+    let expected = convert(&fixture("2026", "box.skp"), title).unwrap();
+    let converted =
+        convert(&bytes, title).expect("ZIP с подтверждёнными ревизиями 0 и 17 открывается");
+    assert!(
+        converted.glb == expected.glb,
+        "GLB контрольного куба изменился"
+    );
+    assert!(
+        converted.scene_json == expected.scene_json,
+        "Сцена контрольного куба изменилась"
+    );
+}
+
+fn with_zip_version(mut bytes: Vec<u8>, version: &str) -> Vec<u8> {
     let current: Vec<u8> = "{26.2.0}"
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect();
-    let legacy: Vec<u8> = "{16.2.0}"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let at = mislabeled[..64]
+    let replacement: Vec<u8> = version.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let at = bytes[..64]
         .windows(current.len())
         .position(|window| window == current)
         .expect("Строка версии в заголовке нативного SKP");
-    mislabeled[at..at + current.len()].copy_from_slice(&legacy);
+    bytes[at..at + current.len()].copy_from_slice(&replacement);
+    bytes
+}
+
+#[test]
+fn legacy_support_respects_the_stream_version_and_container() {
+    // У архива меняется только версия в наружном заголовке, сам контейнер остаётся ZIP.
+    let mislabeled = with_zip_version(fixture("2026", "box.skp"), "{16.2.0}");
     assert_eq!(detect_container(&mislabeled), Container::Zip);
     assert_eq!(
         convert(&mislabeled, "Куб SketchUp").err(),
         Some("Эта версия документа SKP пока не поддерживается.")
+    );
+}
+
+#[test]
+fn rejects_zero_meta_revision_with_unconfirmed_outer_version() {
+    let bytes = fixture("2027", "rev-r74-0-box.skp");
+    let record = b"VFF\x08\x00\x01\x00\x11\x00";
+    let header_revision = bytes[..64]
+        .windows(record.len())
+        .position(|window| window == record)
+        .expect("Структура наружной ревизии ZIP SKP")
+        + 7;
+    for outside in [0, 18, 19] {
+        let mut bytes = bytes.clone();
+        bytes[header_revision] = outside;
+        assert_eq!(
+            convert(&bytes, "Контроль ревизии ZIP").err(),
+            Some("Эта версия документа SKP пока не поддерживается."),
+            "наружная ревизия {outside}"
+        );
+    }
+    let mut unrecognized_header = bytes.clone();
+    unrecognized_header[header_revision - 7] = b'U';
+    assert_eq!(
+        convert(&unrecognized_header, "Контроль ревизии ZIP").err(),
+        Some("Эта версия документа SKP пока не поддерживается.")
+    );
+    let newer = with_zip_version(bytes, "{26.3.0}");
+    assert_eq!(
+        convert(&newer, "Контроль ревизии ZIP").err(),
+        Some("Эта версия документа SKP пока не поддерживается.")
+    );
+}
+
+#[test]
+fn rejects_archive_with_revision_19_in_metadata() {
+    let bytes = fixture("2027", "rev-r74-19-refused.skp");
+    assert_eq!(
+        convert(&bytes, "Контроль ревизии ZIP").err(),
+        Some("Структуру или материалы документа SKP не удалось прочитать полностью.")
+    );
+}
+
+#[test]
+fn refuses_zero_meta_revision_if_metadata_is_malformed() {
+    let bytes = fixture("2027", "rev-r74-0-box.skp");
+    let mut document = Document::open(&bytes).unwrap();
+    let mut meta = document.entry("meta/meta.dat").unwrap().to_vec();
+    let length = u32::from_le_bytes(meta[2..6].try_into().unwrap());
+    assert_eq!(length as usize + 6, meta.len());
+    meta[2..6].copy_from_slice(&(length + 1).to_le_bytes());
+    meta.push(0);
+    document.set_entry("meta/meta.dat", meta);
+    let bytes = document.write().unwrap();
+    let model = Model::parse(&bytes).unwrap();
+    assert!(model.diagnostics.iter().any(|entry| matches!(
+        entry,
+        Diagnostic::RevisionMismatch {
+            meta: 0,
+            header: 17
+        }
+    )));
+    assert!(
+        model
+            .diagnostics
+            .iter()
+            .any(|entry| matches!(entry, Diagnostic::MalformedMeta { .. }))
+    );
+    assert_eq!(
+        convert(&bytes, "Контроль ревизии ZIP").err(),
+        Some("Эта версия документа SKP пока не поддерживается.")
+    );
+}
+
+#[test]
+fn rejects_zero_revision_if_metadata_identity_is_ambiguous() {
+    let bytes = fixture("2027", "rev-r74-0-box.skp");
+    let document = Document::open(&bytes).unwrap();
+    let meta = document.entry("meta/meta.dat").unwrap();
+    let newer = Document::open(&fixture("2027", "rev-r74-19-refused.skp")).unwrap();
+    let newer_meta = newer.entry("meta/meta.dat").unwrap();
+    let rename = |mut bytes: Vec<u8>| {
+        let alias = b"meta/metb.dat";
+        let offsets: Vec<_> = bytes
+            .windows(alias.len())
+            .enumerate()
+            .filter_map(|(offset, name)| (name == alias).then_some(offset))
+            .collect();
+        assert_eq!(
+            offsets.len(),
+            2,
+            "Имя записано в локальном заголовке и каталоге ZIP"
+        );
+        for offset in offsets {
+            bytes[offset..offset + alias.len()].copy_from_slice(b"meta/meta.dat");
+        }
+        bytes
+    };
+
+    let mut repeated_field = meta.to_vec();
+    let len = u32::from_le_bytes(repeated_field[2..6].try_into().unwrap());
+    let next = Record::u16(0x74, 19).to_bytes();
+    repeated_field[2..6].copy_from_slice(&(len + next.len() as u32).to_le_bytes());
+    repeated_field.extend(next);
+    let mut repeated_root = meta.to_vec();
+    repeated_root.extend_from_slice(newer_meta);
+    let mut unknown_root = meta.to_vec();
+    unknown_root[..2].copy_from_slice(&0x65u16.to_le_bytes());
+    let mut repeated_entry = document.clone();
+    repeated_entry.set_entry("meta/metb.dat", newer_meta.to_vec());
+
+    let mut cases = vec![("две записи ZIP", rename(repeated_entry.write().unwrap()))];
+    for (name, meta) in [
+        ("два поля ревизии", repeated_field),
+        ("два корня", repeated_root),
+        ("неизвестный корень", unknown_root),
+    ] {
+        let mut document = document.clone();
+        document.set_entry("meta/meta.dat", meta);
+        cases.push((name, document.write().unwrap()));
+    }
+    let observed: Vec<_> = cases
+        .iter()
+        .map(|(name, bytes)| {
+            let model = Model::parse(bytes).unwrap();
+            assert_eq!(model.revision.map(|revision| revision.0), Some(0), "{name}");
+            assert!(
+                model.diagnostics.iter().any(|entry| matches!(
+                    entry,
+                    Diagnostic::RevisionMismatch {
+                        meta: 0,
+                        header: 17
+                    }
+                )),
+                "{name}"
+            );
+            (*name, convert(bytes, "Контроль ревизии ZIP").err())
+        })
+        .collect();
+    assert!(
+        observed
+            .iter()
+            .all(|(_, error)| *error == Some("Эта версия документа SKP пока не поддерживается.")),
+        "{observed:?}"
     );
 }
 
