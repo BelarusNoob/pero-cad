@@ -11,7 +11,7 @@ afterEach(() => vi.unstubAllGlobals());
 it('предлагает выпуск только для другой доступной редакции, сохраняя действие отключения', async () => {
   const source = await readFile(new URL('../../apps/web/src/CadShare.tsx', import.meta.url), 'utf8');
   expect(source).toMatch(/const canRepublish = canPublish && active(?: !== null)?[^\n]*active\.revisionId !== revisionId/u);
-  expect(source).toMatch(/\{canRepublish && <button[\s\S]*?Опубликовать редакцию \{revisionNumber\(selectedRevisionNumber\)\}/u);
+  expect(source).toMatch(/\{canRepublish && <Button\b[\s\S]*?Опубликовать редакцию \{revisionNumber\(selectedRevisionNumber\)\}/u);
   expect(source).toContain('Отключить обзор');
 });
 
