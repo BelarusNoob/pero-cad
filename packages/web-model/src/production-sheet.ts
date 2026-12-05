@@ -39,6 +39,10 @@ function contourArea(contours: Segment[][]): number | undefined {
   return Number.isFinite(net) && net > 0 ? net : undefined;
 }
 
+export function confirmedEdgeCuttingAllowanceMm(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value >= 0 && value <= 1_000_000 ? value : undefined;
+}
+
 function edgeLengths(panel: ScenePanel, contours: Segment[][], warnings: string[]) {
   const visited = new Set<string>();
   let length = 0;
@@ -55,8 +59,8 @@ function edgeLengths(panel: ScenePanel, contours: Segment[][], warnings: string[
     }
     visited.add(key);
     length += size;
-    const increase = edge.cutLengthIncreaseMm;
-    cutting = cutting !== undefined && increase !== undefined && Number.isFinite(increase) && increase >= 0 && increase <= 1_000_000
+    const increase = confirmedEdgeCuttingAllowanceMm(edge.cutLengthIncreaseMm);
+    cutting = cutting !== undefined && increase !== undefined
       ? cutting + size + increase : undefined;
   }
   if (unresolved) warnings.push('Часть записей кромки не удалось сопоставить с отдельными участками контура.');
