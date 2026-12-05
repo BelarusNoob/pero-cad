@@ -11,19 +11,21 @@ function overlay(width = 390, height = 844) {
   const captions: { text: string; box: ScreenRect }[] = [];
   let box: ScreenRect;
   const measureText = vi.fn((text: string) => ({ width: text.length * 6 }));
+  const fill = vi.fn();
   const context = {
-    save() {}, restore() {}, beginPath() {}, fill() {}, measureText,
+    save() {}, restore() {}, beginPath() {}, fill, measureText,
     roundRect(left: number, top: number, sizeX: number, sizeY: number) {
       box = { left, top, right: left + sizeX, bottom: top + sizeY };
     },
     fillText(text: string) { captions.push({ text, box }); },
   } as unknown as CanvasRenderingContext2D;
-  function draw(candidates: readonly ViewerPartNumberCandidate[], obstacles: readonly ScreenRect[] = []) {
+  function draw(candidates: readonly ViewerPartNumberCandidate[], obstacles: readonly ScreenRect[] = [],
+    occluded?: ReadonlySet<string>, visitLayout?: (candidate: ViewerPartNumberCandidate) => void | 'occluded' | 'pause') {
     captions.length = 0;
-    drawViewerPartNumbers(context, { candidates, width, height, obstacles, dark: false });
+    drawViewerPartNumbers(context, { candidates, width, height, obstacles, dark: false, occluded, visitLayout });
     return [...captions];
   }
-  return { draw, measureText };
+  return { draw, measureText, fill };
 }
 
 function overlap(a: ScreenRect, b: ScreenRect) {
@@ -39,6 +41,19 @@ it('показывает выбранную деталь и ближайшую �
     candidate('выбранная', 210, 100, .9, true),
   ]);
   expect(captions.map(item => item.text)).toEqual(['выбранная', '0017']);
+});
+
+it('освобождает место перекрытой детали и сохраняет такой же номер другой детали', () => {
+  const { draw, measureText } = overlay();
+  const candidates = [
+    { ...candidate('028', 140, 45, .8, true), id: 'hidden' },
+    { ...candidate('028', 210, 100, -.1), id: 'other' },
+    { ...candidate('017', 140, 45, -.3), id: 'front' },
+  ];
+  const captions = draw(candidates, [], new Set(['hidden']));
+  expect(captions.map(item => [item.text, item.box.top])).toEqual([['017', 37], ['028', 92]]);
+  expect(measureText).toHaveBeenCalledTimes(2);
+  expect(draw(candidates).map(item => [item.text, item.box.top])).toEqual([['028', 37], ['028', 92]]);
 });
 
 it('учитывает прямоугольники кнопок, подписей размеров, границы холста и повторные узлы той же детали', () => {
@@ -57,6 +72,49 @@ it('учитывает прямоугольники кнопок, подписе
   ], obstacles);
   expect(captions.map(item => item.text)).toEqual(['028', '028']);
   expect(captions.every(({ box }) => obstacles.every(obstacle => !overlap(box, obstacle)))).toBe(true);
+});
+
+it('возвращает только фактически размещённые подписи в сухом проходе без отрисовки', () => {
+  const { draw, fill } = overlay(1440, 900);
+  const candidates = Array.from({ length: 1_110 }, (_, index) =>
+    candidate(String(index + 1), 23 + index % 30 * 45, 12 + Math.floor(index / 30) * 24, index, index === 80));
+  const obstacles = [{ left: 0, top: 0, right: 180, bottom: 40 }];
+  const occluded = new Set(['9', '17', '81']);
+  const visited: string[] = [];
+  expect(draw(candidates, obstacles, occluded, item => { visited.push(item.id); })).toEqual([]);
+  expect(fill).not.toHaveBeenCalled();
+  expect(visited).toHaveLength(128);
+  const captions = draw(candidates, obstacles, occluded);
+  expect(visited).toEqual(captions.map(item => item.text));
+  expect(fill).toHaveBeenCalledTimes(128);
+});
+
+it('пропускает стек перекрытых подписей до резерва ячеек и лимита', () => {
+  const { draw, fill } = overlay(1440, 900);
+  const covered = Array.from({ length: 300 }, (_, index) => candidate('c' + index, 30, 20, index));
+  const exposed = Array.from({ length: 129 }, (_, index) =>
+    candidate('p' + index, 30 + index % 20 * 60, 20 + Math.floor(index / 20) * 30, 300 + index));
+  const visited: string[] = [];
+  expect(draw([...covered, ...exposed], [], undefined, item => {
+    visited.push(item.id);
+    if (item.depth < 300) return 'occluded';
+  })).toEqual([]);
+  expect(visited).toHaveLength(428);
+  expect(visited).toEqual([...covered, ...exposed.slice(0, 128)].map(item => item.id));
+  expect(fill).not.toHaveBeenCalled();
+});
+
+it('останавливает сухой проход по сигналу до следующей подписи', () => {
+  const { draw, fill } = overlay();
+  const candidates = [candidate('01', 80, 40, 0), candidate('02', 80, 90, 1), candidate('03', 80, 140, 2)];
+  const visited: string[] = [];
+  expect(draw(candidates, [], undefined, item => {
+    visited.push(item.id);
+    if (item.id === '02') return 'pause';
+  })).toEqual([]);
+  expect(visited).toEqual(['01', '02']);
+  expect(fill).not.toHaveBeenCalled();
+  expect(draw(candidates).map(item => item.text)).toEqual(['01', '02', '03']);
 });
 
 it('ограничивает число подписей на 1 110 деталях и переиспользует измеренные ширины', () => {

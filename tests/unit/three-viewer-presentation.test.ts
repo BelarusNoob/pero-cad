@@ -19,6 +19,7 @@ const hooks = vi.hoisted(() => ({
   getContext: vi.fn(),
   cameraChanged: vi.fn<() => void>(),
   cameraStarted: vi.fn<() => void>(),
+  cameraEnded: vi.fn<() => void>(),
   opaqueBatches: vi.fn<(batch: ViewerOpaqueBatches | undefined) => void>(),
   cameraStep: vi.fn<(camera: Camera) => boolean>(),
   damping: vi.fn<() => boolean>(),
@@ -71,6 +72,7 @@ vi.mock('three/addons/controls/OrbitControls.js', async () => {
       super();
       hooks.cameraChanged.mockImplementation(() => this.dispatchEvent({ type: 'change' }));
       hooks.cameraStarted.mockImplementation(() => this.dispatchEvent({ type: 'start' }));
+      hooks.cameraEnded.mockImplementation(() => this.dispatchEvent({ type: 'end' }));
       hooks.damping.mockImplementation(() => this.enableDamping);
     }
     update() {
@@ -1117,6 +1119,117 @@ it('рисует номер детали только на 2D-слое и скр
   f.viewer.setOptions({ ...display, hidden: new Set(['door']) });
   expect(f.paint.fillText.mock.calls.map(([text]) => text)).not.toContain('Д-088');
   expect(count()).toBe(objectCount);
+});
+
+it('скрывает номер за фасадом и обновляет подписи после скрытия, поворота и движения', async () => {
+  const front = { ...createPart('front', 'module', [-850, 0, -500], [150, 800, -450]), sourcePartNumber: 'Ф-01' };
+  const shelf = { ...createPart('shelf', 'module', [-30, 200, 50], [50, 400, 130]), sourcePartNumber: 'П-02' };
+  const motion: Motion = { id: 'slide-front', kind: 'drawer', label: 'Фасад', base: 0,
+    tracks: [{ type: 'slide', partIds: [front.id], offset: [1200, 0, 0] }] };
+  const f = fixture(false, true, true, { ...scene, panels: [front, shelf], motions: [motion] });
+  const model = new T.Group();
+  for (const part of [front, shelf]) {
+    const [width, height, depth] = part.max.map((value, i) => (value - part.min[i]) / 1000);
+    const center = part.max.map((value, i) => (value + part.min[i]) / 2000) as Vec3;
+    const mesh = new T.Mesh(new T.BoxGeometry(width, height, depth), new T.MeshStandardMaterial());
+    mesh.position.set(...center);
+    mesh.userData.partId = part.id;
+    model.add(mesh);
+  }
+  await f.attach(model);
+  f.paint.clearRect = () => { f.paint.fillText.mockClear(); };
+  let time = 0;
+  const settle = () => {
+    for (let frame = 0; frame < 60 && f.frames.pending; frame++) {
+      time += 16;
+      f.frames.tick(time);
+    }
+    expect(f.frames.pending).toBe(0);
+  };
+  const numbers = () => f.paint.fillText.mock.calls.map(([text]) => text)
+    .filter(text => text === front.sourcePartNumber || text === shelf.sourcePartNumber);
+  f.viewer.setView('front');
+  settle();
+  const display = { ...initial, dimensions: false, presentation: { ...presentation, partNumbers: true } };
+  hooks.render.mockClear();
+  f.viewer.setOptions(display);
+  hooks.cameraStarted();
+  expect(f.frames.pending).toBe(0);
+  expect(numbers()).toEqual(['Ф-01', 'П-02']);
+  hooks.cameraEnded();
+  settle();
+  expect(numbers()).toEqual(['Ф-01']);
+  expect(hooks.render).toHaveBeenCalledOnce();
+
+  f.viewer.setOptions({ ...display, hidden: new Set(['front']) });
+  settle();
+  expect(numbers()).toEqual(['П-02']);
+
+  f.viewer.setOptions({ ...display, panelStyle: 'xray' });
+  settle();
+  expect(numbers()).toEqual(['Ф-01', 'П-02']);
+
+  f.viewer.setOptions(display);
+  settle();
+  expect(numbers()).toEqual(['Ф-01']);
+  f.viewer.setView('back');
+  const png = f.viewer.capturePng();
+  expect(numbers()).toContain('П-02');
+  f.snapshots.at(-1)?.(new Blob(['кадр']));
+  expect(await png).toBeInstanceOf(Blob);
+  settle();
+  expect(numbers()).toContain('П-02');
+
+  f.viewer.setView('front');
+  f.viewer.setOptions({ ...display, motionTargets: new Map([[motion.id, 1]]) });
+  settle();
+  expect(numbers()).toContain('П-02');
+});
+
+it.each([1, 300])('проверяет %i перекрытых номеров порциями и дорисовывает последние видимые', async shelfCount => {
+  const front = { ...createPart('panel-front', 'module', [-850, 0, -500], [150, 800, -450]), sourcePartNumber: 'Ф-01' };
+  const shelves = Array.from({ length: shelfCount }, (_, index) => {
+    const z = 50 + index * 3;
+    return { ...createPart('shelf-' + index, 'module', [-30, 200, z], [50, 400, z + 2]), sourcePartNumber: 'П-' + index };
+  });
+  const visible = Array.from({ length: 30 }, (_, index) => {
+    const x = 420 + index % 5 * 190, y = 110 + Math.floor(index / 5) * 125, z = 1000 + index * 3;
+    return { ...createPart('visible-' + index, 'module', [x, y, z], [x + 80, y + 100, z + 2]), sourcePartNumber: 'Д-' + index };
+  });
+  const panels = [front, ...shelves, ...visible];
+  const f = fixture(false, true, true, { ...scene, panels, motions: [] });
+  const model = new T.Group();
+  for (const part of panels) {
+    const extent = part.max.map((value, i) => (value - part.min[i]) / 1000) as Vec3;
+    const center = part.max.map((value, i) => (value + part.min[i]) / 2000) as Vec3;
+    const mesh = new T.Mesh(new T.BoxGeometry(...extent), new T.MeshStandardMaterial());
+    mesh.userData.partId = part.id;
+    mesh.position.set(...center);
+    model.add(mesh);
+  }
+  await f.attach(model);
+  f.viewer.setView('front');
+  vi.spyOn(performance, 'now').mockReturnValue(0);
+  let time = 0;
+  while (f.frames.pending) {
+    time += 16;
+    f.frames.tick(time);
+    expect(time).toBeLessThan(1600);
+  }
+  f.paint.clearRect = () => { f.paint.fillText.mockClear(); };
+  hooks.render.mockClear();
+  f.viewer.setOptions({ ...initial, dimensions: false, presentation: { ...presentation, partNumbers: true } });
+  const numbers = () => f.paint.fillText.mock.calls.map(([text]) => text).filter(text => /^[ФПД]-/u.test(text));
+  const behind = new Set(numbers().filter(text => text.startsWith('П-')));
+  expect(behind.size).toBe(1);
+  for (let frame = 0; frame < 60 && f.frames.pending; frame++) {
+    time += 16;
+    f.frames.tick(time);
+    for (const text of numbers()) if (text.startsWith('П-')) expect(behind.has(text)).toBe(true);
+  }
+  expect(f.frames.pending).toBe(0);
+  expect(new Set(numbers())).toEqual(new Set(['Ф-01', ...visible.map(part => part.sourcePartNumber)]));
+  expect(hooks.render).toHaveBeenCalledOnce();
 });
 
 async function outlineFixture(animated = false) {
