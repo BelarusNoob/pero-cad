@@ -29,6 +29,7 @@ import { createViewerOpaqueBatches, opaqueBatchSourceLayer } from './viewer-opaq
 import type { ViewerOpaqueBatches } from './viewer-opaque-batches';
 import { createViewerOutlineBatches } from './viewer-outline-batches';
 import type { ViewerOutlineBatches } from './viewer-outline-batches';
+import { createViewerNumberOcclusion } from './viewer-number-occlusion';
 import { drawViewerPartNumbers } from './viewer-part-numbers';
 import type { ViewerPartNumberCandidate } from './viewer-part-numbers';
 import { createViewerRayCandidates } from './viewer-ray-candidates';
@@ -83,6 +84,18 @@ interface PartLine {
   original: T.Material | T.Material[];
 }
 
+type NumberAnchor = {
+  object: T.Mesh | T.LineSegments;
+  center: T.Vector3;
+  label: ViewerPartNumberCandidate;
+};
+type NumberLayer = { context: CanvasRenderingContext2D; obstacles: ScreenRect[] };
+type NumberOcclusionPass = {
+  hidden: Set<string>;
+  tested: Set<string>;
+  partialDrawn: boolean;
+};
+
 export interface ViewerPick {
   id: string;
   point: Vec2;
@@ -120,6 +133,8 @@ const tapPairWindowMs = 350;
 const tapDistancePx = 8;
 const minRayCandidateMeshes = 128;
 const opaqueSourceMask = 1 << opaqueBatchSourceLayer;
+const numberOcclusionBudgetMs = 1.5;
+const maxNumberRaysPerFrame = 24;
 const xrayOpacity = .22;
 
 function staticModelNode(node: T.Object3D) {
@@ -322,7 +337,20 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let options = initial;
   let auxiliaryLayer: ReturnType<typeof createViewerAuxiliary> | undefined;
   let markedParts = new Set<string>();
-  let numberLabels: Map<string, string> | undefined;
+  let numberAnchors: NumberAnchor[] | undefined;
+  const visibleNumberAnchors: NumberAnchor[] = [];
+  const numberCandidates: ViewerPartNumberCandidate[] = [];
+  const numberPoint = new T.Vector3();
+  const numberCameraView = new T.Matrix4(), numberCameraProjection = new T.Matrix4();
+  let numberCameraMask = -1;
+  let numberCentersCurrent = false;
+  let numberLayer: NumberLayer | undefined;
+  let hiddenNumbers: ReadonlySet<string> | undefined;
+  let numberOcclusion: ReturnType<typeof createViewerNumberOcclusion> | undefined;
+  let numberOcclusionPass: NumberOcclusionPass | undefined;
+  let numberOcclusionPending = false;
+  let numberOcclusionFrame: number | undefined;
+  let cameraGestureActive = false;
   let explosionAmount = 0;
   let explosionAnchors = new Map<string, Set<T.Object3D>>();
   let moveExplosion: ReturnType<typeof bindExplosion> | undefined;
@@ -520,6 +548,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       }
     } finally { frameRequest = undefined; }
     if (hasFrameWork()) requestFrame();
+    else queueNumberOcclusion();
   }
 
   function renderChildren(root: T.Object3D) {
@@ -581,6 +610,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       world.matrixWorldAutoUpdate = true;
     }
     if (frameRequest === undefined && hasFrameWork()) requestFrame();
+    if (options.presentation?.partNumbers && canOccludeNumbers()) syncNumberOcclusionView();
+    drawOverlay();
+    updateNumberOcclusion();
+  }
+
+  function drawOverlay(projectNumbers = true) {
+    numberLayer = undefined;
     const context = overlay.getContext('2d');
     if (!context) return;
     context.clearRect(0, 0, cssWidth, cssHeight);
@@ -614,31 +650,161 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       context.fillStyle = accent;
       context.fillText(text, (left + right) / 2, (top + bottom) / 2 + .5);
     }
-    if (showPartNumbers && model) drawNumbers(context, fixed.obstacles);
+    if (showPartNumbers && model) {
+      if (projectNumbers) projectPartNumbers();
+      fixed.obstacles.push({ left: 0, right: 68, top: Math.max(0, cssHeight - 64), bottom: cssHeight });
+      numberLayer = { context, obstacles: fixed.obstacles };
+      const occlude = canOccludeNumbers();
+      const partial = occlude && numberOcclusionPending && numberOcclusionPass?.partialDrawn ? numberOcclusionPass : undefined;
+      const candidates = partial ? numberCandidates.filter(label => partial.tested.has(label.id)) : numberCandidates;
+      layoutNumbers(numberLayer, occlude ? hiddenNumbers : undefined, undefined, candidates);
+    }
   }
 
-  function drawNumbers(context: CanvasRenderingContext2D, obstacles: ScreenRect[]) {
-    numberLabels ??= new Map(sourceParts.map((part, ordinal) => [part.id, displayPartNumber(part, ordinal + 1)]));
-    const candidates: ViewerPartNumberCandidate[] = [];
-    const point = new T.Vector3();
-    for (const [id, number] of numberLabels) {
+  function createNumberAnchors() {
+    const anchors: NumberAnchor[] = [];
+    for (const [ordinal, part] of sourceParts.entries()) {
+      const { id } = part;
       const records = recordsByPart.get(id);
       const record = records?.find(item => !('mesh' in item) || item.primary) ?? records?.[0];
       if (!record) continue;
       const object = 'mesh' in record ? record.mesh : record.line;
-      if (!visibleObject(object)) continue;
-      if (!object.geometry.boundingSphere) object.geometry.computeBoundingSphere();
-      const sphere = object.geometry.boundingSphere;
-      if (!sphere) continue;
-      point.copy(sphere.center).applyMatrix4(object.matrixWorld);
-      if (section && !section.contains(point, id)) continue;
-      point.project(camera);
-      if (!Number.isFinite(point.x + point.y + point.z) || Math.max(Math.abs(point.x), Math.abs(point.y), Math.abs(point.z)) > 1) continue;
-      candidates.push({ id, number, x: (point.x + 1) * cssWidth / 2, y: (1 - point.y) * cssHeight / 2,
-        depth: point.z, selected: partHighlighted(id) });
+      anchors.push({ object, center: new T.Vector3(),
+        label: { id, number: displayPartNumber(part, ordinal + 1), x: 0, y: 0, depth: 0 } });
     }
-    obstacles.push({ left: 0, right: 68, top: Math.max(0, cssHeight - 64), bottom: cssHeight });
-    drawViewerPartNumbers(context, { candidates, width: cssWidth, height: cssHeight, obstacles, dark: options.dark });
+    return anchors;
+  }
+
+  function projectPartNumbers() {
+    numberAnchors ??= createNumberAnchors();
+    const cacheCenters = staticModelInstalled && !wallEditor && !placementEditor;
+    if (!numberCentersCurrent || !cacheCenters) {
+      visibleNumberAnchors.length = 0;
+      for (const anchor of numberAnchors) {
+        const { object, center } = anchor;
+        if (!visibleObject(object)) continue;
+        if (!object.geometry.boundingSphere) object.geometry.computeBoundingSphere();
+        const sphere = object.geometry.boundingSphere;
+        if (!sphere) continue;
+        center.copy(sphere.center).applyMatrix4(object.matrixWorld);
+        visibleNumberAnchors.push(anchor);
+      }
+      numberCentersCurrent = cacheCenters;
+    }
+    numberCandidates.length = 0;
+    for (const { center, label } of visibleNumberAnchors) {
+      if (section && !section.contains(center, label.id)) continue;
+      const point = numberPoint.copy(center).project(camera);
+      if (!Number.isFinite(point.x + point.y + point.z) || Math.max(Math.abs(point.x), Math.abs(point.y), Math.abs(point.z)) > 1) continue;
+      label.x = (point.x + 1) * cssWidth / 2;
+      label.y = (1 - point.y) * cssHeight / 2;
+      label.depth = point.z;
+      label.selected = partHighlighted(label.id);
+      numberCandidates.push(label);
+    }
+  }
+
+  function layoutNumbers(layer: NumberLayer, occluded?: ReadonlySet<string>,
+    visitLayout?: (label: ViewerPartNumberCandidate) => void | 'occluded' | 'pause',
+    candidates: readonly ViewerPartNumberCandidate[] = numberCandidates) {
+    drawViewerPartNumbers(layer.context, { candidates, width: cssWidth, height: cssHeight,
+      obstacles: layer.obstacles, dark: options.dark, occluded, visitLayout });
+  }
+
+  function canOccludeNumbers() {
+    return phase === 'ready' && staticModelInstalled && records.length > 0 && options.panelStyle === 'color' &&
+      !section && !wallEditor && !placementEditor;
+  }
+
+  function updateNumberOcclusion() {
+    numberOcclusionPending = numberLayer !== undefined && numberCandidates.length > 0 && canOccludeNumbers();
+    if (!numberOcclusionPending) {
+      hiddenNumbers = undefined;
+      numberOcclusionPass = undefined;
+      cancelNumberOcclusion();
+      return;
+    }
+    queueNumberOcclusion();
+  }
+
+  function syncNumberOcclusionView() {
+    if (camera.layers.mask !== numberCameraMask || !numberCameraView.equals(camera.matrixWorldInverse) ||
+        !numberCameraProjection.equals(camera.projectionMatrix)) {
+      numberCameraMask = camera.layers.mask;
+      numberCameraView.copy(camera.matrixWorldInverse);
+      numberCameraProjection.copy(camera.projectionMatrix);
+      numberOcclusionPass = undefined;
+      hiddenNumbers = undefined;
+    }
+  }
+
+  function canProcessNumberOcclusion() {
+    return numberOcclusionPending && !cameraGestureActive && !abort.signal.aborted && frameRequest === undefined && !hasFrameWork();
+  }
+
+  function cancelNumberOcclusion() {
+    if (numberOcclusionFrame !== undefined) window.cancelAnimationFrame(numberOcclusionFrame);
+    numberOcclusionFrame = undefined;
+  }
+
+  function queueNumberOcclusion() {
+    if (numberOcclusionFrame === undefined && canProcessNumberOcclusion())
+      numberOcclusionFrame = window.requestAnimationFrame(processNumberOcclusion);
+  }
+
+  function processNumberOcclusion() {
+    numberOcclusionFrame = undefined;
+    if (!numberLayer || !canProcessNumberOcclusion()) return;
+    const index = numberOcclusion ??= createViewerNumberOcclusion(records, mesh =>
+      opaqueBatches !== undefined && mesh.layers.mask === opaqueSourceMask);
+    if (!index.prepareFrame()) {
+      queueNumberOcclusion();
+      return;
+    }
+    const pass = numberOcclusionPass ??= { hidden: new Set(), tested: new Set(), partialDrawn: false };
+    const hiddenBefore = pass.hidden.size;
+    const deadline = performance.now() + numberOcclusionBudgetMs;
+    let testedThisFrame = 0;
+    let paused = false;
+    layoutNumbers(numberLayer, pass.hidden, ({ id, x, y }) => {
+      if (pass.tested.has(id)) return;
+      if (testedThisFrame >= maxNumberRaysPerFrame || (testedThisFrame > 0 && performance.now() >= deadline)) {
+        paused = true;
+        return 'pause';
+      }
+      testedThisFrame++;
+      pass.tested.add(id);
+      if (index.isHidden(id, x, y, camera, cssWidth, cssHeight)) {
+        pass.hidden.add(id);
+        return 'occluded';
+      }
+    });
+    if (!paused) {
+      numberOcclusionPending = false;
+    }
+    if (pass.hidden.size !== hiddenBefore || (!paused && (hiddenNumbers !== pass.hidden || pass.partialDrawn))) {
+      hiddenNumbers = pass.hidden;
+      pass.partialDrawn = paused;
+      drawOverlay(false);
+    }
+    queueNumberOcclusion();
+  }
+
+  function invalidateNumberPose() {
+    numberCentersCurrent = false;
+    numberOcclusion = undefined;
+    numberOcclusionPass = undefined;
+    hiddenNumbers = undefined;
+  }
+
+  function cameraGestureStarted() {
+    cameraGestureActive = true;
+    cancelNumberOcclusion();
+  }
+
+  function cameraGestureEnded() {
+    cameraGestureActive = false;
+    queueNumberOcclusion();
   }
 
   function drawOverallDimensions(context: CanvasRenderingContext2D, fixed: FixedMeasurements) {
@@ -959,7 +1125,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function applyLineDisplay(part: PartLine) {
+    const previousVisible = part.line.visible;
     part.line.visible = partVisible(part.id);
+    if (previousVisible !== part.line.visible) {
+      numberCentersCurrent = false;
+      hiddenNumbers = undefined;
+      numberOcclusionPass = undefined;
+    }
     const paint = partHighlighted(part.id) ? selectedLine : options.panelStyle === 'wire' ? wireEdge : part.original;
     part.line.material = section?.clipMaterials(paint, part.id) ?? paint;
   }
@@ -991,6 +1163,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   function applyDisplay(part: PartMesh) {
     const previousVisible = part.mesh.visible, previousMaterial = part.mesh.material;
     part.mesh.visible = partVisible(part.id);
+    if (previousVisible !== part.mesh.visible) {
+      numberCentersCurrent = false;
+      hiddenNumbers = undefined;
+    }
     const selected = partHighlighted(part.id);
     const wire = options.panelStyle === 'wire';
     // Предпросмотр декора сохраняет видимость текстуры выбранной детали.
@@ -1005,6 +1181,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     }
     if (options.presentation?.textures === false) paint = Array.isArray(paint) ? paint.map(surfaceTextures.flat) : surfaceTextures.flat(paint);
     part.mesh.material = section?.clipMaterials(paint, part.id) ?? paint;
+    if (previousVisible !== part.mesh.visible || previousMaterial !== part.mesh.material) {
+      numberOcclusionPass = undefined;
+      hiddenNumbers = undefined;
+    }
     shadows.updateMesh(part.mesh, previousVisible, previousMaterial);
     opaqueBatches?.update(part.mesh);
     if (outlineBatches) updateOutlineBlocker(part.mesh);
@@ -1056,6 +1236,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function applyExplosion() {
+    invalidateNumberPose();
     if (!moveExplosion && model && explosionAmount && explosionPlan.reach)
       moveExplosion = bindExplosion(modelFrame, model, explosionAnchors, explosionPlan.offsets);
     moveExplosion?.(explosionAmount);
@@ -1359,6 +1540,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     clearTapSequence();
     modelRenderList = undefined;
     staticModelInstalled = staticGraph;
+    numberAnchors = undefined;
+    hiddenNumbers = undefined;
+    invalidateNumberPose();
     rayCandidates = undefined;
     rayBoundsPrepared = false;
     records = nextRecords;
@@ -1850,11 +2034,14 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     phase = next;
     onState({ phase: next, parts: installedParts });
     if (hasFrameWork()) requestFrame();
+    if (numberLayer && canOccludeNumbers()) syncNumberOcclusionView();
+    updateNumberOcclusion();
   };
   const contextLost = (event: Event) => {
     event.preventDefault();
     abort.abort();
     cancelFrame();
+    cancelNumberOcclusion();
     report('unavailable');
   };
   function loadFullModel() {
@@ -1889,12 +2076,15 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   window.addEventListener('pointerdown', beforePointerDown, { capture: true, signal: abort.signal });
   window.addEventListener('click', finishTap, { capture: true, signal: abort.signal });
   window.addEventListener('blur', clearTapSequence, { signal: abort.signal });
+  window.addEventListener('blur', cameraGestureEnded, { signal: abort.signal });
   window.addEventListener('blur', cancelPlacement);
   window.addEventListener('keydown', cancelPlacementKey);
   stage.addEventListener('pointerleave', pointerLeave);
   renderer.domElement.addEventListener('contextmenu', contextMenu);
   renderer.domElement.addEventListener('webglcontextlost', contextLost);
   controls.addEventListener('change', markCameraDirty);
+  controls.addEventListener('start', cameraGestureStarted);
+  controls.addEventListener('end', cameraGestureEnded);
   setWallEditor(initialWallEditor);
   setPlacementEditor(initialPlacementEditor);
   const sized = resizeBuffers();
@@ -1949,7 +2139,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       stopPlacementFrame();
       observer.disconnect();
       cancelFrame();
+      cancelNumberOcclusion();
       controls.removeEventListener('change', markCameraDirty);
+      controls.removeEventListener('start', cameraGestureStarted);
+      controls.removeEventListener('end', cameraGestureEnded);
       controls.dispose();
       renderer.domElement.removeEventListener('webglcontextlost', contextLost);
       renderer.domElement.removeEventListener('pointerdown', placementDown, true);
@@ -1974,6 +2167,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       outlineBatches = undefined;
       modelRenderList = undefined;
       rayCandidates = undefined;
+      numberAnchors = undefined;
+      visibleNumberAnchors.length = 0;
+      numberCandidates.length = 0;
+      numberOcclusion = undefined;
+      numberOcclusionPass = undefined;
+      numberLayer = undefined;
+      hiddenNumbers = undefined;
       for (const preview of previews.values()) preview.dispose();
       previews.clear();
       restoreMaterials();
