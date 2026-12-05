@@ -10,6 +10,7 @@ case "$suite" in
   skp-scenes) active_suites=(skp-scenes-2017 skp-scenes-2026) ;;
   skp-projective-usdz) active_suites=(skp-projective skp-usdz) ;;
   measurements-labels) active_suites=(measurements labels) ;;
+  assembly-and-documents) active_suites=(assembly assembly-documents) ;;
   production) active_suites=(production-core labels) ;;
   all|reference-images|mobile-planner|b3d-import|b3d-details|skp-import|\
   skp-scenes-2017|skp-scenes-2026|skp-projective|skp-usdz|\

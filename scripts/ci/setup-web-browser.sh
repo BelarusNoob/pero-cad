@@ -12,7 +12,7 @@ fi
 browser_options=()
 full_chromium=1
 # Сценарий push использует полную сборку Chromium, остальным хватает headless shell.
-if [[ "$suite" != all && "$suite" != assembly ]]; then
+if [[ "$suite" != all && "$suite" != assembly && "$suite" != assembly-and-documents ]]; then
   browser_options+=(--only-shell)
   full_chromium=0
 fi
