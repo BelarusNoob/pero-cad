@@ -107,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [reference-images, mobile-planner, b3d-import, b3d-details, skp-import, skp-scenes-2017, skp-scenes-2026, skp-projective-usdz, storage, viewer, measurements-labels, production-core, assembly, assembly-documents, assembly-offline]
+        suite: [reference-images, mobile-planner, b3d-import, b3d-details, skp-import, skp-scenes-2017, skp-scenes-2026, skp-projective-usdz, storage, viewer, measurements-labels, production-core, assembly-and-documents, assembly-offline]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:

@@ -32,6 +32,7 @@ const expectedGroups = {
 const combined = {
   'skp-projective-usdz': ['skp-projective', 'skp-usdz'],
   'measurements-labels': ['measurements', 'labels'],
+  'assembly-and-documents': ['assembly', 'assembly-documents'],
 };
 const matrixSuites = Object.keys(expectedGroups)
   .filter(group => !Object.values(combined).flat().includes(group))
@@ -43,6 +44,8 @@ const legacyGroups = {
   'skp-usdz': ['skp-usdz'],
   measurements: ['measurements'],
   production: ['production-core', 'labels'],
+  assembly: ['assembly'],
+  'assembly-documents': ['assembly-documents'],
 };
 
 test('Относит каждый отчёт браузерного сценария к одному набору', async () => {
@@ -55,6 +58,7 @@ test('Относит каждый отчёт браузерного сценар
   assert.match(script, /run_suite storage \|\| exit 0[\s\S]*?\$output\/cad-mobile-import\.json[\s\S]*?docker rm -f "\$web"/u);
   entries.push(['reference-images', 'reference-images'], ['storage', 'cad-objects-recreate']);
   const reports = entries.map(([, report]) => report);
+  assert.equal(reports.length, 57);
   assert.equal(new Set(reports).size, reports.length);
   for (const [group, expected] of Object.entries(expectedGroups)) {
     const actual = entries.filter(([set]) => set === group).map(([, report]) => report);
@@ -63,7 +67,7 @@ test('Относит каждый отчёт браузерного сценар
   assert.ok(entries.every(([group]) => Object.hasOwn(expectedGroups, group)));
   for (const [name, source] of [['release', workflow], ['pull request', pullRequest]]) {
     const matrix = /^ {8}suite: \[([^\]]+)\]$/mu.exec(source)?.[1]?.split(/,\s*/u);
-    assert.equal(matrix?.length, 15, name);
+    assert.equal(matrix?.length, 14, name);
     assert.deepEqual(matrix.sort(), [...matrixSuites].sort(), name);
   }
   assert.doesNotMatch(script, /\bnode\s+"?scripts\/acceptance\/browser\/(?!\$script\.mjs)[^\s]+\.mjs/u);
@@ -141,6 +145,8 @@ test('Исполняет прежние наборы через CLI и запу�
   }));
   const expected = Object.fromEntries(Object.entries(plans).map(([suite, matches]) => [suite, [...matches].sort()]));
   assert.deepEqual(actual, expected);
+  const assemblyReports = actual['assembly-and-documents'].flatMap(group => expectedGroups[group]);
+  assert.deepEqual(assemblyReports, ['cad-assembler-session', 'cad-assembly-push', 'cad-assembly-document-volumes']);
   const matrix = matrixSuites.flatMap(suite => actual[suite].flatMap(group => expectedGroups[group]));
   const all = actual.all.flatMap(group => expectedGroups[group]);
   assert.equal(new Set(matrix).size, matrix.length);

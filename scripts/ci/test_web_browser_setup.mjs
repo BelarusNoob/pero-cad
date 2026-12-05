@@ -85,7 +85,7 @@ test('Выполняет входные проверки в reference-images и 
 });
 
 test('Проверяет обе сборки Chromium для уведомлений и полного прогона', { skip: !bash }, async t => {
-  for (const suite of ['assembly', 'all']) {
+  for (const suite of ['assembly', 'assembly-and-documents', 'all']) {
     const result = await runSetup(t, suite);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.events.filter(event => event === 'preflight').length, suite === 'all' ? 2 : 0);
