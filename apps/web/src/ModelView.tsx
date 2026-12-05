@@ -1,7 +1,7 @@
 import { Accordion, ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, Kbd, Loader, NativeSelect, SimpleGrid, Stack, Switch, Tabs, Text, TextInput, UnstyledButton, VisuallyHidden } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { BookOpen, Box, BrickWall, Camera, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Focus, Hash, Keyboard, Layers3, ListFilter, ListTree,
-  LoaderCircle, Maximize, Menu as MenuIcon, Minimize, Minus, Mouse, Plus, RotateCcw, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
+  LoaderCircle, Maximize, Menu as MenuIcon, Minimize, Minus, Mouse, Plus, RotateCcw, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -169,6 +169,7 @@ export default function ModelView({
   const [environmentVisibility, setEnvironmentVisibility] = useState<{ revisionId: string; visible: boolean }>();
   const [auxiliaryVisibility, setAuxiliaryVisibility] = useState<{ revisionId: string; visible: boolean }>();
   const [menu, setMenu] = useState<Menu>();
+  const [desktopHideOpen, setDesktopHideOpen] = useState(false);
   const [desktopTreeChoice, setDesktopTreeChoice] = useState<boolean>();
   const [toolsTab, setToolsTab] = useState<string | null>('view');
   const roleTab = toolsTab === 'drawings' || toolsTab === 'project' || toolsTab === 'analysis';
@@ -181,10 +182,15 @@ export default function ModelView({
   const sharedDesktopTools = desktopChrome && !fullscreen.active;
   const canBatchHide = (compactWorkspace || desktopChrome) && !plannerEditing;
   const canHideGroups = canBatchHide && Boolean(scene?.groups?.length);
-  const panel = typeof menu === 'string' && !(menu === 'parts' && desktopChrome) &&
+  const canDockHide = hasParts && sharedDesktopTools && canBatchHide;
+  const desktopHideVisible = desktopHideOpen && canDockHide && desktopTools?.section === 'view';
+  const panel = typeof menu === 'string' && !(menu === 'parts' && desktopChrome) && !(menu === 'groups' && canDockHide) &&
     (menu !== 'tools' || !plannerEditing && !sharedDesktopTools) ? menu : undefined;
+  const hideControlsVisible = desktopHideVisible || panel === 'groups';
+  const wideHideControls = canBatchHide && !compact;
   const panelTitle = panel === 'groups' && canBatchHide ? 'Скрыть' : panel && panelTitles[panel];
   const panelId = useId();
+  const desktopHideId = useId();
   const desktopTreeId = useId();
   // В истории обзоров панель открывается внутри диалога Mantine. Escape обрабатывает верхняя панель.
   const drawerEscape = compact ? { 'data-mantine-stop-propagation': 'true' } : undefined;
@@ -213,6 +219,17 @@ export default function ModelView({
   }, []);
   const layersButton = useRef<HTMLButtonElement>(null);
   const choosePartsButton = useRef<HTMLButtonElement>(null);
+  const attachDesktopHide = useCallback((section: HTMLElement | null) => {
+    if (!section) return;
+    return () => {
+      const doc = section.ownerDocument;
+      if (!section.contains(doc.activeElement)) return;
+      doc.defaultView?.requestAnimationFrame(() => {
+        const trigger = layersButton.current;
+        if (doc.activeElement === doc.body && trigger?.getClientRects().length) trigger.focus({ preventScroll: true });
+      });
+    };
+  }, []);
   const toolsButton = useRef<HTMLButtonElement>(null);
   const defaultToolsTab = useRef<HTMLButtonElement>(null);
   const arOrigin = useRef<HTMLButtonElement>(null);
@@ -228,8 +245,16 @@ export default function ModelView({
     }
   }, [compactWorkspace, panel, removedToolsTab]);
   useLayoutEffect(() => {
-    if (sharedDesktopTools && menu === 'tools' || desktopChrome && menu === 'parts') setMenu(undefined);
-  }, [menu, sharedDesktopTools, desktopChrome]);
+    if (canDockHide && menu === 'groups') {
+      setMenu(undefined);
+      const trigger = layersButton.current;
+      if (trigger && trigger.ownerDocument.activeElement === trigger.ownerDocument.body) trigger.focus({ preventScroll: true });
+    } else if (sharedDesktopTools && menu === 'tools' || desktopChrome && menu === 'parts') setMenu(undefined);
+  }, [menu, sharedDesktopTools, desktopChrome, canDockHide]);
+  useLayoutEffect(() => {
+    if (desktopHideVisible) choosePartsButton.current?.focus();
+    else if (desktopHideOpen) setDesktopHideOpen(false);
+  }, [desktopHideOpen, desktopHideVisible]);
   const setPartsToolsHidden = desktopTools?.setPartsToolsHidden;
   useLayoutEffect(() => {
     if (!auxiliaryOnly || !setPartsToolsHidden) return;
@@ -389,8 +414,8 @@ export default function ModelView({
     groups[layer.category] && !displayHidden.has(id) && !layer.hierarchy.some(group => hiddenGroups.has(group)) ? [id] : [])),
   [classification, groups, displayHidden, hiddenGroups]);
   const backLimit = backThickness === '' ? undefined : Number(backThickness);
-  const quickHide = useMemo(() => canBatchHide && panel === 'groups' ? quickHideParts(scene, visibleParts, backLimit) : undefined,
-    [canBatchHide, panel, scene, visibleParts, backLimit]);
+  const quickHide = useMemo(() => canBatchHide && hideControlsVisible ? quickHideParts(scene, visibleParts, backLimit) : undefined,
+    [canBatchHide, hideControlsVisible, scene, visibleParts, backLimit]);
   const markedParts = useMemo(() => {
     if (areaSelection) return areaSelection;
     if (!hideSelection) return noMarkedParts;
@@ -677,6 +702,32 @@ export default function ModelView({
     if (menu === 'parts' || (typeof menu === 'object' && !menu.touch)) detailsButton.current?.focus({ preventScroll: true });
   }
 
+  function closeDesktopHide() {
+    setDesktopHideOpen(false);
+    layersButton.current?.focus({ preventScroll: true });
+  }
+
+  function escapeDesktopHide(event: ReactKeyboardEvent) {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeDesktopHide();
+  }
+
+  function toggleHideControls() {
+    if (!canDockHide || !desktopTools) {
+      setMenu(panel === 'groups' ? undefined : 'groups');
+      return;
+    }
+    if (desktopHideVisible) {
+      closeDesktopHide();
+      return;
+    }
+    setMenu(undefined);
+    desktopTools.setSection('view');
+    setDesktopHideOpen(true);
+  }
+
   function toggleTools() {
     if (sharedDesktopTools && desktopTools) {
       setMenu(undefined);
@@ -856,6 +907,9 @@ export default function ModelView({
       } else if (hideSelection) {
         event.preventDefault();
         cancelHideSelection();
+      } else if (desktopHideVisible) {
+        event.preventDefault();
+        closeDesktopHide();
       } else if (fullscreen.active) {
         event.preventDefault();
         fullscreen.exit();
@@ -1122,11 +1176,14 @@ export default function ModelView({
       hiddenGroups={hiddenGroups} hiddenEnvironment={hiddenEnvironment} onSelect={selectTreePart}
       onPartVisibility={showPart} onGroupVisibility={showGroup} />
   </div>;
-  const panelContents = panel === 'groups' ? <div className="layer-options scrollable">
+  const layerControls = hideControlsVisible && <>
     {canBatchHide && <Stack gap={6} mb={6}>
-      <SimpleGrid cols={canHideGroups ? 2 : 1} spacing={6}>
-        <Button ref={choosePartsButton} type="button" variant="default" onClick={() => startHideSelection()}>Несколько деталей</Button>
+      <SimpleGrid type={wideHideControls ? 'container' : 'media'}
+        cols={canHideGroups ? wideHideControls ? { base: 1, '19.5rem': 2 } : 2 : 1} spacing={6}>
+        <Button ref={choosePartsButton} type="button" variant="default" px={wideHideControls ? 8 : undefined}
+          onClick={() => startHideSelection()}>Несколько деталей</Button>
         {canHideGroups && <Button type="button" variant={showGroupChoices ? 'filled' : 'default'}
+          px={wideHideControls ? 8 : undefined}
           aria-pressed={showGroupChoices} onClick={() => setShowGroupChoices(value => !value)}>Блоки и группы</Button>}
       </SimpleGrid>
       {canHideGroups && showGroupChoices ? <>
@@ -1175,7 +1232,18 @@ export default function ModelView({
     {!!scene.groups?.length && <div className="assembly-layers">{scene.groups.map(group => <Checkbox key={group.id}
       className="layer-option" size={compact ? 'sm' : 'xs'} label={group.name} checked={!hiddenGroups.has(group.id)}
       {...drawerEscape} onChange={event => showGroup(group.id, event.currentTarget.checked)} />)}</div>}
-  </div> : panel === 'parts' ? partTreeContents : panel === 'tools' ? compactWorkspace ? <Tabs value={activeToolsTab} onChange={value => {
+  </>;
+  const desktopHideControls = desktopHideVisible && <Stack component="section" id={desktopHideId} aria-labelledby={desktopHideId + '-title'}
+    gap={6} ref={attachDesktopHide} onKeyDown={escapeDesktopHide}>
+    <MantineGroup justify="space-between" wrap="nowrap">
+      <Text component="h3" size="sm" fw={650} id={desktopHideId + '-title'}>Скрыть</Text>
+      <ActionIcon type="button" variant="subtle" aria-label="Закрыть настройки скрытия" title="Закрыть настройки скрытия"
+        onClick={closeDesktopHide}><X size={16} aria-hidden="true" /></ActionIcon>
+    </MantineGroup>
+    {layerControls}
+  </Stack>;
+  const panelContents = panel === 'groups' ? <div className="layer-options scrollable">{layerControls}</div> :
+    panel === 'parts' ? partTreeContents : panel === 'tools' ? compactWorkspace ? <Tabs value={activeToolsTab} onChange={value => {
     setToolsTab(value);
     if (value !== 'view') finishPanelArea();
   }} keepMounted={false} className="viewer-compact-tabs">
@@ -1254,7 +1322,7 @@ export default function ModelView({
     {snapshot === 'capturing' && <VisuallyHidden role="status">Готовим снимок PNG…</VisuallyHidden>}
     {snapshot === 'ready' && <VisuallyHidden role="status">Снимок PNG готов.</VisuallyHidden>}
     {!auxiliaryOnly && sharedDesktopTools && desktopTools?.hosts.ruler && createPortal(renderTools('ruler', desktopTools.hosts.ruler), desktopTools.hosts.ruler)}
-    {sharedDesktopTools && desktopTools?.hosts.view && createPortal(renderViewTools(desktopTools.hosts.view), desktopTools.hosts.view)}
+    {sharedDesktopTools && desktopTools?.hosts.view && createPortal(desktopHideControls || renderViewTools(desktopTools.hosts.view), desktopTools.hosts.view)}
     {!auxiliaryOnly && sharedDesktopTools && desktopTools?.hosts.motion && createPortal(motionTools, desktopTools.hosts.motion)}
     {!auxiliaryOnly && shortcutHelp && <Dialog title="Все клавиши" onClose={() => setShortcutHelp(false)}>
       <Stack gap="xs">
@@ -1330,11 +1398,11 @@ export default function ModelView({
           aria-label="Детали редакции" title="Поиск детали" aria-haspopup="dialog" aria-expanded={panel === 'parts'}
           aria-controls={panel === 'parts' ? panelId : undefined}
           onClick={() => setMenu(panel === 'parts' ? undefined : 'parts')}><Search size={18} aria-hidden="true" /></ActionIcon>}
-        {hasParts && <ActionIcon ref={layersButton} className="layers-button" type="button" size={edgeSize} variant="default"
+        {hasParts && <ActionIcon ref={layersButton} className="layers-button" type="button" size={edgeSize} variant={desktopHideVisible ? 'filled' : 'default'}
           aria-label={canBatchHide ? 'Скрыть' : 'Группы деталей'} title={canBatchHide ? 'Скрыть' : 'Видимость объектов'}
-          aria-haspopup={compactWorkspace ? 'dialog' : undefined} aria-expanded={panel === 'groups'}
-          aria-controls={panel === 'groups' ? panelId : undefined}
-          onClick={() => setMenu(panel === 'groups' ? undefined : 'groups')}>
+          aria-haspopup={compactWorkspace ? 'dialog' : undefined} aria-expanded={hideControlsVisible}
+          aria-controls={desktopHideVisible ? desktopHideId : panel === 'groups' ? panelId : undefined}
+          onClick={toggleHideControls}>
           {canBatchHide ? <EyeOff size={18} aria-hidden="true" /> : <Layers3 size={18} aria-hidden="true" />}
         </ActionIcon>}
         {desktopChrome && fullscreen.active && !plannerEditing && <ActionIcon ref={toolsButton} className="viewer-tools-trigger" type="button" size={edgeSize}
@@ -1429,7 +1497,8 @@ export default function ModelView({
         }}>
         {panelContents}
       </Drawer> : <div ref={panelPopover} id={panelId} role="group" aria-labelledby={`${panelId}-title`} data-viewport-obstacle={desktopChrome || undefined}
-        className={`viewer-popover ${panel === 'parts' ? 'part-popover' : panel === 'tools' ? 'viewer-tools-popover scrollable' : ''}`}>
+        className={`viewer-popover ${panel === 'parts' ? 'part-popover' : panel === 'tools' ? 'viewer-tools-popover scrollable' :
+          canBatchHide ? 'viewer-hide-popover' : ''}`}>
         <h3 id={`${panelId}-title`}>{panelTitle}</h3>
         {panelContents}
       </div>)}

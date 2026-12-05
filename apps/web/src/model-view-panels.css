@@ -299,6 +299,7 @@
   max-inline-size: calc(100% - var(--viewer-edge-right) - var(--viewer-edge-left) - 48px);
   margin: 0;
 }
+.model-body-desktop-tools .viewer-hide-popover { width: min(22rem, 100%); }
 .model-body-desktop-tools > .viewport .movement-warnings {
   margin-inline-end: calc(var(--viewer-edge-right) + 44px);
   max-inline-size: calc(100% - var(--viewer-edge-right) - var(--viewer-edge-left) - 54px);
