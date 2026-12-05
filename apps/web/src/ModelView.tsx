@@ -85,12 +85,13 @@ export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
   onMotionSettings, nativeMotionRead, nativeCameraRead, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
   roomVisibilityMode = 'environment', allowEmptyScene = false, initialView = 'iso', focusPartId, focusPartKey, compactWorkspace = false,
-  viewportActions, fallbackActions, compactActions,
+  initialDimensions = true, viewportActions, fallbackActions, compactActions,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
   preloadedGlb?: ArrayBuffer;
   showOverallDimensions?: boolean;
+  initialDimensions?: boolean;
   reviewAppearance?: { textures: ReadonlyMap<string, ReviewSurfaceTexture>; onEdit?: (part: Part) => void };
   reviewComment?: { onCreate?: (part: Part, view: ReviewCamera) => void; active?: { key: string; partId: string; view: ReviewCamera } };
   onMotionSettings?: (part: Part, motionId?: string) => void;
@@ -149,7 +150,7 @@ export default function ModelView({
   const draft = wallActive && view === 'top' ? wallEditor?.draft : undefined;
   const draftLength = draft && wallLengthMm(draft.start, draft.end);
   const manualLength = wallLengthInput !== undefined ? readWallLengthMm(wallLengthInput) : undefined;
-  const [dimensions, setDimensions] = useState(true);
+  const [dimensions, setDimensions] = useState(initialDimensions);
   const [xray, setXray] = useState(false);
   const panelStyle = xray ? 'xray' : 'color';
   const [groups, setGroups] = useState(shown);
@@ -1045,6 +1046,8 @@ export default function ModelView({
         const checked = event.currentTarget.checked;
         setPresentation(previous => ({ ...previous, [key]: checked }));
       }} />)}
+    {canShowDimensions && <Switch label="Авторазмеры" labelPosition="left" checked={dimensions}
+      onChange={event => setDimensions(event.currentTarget.checked)} />}
   </Stack>;
   const fullscreenLabel = fullscreen.active ? 'Выйти из полноэкранного режима' : 'На весь экран';
   const edgeSize = compactWorkspace ? 44 : 36;
@@ -1088,12 +1091,10 @@ export default function ModelView({
     </Stack>}
     {presentationControls}
     {areaTools}
-    {(canShowDimensions || canToggleWalls || fasteners.length > 0 || credits.length > 0) &&
+    {(canToggleWalls || fasteners.length > 0 || credits.length > 0) &&
       <Stack component="section" gap={6} aria-labelledby={`${panelId}-model`}>
         <Text component="h4" size="sm" fw={650} id={`${panelId}-model`}>Модель</Text>
         <MantineGroup gap={6}>
-          {canShowDimensions && <Button type="button" variant={dimensions ? 'filled' : 'default'} aria-pressed={dimensions} title="Размеры"
-            onClick={() => setDimensions(visible => !visible)}>Размеры</Button>}
           {canToggleWalls && <Button type="button" variant="default" onClick={toggleWalls}>{wallsVisible ? 'Скрыть стены' : 'Показать стены'}</Button>}
           {fasteners.length > 0 && <Button type="button" className="fastener-highlight-button" variant={highlightFasteners ? 'filled' : 'default'}
             aria-pressed={highlightFasteners} onClick={toggleFasteners}>Подсветить крепёж</Button>}
