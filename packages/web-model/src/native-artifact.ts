@@ -13,6 +13,7 @@ export type B3dImportProfile = '10.13' | '23.15' | '25.17';
 type NativePreviewModel = { model: NativeNode; profile: B3dImportProfile; furnitureList?: NativeNode; camera?: NativeNode };
 type SectionBytes = { length: number; subarray(start: number, end: number): Buffer };
 type NodeBudget = { remaining: number };
+type SectionMode = 'full' | 'header' | 'camera';
 
 const prefix = Buffer.from([0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0]);
 const marker = Buffer.from([1, 0, 0, 255, 1]);
@@ -38,9 +39,11 @@ export function badNative(message: string): never {
 export const nativeChild = (node: NativeNode | undefined, name: string) => node?.children.find(child => child.name === name);
 export const nativeValue = (node: NativeNode | undefined, name: string) => nativeChild(node, name)?.value;
 
-function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlobBytes = Infinity, headerOnly = false) {
+function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlobBytes = Infinity, mode: SectionMode = 'full') {
+  const headerOnly = mode === 'header', cameraOnly = mode === 'camera';
   let offset = start;
   let largestBlob = 0;
+  let modelChildren: number | undefined;
   function take(length: number, load = true) {
     if (length < 0 || length > bytes.length - offset) badNative('усечённая запись.');
     const end = offset + length, result = load ? bytes.subarray(offset, end) : empty;
@@ -53,10 +56,12 @@ function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlo
     badNative('недопустимый словарь свойств.');
   const names = Array.from({ length: count }, () => {
     const length = uint();
-    // В заголовке используются только имена Header и Version.
-    return take(length, !headerOnly || length === 'Header'.length || length === 'Version'.length).toString('latin1');
+    // В режиме метаданных нужные имена имеют длину не больше VersionMajor/Minor.
+    const load = cameraOnly ? length <= 'VersionMajor'.length
+      : !headerOnly || length === 'Header'.length || length === 'Version'.length;
+    return take(length, load).toString('latin1');
   });
-  function readNode(depth: number): NativeNode {
+  function readNode(depth: number, cameraAncestor = false): NativeNode | undefined {
     const index = take(4).readInt32LE(), count = uint(), type = take(1)[0];
     if (depth > 128 || index < -1 || index >= names.length || count * 9 > bytes.length - offset)
       badNative('некорректное дерево объектов.');
@@ -64,35 +69,42 @@ function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlo
       budget.remaining -= 1;
       if (count > budget.remaining) badNative('в дереве B3D слишком много записей.');
     }
+    const name = names[index] ?? '';
+    const inCamera = cameraAncestor || depth === 1 && name === 'Camera';
+    const keep = !cameraOnly || depth === 0 || inCamera || depth === 1 && (name === 'VersionMajor' || name === 'VersionMinor');
+    if (cameraOnly && depth === 1 && name === 'Model' && modelChildren === undefined) modelChildren = count;
     let value: Value;
     switch (type) {
       case 0: case 8: break;
       case 1: value = true; break;
       case 2: value = false; break;
-      case 3: value = take(1)[0]; break;
-      case 4: value = take(4).readInt32LE(); break;
-      case 5: case 9: value = take(8).readDoubleLE(); break;
-      case 6: value = take(uint() * 2, !headerOnly).toString('utf16le'); break;
+      case 3: value = take(1, keep)[0]; break;
+      case 4: { const word = take(4, keep); if (keep) value = word.readInt32LE(); break; }
+      case 5: case 9: { const word = take(8, keep); if (keep) value = word.readDoubleLE(); break; }
+      case 6: value = take(uint() * 2, mode === 'full').toString('utf16le'); break;
       case 7: {
         const length = uint();
         if (length > maxBlobBytes) badNative('бинарное свойство превышает 4 МиБ.');
-        value = take(length, !headerOnly);
+        value = take(length, mode === 'full');
         largestBlob = Math.max(largestBlob, length);
         break;
       }
       default: return badNative('неизвестный тип свойства.');
     }
-    const children: NativeNode[] = [];
-    for (let i = 0; i < count; i++) children.push(readNode(depth + 1));
-    return { name: names[index] ?? '', value, children };
+    const children: NativeNode[] | undefined = keep ? [] : undefined;
+    for (let i = 0; i < count; i++) {
+      const child = readNode(depth + 1, inCamera);
+      if (child) children?.push(child);
+    }
+    if (children) return { name, value, children };
   }
-  const root = readNode(0);
-  return { root, offset, largestBlob };
+  const root = readNode(0)!;
+  return { root, offset, largestBlob, modelChildren };
 }
 
 function readHeader(bytes: SectionBytes, budget: NodeBudget | undefined, preview: boolean) {
   if (!bytes.subarray(0, prefix.length).equals(prefix)) badNative('неверный заголовок BZ85.');
-  const header = section(bytes, prefix.length, budget, Infinity, true);
+  const header = section(bytes, prefix.length, budget, Infinity, 'header');
   const version = nativeValue(header.root, 'Version');
   const profile = profiles.find(candidate => candidate.minor === version && (preview || !candidate.previewOnly));
   if (header.root.name !== 'Header' || !profile ||
@@ -105,17 +117,26 @@ function readHeader(bytes: SectionBytes, budget: NodeBudget | undefined, preview
   return { profile, dataOffset: header.offset + marker.length };
 }
 
-function readDocument(uncompressed: Buffer, profile: Profile, budget?: NodeBudget): NativePreviewModel {
-  const document = section(uncompressed, 0, budget, profile.previewOnly ? modernPreviewBlobBytes : Infinity);
-  if (document.offset !== uncompressed.length || document.root.name !== 'Document' ||
+function verifyDocument(document: ReturnType<typeof section>, size: number, profile: Profile) {
+  if (document.offset !== size || document.root.name !== 'Document' ||
       nativeValue(document.root, 'VersionMajor') !== profile.major || nativeValue(document.root, 'VersionMinor') !== profile.minor)
     badNative('неверная версия документа.');
+}
+
+function documentCamera(root: NativeNode) {
+  const cameras = root.children.filter(node => node.name === 'Camera');
+  return cameras.length === 1 ? cameras[0] : undefined;
+}
+
+function readDocument(uncompressed: Buffer, profile: Profile, budget?: NodeBudget): NativePreviewModel {
+  const document = section(uncompressed, 0, budget, profile.previewOnly ? modernPreviewBlobBytes : Infinity);
+  verifyDocument(document, uncompressed.length, profile);
   const model = nativeChild(document.root, 'Model');
   if (!model?.children.length) return badNative('в файле нет модели.');
   const furnitureLists = document.root.children.filter(node => node.name === 'FurnList');
-  const cameras = document.root.children.filter(node => node.name === 'Camera');
+  const camera = documentCamera(document.root);
   return { model, profile: profile.name, furnitureList: furnitureLists.length === 1 ? furnitureLists[0] : undefined,
-    ...(cameras.length === 1 && { camera: cameras[0] }) };
+    ...(camera && { camera }) };
 }
 
 function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean): NativePreviewModel {
@@ -150,7 +171,7 @@ function readFileSpan(descriptor: number, start: number, length: number): Buffer
   return bytes;
 }
 
-function fileHeaderBytes(descriptor: number, length: number): SectionBytes {
+function fileWindowBytes(descriptor: number, length: number): SectionBytes {
   let windowStart = 0;
   let windowBytes = empty;
   return {
@@ -188,15 +209,15 @@ export async function inflateNativeDocument(source: Readable, output: Writable, 
   return size;
 }
 
-/** Серверный просмотр в отдельном процессе импортёра. */
-export async function readNativePreviewFile(path: string, scratchFile: string): Promise<NativePreviewModel> {
+async function readFileDocument<T>(path: string, scratchFile: string,
+  read: (descriptor: number, size: number, profile: Profile, budget: NodeBudget) => T): Promise<T> {
   const source = await open(path, 'r');
   try {
     const file = await source.stat();
     if (!file.isFile()) badNative('ожидался обычный исходный файл.');
     if (file.size > maxNativeFileBytes) badNative('файл превышает допустимый размер 250 МиБ.');
     const budget = { remaining: legacyPreviewNodes };
-    const { profile, dataOffset } = readHeader(fileHeaderBytes(source.fd, file.size), budget, true);
+    const { profile, dataOffset } = readHeader(fileWindowBytes(source.fd, file.size), budget, true);
     if (dataOffset >= file.size) badNative('не удалось распаковать документ.');
     const scratch = await open(scratchFile, 'wx+', 0o600).catch((error: unknown) => {
       if (error instanceof Error && 'code' in error && error.code === 'EEXIST') badNative('не удалось создать временный файл.');
@@ -208,13 +229,28 @@ export async function readNativePreviewFile(path: string, scratchFile: string): 
         write(bytes: Buffer, _, done) { void scratch.writeFile(bytes).then(() => done(), done); },
       });
       const size = await inflateNativeDocument(input, output, maxFileInflatedBytes);
-      return readDocument(readFileSpan(scratch.fd, 0, size), profile, budget);
+      return read(scratch.fd, size, profile, budget);
     } finally {
       try { await scratch.close(); } finally { await rm(scratchFile, { force: true }); }
     }
   } finally { await source.close(); }
 }
 
+/** Серверный просмотр в отдельном процессе импортёра. */
+export function readNativePreviewFile(path: string, scratchFile: string): Promise<NativePreviewModel> {
+  return readFileDocument(path, scratchFile, (descriptor, size, profile, budget) =>
+    readDocument(readFileSpan(descriptor, 0, size), profile, budget));
+}
+
+/** Читает камеру через файловое окно и проверяет структуру до конца документа. */
+export function readNativeCameraFile(path: string, scratchFile: string): Promise<NativeNode | undefined> {
+  return readFileDocument(path, scratchFile, (descriptor, size, profile, budget) => {
+    const document = section(fileWindowBytes(descriptor, size), 0, budget, profile.previewOnly ? modernPreviewBlobBytes : Infinity, 'camera');
+    verifyDocument(document, size, profile);
+    if (!document.modelChildren) badNative('в файле нет модели.');
+    return documentCamera(document.root);
+  });
+}
 export function nativeFrame(node: NativeNode): Frame {
   const trans = nativeChild(node, 'Trans');
   const xyz = ['X', 'Y', 'Z'].map(key => nativeValue(trans, key) ?? 0);

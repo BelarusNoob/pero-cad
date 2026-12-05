@@ -25,6 +25,7 @@ import { CadAssemblyStore } from './cad-assembly-store.js';
 import { compressGlbOnSend } from './cad-asset-encoding.js';
 import { registerCadCuttingRoutes } from './cad-cutting-routes.js';
 import { CadCuttingStore } from './cad-cutting-store.js';
+import { createCadNativeCameraReader } from './cad-import-process.js';
 import { createCadImportGate, createCadImportWorker } from './cad-import-worker.js';
 import { registerCadLabelRoutes } from './cad-label-routes.js';
 import { CadLabelStore } from './cad-label-store.js';
@@ -377,6 +378,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
 
   if (options.convertCadImport) {
     const convertCadImport = options.convertCadImport;
+    const readCadNativeCamera = options.readCadNativeCamera ?? createCadNativeCameraReader();
     const importGate = createCadImportGate();
     registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, 'design'),
       options.runtime.exportB3d, new CadPlannerSources(pool), options.callPlannerModel);
@@ -698,6 +700,30 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
           if (!pending) throw new WebError(503, 'Сейчас обрабатываются другие модели. Повторите чтение движений позже.');
           return pending;
         });
+        return { project };
+      },
+    );
+    app.post<{ Params: { projectId: string }; Body: { baseRevisionId?: unknown } }>(
+      '/cad/projects/:projectId/native-camera', { bodyLimit: 1024 }, async request => {
+        const owner = await requireSession(request, 'write');
+        const sessionHash = cookieHash(request);
+        if (!sessionHash) throw new WebError(401, 'Войдите в PERO CAD.');
+        const projectId = id(request.params.projectId, 'Проект не найден.');
+        const baseRevisionId = id(stringValue(request.body?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
+        const confirmOwner = async () => {
+          if (await requireSession(request, 'write') !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
+        };
+        const project = await cad.readNativeCamera(owner, projectId, baseRevisionId, sessionHash, readCadNativeCamera, read => {
+          const pending = importGate.queue(async () => {
+            await confirmOwner();
+            const decoded = await read();
+            await confirmOwner();
+            return decoded;
+          });
+          if (!pending) throw new WebError(503, 'Сейчас обрабатываются другие модели. Повторите чтение ракурса позже.');
+          return pending;
+        });
+        await confirmOwner();
         return { project };
       },
     );

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalHash } from '@bazis/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { assignedRevisionScope, assignmentNotFound } from './cad-assembly-store.js';
-import type { CadImportConvert } from './cad-import-process.js';
+import type { CadImportConvert, CadNativeCameraReader } from './cad-import-process.js';
 import { loadCadBytes, loadCadScene, openCadBytes, type CadObjects } from './cad-objects.js';
 import type { Readable } from 'node:stream';
 import { activeEmbedPublicationJoin } from './cad-review-store.js';
@@ -23,9 +23,21 @@ const appearanceDecorId = /^facade-[a-z0-9-]{1,56}$/u;
 const appearanceImageHash = /^[0-9a-f]{64}$/u;
 const expiredImport = 'Импорт прервался несколько раз. Загрузите файл повторно.';
 const staleRevision = 'Редакция проекта изменилась. Выберите актуальную и загрузите файл повторно.';
-const nativeMotionReadPrefix = 'server/native-motions-v1/';
-const staleMotionRevision = 'Редакция проекта изменилась. Выберите актуальную перед чтением движений.';
-const changedMotionSource = 'Исходный файл модели изменился. Откройте актуальную редакцию.';
+const changedNativeSource = 'Исходный файл модели изменился. Откройте актуальную редакцию.';
+const nativeReadOperations = {
+  motions: {
+    prefix: 'server/native-motions-v1/',
+    subject: 'открывания',
+    stale: 'Редакция проекта изменилась. Выберите актуальную перед чтением движений.',
+    unsupported: 'Чтение движений доступно только для моделей B3D.',
+  },
+  camera: {
+    prefix: 'server/native-camera-v1/',
+    subject: 'ракурса',
+    stale: 'Редакция проекта изменилась. Выберите актуальную перед чтением ракурса.',
+    unsupported: 'Чтение ракурса доступно только для моделей B3D.',
+  },
+} as const;
 
 export type CadSourceFormat = 'b3d' | 'skp';
 export type CadImportStatus = 'queued' | 'running' | 'ready' | 'failed';
@@ -53,6 +65,7 @@ export interface CadRevision {
   sourceName: string;
   sourceFormat: CadSourceFormat;
   nativeMotionsRead?: true;
+  nativeCameraRead?: true;
 }
 
 export interface CadProject extends CadProjectSummary {
@@ -87,8 +100,19 @@ export interface CadImportJob {
 
 export type CadStreamImportJob = Omit<CadImportJob, 'source'> & { source: Buffer | Readable };
 
-export type CadImportOutcome = { scene: Scene; glb: Buffer; nativeMotionsRead?: true } | { error: string };
-type ScheduleNativeMotionRead = (read: () => Promise<Scene>) => Promise<Scene>;
+export type CadImportOutcome = {
+  scene: Scene; glb: Buffer; nativeMotionsRead?: true; nativeCameraRead?: true;
+} | { error: string };
+type NativeReadOperation = keyof typeof nativeReadOperations;
+type NativeReadScope = { operation: 'motions' } | { operation: 'camera'; sessionHash: string };
+type NativeReadJob = NativeReadScope & { id: string };
+type ScheduleNativeRead<T> = (read: () => Promise<T | null | undefined>) => Promise<T | null | undefined>;
+type CameraReference = NonNullable<Scene['referenceView']>;
+type NativeSourceStatus = {
+  import_job_id: string; source_format: CadSourceFormat; source_sha256: string | null;
+  source_name: string; source_object_sha256: string | null; inline_source: Buffer | null;
+  is_current: boolean; same_import: boolean; import_pending: boolean; marker_hash: string | null;
+};
 export type CadAssetKind = 'scene' | 'glb' | 'source';
 export interface CadRevisionAsset {
   data: Scene | Buffer;
@@ -140,7 +164,7 @@ type ProjectRow = {
 };
 type ProjectDetailRow = ProjectRow & { error: string | null; revisions: CadRevision[] };
 type Queryable = Pick<Pool, 'query'>;
-type ImportedRevisionWriteOptions = { modelSha256?: string; nativeMotionJobId?: string };
+type ImportedRevisionWriteOptions = { modelSha256?: string; nativeRead?: NativeReadJob };
 type AppearanceScope = { owner: string; projectId: string } | { reviewId: string; embedId?: string } |
   { sessionHash: string; assignmentId: string };
 
@@ -164,9 +188,20 @@ export function cadImportFingerprintPrefix(input: CadImportIdentity): string {
   return JSON.stringify([input.projectId ?? null, input.baseRevisionId ?? null, input.sourceName, input.sourceFormat]);
 }
 
-function nativeMotionReadIdentity(projectId: string, importJobId: string, sourceSha256: string) {
-  const requestKey = nativeMotionReadPrefix + importJobId;
+function nativeReadIdentity(operation: NativeReadOperation, projectId: string, jobId: string, sourceSha256: string) {
+  const requestKey = nativeReadOperations[operation].prefix + jobId;
   return { requestKey, requestHash: canonicalHash({ requestKey, projectId, sourceSha256 }) };
+}
+
+function completedNativeRead(source: NativeSourceStatus, requestHash: string): boolean {
+  if (!source.marker_hash || !source.same_import) return false;
+  if (source.marker_hash !== requestHash) throw new WebError(409, changedNativeSource);
+  return true;
+}
+
+function requireCurrentNativeSource(source: NativeSourceStatus, operation: NativeReadOperation) {
+  if (!source.is_current) throw new WebError(409, nativeReadOperations[operation].stale);
+  if (source.import_pending) throw new WebError(409, 'Модель уже обрабатывается.');
 }
 
 function safeError(value: string) {
@@ -200,7 +235,7 @@ function invalidPreparedAppearance(): WebError {
 }
 
 export class CadStore {
-  private readonly nativeMotionReads = new Map<string, Promise<CadProject>>();
+  private readonly nativeSourceReads = new Map<string, Promise<CadProject>>();
 
   constructor(private readonly pool: Pool, private readonly objects?: CadObjects) {}
 
@@ -320,24 +355,56 @@ export class CadStore {
   }
 
   readNativeMotions(owner: string, projectId: string, baseRevisionId: string,
-    convert: CadImportConvert, schedule?: ScheduleNativeMotionRead): Promise<CadProject> {
-    const key = JSON.stringify([owner, projectId, baseRevisionId]);
-    const running = this.nativeMotionReads.get(key);
+    convert: CadImportConvert, schedule?: ScheduleNativeRead<Scene>): Promise<CadProject> {
+    return this.readNativeSource(owner, projectId, baseRevisionId, { operation: 'motions' }, async job => {
+      const result = await convert(job);
+      if ('error' in result) throw new WebError(422, safeError(result.error));
+      return result.scene;
+    }, async (client, scene, decoded, importJobId) => {
+      const available = maxImportedMotions - (scene.motions?.length ?? 0);
+      if (available <= 0) return;
+      const candidates = compatibleNativeMotionAdditions(scene, decoded);
+      if (!candidates.length) return;
+      const reset = await this.nativeMotionResets(client, owner, projectId, importJobId,
+        candidates.map(candidate => candidate.targetId));
+      const added = candidates.filter(candidate => !reset.has(candidate.targetId)).slice(0, available).map(candidate => candidate.motion);
+      if (added.length) await this.appendDerivedRevision(client, projectId, baseRevisionId,
+        { scene: { ...scene, motions: [...(scene.motions ?? []), ...added] } });
+    }, schedule);
+  }
+
+  readNativeCamera(owner: string, projectId: string, baseRevisionId: string, sessionHash: string,
+    reader: CadNativeCameraReader, schedule?: ScheduleNativeRead<CameraReference>): Promise<CadProject> {
+    return this.readNativeSource<CameraReference>(owner, projectId, baseRevisionId, { operation: 'camera', sessionHash }, async job => {
+      const result = await reader(job.source);
+      if ('error' in result) throw new WebError(422, safeError(result.error));
+      return result.referenceView;
+    }, async (client, scene, referenceView) => {
+      if (scene.referenceView) return;
+      await this.appendDerivedRevision(client, projectId, baseRevisionId, { scene: { ...scene, referenceView } });
+    }, schedule);
+  }
+
+  private readNativeSource<T>(owner: string, projectId: string, baseRevisionId: string, scope: NativeReadScope,
+    decode: (job: CadStreamImportJob) => Promise<T | null>,
+    apply: (client: PoolClient, scene: Scene, decoded: T, importJobId: string) => Promise<void>,
+    schedule?: ScheduleNativeRead<T>): Promise<CadProject> {
+    const key = JSON.stringify([scope, owner, projectId, baseRevisionId]);
+    const running = this.nativeSourceReads.get(key);
     if (running) return running;
-    const pending = this.refreshNativeMotions(owner, projectId, baseRevisionId, convert, schedule)
-      .finally(() => { this.nativeMotionReads.delete(key); });
-    this.nativeMotionReads.set(key, pending);
+    const pending = this.refreshNativeSource(owner, projectId, baseRevisionId, scope, decode, apply, schedule)
+      .finally(() => { this.nativeSourceReads.delete(key); });
+    this.nativeSourceReads.set(key, pending);
     return pending;
   }
 
-  private async refreshNativeMotions(owner: string, projectId: string, baseRevisionId: string,
-    convert: CadImportConvert, schedule?: ScheduleNativeMotionRead) {
-    const { rows } = await this.pool.query<{
-      import_job_id: string; source_format: CadSourceFormat; source_sha256: string;
-      is_current: boolean; same_import: boolean; import_pending: boolean; marker_hash: string | null;
-    }>(`
-      SELECT j.id AS import_job_id, j.source_format,
-        COALESCE(j.source_object_sha256, encode(sha256(j.source),'hex')) AS source_sha256,
+  private async nativeSourceStatus(db: Queryable, owner: string, projectId: string, baseRevisionId: string,
+    operation: NativeReadOperation, includeSource = false): Promise<NativeSourceStatus> {
+    const { rows } = await db.query<NativeSourceStatus>(`
+      SELECT j.id AS import_job_id, j.source_name, j.source_format, j.source_object_sha256,
+        CASE WHEN $5::boolean AND j.source_format='b3d' AND head.id=r.id AND marker.request_key IS NULL
+          THEN j.source END AS inline_source,
+        CASE WHEN j.source_format='b3d' THEN COALESCE(j.source_object_sha256, encode(sha256(j.source),'hex')) END AS source_sha256,
         head.id=r.id AS is_current, head.import_job_id=j.id AS same_import,
         marker.request_hash AS marker_hash,
         EXISTS (SELECT 1 FROM cad_import_jobs active WHERE active.project_id=p.id AND active.status IN ('queued','running')) AS import_pending
@@ -350,47 +417,56 @@ export class CadStore {
       LEFT JOIN cad_owner_appearance_requests marker ON marker.owner_key=p.owner_key
         AND marker.project_id=p.id AND marker.request_key=$4 || j.id::text
       WHERE p.owner_key=$1 AND p.id=$2 AND p.kind='import'
-    `, [owner, projectId, baseRevisionId, nativeMotionReadPrefix]);
-    const source = rows[0];
-    if (!source) throw new WebError(404, 'Редакция не найдена.');
-    if (source.source_format !== 'b3d') throw new WebError(415, 'Чтение движений доступно только для моделей B3D.');
-    const { requestKey, requestHash } = nativeMotionReadIdentity(projectId, source.import_job_id, source.source_sha256);
-    if (source.marker_hash && source.same_import) {
-      if (source.marker_hash !== requestHash) throw new WebError(409, changedMotionSource);
-      return this.project(owner, projectId);
-    }
-    if (!source.is_current) throw new WebError(409, staleMotionRevision);
-    if (source.import_pending) throw new WebError(409, 'Модель уже обрабатывается.');
-
-    const read = () => this.decodeMotionSource(owner, projectId, baseRevisionId, source.import_job_id, source.source_sha256, convert);
-    const decoded = await (schedule ? schedule(read) : read());
-    return this.writeImportedRevision(owner, projectId, baseRevisionId, requestKey, requestHash, 'открывания', async (client, scene) => {
-      const available = maxImportedMotions - (scene.motions?.length ?? 0);
-      if (available <= 0) return;
-      const candidates = compatibleNativeMotionAdditions(scene, decoded);
-      if (!candidates.length) return;
-      const reset = await this.nativeMotionResets(client, owner, projectId, source.import_job_id,
-        candidates.map(candidate => candidate.targetId));
-      const added = candidates.filter(candidate => !reset.has(candidate.targetId)).slice(0, available).map(candidate => candidate.motion);
-      if (added.length) await this.appendDerivedRevision(client, projectId, baseRevisionId,
-        { scene: { ...scene, motions: [...(scene.motions ?? []), ...added] } });
-    }, { modelSha256: source.source_sha256, nativeMotionJobId: source.import_job_id });
+    `, [owner, projectId, baseRevisionId, nativeReadOperations[operation].prefix, includeSource]);
+    if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
+    return rows[0];
   }
 
-  private async decodeMotionSource(owner: string, projectId: string, revisionId: string,
-    jobId: string, sourceSha256: string, convert: CadImportConvert): Promise<Scene> {
-    const row = await this.revisionAssetRow(owner, projectId, revisionId, 'source');
-    const inline = row.inline as Buffer | null;
-    const digest = row.object_sha256 ?? (inline && createHash('sha256').update(inline).digest('hex'));
-    if (digest !== sourceSha256 || row.sourceFormat !== 'b3d') throw new WebError(409, changedMotionSource);
-    const source = await openCadBytes(this.objects, inline, row.object_sha256);
+  private async refreshNativeSource<T>(owner: string, projectId: string, baseRevisionId: string,
+    scope: NativeReadScope, decode: (job: CadStreamImportJob) => Promise<T | null>,
+    apply: (client: PoolClient, scene: Scene, decoded: T, importJobId: string) => Promise<void>, schedule?: ScheduleNativeRead<T>) {
+    const { operation } = scope;
+    const source = await this.nativeSourceStatus(this.pool, owner, projectId, baseRevisionId, operation);
+    const policy = nativeReadOperations[operation];
+    if (source.source_format !== 'b3d') throw new WebError(415, policy.unsupported);
+    const { import_job_id: jobId, source_sha256: sourceSha256 } = source;
+    if (!sourceSha256) throw new WebError(404, 'Файл редакции не найден.');
+    const { requestKey, requestHash } = nativeReadIdentity(operation, projectId, jobId, sourceSha256);
+    if (completedNativeRead(source, requestHash)) return this.project(owner, projectId);
+    requireCurrentNativeSource(source, operation);
+
+    const read = async () => {
+      // При уже заданном ракурсе достаточно записать отметку. B3D открывать не нужно.
+      const hasSavedCamera = operation === 'camera' && await this.hasSavedCamera(owner, projectId, baseRevisionId);
+      // Импорт или другая правка могли завершиться, пока запрос ждал допуска.
+      const current = await this.nativeSourceStatus(this.pool, owner, projectId, baseRevisionId, operation, !hasSavedCamera);
+      if (current.import_job_id !== jobId || current.source_format !== 'b3d' || current.source_sha256 !== sourceSha256)
+        throw new WebError(409, changedNativeSource);
+      if (completedNativeRead(current, requestHash)) return undefined;
+      requireCurrentNativeSource(current, operation);
+      return hasSavedCamera ? null : this.decodeNativeSource(current, decode);
+    };
+    const decoded = await (schedule ? schedule(read) : read());
+    if (decoded === undefined) return this.project(owner, projectId);
+    return this.writeImportedRevision(owner, projectId, baseRevisionId, requestKey, requestHash, policy.subject,
+      decoded === null ? undefined : (client, scene) => apply(client, scene, decoded, jobId),
+      { modelSha256: sourceSha256, nativeRead: { ...scope, id: jobId } });
+  }
+
+  private async hasSavedCamera(owner: string, projectId: string, revisionId: string) {
+    const row = await this.revisionAssetRow(owner, projectId, revisionId, 'scene');
+    const scene = await loadCadScene(this.objects, row.inline as Scene | null, row.object_sha256);
+    return Boolean(scene.referenceView);
+  }
+
+  private async decodeNativeSource<T>(row: NativeSourceStatus,
+    decode: (job: CadStreamImportJob) => Promise<T | null>): Promise<T | null> {
+    const source = await openCadBytes(this.objects, row.inline_source, row.source_object_sha256);
     try {
       if (!source.size || source.size > CAD_RESUMABLE_LIMIT)
         throw new WebError(422, 'Размер сохранённого B3D выходит за допустимые пределы.');
-      const result = await convert({ id: jobId, leaseToken: randomUUID(), sourceName: row.sourceName,
+      return await decode({ id: row.import_job_id, leaseToken: randomUUID(), sourceName: row.source_name,
         sourceFormat: 'b3d', source: source.data });
-      if ('error' in result) throw new WebError(422, safeError(result.error));
-      return result.scene;
     } finally {
       if (!Buffer.isBuffer(source.data)) source.data.destroy();
     }
@@ -408,10 +484,11 @@ export class CadStore {
   }
 
   private async writeImportedRevision(owner: string, projectId: string, baseRevisionId: string, requestKey: string,
-    requestHash: string, subject: 'декора' | 'открывания', apply: (client: PoolClient, scene: Scene) => Promise<void>,
-    { modelSha256, nativeMotionJobId }: ImportedRevisionWriteOptions = {}): Promise<CadProject> {
-    const validKey = nativeMotionJobId === undefined ? /^[a-z0-9._:-]{1,128}$/iu.test(requestKey)
-      : requestKey === nativeMotionReadPrefix + nativeMotionJobId;
+    requestHash: string, subject: 'декора' | 'открывания' | 'ракурса',
+    apply: ((client: PoolClient, scene: Scene) => Promise<void>) | undefined,
+    { modelSha256, nativeRead }: ImportedRevisionWriteOptions = {}): Promise<CadProject> {
+    const validKey = nativeRead === undefined ? /^[a-z0-9._:-]{1,128}$/iu.test(requestKey)
+      : requestKey === nativeReadOperations[nativeRead.operation].prefix + nativeRead.id;
     if (!validKey)
       throw new WebError(400, 'Для сохранения требуется заголовок Idempotency-Key.');
     return this.transaction(async client => {
@@ -425,6 +502,12 @@ export class CadStore {
       if (prior) {
         if (prior.request_hash !== requestHash)
           throw new WebError(409, `Ключ повтора уже использован для другого сохранения ${subject}.`);
+        if (nativeRead) {
+          const replay = await this.nativeSourceStatus(client, owner, projectId, baseRevisionId, nativeRead.operation);
+          if (!replay.same_import) throw new WebError(409, nativeReadOperations[nativeRead.operation].stale);
+          if (replay.import_job_id !== nativeRead.id || replay.source_format !== 'b3d' || replay.source_sha256 !== modelSha256)
+            throw new WebError(409, changedNativeSource);
+        }
         return this.readProject(client, owner, prior.project_id);
       }
 
@@ -433,7 +516,7 @@ export class CadStore {
       );
       if (!gate[0] || gate[0].paused) throw new WebError(503, 'Сайт обновляется. Повторите сохранение через минуту.');
       await this.lockProjectForImport(client, owner, projectId, baseRevisionId,
-        nativeMotionJobId ? staleMotionRevision : `Редакция проекта изменилась. Выберите актуальную перед сохранением ${subject}.`);
+        nativeRead ? nativeReadOperations[nativeRead.operation].stale : `Редакция проекта изменилась. Выберите актуальную перед сохранением ${subject}.`);
       const { rows: source } = await client.query<{
         scene: Scene | null; scene_object_sha256: string | null; source_sha256: string | null;
         import_job_id: string; source_format: CadSourceFormat;
@@ -443,19 +526,35 @@ export class CadStore {
         FROM cad_revisions r
         JOIN cad_import_jobs j ON j.project_id=r.project_id AND j.id=r.import_job_id AND j.status='ready'
         WHERE r.project_id=$1 AND r.id=$2 AND r.kind='import'
+        ${nativeRead ? 'FOR SHARE OF j' : ''}
       `, [projectId, baseRevisionId, modelSha256 !== undefined]);
       if (!source[0]) throw new WebError(404, 'Редакция не найдена.');
-      if (nativeMotionJobId && (source[0].import_job_id !== nativeMotionJobId || source[0].source_format !== 'b3d'))
-        throw new WebError(409, changedMotionSource);
+      if (nativeRead && (source[0].import_job_id !== nativeRead.id || source[0].source_format !== 'b3d'))
+        throw new WebError(409, changedNativeSource);
       if (modelSha256 !== undefined && source[0].source_sha256 !== modelSha256) {
-        throw new WebError(409, nativeMotionJobId ? changedMotionSource : 'Пакет текстур относится к другому исходному файлу модели.');
+        throw new WebError(409, nativeRead ? changedNativeSource : 'Пакет текстур относится к другому исходному файлу модели.');
       }
-      await apply(client, await loadCadScene(this.objects, source[0].scene, source[0].scene_object_sha256));
+      if (nativeRead?.operation === 'camera') await this.lockNativeCameraSession(client, owner, nativeRead.sessionHash);
+      if (apply) await apply(client, await loadCadScene(this.objects, source[0].scene, source[0].scene_object_sha256));
       await client.query(`
         INSERT INTO cad_owner_appearance_requests (owner_key, request_key, request_hash, project_id) VALUES ($1,$2,$3,$4)
       `, [owner, requestKey, requestHash, projectId]);
       return this.readProject(client, owner, projectId);
     });
+  }
+
+  private async lockNativeCameraSession(client: PoolClient, owner: string, sessionHash: string) {
+    // Выход из аккаунта сериализуется с короткой записью ракурса.
+    const session = await client.query(`
+      SELECT s.token_hash FROM web_sessions s
+      WHERE s.token_hash=$1 AND s.owner_key=$2 AND s.expires_at>clock_timestamp()
+        AND ((s.account_id IS NULL AND s.invite_hash IS NOT NULL) OR EXISTS (
+          SELECT 1 FROM web_accounts a WHERE a.id=s.account_id AND a.role='master'
+            AND $2='organization:' || a.organization_id::text
+        ))
+      FOR SHARE OF s
+    `, [sessionHash, owner]);
+    if (!session.rowCount) throw new WebError(401, 'Войдите в PERO CAD.');
   }
 
   private validateImportMetadata(input: CadImportMetadata) {
@@ -564,7 +663,11 @@ export class CadStore {
   }
 
   async finishImport(job: Pick<CadImportJob, 'id' | 'leaseToken'>, result: CadImportOutcome): Promise<boolean> {
-    const nativeMotionsRead = !('error' in result) && result.nativeMotionsRead === true;
+    const nativeRead: NativeReadOperation[] = [];
+    if (!('error' in result)) {
+      if (result.nativeMotionsRead === true) nativeRead.push('motions');
+      if (result.nativeCameraRead === true) nativeRead.push('camera');
+    }
     const prepared = 'error' in result ? { error: safeError(result.error) }
       : await this.prepareImportedProjection(result).catch(error => this.retryStorageFailure(job, error));
     return this.transaction(async client => {
@@ -581,7 +684,7 @@ export class CadStore {
         FROM cad_import_jobs
         WHERE id=$1 AND project_id=$2 AND status='running' AND lease_token=$3 AND lease_until>clock_timestamp()
         FOR UPDATE
-      `, [job.id, projectId, job.leaseToken, nativeMotionsRead]);
+      `, [job.id, projectId, job.leaseToken, nativeRead.length > 0]);
       if (!jobs[0]) return false;
 
       let error: string | null = null;
@@ -598,10 +701,12 @@ export class CadStore {
           `, [projectId, job.id, (head?.number ?? 0) + 1, prepared.scene, prepared.glb,
             prepared.sceneObject, prepared.glbObject]);
           if (jobs[0].source_sha256) {
-            const { requestKey, requestHash } = nativeMotionReadIdentity(projectId, job.id, jobs[0].source_sha256);
-            await client.query(`
-              INSERT INTO cad_owner_appearance_requests (owner_key, request_key, request_hash, project_id) VALUES ($1,$2,$3,$4)
-            `, [jobs[0].owner_key, requestKey, requestHash, projectId]);
+            for (const operation of nativeRead) {
+              const { requestKey, requestHash } = nativeReadIdentity(operation, projectId, job.id, jobs[0].source_sha256);
+              await client.query(`
+                INSERT INTO cad_owner_appearance_requests (owner_key, request_key, request_hash, project_id) VALUES ($1,$2,$3,$4)
+              `, [jobs[0].owner_key, requestKey, requestHash, projectId]);
+            }
           }
         }
       }
@@ -808,16 +913,21 @@ export class CadStore {
           SELECT jsonb_agg(jsonb_build_object(
             'id', r.id, 'number', r.number, 'createdAt', r.created_at,
             'sourceName', j.source_name, 'sourceFormat', j.source_format
-          ) || CASE WHEN marker.request_key IS NULL THEN '{}'::jsonb ELSE '{"nativeMotionsRead":true}'::jsonb END ORDER BY r.number DESC)
+          )
+            || CASE WHEN motions.request_key IS NULL THEN '{}'::jsonb ELSE '{"nativeMotionsRead":true}'::jsonb END
+            || CASE WHEN camera.request_key IS NULL THEN '{}'::jsonb ELSE '{"nativeCameraRead":true}'::jsonb END
+            ORDER BY r.number DESC)
           FROM cad_revisions r
           JOIN cad_import_jobs j ON j.id=r.import_job_id AND j.project_id=r.project_id
-          LEFT JOIN cad_owner_appearance_requests marker ON j.source_format='b3d' AND marker.owner_key=p.owner_key
-            AND marker.project_id=p.id AND marker.request_key=$3 || j.id::text
+          LEFT JOIN cad_owner_appearance_requests motions ON j.source_format='b3d' AND motions.owner_key=p.owner_key
+            AND motions.project_id=p.id AND motions.request_key=$3 || j.id::text
+          LEFT JOIN cad_owner_appearance_requests camera ON j.source_format='b3d' AND camera.owner_key=p.owner_key
+            AND camera.project_id=p.id AND camera.request_key=$4 || j.id::text
           WHERE r.project_id=p.id
         ), '[]'::jsonb) AS revisions
       ${latestJob}
       WHERE p.owner_key=$1 AND p.id=$2 AND p.kind='import'
-    `, [owner, projectId, nativeMotionReadPrefix]);
+    `, [owner, projectId, nativeReadOperations.motions.prefix, nativeReadOperations.camera.prefix]);
     const row = rows[0];
     if (!row) throw new WebError(404, 'Проект не найден.');
     return {

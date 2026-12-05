@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { callModel } from '../../../../packages/web-model/src/go.js';
 import { configureAssemblyPush, type AssemblyPushOptions } from './cad-assembly-push-transport.js';
-import type { CadImportConvert } from './cad-import-process.js';
+import type { CadImportConvert, CadNativeCameraReader } from './cad-import-process.js';
 import { resolvedPath } from './cad-objects.js';
 import { registrationMailer, type SendConfirmation } from './registration-mail.js';
 import { digest } from './storage.js';
@@ -20,6 +20,7 @@ export interface WebOptions {
   brandFontsRoot?: string;
   cadObjectRoot?: string;
   convertCadImport?: CadImportConvert;
+  readCadNativeCamera?: CadNativeCameraReader;
   assemblyPush?: AssemblyPushOptions;
   callPlannerModel?: typeof callModel;
   sendConfirmation?: SendConfirmation;
