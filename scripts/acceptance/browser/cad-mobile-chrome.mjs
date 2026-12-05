@@ -97,6 +97,7 @@ async function installReadOnlyFixture(context, base, failedRevision = false) {
   const responses = new Map([
     ['/api/web/session', { authenticated: true, role: 'master', demoAvailable: false,
       organization: { id: 'responsive-fixture', name: 'Проверочная мастерская' } }],
+    ['/api/web/decors', { items: [], brands: [], total: 0 }],
     [projectPath, { project }], [revisionPath + '/scene', scene], [revisionPath + '/appearance', { overrides: [] }],
     [projectPath + '/review', { review: null }], [revisionPath + '/comments', { comments: [] }],
     [revisionPath + '/drawings', { revisionId, parts }],
@@ -410,6 +411,18 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await page.keyboard.press('Escape');
     await keyboardMenu.waitFor({ state: 'hidden' });
     await leftPart.and(page.locator(':focus')).waitFor();
+    await leftPart.press('Enter');
+    await keyboardMenu.getByRole('menuitem', { name: 'Материал…', exact: true }).click();
+    const decor = page.getByRole('dialog', { name: 'Декор детали', exact: true });
+    const decorClose = decor.getByRole('button', { name: 'Закрыть панель', exact: true });
+    const decorSearch = decor.getByLabel('Поиск по коду или названию', { exact: true });
+    assert.ok(await decorSearch.evaluate(element => element.classList.contains('mantine-TextInput-input')),
+      'Поиск в каталоге использует TextInput Mantine.');
+    await decor.getByText('Декоры не найдены.', { exact: true }).waitFor();
+    await decorClose.and(page.locator(':focus')).waitFor();
+    await page.keyboard.press('Escape');
+    await decor.waitFor({ state: 'hidden' });
+    await leftPart.and(page.locator(':focus')).waitFor();
     await model.focus();
     await page.setViewportSize({ width: 1023, height: 900 });
     await tree.and(page.locator('[aria-expanded="false"]')).waitFor();
@@ -620,6 +633,8 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     assert.ok(await downloadSource.evaluate(element => element.classList.contains('mantine-Button-root')));
     await tools.getByRole('button', { name: 'Назначения сборщиков', exact: true }).waitFor();
     const commentsTrigger = tools.getByRole('button', { name: 'Комментарии', exact: true });
+    assert.ok(await commentsTrigger.evaluate(element => element.classList.contains('mantine-Button-root')),
+      'Кнопка комментариев использует Mantine.');
     const publication = tools.getByRole('region', { name: 'Обзор по ссылке', exact: true });
     const permission = publication.getByRole('checkbox', { name: 'Разрешить комментарии', exact: true });
     const publishReview = publication.getByRole('button', { name: 'Опубликовать обзор', exact: true });
@@ -630,6 +645,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await commentsTrigger.click();
     const comments = tools.getByRole('dialog', { name: 'Комментарии', exact: true });
     await comments.getByText('Комментариев пока нет.', { exact: true }).waitFor();
+    assert.ok(await comments.evaluate(element => element.classList.contains('mantine-Paper-root')));
     await comments.getByRole('button', { name: 'Закрыть комментарии', exact: true }).focus();
     await page.keyboard.press('Escape');
     await comments.waitFor({ state: 'hidden' });

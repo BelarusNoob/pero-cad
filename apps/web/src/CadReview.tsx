@@ -392,6 +392,7 @@ function ReviewViewer({ page, draft, setDraft, dark, opening }: {
   const allowAppearance = !embedded && review.allowAppearance === true;
   const allowComments = !embedded && review.allowComments === true;
   const [part, setPart] = useState<Part>();
+  const decorFocus = useRef<() => HTMLElement | null>(undefined);
   const [commentsOpen, setCommentsOpen] = useState(!!draft);
   const [drawing, setDrawing] = useState<{ kind: DrawingKind; grant: ReviewDrawingGrant }>();
   const drawingTrigger = useRef<HTMLButtonElement>(null);
@@ -454,12 +455,17 @@ function ReviewViewer({ page, draft, setDraft, dark, opening }: {
 
   if (drawing && drawing.grant !== drawingGrant) setDrawing(undefined);
 
-  function openDecor(next: Part) {
+  function openDecor(next: Part, focusAfterClose: () => HTMLElement | null) {
     setCommentsOpen(false);
+    decorFocus.current = focusAfterClose;
     setPart(next);
   }
-  function createComment(next: Part, view: ReviewCamera) {
+  function closeDecor() {
+    decorFocus.current = undefined;
     setPart(undefined);
+  }
+  function createComment(next: Part, view: ReviewCamera) {
+    closeDecor();
     setCommentsOpen(true);
     comments.start(next, view);
   }
@@ -566,7 +572,7 @@ function ReviewViewer({ page, draft, setDraft, dark, opening }: {
         applying={appearance.savingPart === part.id} saved={appearance.savedPart === part.id}
         saveError={appearance.saveError?.partId === part.id ? appearance.saveError.message : undefined}
         onPick={decorId => void appearance.apply(part.id, decorId)}
-        onClose={() => setPart(undefined)} onDenied={publication.onAccessFailure} />}
+        onClose={closeDecor} focusAfterClose={decorFocus.current} onDenied={publication.onAccessFailure} />}
       {commentsPanel && <div ref={commentsPanelHost}>{commentsPanel}</div>}
     </ModelWorkspaceLayout>
     {activeDrawing && page.documents.allowDrawings && page.drawingGrant && <ReviewDrawings key={page.drawingGrant.generation}

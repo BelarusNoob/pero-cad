@@ -96,7 +96,8 @@ export default function ModelView({
   preloadedGlb?: ArrayBuffer;
   showOverallDimensions?: boolean;
   initialDimensions?: boolean;
-  reviewAppearance?: { textures: ReadonlyMap<string, ReviewSurfaceTexture>; onEdit?: (part: Part) => void };
+  reviewAppearance?: { textures: ReadonlyMap<string, ReviewSurfaceTexture>;
+    onEdit?: (part: Part, focusAfterClose: () => HTMLElement | null) => void };
   reviewComment?: { onCreate?: (part: Part, view: ReviewCamera) => void; active?: { key: string; partId: string; view: ReviewCamera } };
   nativeMotionRead?: NativeSourceRead;
   nativeCameraRead?: NativeSourceRead;
@@ -202,6 +203,7 @@ export default function ModelView({
   // В истории обзоров панель открывается внутри диалога Mantine. Escape обрабатывает верхняя панель.
   const drawerEscape = compact ? { 'data-mantine-stop-propagation': 'true' } : undefined;
   const [decorTarget, setDecorTarget] = useState<string>();
+  const legacyDecorFocus = useRef<() => HTMLElement | null>(undefined);
   const [pending, setPending] = useState<Map<string, DecorItem>>(() => new Map());
   const [motionTargets, setMotionTargets] = useState<MotionTargets>(() => new Map());
   const [poseDimensions, setPoseDimensions] = useState<ViewerDimensions>();
@@ -634,9 +636,19 @@ export default function ModelView({
 
   // Закрытие панели декоров: предпросмотр и черновые замены сбрасываются.
   function closeDecor() {
+    const focusAfterClose = legacyDecorFocus.current;
+    legacyDecorFocus.current = undefined;
     controller.current?.clearPartPreviews();
     setPending(new Map());
     setDecorTarget(undefined);
+    if (focusAfterClose) window.requestAnimationFrame(() => {
+      const target = focusAfterClose();
+      if (!target?.isConnected || !target.getClientRects().length || target.closest('[inert], [aria-hidden="true"]')) return;
+      const doc = target.ownerDocument;
+      if (doc.activeElement === doc.body || doc.activeElement === doc.documentElement) {
+        target.focus({ preventScroll: true });
+      }
+    });
   }
 
   // Отделка собирается в отдельной задаче: дожидаемся новой редакции и просим
@@ -647,6 +659,7 @@ export default function ModelView({
   // окно ожидания десять минут.
   function commitDecor() {
     const baseRevisionId = revision.id;
+    legacyDecorFocus.current = undefined;
     setPending(new Map());
     setDecorTarget(undefined);
     if (!projectId || !baseRevisionId) return;
@@ -1005,12 +1018,16 @@ export default function ModelView({
   }
 
   function editMaterial(target: Part) {
+    const opener = typeof menu === 'object' ? menu.opener : undefined;
+    const focusAfterClose = () => opener?.isConnected && opener.getClientRects().length &&
+      !opener.closest('[inert], [aria-hidden="true"]') ? opener : cameraHost.current;
     setMenu(undefined);
     if (reviewAppearance) {
       if (fullscreen.active && reviewAppearance.onEdit) fullscreen.exit();
       setSelected(target.id);
-      reviewAppearance.onEdit?.(target);
+      reviewAppearance.onEdit?.(target, focusAfterClose);
     } else {
+      legacyDecorFocus.current = focusAfterClose;
       setDecorTarget(target.id);
     }
   }

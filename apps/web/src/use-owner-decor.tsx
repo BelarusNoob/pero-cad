@@ -28,6 +28,7 @@ export function useOwnerDecor(actions: OwnerDecorActions | undefined, onExpired:
   const [draft, setDraft] = useState(() => new Map<string, string | null>());
   const [error, setError] = useState('');
   const sending = useRef(false);
+  const decorFocus = useRef<() => HTMLElement | null>(undefined);
   const saved = actions?.saved ?? noSavedDecors;
   const byPart = useMemo(() => new Map(saved.map(item => [item.partId, item.decorId])), [saved]);
   const editable = !!actions?.editable;
@@ -48,14 +49,16 @@ export function useOwnerDecor(actions: OwnerDecorActions | undefined, onExpired:
     return result;
   }, [base, draft, editable, previews.images]);
 
-  function open(next: Part) {
+  function open(next: Part, focusAfterClose: () => HTMLElement | null) {
     if (!editable || busy) return;
+    decorFocus.current = focusAfterClose;
     setError('');
     setPart(next);
   }
 
   function discard() {
     if (busy || sending.current) return;
+    decorFocus.current = undefined;
     setPart(undefined);
     setDraft(new Map());
     setError('');
@@ -84,6 +87,7 @@ export function useOwnerDecor(actions: OwnerDecorActions | undefined, onExpired:
     try {
       const changes = [...draft].sort(([left], [right]) => left.localeCompare(right)).map(([partId, decorId]) => ({ partId, decorId }));
       if (await actions.onSave(changes)) {
+        decorFocus.current = undefined;
         setPart(undefined);
         setDraft(new Map());
       }
@@ -102,7 +106,7 @@ export function useOwnerDecor(actions: OwnerDecorActions | undefined, onExpired:
     notice={waiting && !previews.failed ? 'Загружаем предпросмотр декора…' :
       pendingPlannerReset ? 'Исходный материал появится после сохранения.' : undefined}
     saveError={error || (previews.failed ? 'Предпросмотр декора временно недоступен.' : undefined)}
-    onPick={pick} onClose={discard} onDenied={onExpired} onSave={() => void save()}
+    onPick={pick} onClose={discard} focusAfterClose={decorFocus.current} onDenied={onExpired} onSave={() => void save()}
     onRetryPreview={previews.failed ? previews.retry : undefined} /> : null;
   const reviewAppearance = textures.size || editable ? { textures, onEdit: editable && !busy ? open : undefined } : undefined;
   return { reviewAppearance, panel };
