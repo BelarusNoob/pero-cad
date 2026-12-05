@@ -9,8 +9,8 @@ const projectId = 'c0bf0779-3e2e-4323-bf98-a619f31d634f';
 const revisionId = '15bc3d01-f0a4-4d27-988e-522de7ebb0b9';
 const projectPath = `/api/web/cad/projects/${projectId}`;
 const revisionPath = `${projectPath}/revisions/${revisionId}`;
-const parts = ['left', 'right'].map((partId, index) => ({ partId, number: `${index + 1}`,
-  name: index ? 'Правая панель' : 'Левая панель', materialName: 'Фанера', sizeMm: [620, 400, index ? 3 : 18], bent: false,
+const parts = ['left', 'right'].map((partId, index) => ({ partId, number: index ? '2' : '17',
+  name: index ? 'Правая панель' : 'З.с.', materialName: 'Фанера', sizeMm: [620, 400, index ? 3 : 18], bent: false,
   edges: [{ index: 0, lengthMm: 620 }] }));
 const failedRevisionError = 'Не удалось прочитать B3D. Проверка B3D — неверный заголовок BZ85.';
 
@@ -63,7 +63,8 @@ async function installReadOnlyFixture(context, base, failedRevision = false) {
     importWarnings: [{ code: 'UNSUPPORTED_B3D_MACHINING', partId: 'left', count: 1 }],
     motions: [{ id: 'left-drawer', label: 'Ящик', kind: 'drawer', base: 0,
       tracks: [{ type: 'slide', partIds: ['left'], offset: [0, 0, 120] }] }],
-    panels: parts.map((part, index) => ({ id: part.partId, name: part.name, role: index ? 'back_panel' : 'facade', moduleId: 'm',
+    panels: parts.map((part, index) => ({ id: part.partId, name: part.name, sourcePartNumber: part.number,
+      role: index ? 'back_panel' : 'facade', moduleId: 'm',
       groupId: `${part.partId}-block`, materialId: index ? 'back' : board,
       plane: 'xy', min: [index * 650, 0, 0], max: [index * 650 + part.sizeMm[0], part.sizeMm[1], part.sizeMm[2]], holes: [], edges: [] })) };
   const project = { id: projectId, name: scene.name, kind: 'import', status: failedRevision ? 'failed' : 'ready', updatedAt,
@@ -349,6 +350,42 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     const partTree = page.getByRole('group', { name: 'Детали редакции', exact: true });
     assert.equal(await tree.getAttribute('aria-expanded'), 'true', 'На широком экране дерево открыто при входе в модель.');
     assert.ok(await partTree.getByRole('tree', { name: 'Дерево деталей', exact: true }).isVisible());
+    const leftBranch = partTree.getByRole('treeitem').and(page.locator('[data-value="group:left-block"]'));
+    const collapseBlock = leftBranch.getByRole('button', { name: 'Свернуть Левый блок', exact: true });
+    const expandBlock = leftBranch.getByRole('button', { name: 'Раскрыть Левый блок', exact: true });
+    const leftPart = leftBranch.getByRole('button', { name: parts[0].name, exact: true });
+    const leftLeaf = partTree.getByRole('treeitem').and(page.locator('[data-value="part:left"]'));
+    assert.equal(await collapseBlock.count(), 1, 'У группы есть отдельный элемент раскрытия.');
+    assert.equal(await collapseBlock.getAttribute('aria-expanded'), 'true');
+    await leftBranch.getByText('Левый блок', { exact: true }).click();
+    assert.equal(await collapseBlock.getAttribute('aria-expanded'), 'true', 'Название группы не служит кнопкой раскрытия.');
+    assert.equal(await leftPart.getAttribute('aria-pressed'), 'false');
+    await collapseBlock.press('Space');
+    assert.equal(await expandBlock.getAttribute('aria-expanded'), 'false');
+    await leftPart.waitFor({ state: 'hidden' });
+    const treeSearch = partTree.getByLabel('Поиск деталей', { exact: true });
+    await treeSearch.fill('№17');
+    await leftPart.waitFor();
+    assert.equal(await collapseBlock.isDisabled(), true, 'Поиск раскрывает пути к результатам.');
+    assert.equal(await partTree.getByRole('button', { name: parts[1].name, exact: true }).count(), 0);
+    await treeSearch.clear();
+    await leftPart.waitFor({ state: 'hidden' });
+    await expandBlock.press('Enter');
+    await leftPart.waitFor();
+    const visibleBranch = leftBranch.getByRole('checkbox', { name: 'Показывать группу Левый блок', exact: true });
+    await visibleBranch.uncheck();
+    await model.and(page.locator('[data-filter-visible-parts="1"]')).waitFor();
+    assert.equal(await collapseBlock.getAttribute('aria-expanded'), 'true');
+    assert.equal(await leftPart.isDisabled(), true);
+    await visibleBranch.check();
+    await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+    await leftBranch.press('ArrowRight');
+    await leftLeaf.and(page.locator(':focus')).waitFor();
+    await page.keyboard.press('Enter');
+    const keyboardMenu = await checkPartMenu(page, parts[0].name);
+    await page.keyboard.press('Escape');
+    await keyboardMenu.waitFor({ state: 'hidden' });
+    await leftPart.and(page.locator(':focus')).waitFor();
     await model.focus();
     await page.setViewportSize({ width: 1023, height: 900 });
     await tree.and(page.locator('[aria-expanded="false"]')).waitFor();
@@ -841,6 +878,26 @@ try {
 
   await page.locator('.details-button').tap();
   const details = page.getByRole('dialog', { name: 'Детали редакции', exact: true });
+  const mobileBlock = details.getByRole('treeitem').and(page.locator('[data-value="group:left-block"]'));
+  const mobileToggle = mobileBlock.getByRole('button', { name: 'Свернуть Левый блок', exact: true });
+  const mobileName = mobileBlock.getByRole('button', { name: parts[0].name, exact: true });
+  const mobileVisibility = mobileBlock.getByRole('checkbox', { name: 'Показывать группу Левый блок', exact: true });
+  const targets = await Promise.all([mobileToggle.boundingBox(), mobileName.boundingBox(),
+    mobileVisibility.locator('xpath=ancestor::label[1]').boundingBox()]);
+  assert.ok(targets.every(box => box && box.width >= 44 && box.height >= 44),
+    'Раскрытие, выбор и видимость имеют собственные зоны касания не меньше 44 × 44 px.');
+  const numberFit = await mobileName.locator('.part-tree-number').evaluate(number => {
+    const text = document.createRange();
+    text.selectNodeContents(number);
+    return { text: number.textContent, lines: new Set([...text.getClientRects()].map(box => box.top)).size,
+      fits: number.scrollWidth <= number.clientWidth };
+  });
+  assert.deepEqual(numberFit, { text: '№17', lines: 1, fits: true }, 'Короткий номер помещается целиком в одной строке.');
+  await mobileToggle.tap();
+  await mobileName.waitFor({ state: 'hidden' });
+  await mobileBlock.getByRole('button', { name: 'Раскрыть Левый блок', exact: true }).tap();
+  await mobileName.waitFor();
+  await capture('detail-tree-320');
   await details.getByRole('button', { name: parts[0].name, exact: true }).tap();
   await details.waitFor({ state: 'hidden' });
   const selectedModel = model.and(page.locator('[data-selected-part="left"]'));
