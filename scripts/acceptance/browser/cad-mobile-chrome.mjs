@@ -147,6 +147,21 @@ async function readyModel(page) {
   return model;
 }
 
+async function checkAutomaticDimensions(page, scope) {
+  const control = scope.getByRole('switch', { name: 'Авторазмеры', exact: true });
+  assert.equal(await control.count(), 1, 'Габаритные линии включаются переключателем в разделе «Вид».');
+  assert.equal(await control.isChecked(), false, 'При открытии модели габаритные линии выключены.');
+  const overlay = page.locator('.dimension-canvas');
+  const cleanFrame = await overlay.evaluate(canvas => canvas.toDataURL());
+  const canvas = await overlay.elementHandle();
+  await control.press('Space');
+  assert.equal(await control.isChecked(), true);
+  await page.waitForFunction(([element, clean]) => element.toDataURL() !== clean, [canvas, cleanFrame]);
+  await control.press('Space');
+  assert.equal(await control.isChecked(), false);
+  await page.waitForFunction(([element, clean]) => element.toDataURL() === clean, [canvas, cleanFrame]);
+}
+
 async function expectVisibleCanvas(canvas, minimumHeight) {
   const measured = await canvas.evaluate(element => {
     const box = element.getBoundingClientRect();
@@ -315,6 +330,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     const originalCanvas = await canvas.elementHandle();
     const measured = await expectVisibleCanvas(canvas, 650);
     await fitPage(page, 1440);
+    await checkAutomaticDimensions(page, page.getByRole('region', { name: 'Отображение', exact: true }));
     const tree = page.getByRole('button', { name: 'Структура модели', exact: true });
     const partTree = page.getByRole('group', { name: 'Детали редакции', exact: true });
     assert.equal(await tree.getAttribute('aria-expanded'), 'true', 'На широком экране дерево открыто при входе в модель.');
@@ -668,6 +684,7 @@ try {
   await selectViewerTab(toolPanel, 'Вид');
   assert.equal(await toolPanel.getByRole('button', { name: /^(Каркас|Белые панели|Закрашенные панели)$/u }).count(), 0);
   const display = toolPanel.getByRole('region', { name: 'Отображение', exact: true });
+  await checkAutomaticDimensions(page, display);
   const xray = display.getByRole('switch', { name: 'Рентген', exact: true });
   const textures = display.getByRole('switch', { name: 'Текстуры', exact: true });
   assert.equal(await xray.count(), 1);
