@@ -1,13 +1,13 @@
 import { Button, Checkbox, Loader, Slider, Stack, Text } from '@mantine/core';
 import { RotateCcw, Scan } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { millimetres } from './format';
 import type { AuthoredDimension, Motion } from './types';
 import type { MotionTargets } from './viewer-motion';
 import type { MotionGroup } from './viewer-tools';
 
 export type ViewerToolsSection = 'ruler' | 'view' | 'motion';
-export type NativeMotionRead = {
+export type NativeSourceRead = {
   status: 'ready' | 'reading'; disabled: boolean; error?: string; read: (beforeNoop: () => void) => void;
 } | { status: 'done' };
 
@@ -59,8 +59,27 @@ export function useViewerSnapshot(canCapture: boolean, capture: (signal: AbortSi
   return { snapshot, saveSnapshot };
 }
 
+function NativeSourceAction({ action, label, result, focusTarget }: {
+  action: NativeSourceRead; label: string; result: string; focusTarget: RefObject<HTMLElement | null>;
+}) {
+  if (action.status === 'done') return <Text size="sm" role="status">{result}</Text>;
+  const reading = action.status === 'reading';
+  return <Stack gap={6}>
+    <Button type="button" variant="default" aria-disabled={reading || action.disabled}
+      aria-busy={reading} leftSection={reading ? <Loader size="xs" aria-hidden="true" /> : undefined}
+      onClick={event => {
+        if (reading || action.disabled) return;
+        const button = event.currentTarget;
+        action.read(() => {
+          if (button.ownerDocument.activeElement === button) focusTarget.current?.focus({ preventScroll: true });
+        });
+      }}>{label}</Button>
+    {action.error && <Text size="sm" role="alert" className="form-error">{action.error}</Text>}
+  </Stack>;
+}
+
 export function ViewerTools({ explosion, onExplosion, motions, groups, targets, onMotion,
-  rulerEnabled, rulerAvailable, rulerExplanation, onRuler, authored, authoredDimensions, onAuthored, onAr, section, nativeMotionRead }: {
+  rulerEnabled, rulerAvailable, rulerExplanation, onRuler, authored, authoredDimensions, onAuthored, onAr, section, nativeMotionRead, nativeCameraRead }: {
   explosion: number;
   onExplosion: (value: number) => void;
   motions: readonly Motion[];
@@ -76,17 +95,18 @@ export function ViewerTools({ explosion, onExplosion, motions, groups, targets, 
   onAuthored?: (shown: boolean) => void;
   onAr?: () => void;
   section?: ViewerToolsSection;
-  nativeMotionRead?: NativeMotionRead;
+  nativeMotionRead?: NativeSourceRead;
+  nativeCameraRead?: NativeSourceRead;
 }) {
   const id = useId();
   const motionPanel = useRef<HTMLElement>(null);
-  const readingNativeMotion = nativeMotionRead?.status === 'reading';
+  const viewPanel = useRef<HTMLDivElement>(null);
   const showRuler = !section || section === 'ruler';
   const showView = !section || section === 'view';
   const showMotion = !section || section === 'motion';
   const showAuthored = showView && (onAuthored !== undefined || authored && Boolean(authoredDimensions?.length));
   const openIds = new Set((showMotion ? motions : []).filter(motion => (targets.get(motion.id) ?? motion.base) === 1).map(motion => motion.id));
-  return <Stack gap={12} className="viewer-tools-panel">
+  return <Stack ref={viewPanel} tabIndex={showView && nativeCameraRead ? -1 : undefined} gap={12} className="viewer-tools-panel">
     {(showRuler || showAuthored) && <div className="viewer-measurement-toggle">
       {showRuler && <Button type="button" variant="default" disabled={!rulerAvailable} aria-pressed={rulerEnabled}
         aria-describedby={rulerExplanation ? id + '-ruler-explanation' : undefined} onClick={onRuler}>Линейка</Button>}
@@ -100,20 +120,10 @@ export function ViewerTools({ explosion, onExplosion, motions, groups, targets, 
         })}
       </ul>}
     </div>}
-    {showMotion && nativeMotionRead && (nativeMotionRead.status === 'done'
-      ? <Text size="sm" role="status">Движения из БАЗИС прочитаны.</Text>
-      : <Stack gap={6}>
-        <Button type="button" variant="default" aria-disabled={readingNativeMotion || nativeMotionRead.disabled}
-          aria-busy={readingNativeMotion} leftSection={readingNativeMotion ? <Loader size="xs" aria-hidden="true" /> : undefined}
-          onClick={event => {
-            if (readingNativeMotion || nativeMotionRead.disabled) return;
-            const button = event.currentTarget;
-            nativeMotionRead.read(() => {
-              if (button.ownerDocument.activeElement === button) motionPanel.current?.focus({ preventScroll: true });
-            });
-          }}>Добавить движения из БАЗИС</Button>
-        {nativeMotionRead.error && <Text size="sm" role="alert" className="form-error">{nativeMotionRead.error}</Text>}
-      </Stack>)}
+    {showView && nativeCameraRead && <NativeSourceAction action={nativeCameraRead} focusTarget={viewPanel}
+      label="Восстановить ракурс БАЗИС" result="В исходном файле БАЗИС не найден сохранённый ракурс." />}
+    {showMotion && nativeMotionRead && <NativeSourceAction action={nativeMotionRead} focusTarget={motionPanel}
+      label="Добавить движения из БАЗИС" result="Движения из БАЗИС прочитаны." />}
     {showMotion && <section ref={motionPanel} tabIndex={nativeMotionRead ? -1 : undefined} aria-labelledby={id + '-explosion'}>
       <div className="viewer-tools-heading">
         <Text component="h4" size="sm" fw={650} id={id + '-explosion'}>Разнесение деталей</Text>

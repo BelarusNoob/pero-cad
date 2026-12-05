@@ -40,7 +40,7 @@ import { Brand } from './ProjectList';
 import type { Part, Scene } from './types';
 import { loadModelView } from './Workspace';
 import type { CompactWorkspaceActions } from './ModelView';
-import type { NativeMotionRead } from './ViewerTools';
+import type { NativeSourceRead } from './ViewerTools';
 import { useCadMutation } from './use-cad-mutation';
 import { useCadRead } from './use-cad-read';
 import type { SessionExpired } from './use-cad-read';
@@ -52,13 +52,15 @@ const LabelScanDialog = lazy(() => import('./LabelScanDialog').then(module => ({
 
 type ImportStatus = CadProjectSummary['status'];
 type CadRevision = { id: string; number: number; createdAt: string; sourceName: string; sourceFormat: 'b3d' | 'skp';
-  nativeMotionsRead?: true };
+  nativeMotionsRead?: true; nativeCameraRead?: true };
 type CadProject = CadProjectSummary & { error: string | null; revisions: CadRevision[] };
+const nativeReadFlags = { 'native-motions': 'nativeMotionsRead', 'native-camera': 'nativeCameraRead' } as const;
+type NativeReadKind = keyof typeof nativeReadFlags;
 type CadRevisionEdit = { kind: 'appearance'; changes: DecorChange[] } |
-  { kind: 'motions'; targetId: string; motion: ImportMotionSetting | null } | { kind: 'native-motions' };
-type OwnerMotionActions = { editable: boolean; busy: boolean; nativeMotionRead?: NativeMotionRead;
+  { kind: 'motions'; targetId: string; motion: ImportMotionSetting | null } | { kind: NativeReadKind };
+type OwnerMotionActions = { editable: boolean; busy: boolean; nativeMotionRead?: NativeSourceRead;
   onSave: (targetId: string, setting: ImportMotionSetting | null) => Promise<boolean> };
-type NativeMotionStatus = { revisionId: string } & ({ status: 'reading' | 'done' } | { status: 'error'; message: string });
+type NativeReadStatus = { status: 'reading' | 'done' } | { status: 'error'; message: string };
 
 const statusLabels: Record<ImportStatus, string> = {
   queued: 'Ожидает обработки',
@@ -352,7 +354,7 @@ type TextureEditor = {
   onConflict: () => void;
 };
 
-function CadRevisionView({ projectId, revision, dark, appearance, motions, textureEditor, checks, onExpired, focusPartId,
+function CadRevisionView({ projectId, revision, dark, appearance, motions, nativeCameraRead, textureEditor, checks, onExpired, focusPartId,
   focusPartKey, scan, scanAction, compactWorkspace, compactActions, sidebarNotices, sidebarComments }: {
   projectId: string; revision: CadRevision; dark: boolean; onExpired: SessionExpired;
   compactWorkspace: boolean;
@@ -365,6 +367,7 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
   scan?: { onPick: (part: PartLabelCandidate) => void; onClose: () => void; focusAfterClose: () => HTMLButtonElement | null };
   appearance?: Omit<OwnerDecorActions, 'mode' | 'saved'>;
   motions?: OwnerMotionActions;
+  nativeCameraRead?: NativeSourceRead;
   textureEditor?: TextureEditor;
   checks?: ProductionChecksControls;
 }) {
@@ -404,7 +407,7 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
         viewportActions={(compactWorkspace || scanAction) && <Group gap={6} className="cad-viewport-utilities" data-viewport-obstacle>
           {compactWorkspace && <>{comments}{notices}</>}{scanAction}
         </Group>}
-        nativeMotionRead={motions?.nativeMotionRead}
+        nativeMotionRead={motions?.nativeMotionRead} nativeCameraRead={model.data.referenceView ? undefined : nativeCameraRead}
         onMotionSettings={motions?.editable && !motions.busy && !editor.panel
           ? (part, motionId) => setMotionTarget({ part, motionId }) : undefined}
         reviewComment={{ active: commentView.active }} />
@@ -483,7 +486,7 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
   const drawingFailure = useCallback((failure: ApiError) => { if (failure.status === 401) onExpired(failure); }, [onExpired]);
   const [textureScope, setTextureScope] = useState<{ revisionId: string; folder?: TextureFolder }>();
   const [savedRevision, setSavedRevision] = useState<{ kind: CadRevisionEdit['kind'] | 'texture-folder'; number: number }>();
-  const [nativeMotionStatus, setNativeMotionStatus] = useState<NativeMotionStatus>();
+  const [nativeReadStatus, setNativeReadStatus] = useState<Partial<Record<NativeReadKind, NativeReadStatus & { revisionId: string }>>>({});
   const mutation = useCadMutation(onExpired);
   const project = info.data;
   const latest = project?.revisions[0];
@@ -501,6 +504,11 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
   const assignmentRevision = assignmentsEnabled && project?.kind === 'import' ? selectedRevision : undefined;
   const assignmentScope = assignmentRevision && `${assignmentRevision.id}/${revisionId ?? ''}`;
   const reportScope = selectedRevision && `${selectedRevision.id}/${revisionId ?? ''}`;
+  const currentReportScope = useRef(reportScope);
+  useLayoutEffect(() => {
+    currentReportScope.current = reportScope;
+    return () => { currentReportScope.current = undefined; };
+  }, [reportScope]);
   const cuttingScope = project?.kind === 'import' ? reportScope : undefined;
   if (assignmentOpenFor && assignmentOpenFor !== assignmentScope) setAssignmentOpenFor(undefined);
   if (sheetOpenFor && sheetOpenFor !== reportScope) setSheetOpenFor(undefined);
@@ -521,12 +529,9 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
   </main>;
   const editable = isCurrent && !pending(project) && !uploadOpen;
   const texturesOpen = editable && !!textureScope && textureScope.revisionId === revision?.id;
-  const canReadNativeMotions = editable && !texturesOpen && revision?.sourceFormat === 'b3d' && !revision.nativeMotionsRead;
-  const nativeStatus = nativeMotionStatus?.revisionId === revision?.id ? nativeMotionStatus : undefined;
-  const nativeMotionRead: NativeMotionRead | undefined = canReadNativeMotions ? {
-    status: nativeStatus?.status === 'reading' ? 'reading' : 'ready',
-    disabled: mutation.busy, error: nativeStatus?.status === 'error' ? nativeStatus.message : undefined, read: readNativeMotions,
-  } : revision?.nativeMotionsRead && nativeStatus?.status === 'done' ? { status: 'done' } : undefined;
+  const canReadNative = editable && !texturesOpen && revision?.sourceFormat === 'b3d';
+  const nativeMotionRead = nativeReadAction('native-motions');
+  const nativeCameraRead = nativeReadAction('native-camera');
   const openScan = reportScope && scanOpenFor === reportScope ? {
     onPick(part: PartLabelCandidate) {
       setScannedPart({ scope: reportScope, partId: part.partId, key: ++scanKey.current });
@@ -554,14 +559,24 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
   async function saveRevision({ kind, ...update }: CadRevisionEdit, beforeNoop?: () => void) {
     if (!editable || !revision || mutation.busy) return false;
     const payload = { baseRevisionId: revision.id, ...update };
-    const nativeRead = kind === 'native-motions';
-    const next = await mutation.save({ kind, ...payload }, (key, signal) => request<{ project: CadProject }>(`${projectPath(id)}/${kind}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', ...(!nativeRead && { 'Idempotency-Key': key }) },
-      body: JSON.stringify(payload), signal,
-    }));
-    if (!next) return false;
+    const nativeRead = kind === 'native-motions' || kind === 'native-camera' ? nativeReadFlags[kind] : undefined;
+    const next = await mutation.save({ kind, ...payload }, async (key, signal) => {
+      const sameProject = trackReviewRequest(signal);
+      const sameRoute = trackAssignmentRequest(signal);
+      const { project } = await request<{ project: CadProject }>(`${projectPath(id)}/${kind}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...(!nativeRead && { 'Idempotency-Key': key }) },
+        body: JSON.stringify(payload), signal,
+      });
+      return { project, sameProject, sameRoute };
+    });
+    if (!next?.sameProject()) return false;
     const head = next.project.revisions[0];
-    if (nativeRead && !head?.nativeMotionsRead) throw new Error('Сервер не подтвердил чтение движений из БАЗИС.');
+    if (nativeRead && !head?.[nativeRead]) throw new Error(kind === 'native-motions'
+      ? 'Сервер не подтвердил чтение движений из БАЗИС.' : 'Сервер не подтвердил чтение ракурса из БАЗИС.');
+    if (!next.sameRoute() || currentReportScope.current !== reportScope) {
+      info.refresh();
+      return true;
+    }
     const sameRevision = nativeRead && head?.id === revision.id;
     if (sameRevision) beforeNoop?.();
     info.refresh(next.project);
@@ -572,22 +587,37 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
     return true;
   }
 
-  async function readNativeMotions(focusAfterNoop: () => void) {
-    if (!canReadNativeMotions || !revision || mutation.busy || nativeStatus?.status === 'reading') return;
-    const id = revision.id;
-    setSavedRevision(undefined);
-    setNativeMotionStatus({ revisionId: id, status: 'reading' });
-    try {
-      await saveRevision({ kind: 'native-motions' }, () => {
-        focusAfterNoop();
-        setNativeMotionStatus({ revisionId: id, status: 'done' });
-      });
-    } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 409) info.refresh();
-      setNativeMotionStatus({ revisionId: id, status: 'error', message: errorText(failure) });
-    } finally {
-      setNativeMotionStatus(current => current?.revisionId === id && current.status === 'reading' ? undefined : current);
-    }
+  function nativeReadAction(kind: NativeReadKind): NativeSourceRead | undefined {
+    if (!revision) return;
+    const revisionId = revision.id;
+    const previous = nativeReadStatus[kind];
+    const status = previous?.revisionId === revisionId ? previous : undefined;
+    if (revision[nativeReadFlags[kind]]) return status?.status === 'done' ? { status: 'done' } : undefined;
+    if (!canReadNative) return;
+    const reading = status?.status === 'reading';
+    return {
+      status: reading ? 'reading' : 'ready', disabled: mutation.busy,
+      error: status?.status === 'error' ? status.message : undefined,
+      async read(focusAfterNoop) {
+        if (reading || mutation.busy) return;
+        const setStatus = (next: NativeReadStatus) =>
+          setNativeReadStatus(current => ({ ...current, [kind]: { ...next, revisionId } }));
+        setSavedRevision(undefined);
+        setStatus({ status: 'reading' });
+        try {
+          await saveRevision({ kind }, () => {
+            focusAfterNoop();
+            setStatus({ status: 'done' });
+          });
+        } catch (failure) {
+          if (failure instanceof ApiError && failure.status === 409) info.refresh();
+          setStatus({ status: 'error', message: errorText(failure) });
+        } finally {
+          setNativeReadStatus(current => current[kind]?.revisionId === revisionId && current[kind]?.status === 'reading'
+            ? { ...current, [kind]: undefined } : current);
+        }
+      },
+    };
   }
 
   async function saveMotion(targetId: string, motion: ImportMotionSetting | null) {
@@ -787,8 +817,9 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
     {pending(project) && <div className="cad-status" role="status"><LoaderCircle size={15} className="spin" />{statusLabels[project.status]}</div>}
     {project.status === 'failed' && <p className="cad-status cad-import-error" role="alert">{project.error || 'Не удалось подготовить 3D-модель.'}</p>}
     {savedRevision && revision?.number === savedRevision.number && <p className="cad-status" role="status">
-      {savedRevision.kind === 'native-motions' ? 'Движения из БАЗИС добавлены' : savedRevision.kind === 'motions'
-        ? 'Движение сохранено' : savedRevision.kind === 'texture-folder' ? 'Текстуры сохранены' : 'Декоры сохранены'}
+      {savedRevision.kind === 'native-camera' ? 'Ракурс БАЗИС восстановлен' : savedRevision.kind === 'native-motions'
+        ? 'Движения из БАЗИС добавлены' : savedRevision.kind === 'motions'
+          ? 'Движение сохранено' : savedRevision.kind === 'texture-folder' ? 'Текстуры сохранены' : 'Декоры сохранены'}
       {' в редакции '}{revisionNumber(savedRevision.number)}.
     </p>}
     {info.error && <CadReadError message={info.error} onRetry={() => info.refresh()} />}
@@ -816,6 +847,7 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
           appearance={isCurrent ? { editable: editable && !texturesOpen, busy: mutation.busy,
             onSave: changes => saveRevision({ kind: 'appearance', changes }), onStale: () => info.refresh() } : undefined}
           motions={isCurrent ? { editable: editable && !texturesOpen, busy: mutation.busy, onSave: saveMotion, nativeMotionRead } : undefined}
+          nativeCameraRead={isCurrent ? nativeCameraRead : undefined}
           textureEditor={texturesOpen ? { initialFolder: textureScope.folder, compact, trackRequest: trackReviewRequest,
             onClose: closeTextures, onSaved: saveTextures, onConflict: () => info.refresh() } : undefined} /> :
           <div className="empty-state"><Box size={31} /><h2>{pending(project) ? 'Подготавливаем модель' : '3D-модель пока недоступна'}</h2></div>}
