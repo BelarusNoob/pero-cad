@@ -1,4 +1,5 @@
-import { LoaderCircle, Search, X } from 'lucide-react';
+import { ActionIcon, Alert, Button, Group, Loader, NativeSelect, Paper, Stack, Text, TextInput, UnstyledButton } from '@mantine/core';
+import { Search, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { actionKey, api, errorText } from './api';
 import type { DecorItem, Part, SceneMaterial } from './types';
@@ -115,51 +116,51 @@ export function DecorPanel({ part, material, pending, targetDecor, projectId, ba
     }
   }
 
-  return <aside className="decor-panel" role="dialog" aria-label="Материалы фасадов">
-    <header className="decor-panel-header">
-      <h3>Материалы фасадов</h3>
-      <button className="icon-button" type="button" title="Закрыть панель" aria-label="Закрыть панель" onClick={onDiscard}><X size={17} /></button>
-    </header>
-    <p className="decor-panel-part" title={part.name}>{part.name.split(' · ').at(-1)}</p>
-    <div className="decor-tabs" role="group" aria-label="Категории декоров">
-      {decorTabs.map(item => <button key={item.id} type="button" aria-pressed={item.id === tab} onClick={() => setTab(item.id)}>{item.label}</button>)}
-    </div>
-    <div className="decor-filters">
-      <label className="search-box decor-search">
-        <Search size={14} />
-        <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Код или название"
-          aria-label="Поиск по коду или названию" maxLength={80} />
-      </label>
-      <select className="decor-brand" value={brand} aria-label="Производитель" onChange={event => setBrand(event.target.value)}>
-        <option value="">Все производители</option>
-        {brands.map(name => <option key={name} value={name}>{name}</option>)}
-      </select>
-    </div>
-    <div className="decor-grid scrollable">
-      {loading && <div className="decor-state" role="status"><LoaderCircle size={15} className="spin" />Загружаем декоры…</div>}
-      {!loading && loadError && <div className="decor-state" role="alert">{loadError}</div>}
-      {!loading && !loadError && !items.length && <div className="decor-state">Ничего не найдено. Измените фильтры.</div>}
-      {!loading && items.map(item => <button className="decor-tile" type="button" key={item.id} disabled={submitting}
+  return <Paper component="aside" className="decor-panel" withBorder radius="md" shadow="md" p="xs"
+    role="dialog" aria-label="Материалы фасадов">
+    <Group component="header" justify="space-between" wrap="nowrap" gap="xs">
+      <Text component="h3" size="sm" fw={650}>Материалы фасадов</Text>
+      <ActionIcon variant="default" size={36} type="button" title="Закрыть панель" aria-label="Закрыть панель" onClick={onDiscard}>
+        <X size={17} aria-hidden="true" />
+      </ActionIcon>
+    </Group>
+    <Text size="xs" c="dimmed" truncate title={part.name}>{part.name.split(' · ').at(-1)}</Text>
+    <Group gap={4} role="group" aria-label="Категории декоров">
+      {decorTabs.map(item => <Button key={item.id} type="button" size="compact-sm"
+        variant={item.id === tab ? 'filled' : 'default'} aria-pressed={item.id === tab} onClick={() => setTab(item.id)}>{item.label}</Button>)}
+    </Group>
+    <Group className="decor-filters" gap="xs">
+      <TextInput className="decor-search" type="search" aria-label="Поиск по коду или названию" placeholder="Код или название"
+        leftSection={<Search size={15} aria-hidden="true" />} value={query} onChange={event => setQuery(event.currentTarget.value)} maxLength={80} />
+      <NativeSelect className="decor-brand" value={brand} aria-label="Производитель"
+        data={[{ value: '', label: 'Все производители' }, ...brands]} onChange={event => setBrand(event.currentTarget.value)} />
+    </Group>
+    <div className="decor-grid scrollable" aria-busy={loading || loadingMore}>
+      {loading && <Group className="decor-state" gap="xs" role="status">
+        <Loader size="xs" /><Text size="sm" c="dimmed">Загружаем декоры…</Text>
+      </Group>}
+      {!loading && loadError && <Alert className="decor-state" color="red" role="alert">{loadError}</Alert>}
+      {!loading && !loadError && !items.length && <Text className="decor-state" size="sm" c="dimmed">Ничего не найдено. Измените фильтры.</Text>}
+      {!loading && items.map(item => <UnstyledButton className="decor-tile" type="button" key={item.id} disabled={submitting}
         aria-pressed={targetDecor?.id === item.id || undefined} onClick={() => onPick(item)}>
         <span className="decor-thumb"><img src={item.thumbUrl} alt={item.name} loading="lazy" decoding="async"
           onError={event => { event.currentTarget.hidden = true; }} /></span>
         <span className="decor-tile-name">{item.name}</span>
         <span className="decor-tile-meta">{item.brand} · {item.code}</span>
-      </button>)}
-      {!loading && !loadError && items.length < total && <button className="button small secondary decor-more" type="button"
-        disabled={loadingMore} onClick={showMore}>{loadingMore ? <LoaderCircle size={14} className="spin" /> : null}Показать ещё</button>}
+      </UnstyledButton>)}
+      {!loading && !loadError && items.length < total && <Button variant="default" className="decor-state" type="button"
+        loading={loadingMore} onClick={showMore}>Показать ещё</Button>}
     </div>
-    <footer className="decor-panel-footer">
-      <p className="decor-diff">
-        <span>Было: {material?.name ?? 'без текстуры'}</span>
-        {targetDecor && <span>Стало: {targetDecor.name} <small>{targetDecor.brand} · {targetDecor.code}</small></span>}
-      </p>
-      {submitError && <p className="decor-panel-error" role="alert">{submitError}</p>}
-      <div className="decor-panel-actions">
-        <button className="button small secondary" type="button" disabled={submitting} onClick={onDiscard}>Отменить</button>
-        <button className="button small primary" type="button" disabled={submitting || pending.size === 0 || !projectId} onClick={() => { void submit(); }}>
-          {submitting ? <LoaderCircle size={14} className="spin" /> : null}Готово</button>
-      </div>
-    </footer>
-  </aside>;
+    <Stack component="footer" className="decor-panel-footer" gap="xs">
+      <Stack gap={2} className="decor-diff">
+        <Text size="xs" c="dimmed">Было: {material?.name ?? 'без текстуры'}</Text>
+        {targetDecor && <Text size="xs" c="dimmed">Стало: {targetDecor.name} · {targetDecor.brand} · {targetDecor.code}</Text>}
+      </Stack>
+      {submitError && <Alert color="red" role="alert">{submitError}</Alert>}
+      <Group gap="xs" justify="flex-end">
+        <Button type="button" variant="default" disabled={submitting} onClick={onDiscard}>Отменить</Button>
+        <Button type="button" loading={submitting} disabled={pending.size === 0 || !projectId} onClick={() => { void submit(); }}>Готово</Button>
+      </Group>
+    </Stack>
+  </Paper>;
 }

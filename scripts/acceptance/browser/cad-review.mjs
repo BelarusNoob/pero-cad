@@ -97,11 +97,15 @@ async function verifySharedComment(desktopPage, mobilePage) {
     await parts.getByRole('button', { name: partName, exact: true }).first().click();
     await desktopPage.getByRole('menuitem', { name: 'Комментировать…', exact: true }).click();
     const panel = desktopPage.getByRole('dialog', { name: 'Комментарии' });
-    await panel.getByRole('textbox', { name: 'Комментарий к детали' }).fill(text);
+    const commentField = panel.getByRole('textbox', { name: 'Комментарий к детали' });
+    const send = panel.getByRole('button', { name: 'Отправить комментарий' });
+    assert.ok(await commentField.evaluate(element => element.classList.contains('mantine-Textarea-input')));
+    assert.ok(await send.evaluate(element => element.classList.contains('mantine-Button-root')));
+    await commentField.fill(text);
     const [response] = await Promise.all([
       desktopPage.waitForResponse(reply => reply.request().method() === 'POST' &&
         new URL(reply.url()).pathname === '/api/web/cad/review/comments'),
-      panel.getByRole('button', { name: 'Отправить комментарий' }).click(),
+      send.click(),
     ]);
     assert.equal(response.status(), 200);
     return response.request().postDataJSON().view;
