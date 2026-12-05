@@ -1646,6 +1646,55 @@ it('сохраняет направление разнесения во врем
   expect(f.frames.pending).toBe(0);
 });
 
+it.each([
+  { geometry: 'упакованные координаты', morph: false, fallback: false },
+  { geometry: 'морфинг', morph: true, fallback: true },
+])('сохраняет точные габариты после остановки механизма ($geometry)', async ({ morph, fallback }) => {
+  const hinge: Motion = { id: 'precise-hinge', kind: 'door', label: 'Створка', base: 0, tracks: [
+    { type: 'hinge', partIds: ['door'], pivot: [140, 80, 110], axis: [0, .6, .8], angleDegrees: 37 },
+  ] };
+  const panels = [createPart('door', 'module', [220, 140, 200], [840, 660, 250]),
+    createPart('fixed', 'module', [620, -410, -350], [1220, -130, -290])];
+  const display = { ...initial, dimensions: false, hidden: new Set(['fixed']) };
+  const f = fixture(false, false, true, { ...scene, panels, motions: [hinge] }, display);
+  const outline = new T.Shape([new T.Vector2(0, 0), new T.Vector2(.62, 0), new T.Vector2(.18, .52), new T.Vector2(.02, .37)]);
+  const geometry = new T.ExtrudeGeometry(outline, { depth: .05, bevelEnabled: false });
+  if (morph) {
+    const target = new T.Float32BufferAttribute(geometry.getAttribute('position').array, 3);
+    for (let index = 0; index < target.count; index++) target.setY(index, target.getY(index) + .3);
+    geometry.morphAttributes.position = [target];
+  }
+  const door = new T.Mesh(geometry, new T.MeshStandardMaterial());
+  if (morph) door.morphTargetInfluences![0] = .6;
+  door.position.set(.22, .14, .2);
+  door.userData.partId = 'door';
+  const fixed = new T.Mesh(new T.BoxGeometry(.6, .28, .06), new T.MeshStandardMaterial());
+  fixed.position.set(.92, -.27, -.32);
+  fixed.userData.partId = 'fixed';
+  const source = new T.Group().add(door, fixed);
+  await f.attach(source);
+  const model = source.parent!;
+  expect(model.matrixWorld.determinant()).toBeLessThan(0);
+  expect(fixed.visible).toBe(false);
+
+  const fullScan = vi.spyOn(T.Box3.prototype, 'setFromObject');
+  vi.spyOn(performance, 'now').mockReturnValue(1_000);
+  f.viewer.setOptions({ ...display, motionTargets: new Map([[hinge.id, 1]]) });
+  f.frames.tick(1_160);
+  expect(f.onDimensions).not.toHaveBeenCalled();
+  f.frames.tick(1_320);
+  const usedFullScan = fullScan.mock.calls.some(([object, precise]) => object === model && precise === true);
+  fullScan.mockRestore();
+
+  const precise = new T.Box3().setFromObject(model, true);
+  const conservative = new T.Box3().setFromObject(model);
+  const size = precise.getSize(new T.Vector3());
+  expect(conservative.getSize(new T.Vector3()).distanceTo(size)).toBeGreaterThan(.01);
+  expect(precise.min.y).toBe(new T.Box3().setFromObject(fixed, true).min.y);
+  expect(f.onDimensions).toHaveBeenCalledExactlyOnceWith({ size: size.multiplyScalar(1000).toArray(), bottom: precise.min.y * 1000 });
+  expect(usedFullScan).toBe(fallback);
+});
+
 it('разводит совпавшие детали и сохраняет положение вложенного контекста', () => {
   const first = createPart('one', 'module', [0, 0, 0], [100, 100, 100]);
   const second = { ...first, id: 'two' };

@@ -25,6 +25,7 @@ import { perspectiveLinePoint, snapLineMeasurement, snapMeasurement } from './vi
 import type { ViewerMeasurementOptions } from './viewer-measurements';
 import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
+import { packedModelBounds } from './viewer-motion-bounds';
 import { createViewerOpaqueBatches, opaqueBatchSourceLayer } from './viewer-opaque-batches';
 import type { ViewerOpaqueBatches } from './viewer-opaque-batches';
 import { createViewerOutlineBatches } from './viewer-outline-batches';
@@ -1504,7 +1505,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (motionPlayer.atBase) box = savedBox;
     else {
       moveExplosion?.(0);
-      box = new T.Box3().setFromObject(model, true);
+      box = (staticModelInstalled ? packedModelBounds(model) : undefined) ?? new T.Box3().setFromObject(model, true);
     }
     applyExplosion();
     dimensions = motionPlayer.atBase ? size : box.getSize(new T.Vector3()).multiplyScalar(1000).toArray();
