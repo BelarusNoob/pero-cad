@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { cadAcceptanceOrigin, revealViewButton, selectViewerTab } from './cad-import.mjs';
+import { renderedTextContrast } from './viewer-pixels.mjs';
 
 const projectId = 'c0bf0779-3e2e-4323-bf98-a619f31d634f';
 const revisionId = '15bc3d01-f0a4-4d27-988e-522de7ebb0b9';
@@ -13,6 +14,29 @@ const parts = ['left', 'right'].map((partId, index) => ({ partId, number: index 
   name: index ? 'Правая панель' : 'З.с.', materialName: 'Фанера', sizeMm: [620, 400, index ? 3 : 18], bent: false,
   edges: [{ index: 0, lengthMm: 620 }] }));
 const failedRevisionError = 'Не удалось прочитать B3D. Проверка B3D — неверный заголовок BZ85.';
+const modelToolLabels = ['Линейка', 'Вид', 'Анимации', 'Чертежи', 'Проект', 'Проверка модели'];
+
+async function checkToolTabs(surface, labels = modelToolLabels) {
+  await surface.waitFor();
+  const list = surface.getByRole('tablist', { name: 'Разделы инструментов 3D', exact: true });
+  assert.equal(await list.count(), 1, 'Инструменты просмотра используют единую навигацию по вкладкам.');
+  const tabs = list.getByRole('tab');
+  await tabs.first().waitFor();
+  assert.deepEqual((await tabs.allTextContents()).map(label => label.trim()), labels);
+  const appearance = await tabs.evaluateAll(items => items.map(button => {
+    const label = button.querySelector('.mantine-Tabs-tabLabel');
+    const icon = button.querySelector('svg[aria-hidden="true"]')?.getBoundingClientRect();
+    return { variant: button.closest('.mantine-Tabs-root')?.getAttribute('data-variant'),
+      icon: !!icon && icon.width > 0 && icon.height > 0, target: Math.min(button.offsetWidth, button.offsetHeight),
+      fits: label && label.scrollWidth <= label.clientWidth + 1 && label.scrollHeight <= label.clientHeight + 1 };
+  }));
+  assert.ok(appearance.every(tab => tab.variant === 'pills' && tab.icon && tab.target >= 44 && tab.fits),
+    'Вкладки Mantine имеют вид pills, видимые иконки и полные подписи. ' + JSON.stringify(appearance));
+  const activeLabel = tabs.and(list.getByRole('tab', { selected: true })).locator('.mantine-Tabs-tabLabel');
+  const contrast = await renderedTextContrast(activeLabel);
+  assert.ok(contrast >= 4.5, 'Подпись активной вкладки читаема на заливке. Контраст ' + contrast.toFixed(2));
+  return Number(contrast.toFixed(2));
+}
 
 // Контейнер содержит две реальные сетки одной синтетической панели с разными ID.
 function fixtureGlb() {
@@ -437,6 +461,22 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await fullscreenHide.getByRole('button', { name: 'Несколько деталей', exact: true }).press('Escape');
     await fullscreenHide.waitFor({ state: 'hidden' });
     await quickHide.and(page.locator(':focus')).waitFor();
+    const fullscreenToolsTrigger = quickActions.getByRole('button', { name: 'Инструменты 3D', exact: true });
+    await fullscreenToolsTrigger.press('Enter');
+    const fullscreenTools = page.locator('.viewport').getByRole('group', { name: 'Инструменты 3D', exact: true });
+    await checkToolTabs(fullscreenTools, modelToolLabels.slice(0, 3));
+    await fullscreenTools.getByRole('tab', { name: 'Вид', exact: true }).and(page.locator(':focus[aria-selected="true"]')).waitFor();
+    const scanBox = await page.getByRole('button', { name: 'Считать бирку', exact: true }).boundingBox();
+    const fullscreenToolsBox = await fullscreenTools.boundingBox();
+    assert.ok(scanBox && fullscreenToolsBox && fullscreenToolsBox.y >= scanBox.y + scanBox.height,
+      'Полноэкранные инструменты оставляют кнопку считывания бирки открытой.');
+    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'fullscreen-tools-1440x900.png'), animations: 'disabled' });
+    await page.keyboard.press('ArrowLeft');
+    await fullscreenTools.getByRole('tab', { name: 'Линейка', exact: true }).and(page.locator(':focus[aria-selected="true"]')).waitFor();
+    await fullscreenTools.getByRole('tabpanel', { name: 'Линейка', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await fullscreenTools.waitFor({ state: 'hidden' });
+    await fullscreenToolsTrigger.and(page.locator(':focus')).waitFor();
     await exitFullscreen.waitFor();
     if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'fullscreen-1440x900.png'), animations: 'disabled' });
     await exitFullscreen.press('Enter');
@@ -525,8 +565,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
     await search.clear();
     await page.getByRole('button', { name: 'Изометрия', exact: true }).click();
-    const tabs = (await tools.getByRole('tab').allTextContents()).map(label => label.trim());
-    assert.deepEqual(tabs, ['Линейка', 'Вид', 'Анимации', 'Чертежи', 'Проект', 'Проверка модели']);
+    await checkToolTabs(tools);
     const treeBox = await tree.boundingBox();
     const initialCanvasBox = await canvas.boundingBox();
     assert.ok(treeBox && initialCanvasBox && treeBox.x >= initialCanvasBox.x && treeBox.x < initialCanvasBox.x + 45 &&
@@ -809,8 +848,8 @@ try {
   assert.equal(await quickXray.getAttribute('aria-pressed'), 'false');
   await toolsTrigger.tap();
   const toolPanel = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
-  assert.deepEqual((await toolPanel.getByRole('tab').allTextContents()).map(label => label.trim()),
-    ['Линейка', 'Вид', 'Анимации', 'Чертежи', 'Проект', 'Проверка модели']);
+  const toolTabsLightContrast = await checkToolTabs(toolPanel);
+  await capture('tools-tabs-320');
   await selectViewerTab(toolPanel, 'Проект');
   await toolPanel.getByRole('button', { name: 'Назначения сборщиков', exact: true }).waitFor();
   await selectViewerTab(toolPanel, 'Вид');
@@ -1005,6 +1044,12 @@ try {
   await details.waitFor({ state: 'hidden' });
   await detailsTrigger.and(page.locator(':focus')).waitFor();
   await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
+  await toolsTrigger.tap();
+  const toolTabsDarkContrast = await checkToolTabs(toolPanel);
+  await capture('tools-tabs-844x390');
+  await toolPanel.getByRole('tab', { name: 'Вид', exact: true }).press('Escape');
+  await toolPanel.waitFor({ state: 'hidden' });
+  await toolsTrigger.and(page.locator(':focus')).waitFor();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await fitPage(page, 390);
@@ -1293,6 +1338,7 @@ try {
   const failedRevision = await checkFailedRevision(browser, base, screenshotDir);
   console.log(JSON.stringify({ scenario: 'cad-mobile-chrome', status: 'passed', data: 'synthetic', widths: [320, 390, 844],
     landscapeHeight: 390, scrolled, help, readyModel: true, landscapeCanvasVisible: true, focusTrapped: true, focusRestored: true, rotatedDrawing: true,
+    toolTabsContrast: { light: toolTabsLightContrast, dark: toolTabsDarkContrast },
     selection: { light: selectedLight, dark: selectedDark, landscape: selectedLandscape, hideWorks: true, multiHideTouch: true, groupHideTouch: true },
     panelAreaTouch: true, quickHideThreshold: true, snapshotBesideFit: true, portraitCanvas, largerPortraitCanvas, firstLandscapeCanvas,
     failedRevision, desktop }));

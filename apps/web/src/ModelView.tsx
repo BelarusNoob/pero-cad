@@ -13,7 +13,8 @@ import { bounds, displayRoomWalls, floorY, groupHierarchy, partGroup, roomEnviro
 import type { View } from './geometry';
 import { PartActions } from './PartActions';
 import { PartTree } from './PartTree';
-import { useDesktopViewerTools } from './ModelWorkspaceLayout';
+import { ModelToolTabs, useDesktopViewerTools } from './ModelWorkspaceLayout';
+import type { ModelToolSection } from './ModelWorkspaceLayout';
 import { fastenerPartIds } from './part-tree';
 import type { PlacementEditor, PlacementHint } from './planner-placement-editor-types';
 import { placementKey } from './planner-placement-overlay';
@@ -56,6 +57,9 @@ const presentationSwitches = [
   ['partNumbers', 'Номера деталей'],
 ] as const satisfies readonly [keyof ViewerDisplayPreferences, string][];
 const panelTitles = { groups: 'Видимость групп', parts: 'Детали редакции', tools: 'Инструменты 3D' };
+const viewerToolSections = ['ruler', 'view', 'motion'] as const;
+const auxiliaryToolSections = ['view'] as const;
+const roleToolSections = ['drawings', 'project', 'analysis'] as const;
 const noFastenerHighlight: readonly string[] = [];
 const noRulerPoints: readonly ViewerMeasurementPoint[] = [];
 const noMarkedParts: ReadonlySet<string> = new Set();
@@ -170,15 +174,17 @@ export default function ModelView({
   const [menu, setMenu] = useState<Menu>();
   const [desktopHideOpen, setDesktopHideOpen] = useState(false);
   const [desktopTreeChoice, setDesktopTreeChoice] = useState<boolean>();
-  const [toolsTab, setToolsTab] = useState<string | null>('view');
-  const roleTab = toolsTab === 'drawings' || toolsTab === 'project' || toolsTab === 'analysis';
-  const removedToolsTab = roleTab && !compactActions?.[toolsTab] || auxiliaryOnly && (toolsTab === 'ruler' || toolsTab === 'motion');
+  const [toolsTab, setToolsTab] = useState<ModelToolSection>('view');
+  const roleTab = roleToolSections.find(section => section === toolsTab);
+  const removedToolsTab = roleTab && (!compactWorkspace || !compactActions?.[roleTab]) ||
+    auxiliaryOnly && (toolsTab === 'ruler' || toolsTab === 'motion');
   const narrow = useMediaQuery('(max-width: 47.99375em)');
   const shortTouchLandscape = useMediaQuery('(pointer: coarse) and (orientation: landscape) and (max-height: 480px)',
     undefined, { getInitialValueInEffect: false });
   const compact = compactWorkspace || narrow;
   const wideDesktop = useMediaQuery('(min-width: 1024px)', undefined, { getInitialValueInEffect: false });
   const desktopChrome = !compact && Boolean(desktopTools?.hosts.view);
+  const fullscreenToolTabs = desktopChrome && fullscreen.active;
   const desktopTreeOpen = desktopChrome && hasParts && (desktopTreeChoice ?? wideDesktop);
   const sharedDesktopTools = desktopChrome && !fullscreen.active;
   const canBatchHide = (compactWorkspace || desktopChrome) && !plannerEditing;
@@ -240,11 +246,11 @@ export default function ModelView({
     return origin?.isConnected && origin.getClientRects().length ? origin : getToolsTrigger();
   }, [getToolsTrigger]);
   useLayoutEffect(() => {
-    if (panel === 'tools' && compactWorkspace && removedToolsTab) {
+    if (panel === 'tools' && (compactWorkspace || fullscreenToolTabs) && removedToolsTab) {
       setToolsTab('view');
       defaultToolsTab.current?.focus({ preventScroll: true });
     }
-  }, [compactWorkspace, panel, removedToolsTab]);
+  }, [compactWorkspace, fullscreenToolTabs, panel, removedToolsTab]);
   useLayoutEffect(() => {
     if (canDockHide && menu === 'groups') {
       setMenu(undefined);
@@ -589,9 +595,13 @@ export default function ModelView({
   }, [activeComment, classification, motions, viewer, wallIds, revision.id, fasteners, canToggleEnvironment, environmentIds]);
 
   useEffect(() => {
-    if (panel && !compact) panelPopover.current?.querySelector<HTMLElement>('[role="slider"], input:not([type="hidden"]), button:not(:disabled)')
-      ?.focus({ preventScroll: true });
-  }, [panel, compact]);
+    const popover = panelPopover.current;
+    if (!panel || compact || !popover) return;
+    const activeTab = panel === 'tools' && fullscreenToolTabs
+      ? popover.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') : undefined;
+    const target = activeTab ?? popover.querySelector<HTMLElement>('[role="slider"], input:not([type="hidden"]), button:not(:disabled)');
+    target?.focus({ preventScroll: true });
+  }, [panel, compact, fullscreenToolTabs]);
 
   useEffect(() => {
     if (!menu || (panel && compact)) return;
@@ -1139,8 +1149,8 @@ export default function ModelView({
     </>}
     {!areaActive && lastArea && <Text size="sm">Последний расчёт: {panelAreaText(lastArea)}</Text>}
   </Stack>;
-  const renderViewTools = (host?: HTMLElement) => <Stack gap="sm">
-    {!host && <Stack component="section" gap={6} aria-labelledby={`${panelId}-views`}>
+  const renderViewTools = (host?: HTMLElement, fullscreenPanel = false) => <Stack gap="sm">
+    {!host && !fullscreenPanel && <Stack component="section" gap={6} aria-labelledby={`${panelId}-views`}>
       <Text component="h4" size="sm" fw={650} id={`${panelId}-views`}>Ракурс</Text>
       <SimpleGrid cols={2} spacing={6} role="group" aria-label="Ракурсы модели">
         {views.map(option => <Button key={option.id} type="button" variant={view === option.id ? 'filled' : 'default'}
@@ -1152,7 +1162,7 @@ export default function ModelView({
     </Stack>}
     {presentationControls}
     {areaTools}
-    {(canToggleWalls || fasteners.length > 0 || credits.length > 0) &&
+    {!fullscreenPanel && (canToggleWalls || fasteners.length > 0 || credits.length > 0) &&
       <Stack component="section" gap={6} aria-labelledby={`${panelId}-model`}>
         <Text component="h4" size="sm" fw={650} id={`${panelId}-model`}>Модель</Text>
         <MantineGroup gap={6}>
@@ -1165,7 +1175,7 @@ export default function ModelView({
           }}>Модели и лицензии</Button>}
         </MantineGroup>
       </Stack>}
-    {renderTools('view', host)}
+    {(!fullscreenPanel || !auxiliaryOnly) && renderTools('view', host)}
     {!auxiliaryOnly && <Button type="button" variant="subtle" onClick={openShortcutHelp}>Все клавиши</Button>}
   </Stack>;
   const motionTools = <Stack gap="sm">
@@ -1173,6 +1183,7 @@ export default function ModelView({
     {renderTools('motion')}
   </Stack>;
   const activeToolsTab = removedToolsTab ? 'view' : toolsTab;
+  const availableRoleTools = compactWorkspace ? roleToolSections.filter(section => compactActions?.[section]) : [];
   const partTreeContents = <div className="part-options scrollable">
     {(compactWorkspace || desktopChrome) && <Stack gap={4} mb="xs" className="viewer-compact-details">
       <Text size="sm" c="dimmed">{count(parts.length, 'деталь', 'детали', 'деталей')}</Text>
@@ -1250,32 +1261,25 @@ export default function ModelView({
     {layerControls}
   </Stack>;
   const panelContents = panel === 'groups' ? <div className="layer-options scrollable">{layerControls}</div> :
-    panel === 'parts' ? partTreeContents : panel === 'tools' ? compactWorkspace ? <Tabs value={activeToolsTab} onChange={value => {
-    setToolsTab(value);
-    if (value !== 'view') finishPanelArea();
-  }} keepMounted={false} className="viewer-compact-tabs">
-    <Tabs.List aria-label="Разделы инструментов 3D">
-      {!auxiliaryOnly && <Tabs.Tab value="ruler">Линейка</Tabs.Tab>}
-      <Tabs.Tab ref={defaultToolsTab} value="view">Вид</Tabs.Tab>
-      {!auxiliaryOnly && <Tabs.Tab value="motion">Анимации</Tabs.Tab>}
-      {compactActions?.drawings && <Tabs.Tab value="drawings">Чертежи</Tabs.Tab>}
-      {compactActions?.project && <Tabs.Tab value="project">Проект</Tabs.Tab>}
-      {compactActions?.analysis && <Tabs.Tab value="analysis">Проверка модели</Tabs.Tab>}
-    </Tabs.List>
-    {!auxiliaryOnly && <Tabs.Panel value="ruler" pt="sm">{renderTools('ruler')}</Tabs.Panel>}
-    <Tabs.Panel value="view" pt="sm">{renderViewTools()}</Tabs.Panel>
-    {!auxiliaryOnly && <Tabs.Panel value="motion" pt="sm">{motionTools}</Tabs.Panel>}
-    {compactActions?.drawings && <Tabs.Panel value="drawings" pt="sm">{compactActions.drawings(closePanel, getToolsTrigger)}</Tabs.Panel>}
-    {compactActions?.project && <Tabs.Panel value="project" pt="sm">{compactActions.project(closePanel, getToolsTrigger)}</Tabs.Panel>}
-    {compactActions?.analysis && <Tabs.Panel value="analysis" pt="sm">{compactActions.analysis(closePanel, getToolsTrigger)}</Tabs.Panel>}
-  </Tabs> : <Stack gap="md">
+    panel === 'parts' ? partTreeContents : panel === 'tools' ? compactWorkspace || fullscreenToolTabs ?
+      <ModelToolTabs sections={[...(auxiliaryOnly ? auxiliaryToolSections : viewerToolSections), ...availableRoleTools]}
+        value={activeToolsTab} viewTab={defaultToolsTab} surface={compactWorkspace ? 'drawer' : 'fullscreen'} onChange={value => {
+          setToolsTab(value);
+          if (value !== 'view') finishPanelArea();
+        }}>
+        {!auxiliaryOnly && <Tabs.Panel value="ruler" pt="sm">{renderTools('ruler')}</Tabs.Panel>}
+        <Tabs.Panel value="view" pt="sm">{renderViewTools(undefined, fullscreenToolTabs)}</Tabs.Panel>
+        {!auxiliaryOnly && <Tabs.Panel value="motion" pt="sm">{motionTools}</Tabs.Panel>}
+        {availableRoleTools.map(section => <Tabs.Panel key={section} value={section} pt="sm">
+          {compactActions?.[section]?.(closePanel, getToolsTrigger)}
+        </Tabs.Panel>)}
+      </ModelToolTabs> : <Stack gap="md">
     {!auxiliaryOnly && renderTools()}
     {presentationControls}
     {areaTools}
     {fullscreen.active && motions.length > 0 && <Button type="button" variant="default" onClick={toggleAllMotions}>
       {allOpen ? 'Закрыть всё' : 'Открыть всё'}
     </Button>}
-    {!auxiliaryOnly && desktopChrome && fullscreen.active && <Button type="button" variant="subtle" onClick={openShortcutHelp}>Все клавиши</Button>}
   </Stack> : null;
 
   const selectedGroupLabels = selectedGroupPaths && <Text className="viewer-hide-group-path" size="xs" lineClamp={2}
