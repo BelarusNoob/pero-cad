@@ -570,7 +570,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     }
 
     const desktopTree = page.getByRole('group', { name: 'Детали редакции', exact: true });
-    await desktopTree.locator('.part-options button').first().click();
+    await desktopTree.locator('[data-part-select]:enabled').first().click();
     await page.locator('.selected-part').waitFor();
     await revealDesktopSection(page, 'Проект');
     const downloading = page.waitForEvent('download');
@@ -630,7 +630,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     await page.locator('.details-button').click();
     const details = page.getByRole('dialog', { name: 'Детали редакции', exact: true });
     if (b3dReferenceCurves) await details.getByRole('button', { name: /Опорный контур/u }).click();
-    else await details.locator('.part-options button').first().click();
+    else await details.locator('[data-part-select]:enabled').first().click();
     await details.waitFor({ state: 'hidden' });
     await page.locator('.selected-part').waitFor();
     if (b3dReferenceCurves) await model.and(page.locator('[data-selected-part="b3d-906"]')).waitFor();

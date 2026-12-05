@@ -227,13 +227,38 @@ async function checkRoomEnvironment(page, model, scene) {
   assert.ok(environment.some(part => part.role === 'room-wall') && environment.some(part => part.role === 'room-floor'));
   const view = await revealDesktopSection(page, 'Вид');
   const toggle = view.getByRole('switch', { name: 'Окружение помещения', exact: true });
+  const tree = page.getByRole('button', { name: 'Структура модели', exact: true });
+  if (await tree.getAttribute('aria-expanded') === 'true') await tree.click();
+  await tree.and(page.locator('[aria-expanded="false"]')).waitFor();
   await toggle.waitFor({ timeout: 5000 });
+  await toggle.hover();
+  await toggle.focus();
   assert.equal(await toggle.isChecked(), true);
   const visible = count => model.and(page.locator(`[data-filter-visible-parts="${count}"]`)).waitFor();
   await visible(parts.length);
   const canvas = model.locator('canvas').first();
   const original = await canvas.elementHandle();
-  const before = await canvas.screenshot({ animations: 'disabled' });
+  async function renderedFrame() {
+    // Состояние дерева меняется до эффекта, который рисует новую видимость в WebGL.
+    await canvas.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    return canvas.screenshot({ animations: 'disabled' });
+  }
+  let before = await renderedFrame();
+  let stable = false;
+  for (let attempt = 0; attempt < 8 && !stable; attempt++) {
+    const frame = await renderedFrame();
+    stable = before.equals(frame);
+    before = frame;
+  }
+  assert.ok(stable, 'Исходный 3D-кадр стабилен перед проверкой окружения.');
+  async function waitForFrame(matches, message) {
+    let difference;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      difference = await pixelDifference(page, before, await renderedFrame());
+      if (matches(difference)) return;
+    }
+    assert.fail(`${message} ${JSON.stringify(difference)}`);
+  }
   const glb = [];
   const observe = request => {
     if (new URL(request.url()).pathname.endsWith('/glb')) glb.push(request.url());
@@ -242,12 +267,10 @@ async function checkRoomEnvironment(page, model, scene) {
   try {
     await toggle.uncheck();
     await visible(parts.length - environment.length);
-    const hidden = await pixelDifference(page, before, await canvas.screenshot({ animations: 'disabled' }));
-    assert.ok(hidden.changed > 16, 'Отключение окружения меняет кадр.');
+    await waitForFrame(hidden => hidden.changed > 16, 'Отключение окружения меняет кадр.');
     await toggle.check();
     await visible(parts.length);
-    const restored = await pixelDifference(page, before, await canvas.screenshot({ animations: 'disabled' }));
-    assert.ok(restored.changed <= restored.pixels * .001 && restored.meanRgbDelta <= .015,
+    await waitForFrame(restored => restored.changed <= restored.pixels * .001 && restored.meanRgbDelta <= .015,
       'Повторное включение восстанавливает вид помещения.');
     assert.ok(await canvas.evaluate((current, initial) => current === initial, original));
     assert.deepEqual(glb, []);
