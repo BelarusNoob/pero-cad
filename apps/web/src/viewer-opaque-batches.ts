@@ -21,6 +21,7 @@ type InstanceBatch = { kind: 'instanced'; mesh: T.InstancedMesh<T.BufferGeometry
 type Batch = MergedBatch | InstanceBatch;
 
 export interface ViewerOpaqueBatches {
+  readonly sourceLayerVersion: number;
   setEnabled(enabled: boolean): void;
   setReceiveShadow(receive: boolean): void;
   update(mesh: T.Mesh): void;
@@ -244,13 +245,19 @@ export function createViewerOpaqueBatches(parent: T.Object3D, meshes: readonly T
   let enabled = false;
   let receiveShadow = false;
   let closed = false;
+  let sourceLayerVersion = 0;
+  function setSourceMask(source: Source, mask: number) {
+    if (source.mesh.layers.mask === mask) return;
+    source.mesh.layers.mask = mask;
+    sourceLayerVersion++;
+  }
+
   function updateSource(source: Source) {
     const { mesh, batch } = source;
     const active = enabled && mesh.geometry === source.geometry && mesh.material === batch.mesh.material && insideParent(mesh, parent, true);
     if (active === source.active) return;
     source.active = active;
-    if (active) mesh.layers.set(opaqueBatchSourceLayer);
-    else mesh.layers.mask = source.layerMask;
+    setSourceMask(source, active ? 1 << opaqueBatchSourceLayer : source.layerMask);
     if (batch.kind === 'merged') batch.dirty = true;
   }
 
@@ -285,6 +292,7 @@ export function createViewerOpaqueBatches(parent: T.Object3D, meshes: readonly T
   }
 
   return {
+    get sourceLayerVersion() { return sourceLayerVersion; },
     setEnabled(next) {
       if (closed || next === enabled) return;
       enabled = next;
@@ -329,7 +337,7 @@ export function createViewerOpaqueBatches(parent: T.Object3D, meshes: readonly T
     close() {
       if (closed) return;
       closed = true;
-      for (const source of sources.values()) source.mesh.layers.mask = source.layerMask;
+      for (const source of sources.values()) setSourceMask(source, source.layerMask);
       for (const batch of batches) {
         batch.mesh.removeFromParent();
         if (batch.kind === 'instanced') batch.mesh.dispose();

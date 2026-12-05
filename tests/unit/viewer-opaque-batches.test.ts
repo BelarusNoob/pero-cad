@@ -177,6 +177,57 @@ it('отсекает крупные копии при приближении к�
   batches.close();
 });
 
+it('обновляет версию при смене исходных слоёв независимо от отсечения прокси', () => {
+  const { parent, material, meshes, copies } = fixture(true);
+  const batches = createViewerOpaqueBatches(parent, meshes);
+  if (!batches) throw Error('Крупные копии общей геометрии не объединены.');
+  const [instanced] = copies();
+  if (!(instanced instanceof T.InstancedMesh)) throw Error('Ожидался InstancedMesh.');
+  const wide = new T.OrthographicCamera(-14, 14, 14, -14, .1, 20);
+  const closeup = new T.OrthographicCamera(-1, 1, 1, -1, .1, 20);
+  wide.position.set(12, 0, 3);
+  closeup.position.set(15, 0, 3);
+
+  const initialVersion = batches.sourceLayerVersion;
+  batches.setEnabled(true);
+  expect(meshes.every(mesh => mesh.layers.mask === 1 << opaqueBatchSourceLayer)).toBe(true);
+  const activeVersion = batches.sourceLayerVersion;
+  expect(activeVersion).toBeGreaterThan(initialVersion);
+  batches.flush(wide);
+  expect(instanced.count).toBe(9);
+  batches.flush(closeup);
+  expect(instanced.count).toBe(1);
+  batches.setEnabled(true);
+  batches.setReceiveShadow(true);
+  batches.update(meshes[0]);
+  expect(batches.sourceLayerVersion).toBe(activeVersion);
+
+  meshes[0].material = material.clone();
+  batches.update(meshes[0]);
+  const changedVersion = batches.sourceLayerVersion;
+  expect(changedVersion).toBeGreaterThan(activeVersion);
+  expect(meshes[0].layers.mask).toBe(1);
+  batches.update(meshes[0]);
+  expect(batches.sourceLayerVersion).toBe(changedVersion);
+  meshes[0].material = material;
+  batches.update(meshes[0]);
+  expect(batches.sourceLayerVersion).toBeGreaterThan(changedVersion);
+  expect(meshes[0].layers.mask).toBe(1 << opaqueBatchSourceLayer);
+
+  const beforeDisable = batches.sourceLayerVersion;
+  batches.setEnabled(false);
+  expect(batches.sourceLayerVersion).toBeGreaterThan(beforeDisable);
+  expect(meshes.every(mesh => mesh.layers.mask === 1)).toBe(true);
+  batches.setEnabled(true);
+  const beforeClose = batches.sourceLayerVersion;
+  batches.close();
+  const closedVersion = batches.sourceLayerVersion;
+  expect(closedVersion).toBeGreaterThan(beforeClose);
+  expect(meshes.every(mesh => mesh.layers.mask === 1)).toBe(true);
+  batches.close();
+  expect(batches.sourceLayerVersion).toBe(closedVersion);
+});
+
 it('оставляет крупные копии с зеркалом, сдвигом осей или отдельным ресурсом исходными мешами', () => {
   const { parent, material, geometry, meshes, copies } = fixture(true);
   meshes[0].scale.x = -1;

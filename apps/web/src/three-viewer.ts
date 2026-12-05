@@ -116,6 +116,7 @@ type FixedMeasurements = { captions: { text: string; box: ScreenRect }[]; stroke
 const noPendingPlacements: readonly PlacementHint[] = [];
 const maxFixedLabelOffset = 48;
 const minRayCandidateMeshes = 128;
+const opaqueSourceMask = 1 << opaqueBatchSourceLayer;
 const xrayOpacity = .22;
 
 function staticModelNode(node: T.Object3D) {
@@ -330,6 +331,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let recordsByLine = new Map<T.Object3D, PartLine>();
   let recordsByPart = new Map<string, (PartMesh | PartLine)[]>();
   let model: T.Object3D | undefined;
+  let modelRenderList: { cameraMask: number; sourceLayerVersion: number | undefined; children: T.Object3D[] } | undefined;
   let staticModelInstalled = false;
   let worldMatricesCurrent = false;
   let opaqueBatches: ViewerOpaqueBatches | undefined;
@@ -516,6 +518,28 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (hasFrameWork()) requestFrame();
   }
 
+  function renderChildren(root: T.Object3D) {
+    const cameraMask = camera.layers.mask;
+    const sourceLayerVersion = opaqueBatches?.sourceLayerVersion;
+    if (modelRenderList?.cameraMask === cameraMask && modelRenderList.sourceLayerVersion === sourceLayerVersion)
+      return modelRenderList.children;
+
+    const children: T.Object3D[] = [];
+    const omitOpaqueSources = sourceLayerVersion !== undefined && (cameraMask & opaqueSourceMask) === 0;
+    function append(node: T.Object3D) {
+      if (node.visible === false) return;
+      const { constructor } = node;
+      // Вложенный Group с ненулевым порядком сохраняет свой исходный проход.
+      if (constructor === T.Object3D || constructor === T.Group && node.renderOrder === 0 ||
+          omitOpaqueSources && constructor === T.Mesh && node.layers.mask === opaqueSourceMask) {
+        for (const child of node.children) append(child);
+      } else children.push(node);
+    }
+    for (const child of root.children) append(child);
+    modelRenderList = { cameraMask, sourceLayerVersion, children };
+    return children;
+  }
+
   function renderNow(cameraOnly = false) {
     cameraDirty = false;
     if (opaqueBatches) {
@@ -541,10 +565,17 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     // Three.js обновляет матрицы камеры отдельно от матриц сцены.
     world.matrixWorldAutoUpdate = !reuseWorldMatrices;
     worldMatricesCurrent = false;
+    if (!reuseWorldMatrices) modelRenderList = undefined;
+    const renderModel = reuseWorldMatrices ? model : undefined;
+    const originalChildren = renderModel?.children;
     try {
+      if (renderModel) renderModel.children = renderChildren(renderModel);
       renderer.render(world, camera);
       worldMatricesCurrent = true;
-    } finally { world.matrixWorldAutoUpdate = true; }
+    } finally {
+      if (renderModel && originalChildren) renderModel.children = originalChildren;
+      world.matrixWorldAutoUpdate = true;
+    }
     if (frameRequest === undefined && hasFrameWork()) requestFrame();
     const context = overlay.getContext('2d');
     if (!context) return;
@@ -1316,6 +1347,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (staticGraph) next.traverse(object => { object.matrixAutoUpdate = false; });
     fixLocalMatrix(root);
     model = root;
+    modelRenderList = undefined;
     staticModelInstalled = staticGraph;
     rayCandidates = undefined;
     rayBoundsPrepared = false;
@@ -1891,6 +1923,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       opaqueBatches = undefined;
       outlineBatches?.close();
       outlineBatches = undefined;
+      modelRenderList = undefined;
       rayCandidates = undefined;
       for (const preview of previews.values()) preview.dispose();
       previews.clear();
