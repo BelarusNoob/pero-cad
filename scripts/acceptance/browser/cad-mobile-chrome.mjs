@@ -114,6 +114,20 @@ async function fitPage(page, width) {
   assert.deepEqual(measure, [width, width], `Нет горизонтального переполнения при ширине ${width} px.`);
 }
 
+async function checkPartMenu(page, partName) {
+  const menu = page.getByRole('menu', { name: 'Действия с деталью ' + partName, exact: true });
+  await menu.waitFor();
+  assert.notEqual(await menu.getAttribute('data-menu-dropdown'), null, 'Контекстное меню детали открывается на Mantine.');
+  assert.equal(await menu.getByRole('menuitem', { name: /^Настроить движение/u }).count(), 0);
+  await menu.getByRole('menuitem', { name: 'Открыть', exact: true }).waitFor();
+  const clipped = await menu.evaluate(element => [...element.querySelectorAll('[role="menuitem"]')].filter(item => {
+    const box = item.getBoundingClientRect();
+    return !item.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  }).map(item => item.textContent));
+  assert.deepEqual(clipped, [], 'Команды меню видны и доступны сразу после выбора детали.');
+  return menu;
+}
+
 async function snapshotBesideFit(scope) {
   const views = scope.getByRole('group', { name: 'Ракурсы модели', exact: true });
   const fit = views.getByRole('button', { name: 'Вписать модель', exact: true });
@@ -459,8 +473,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await search.fill(parts[0].name);
     await partTree.getByRole('button', { name: parts[0].name, exact: true }).click();
     await model.and(page.locator('[data-selected-part="left"]')).waitFor();
-    const partMenu = page.getByRole('menu', { name: 'Действия с деталью ' + parts[0].name, exact: true });
-    await partMenu.waitFor();
+    const partMenu = await checkPartMenu(page, parts[0].name);
     await page.keyboard.press('Escape');
     await partMenu.waitFor({ state: 'hidden' });
     assert.ok(await partTree.isVisible(), 'Выбор детали и Escape из её меню сохраняют дерево.');
@@ -825,11 +838,14 @@ try {
   await details.waitFor({ state: 'hidden' });
   const selectedModel = model.and(page.locator('[data-selected-part="left"]'));
   await selectedModel.waitFor();
-  const partMenu = page.locator('.part-context');
-  await partMenu.waitFor();
-  await page.keyboard.press('Escape');
+  const partMenu = await checkPartMenu(page, parts[0].name);
+  await capture('part-menu-320');
+  await partMenu.getByRole('menuitem', { name: 'Открыть', exact: true }).tap();
   await partMenu.waitFor({ state: 'hidden' });
+  await page.getByRole('status').filter({ hasText: 'Открыто 1 из 1' }).waitFor({ state: 'attached' });
   const card = page.locator('.selected-part');
+  await card.getByRole('button', { name: 'Закрыть', exact: true }).tap();
+  await page.getByRole('status').filter({ hasText: 'Открыто 0 из 1' }).waitFor({ state: 'attached' });
   const hidePart = card.getByRole('button', { name: 'Скрыть деталь', exact: true });
   const selectedLight = await expectViewportHelpClear(canvas, true);
   await hidePart.tap({ trial: true });

@@ -26,8 +26,6 @@ import { ImportMachiningNotice } from './ImportMachiningNotice';
 import type { PartLabelCandidate } from './label-scan-types';
 import { ModelAssignments } from './ModelAssignments';
 import { ModelToolsAside, ModelWorkspaceLayout } from './ModelWorkspaceLayout';
-import { MotionSettings } from './MotionSettings';
-import type { ImportMotionSetting } from './MotionSettings';
 import { useCommentFocus } from './review-comments';
 import { OwnerReviewComments } from './ReviewComments';
 import { PartDrawingDialog } from './PartDrawingDialog';
@@ -37,7 +35,7 @@ import type { ProductionChecksControls } from './ProductionChecksDialog';
 import { ProductionSheetDialog } from './ProductionSheetDialog';
 import { revisionNumber } from './format';
 import { Brand } from './ProjectList';
-import type { Part, Scene } from './types';
+import type { Scene } from './types';
 import { loadModelView } from './Workspace';
 import type { CompactWorkspaceActions } from './ModelView';
 import type { NativeSourceRead } from './ViewerTools';
@@ -56,10 +54,7 @@ type CadRevision = { id: string; number: number; createdAt: string; sourceName: 
 type CadProject = CadProjectSummary & { error: string | null; revisions: CadRevision[] };
 const nativeReadFlags = { 'native-motions': 'nativeMotionsRead', 'native-camera': 'nativeCameraRead' } as const;
 type NativeReadKind = keyof typeof nativeReadFlags;
-type CadRevisionEdit = { kind: 'appearance'; changes: DecorChange[] } |
-  { kind: 'motions'; targetId: string; motion: ImportMotionSetting | null } | { kind: NativeReadKind };
-type OwnerMotionActions = { editable: boolean; busy: boolean; nativeMotionRead?: NativeSourceRead;
-  onSave: (targetId: string, setting: ImportMotionSetting | null) => Promise<boolean> };
+type CadRevisionEdit = { kind: 'appearance'; changes: DecorChange[] } | { kind: NativeReadKind };
 type NativeReadStatus = { status: 'reading' | 'done' } | { status: 'error'; message: string };
 
 const statusLabels: Record<ImportStatus, string> = {
@@ -354,7 +349,7 @@ type TextureEditor = {
   onConflict: () => void;
 };
 
-function CadRevisionView({ projectId, revision, dark, appearance, motions, nativeCameraRead, textureEditor, checks, onExpired, focusPartId,
+function CadRevisionView({ projectId, revision, dark, appearance, nativeMotionRead, nativeCameraRead, textureEditor, checks, onExpired, focusPartId,
   focusPartKey, scan, scanAction, compactWorkspace, compactActions, sidebarNotices, sidebarComments }: {
   projectId: string; revision: CadRevision; dark: boolean; onExpired: SessionExpired;
   compactWorkspace: boolean;
@@ -366,7 +361,7 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, nativ
   focusPartKey?: number;
   scan?: { onPick: (part: PartLabelCandidate) => void; onClose: () => void; focusAfterClose: () => HTMLButtonElement | null };
   appearance?: Omit<OwnerDecorActions, 'mode' | 'saved'>;
-  motions?: OwnerMotionActions;
+  nativeMotionRead?: NativeSourceRead;
   nativeCameraRead?: NativeSourceRead;
   textureEditor?: TextureEditor;
   checks?: ProductionChecksControls;
@@ -381,7 +376,6 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, nativ
   const base = useArchivedTextures(archive.data, readImage);
   const editor = useOwnerDecor(appearance && { ...appearance, editable: appearance.editable && !!archive.data && !archive.error,
     mode: 'import', saved: archive.data?.overrides ?? [] }, onExpired, base.textures);
-  const [motionTarget, setMotionTarget] = useState<{ part: Part; motionId?: string }>();
   const commentView = useCommentFocus();
   const checksPanel = checks && <ProductionChecksDialog projectId={projectId} revision={revision}
     scene={model.data} onExpired={onExpired} {...checks} />;
@@ -408,14 +402,10 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, nativ
         viewportActions={(compactWorkspace || scanAction) && <Group gap={6} className="cad-viewport-utilities" data-viewport-obstacle>
           {compactWorkspace && <>{comments}{notices}</>}{scanAction}
         </Group>}
-        nativeMotionRead={motions?.nativeMotionRead} nativeCameraRead={model.data.referenceView ? undefined : nativeCameraRead}
-        onMotionSettings={motions?.editable && !motions.busy && !editor.panel
-          ? (part, motionId) => setMotionTarget({ part, motionId }) : undefined}
+        nativeMotionRead={nativeMotionRead} nativeCameraRead={model.data.referenceView ? undefined : nativeCameraRead}
         reviewComment={{ active: commentView.active }} />
     </Suspense>
     {editor.panel}
-    {motions?.editable && motionTarget && <MotionSettings {...motionTarget} scene={model.data}
-      busy={motions.busy} onSave={motions.onSave} onClose={() => setMotionTarget(undefined)} />}
     {textureEditor && <CadTextureFolder<CadProject> projectId={projectId} baseRevisionId={revision.id} scene={model.data}
       onExpired={onExpired} {...textureEditor} />}
   </>;
@@ -621,13 +611,6 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
     };
   }
 
-  async function saveMotion(targetId: string, motion: ImportMotionSetting | null) {
-    try { return await saveRevision({ kind: 'motions', targetId, motion }); }
-    catch (failure) {
-      if (failure instanceof ApiError && failure.status === 409) info.refresh();
-      throw failure;
-    }
-  }
   function closeOwnerActions() {
     actionOrigin.current = null;
     setToolsOpen(false);
@@ -819,8 +802,7 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
     {project.status === 'failed' && <p className="cad-status cad-import-error" role="alert">{project.error || 'Не удалось подготовить 3D-модель.'}</p>}
     {savedRevision && revision?.number === savedRevision.number && <p className="cad-status" role="status">
       {savedRevision.kind === 'native-camera' ? 'Ракурс БАЗИС восстановлен' : savedRevision.kind === 'native-motions'
-        ? 'Движения из БАЗИС добавлены' : savedRevision.kind === 'motions'
-          ? 'Движение сохранено' : savedRevision.kind === 'texture-folder' ? 'Текстуры сохранены' : 'Декоры сохранены'}
+        ? 'Движения из БАЗИС добавлены' : savedRevision.kind === 'texture-folder' ? 'Текстуры сохранены' : 'Декоры сохранены'}
       {' в редакции '}{revisionNumber(savedRevision.number)}.
     </p>}
     {info.error && <CadReadError message={info.error} onRetry={() => info.refresh()} />}
@@ -847,7 +829,7 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
           } : undefined}
           appearance={isCurrent ? { editable: editable && !texturesOpen, busy: mutation.busy,
             onSave: changes => saveRevision({ kind: 'appearance', changes }), onStale: () => info.refresh() } : undefined}
-          motions={isCurrent ? { editable: editable && !texturesOpen, busy: mutation.busy, onSave: saveMotion, nativeMotionRead } : undefined}
+          nativeMotionRead={isCurrent ? nativeMotionRead : undefined}
           nativeCameraRead={isCurrent ? nativeCameraRead : undefined}
           textureEditor={texturesOpen ? { initialFolder: textureScope.folder, compact, trackRequest: trackReviewRequest,
             onClose: closeTextures, onSaved: saveTextures, onConflict: () => info.refresh() } : undefined} /> :

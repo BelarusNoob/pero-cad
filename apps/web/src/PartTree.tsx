@@ -39,7 +39,7 @@ export function PartTree({ scene, compact, selected, visible, hiddenParts, hidde
   hiddenParts: ReadonlySet<string>;
   hiddenGroups: ReadonlySet<string>;
   hiddenEnvironment?: ReadonlySet<string>;
-  onSelect: (part: Part) => void;
+  onSelect: (part: Part, opener: HTMLButtonElement) => void;
   onPartVisibility: (id: string, shown: boolean) => void;
   onGroupVisibility: (id: string, shown: boolean) => void;
 }) {
@@ -82,7 +82,7 @@ export function PartTree({ scene, compact, selected, visible, hiddenParts, hidde
             return <div {...elementProps} className={elementProps.className + ' part-tree-row'}>
               <button type="button" className="part-tree-select" data-part-select aria-label={item.part.name}
                 aria-describedby={numberId} aria-pressed={selected === item.part.id} disabled={!shown} {...drawerEscape}
-                onClick={event => { event.stopPropagation(); onSelect(item.part); }}>
+                onClick={event => { event.stopPropagation(); onSelect(item.part, event.currentTarget); }}>
                 <span className="part-tree-item">
                   <small id={numberId}>№{item.number}</small>
                   <span>{item.part.name}</span>
