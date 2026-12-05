@@ -1,4 +1,4 @@
-import { Checkbox, TextInput, Tree, useTree } from '@mantine/core';
+import { ActionIcon, Button, Checkbox, Text, TextInput, Tree, useTree } from '@mantine/core';
 import { Check, ChevronRight, EyeOff, Search } from 'lucide-react';
 import { useId, useMemo, useState } from 'react';
 import { buildPartTree, filterPartTree } from './part-tree';
@@ -58,13 +58,13 @@ export function PartTree({ scene, compact, selected, visible, hiddenParts, hidde
   });
   const drawerEscape = compact ? { 'data-mantine-stop-propagation': 'true' } : undefined;
 
-  return <div className="viewer-part-tree">
+  return <div className="viewer-part-tree" data-compact={compact || undefined}>
     <TextInput aria-label="Поиск деталей" placeholder="Номер или название" value={query} size="sm"
       leftSection={<Search size={16} aria-hidden="true" />} {...drawerEscape}
       onChange={event => setQuery(event.currentTarget.value)} />
     {result.nodes.length === 0 ? <p className="muted" role="status">Детали не найдены.</p> :
       <Tree aria-label="Дерево деталей" data={result.nodes} tree={tree} levelOffset="sm" className="part-tree"
-        expandOnClick={!searching} expandOnSpace={false} allowRangeSelection={false} onKeyDown={event => {
+        expandOnClick={false} expandOnSpace={false} allowRangeSelection={false} onKeyDown={event => {
           if (event.key !== 'Enter' && event.key !== ' ') return;
           if (!(event.target instanceof HTMLElement) || event.target.getAttribute('role') !== 'treeitem') return;
           const value = event.target.dataset.value;
@@ -79,16 +79,18 @@ export function PartTree({ scene, compact, selected, visible, hiddenParts, hidde
             const locallyShown = !hiddenParts.has(item.part.id);
             const hiddenWithEnvironment = hiddenEnvironment?.has(item.part.id);
             const numberId = `${id}-${item.ordinal}`;
+            const active = selected === item.part.id;
             return <div {...elementProps} className={elementProps.className + ' part-tree-row'}>
-              <button type="button" className="part-tree-select" data-part-select aria-label={item.part.name}
-                aria-describedby={numberId} aria-pressed={selected === item.part.id} disabled={!shown} {...drawerEscape}
+              <Button type="button" className="part-tree-select" data-part-select size={compact ? 'sm' : 'xs'} px={8}
+                variant={active ? 'light' : 'subtle'} justify="space-between"
+                aria-label={item.part.name} aria-describedby={numberId} aria-pressed={active} disabled={!shown} {...drawerEscape}
+                rightSection={active ? <Check size={14} aria-hidden="true" /> : !shown ? <EyeOff size={14} aria-hidden="true" /> : undefined}
                 onClick={event => { event.stopPropagation(); onSelect(item.part, event.currentTarget); }}>
                 <span className="part-tree-item">
-                  <small id={numberId}>№{item.number}</small>
+                  <small id={numberId} className="part-tree-number">№{item.number}</small>
                   <span>{item.part.name}</span>
                 </span>
-                {selected === item.part.id ? <Check size={14} aria-hidden="true" /> : !shown ? <EyeOff size={14} aria-hidden="true" /> : null}
-              </button>
+              </Button>
               <label className="part-tree-visibility" onClick={event => event.stopPropagation()}>
                 <Checkbox size={compact ? 'sm' : 'xs'} checked={locallyShown && !hiddenWithEnvironment}
                   indeterminate={locallyShown && !shown && !hiddenWithEnvironment} disabled={hiddenWithEnvironment}
@@ -100,8 +102,15 @@ export function PartTree({ scene, compact, selected, visible, hiddenParts, hidde
           const groupId = item.groupId;
           const hiddenWithEnvironment = hiddenBranches?.has(item.value);
           const locallyShown = groupId !== undefined && !hiddenGroups.has(groupId);
-          return <div {...elementProps} className={elementProps.className + ' part-tree-row part-tree-branch'} data-open={expanded || undefined}>
-            <span className={`part-tree-branch-name${hiddenWithEnvironment ? ' muted' : ''}`}><ChevronRight size={14} aria-hidden="true" />{item.label}</span>
+          return <div {...elementProps} className={elementProps.className + ' part-tree-row part-tree-branch'}>
+            <ActionIcon type="button" variant="subtle" size={compact ? 44 : 34} className="part-tree-toggle"
+              aria-label={(expanded ? 'Свернуть ' : 'Раскрыть ') + item.label} aria-expanded={expanded}
+              disabled={searching} {...drawerEscape} onClick={event => {
+                event.stopPropagation();
+                tree.toggleExpanded(item.value);
+              }}><ChevronRight size={16} aria-hidden="true" /></ActionIcon>
+            <Text component="span" size={compact ? 'sm' : 'xs'} c={hiddenWithEnvironment ? 'dimmed' : undefined}
+              className="part-tree-branch-name">{item.label}</Text>
             {groupId !== undefined && <label className="part-tree-visibility" onClick={event => event.stopPropagation()}>
               <Checkbox size={compact ? 'sm' : 'xs'} checked={locallyShown && !hiddenWithEnvironment}
                 indeterminate={locallyShown && partVisibility.has(item.value) && !hiddenWithEnvironment} disabled={hiddenWithEnvironment}

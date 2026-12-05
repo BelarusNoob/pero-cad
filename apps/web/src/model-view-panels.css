@@ -57,7 +57,7 @@
   overflow: visible;
 }
 
-.viewer-panel-drawer .part-options button {
+.viewer-panel-drawer .part-options > .viewer-compact-details button {
   min-height: 44px;
   padding: 6px 8px;
   font-size: 14px;
@@ -83,34 +83,60 @@
 }
 
 .viewer-part-tree {
+  --part-tree-action-size: 34px;
   display: grid;
   min-width: 0;
   gap: 7px;
 }
+.viewer-part-tree[data-compact] { --part-tree-action-size: 44px; }
 
 .part-tree .part-tree-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   min-width: 0;
   align-items: center;
+  gap: 4px;
   padding-inline-start: min(42px, var(--label-offset, 0px));
   border-radius: 6px;
 }
 
-.part-tree-branch { min-height: 34px; cursor: pointer; }
-.part-tree-branch:hover { background: var(--hover); }
-.part-tree-branch-name, .part-tree-item {
+.part-tree .part-tree-branch {
+  grid-template-columns: var(--part-tree-action-size) minmax(0, 1fr) auto;
+  min-block-size: var(--part-tree-action-size);
+}
+.part-tree-branch-name { min-inline-size: 0; overflow-wrap: anywhere; }
+.part-tree-toggle[aria-expanded='true'] svg { transform: rotate(90deg); }
+.part-tree-select {
+  min-inline-size: 0;
+  min-block-size: var(--part-tree-action-size);
+  height: auto;
+  padding-block: 6px;
+}
+.part-tree-select .mantine-Button-label {
+  flex: 1;
+  min-inline-size: 0;
+  height: auto;
+  text-align: start;
+  white-space: normal;
+  line-height: 1.35;
+}
+.part-tree-item {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
-  min-width: 0;
+  min-inline-size: 0;
   overflow-wrap: anywhere;
 }
-
-.part-tree-branch-name svg, .part-tree-select > svg { flex: 0 0 auto; }
-.part-tree-branch[data-open] .part-tree-branch-name svg { transform: rotate(90deg); }
-.part-tree-item small { color: var(--muted); font-variant-numeric: tabular-nums; }
-.part-tree-visibility { display: grid; width: 34px; min-height: 34px; place-items: center; cursor: pointer; }
+.part-tree-item > span { min-inline-size: 0; }
+.part-tree-number { flex: none; max-inline-size: min(40%, 12ch); color: var(--muted); font-variant-numeric: tabular-nums; }
+.part-tree-visibility {
+  display: grid;
+  inline-size: var(--part-tree-action-size);
+  min-block-size: var(--part-tree-action-size);
+  place-items: center;
+  cursor: pointer;
+}
+.part-tree-visibility .mantine-Checkbox-inner { margin-inline-start: 0; }
 
 .viewer-popover.viewer-tools-popover {
   width: min(320px, calc(100% - 22px));
@@ -312,8 +338,6 @@
 .viewer-compact-panel .mantine-Button-root { min-height: 44px; }
 .viewer-compact-panel :is(.viewer-back-thickness input, .viewer-hide-criteria .mantine-Accordion-control) { min-height: 44px; }
 .viewer-compact-panel .mantine-Button-label { white-space: normal; }
-.viewer-compact-panel .part-tree-visibility { width: 44px; min-height: 44px; }
-.viewer-compact-panel .part-tree-branch { min-height: 44px; }
 .viewer-compact-panel .viewer-explosion-slider { padding-block: 9px; }
 .viewer-compact-tabs .mantine-Tabs-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .viewer-compact-tabs .mantine-Tabs-tab { justify-content: center; min-height: 44px; padding: 5px 6px; }
@@ -354,8 +378,6 @@
   .model-body .part-context { overflow: auto; overscroll-behavior: contain; }
   .model-body :is(.layers-button, .fastener-highlight-button, .viewer-tools-trigger) { min-width: 44px; }
   .model-body :is(.layers-button, .details-button, .fastener-highlight-button, .viewer-tools-trigger) { min-height: 44px; }
-  .viewer-panel-drawer .part-tree-visibility { width: 44px; min-height: 44px; }
-  .viewer-panel-drawer .part-tree-branch { min-height: 44px; }
   .viewer-panel-drawer .viewer-tools-panel button { min-height: 44px; }
   .viewer-panel-drawer .viewer-explosion-slider { padding-block: 9px; }
 }

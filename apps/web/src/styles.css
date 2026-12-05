@@ -184,9 +184,9 @@ svg { flex-shrink: 0; }
 .layer-option input { accent-color: var(--accent); }
 .part-options, .layer-options { max-height: min(43vh, 300px); }
 .assembly-layers { border-top: 1px solid var(--line); margin-top: 5px; padding-top: 5px; }
-.part-options button { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 7px; min-height: 35px; padding: 6px; border-radius: 5px; color: var(--text); background: transparent; font-size: 12px; text-align: left; }
-.part-options button:not(:disabled):hover { background: var(--hover); }
-.part-options button:disabled { color: var(--quiet); }
+.part-options > .viewer-compact-details button { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 7px; min-height: 35px; padding: 6px; border-radius: 5px; color: var(--text); background: transparent; font-size: 12px; text-align: left; }
+.part-options > .viewer-compact-details button:not(:disabled):hover { background: var(--hover); }
+.part-options > .viewer-compact-details button:disabled { color: var(--quiet); }
 .viewport-footer { position: absolute; z-index: 3; inset-inline: 11px 13px; bottom: 13px; display: flex;
   flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; }
 .viewport-footer .view-segment { align-self: center; }
