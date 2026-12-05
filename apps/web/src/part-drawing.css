@@ -51,4 +51,5 @@
 
 @media (max-width: 47.99375em) {
   .part-drawing-controls { grid-template-columns: minmax(0, 1fr); }
+  .part-drawing-viewport[data-enlarged] .part-drawing-preview { min-width: max-content; }
 }

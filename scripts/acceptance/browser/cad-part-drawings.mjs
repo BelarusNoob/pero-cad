@@ -58,6 +58,52 @@ async function preview(page) {
   return dialog;
 }
 
+async function checkDrawingZoom(page, dialog, width, screenshotPath) {
+  const image = dialog.getByRole('img', { name: 'Чертёж детали', exact: true });
+  const drawingViewport = dialog.getByRole('region', { name: 'Область чертежа', exact: true });
+  const measure = () => drawingViewport.evaluate(viewport => {
+    const img = viewport.querySelector('img');
+    const imageBox = img.getBoundingClientRect();
+    const viewLeft = viewport.getBoundingClientRect().left + viewport.clientLeft;
+    return {
+      imageWidth: imageBox.width, clientWidth: viewport.clientWidth,
+      center: imageBox.left + imageBox.width / 2 - viewLeft,
+      scrollLeft: viewport.scrollLeft, scrollTop: viewport.scrollTop, scrollWidth: viewport.scrollWidth,
+      source: img.getAttribute('src'),
+    };
+  });
+  const readSvg = () => image.evaluate(async img => (await fetch(img.src)).text());
+  const fit = await measure();
+  const source = await readSvg();
+  const sheetWidth = Number(/<svg\b[^>]*\swidth="(\d+)"/u.exec(source)?.[1]);
+  assert.ok(sheetWidth > fit.clientWidth);
+  assert.match(fit.source, /^blob:/u);
+
+  await dialog.getByRole('button', { name: 'Увеличить чертёж', exact: true }).tap();
+  const fitButton = dialog.getByRole('button', { name: 'Вписать чертёж', exact: true });
+  await fitButton.waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const enlarged = await measure();
+  assert.ok(enlarged.imageWidth >= sheetWidth - 1,
+    `На ${width} px масштаб не меньше 1:1, получено ${enlarged.imageWidth} для листа ${sheetWidth}.`);
+  assert.ok(enlarged.scrollWidth > 2 * enlarged.clientWidth);
+  assert.ok(enlarged.center > 0 && enlarged.center < enlarged.clientWidth,
+    `На ${width} px центр листа виден сразу после увеличения.`);
+  assert.equal(enlarged.source, fit.source, 'Увеличение сохраняет адрес SVG.');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+
+  await drawingViewport.press('ArrowRight');
+  await page.waitForFunction(([viewport, before]) => viewport.scrollLeft > before, [await drawingViewport.elementHandle(), enlarged.scrollLeft]);
+  if (screenshotPath) await page.screenshot({ path: screenshotPath, animations: 'disabled' });
+  await fitButton.tap();
+  await dialog.getByRole('button', { name: 'Увеличить чертёж', exact: true }).waitFor();
+  const restored = await measure();
+  assert.deepEqual([restored.scrollLeft, restored.scrollTop], [0, 0]);
+  assert.ok(Math.abs(restored.imageWidth - fit.imageWidth) <= 1, 'Подгонка возвращает исходный масштаб.');
+  assert.equal(restored.source, fit.source, 'Подгонка сохраняет адрес SVG.');
+  assert.equal(await readSvg(), source, 'Масштабирование сохраняет содержимое исходного SVG.');
+}
+
 try {
   owner = await browser.newContext(mobile);
   await json(await owner.request.post(base + '/api/web/session', { data: { token: invite }, maxRedirects: 0 }), 200);
@@ -112,16 +158,8 @@ try {
     await mkdir(values['screenshots-dir'], { recursive: true });
     await page.screenshot({ path: join(values['screenshots-dir'], 'part-drawing-owner-320.png'), animations: 'disabled' });
   }
-  await ownerDialog.getByRole('button', { name: 'Увеличить чертёж', exact: true }).tap();
-  const drawingViewport = ownerDialog.getByRole('region', { name: 'Область чертежа', exact: true });
-  assert.ok(await drawingViewport.evaluate(element => element.scrollWidth > 2 * element.clientWidth));
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), mobile.viewport.width);
-  await drawingViewport.press('ArrowRight');
-  await page.waitForFunction(() => document.querySelector('[aria-label="Область чертежа"]')?.scrollLeft > 0);
-  if (values['screenshots-dir']) {
-    await page.screenshot({ path: join(values['screenshots-dir'], 'part-drawing-zoom-320.png'), animations: 'disabled' });
-  }
-  await ownerDialog.getByRole('button', { name: 'Вписать чертёж', exact: true }).tap();
+  await checkDrawingZoom(page, ownerDialog, mobile.viewport.width,
+    values['screenshots-dir'] && join(values['screenshots-dir'], 'part-drawing-zoom-320.png'));
   await page.keyboard.press('Escape');
   await ownerDialog.waitFor({ state: 'hidden' });
   await actions.and(page.locator(':focus')).waitFor();
@@ -160,6 +198,7 @@ try {
   await trigger.tap();
   const guestDialog = await preview(guestPage);
   await guestTools.waitFor({ state: 'hidden' });
+  await checkDrawingZoom(guestPage, guestDialog, 390);
   await guestPage.setViewportSize({ width: 1280, height: 800 });
   const toolsAside = guestPage.getByRole('complementary', { name: 'Инструменты модели', exact: true });
   await toolsAside.waitFor();
