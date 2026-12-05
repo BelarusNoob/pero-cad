@@ -554,7 +554,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       if (abort.signal.aborted) return;
       const moving = motionPlayer.advance(time);
       if (moving) updateMotionDisplay();
-      const addedOutlines = addOutlines();
+      // Совмещаем дорисовку контуров с изменением позы или выполняем её в покое.
+      const addedOutlines = (moving || motionPlayer.settled) && addOutlines();
       advanceCamera();
       if (cameraDirty || moving || addedOutlines || section?.pending()) {
         const change = addedOutlines || moving && cameraDirty ? undefined : moving ? 'motion' : cameraDirty ? 'camera' : undefined;

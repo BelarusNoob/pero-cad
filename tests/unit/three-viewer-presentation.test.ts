@@ -1436,6 +1436,37 @@ it('продолжает подготовку контуров после сре
   expect(f.frames.pending).toBe(0);
 });
 
+it('добавляет контуры готовой модели в первом кадре со сдвигом', async () => {
+  const display = { ...initial, selected: 'drawer' };
+  const f = fixture(false, false, true, scene, display);
+  await f.attach();
+  const { root, drawer } = f.full;
+  const countOutlines = () => {
+    let count = 0;
+    root.parent!.traverse(node => { if (node instanceof T.LineSegments) count++; });
+    return count;
+  };
+  expect(countOutlines()).toBe(0);
+  const depth = drawer.matrixWorld.elements[14];
+  vi.spyOn(performance, 'now').mockReturnValue(1_000);
+
+  hooks.render.mockClear();
+  f.viewer.setOptions({ ...display, motionTargets: new Map([['slide', 1]]) });
+  expect(hooks.render).not.toHaveBeenCalled();
+  f.frames.tick(999);
+  const early = { renders: hooks.render.mock.calls.length, outlines: countOutlines(),
+    depth: drawer.matrixWorld.elements[14], queued: f.frames.pending };
+
+  hooks.render.mockClear();
+  f.frames.tick(1_016);
+  expect(hooks.render).toHaveBeenCalledOnce();
+  expect(drawer.matrixWorld.elements[14]).toBeLessThan(depth);
+  const [outline] = drawer.children;
+  expect(outline).toBeInstanceOf(T.LineSegments);
+  expect(outline.matrixWorld.elements[14]).toBe(drawer.matrixWorld.elements[14]);
+  expect(early).toEqual({ renders: 0, outlines: 0, depth, queued: 1 });
+});
+
 it('обновляет контур, который линейка создала между кадрами при двух готовых точках', async () => {
   const panels = [
     createPart('native', 'module', [-450, -150, -10], [-150, 150, 10]),
@@ -1602,13 +1633,23 @@ it('начинает движение готовой модели в ближа�
   const beforeFrame = { renders: hooks.render.mock.calls.length, queued: f.frames.pending,
     materialWrites: writeMaterial.mock.calls.length, visibilityWrites: writeVisibility.mock.calls.length };
 
-  hooks.render.mockClear();
-  rendered.mockClear();
-  f.frames.tick(1_016);
-  expect(hooks.render).toHaveBeenCalledOnce();
-  expect(rendered.mock.lastCall).toBeDefined();
+  function tick(time: number) {
+    hooks.render.mockClear();
+    rendered.mockClear();
+    f.frames.tick(time);
+    return { renders: hooks.render.mock.calls.length, queued: f.frames.pending, depth: drawer.matrixWorld.elements[14] };
+  }
+
+  const stale = tick(999);
+  const atStart = tick(1_000);
+  const firstMotion = tick(1_016);
+  expect(firstMotion.renders).toBe(1);
   expect(rendered.mock.results[0].value.z).toBeLessThan(base.z);
   expect(f.onDimensions).not.toHaveBeenCalled();
+  const repeated = tick(1_016);
+
+  hooks.cameraStep.mockImplementationOnce(camera => { camera.position.x += .1; return true; });
+  expect(tick(1_016)).toEqual({ renders: 1, queued: 1, depth: firstMotion.depth });
 
   f.frames.tick(1_320);
   sameVector(position(drawer), base.clone().add(new T.Vector3(0, 0, -.3)));
@@ -1618,6 +1659,11 @@ it('начинает движение готовой модели в ближа�
   });
   expect(f.frames.pending).toBe(0);
   expect(beforeFrame).toEqual({ renders: 0, queued: 1, materialWrites: 0, visibilityWrites: 0 });
+  expect({ stale, atStart, repeated }).toEqual({
+    stale: { renders: 0, queued: 1, depth: base.z },
+    atStart: { renders: 0, queued: 1, depth: base.z },
+    repeated: { renders: 0, queued: 1, depth: firstMotion.depth },
+  });
 });
 
 it.each([

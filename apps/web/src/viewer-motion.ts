@@ -227,8 +227,10 @@ export class MotionPlayer {
       if (mechanism.start === undefined) continue;
       const fraction = Math.min(1, Math.max((now - mechanism.start) / duration, 0));
       const eased = fraction * fraction * (3 - 2 * fraction);
-      mechanism.value = fraction === 1 ? mechanism.target : mechanism.from + (mechanism.target - mechanism.from) * eased;
+      const value = fraction === 1 ? mechanism.target : mechanism.from + (mechanism.target - mechanism.from) * eased;
       if (fraction === 1) mechanism.start = undefined;
+      if (value === mechanism.value) continue;
+      mechanism.value = value;
       this.apply(mechanism);
       changed = true;
     }
