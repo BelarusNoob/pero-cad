@@ -83,18 +83,11 @@ jobs:
       - name: Install OCI transport
         run: bash scripts/ci/install-registry-tools.sh
       - id: load
-        name: Verify the archive bytes and load the exact OCI digest
+        name: Verify the archive and prepare Chromium and PostgreSQL in parallel
         env:
           EXPECTED_ARCHIVE_SHA256: ${{ needs.image.outputs.archive_sha256 }}
-        run: |
-          archive="$RUNNER_TEMP/web-oci/web.oci.tar"
-          [[ "$EXPECTED_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
-          printf '%s *%s\n' "$EXPECTED_ARCHIVE_SHA256" "$archive" | sha256sum --strict --check
-          node scripts/ci/registry.mjs load "$archive" pero-cad-web:ci "$GITHUB_SHA"
-      - name: Install Chromium and check the browser harness
-        env:
           ACCEPTANCE_SUITE: ${{ matrix.suite }}
-        run: bash scripts/ci/setup-web-browser.sh "$ACCEPTANCE_SUITE"
+        run: bash scripts/ci/prepare-web-browser.sh "$ACCEPTANCE_SUITE" --archive "$RUNNER_TEMP/web-oci/web.oci.tar" "$EXPECTED_ARCHIVE_SHA256"
       - name: Verify the shipped web runtime for pull requests
         if: matrix.suite == 'reference-images'
         run: bash scripts/ci/check-web-runtime.sh pero-cad-web:ci
@@ -102,7 +95,7 @@ jobs:
         env:
           VERIFIED_WEB_DIGEST: ${{ steps.load.outputs.digest }}
           ACCEPTANCE_SUITE: ${{ matrix.suite }}
-        run: bash scripts/ci/run-web-acceptance.sh pero-cad-web:ci "$VERIFIED_WEB_DIGEST" "$RUNNER_TEMP/pero-acceptance" "$ACCEPTANCE_SUITE"
+        run: bash scripts/ci/run-web-acceptance.sh pero-cad-web:ci "$VERIFIED_WEB_DIGEST" "$RUNNER_TEMP/pero-acceptance" "$ACCEPTANCE_SUITE" --postgres-preloaded
       - name: Collect bounded pull request diagnostics
         if: failure()
         run: bash scripts/ci/collect-web-diagnostics.sh "$RUNNER_TEMP/pero-acceptance" "$RUNNER_TEMP/pero-diagnostics"

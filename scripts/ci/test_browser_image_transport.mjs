@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { createRegistry, IMAGE_TYPE, registryRef, sha256, SOURCE } from './registry.mjs';
 
 const revision = 'a'.repeat(40);
@@ -214,7 +215,7 @@ test('матрица читает образ, а публикация завис
   assert.match(shardJob, /prepare-web-browser\.sh "[$]ACCEPTANCE_SUITE"/u);
   assert.match(preparation, /registry\.mjs pull-web\b/u);
   assert.match(shardJob, /needs\.image\.outputs\.digest/u);
-  assert.match(shardJob, /run-web-acceptance\.sh\s+[^\\\n]*"[$]ACCEPTANCE_SUITE"/u);
+  assert.match(shardJob, /run-web-acceptance\.sh\s+[^\\\n]*"[$]ACCEPTANCE_SUITE" --postgres-preloaded/u);
   for (const caller of [staging, production]) {
     assert.match(caller, /needs\.checks\.result == 'success' && needs\.website\.result == 'success'/u);
     assert.ok(caller.includes('web-digest: $' + '{{ needs.website.outputs.digest }}'));
@@ -226,7 +227,7 @@ test('fork PR проверяет локальный образ с правом �
   const [caller, browser] = await Promise.all(['pull-request', 'website-pull-request'].map(workflow));
   assert.match(caller, /uses: \.\/\.github\/workflows\/website-pull-request\.yml/u);
   assert.match(browser, /^permissions:\s*\n {2}contents: read$/mu);
-  assert.doesNotMatch(caller + browser, /packages:|id-token:|[a-z-]+:\s+write\b|docker .+login|registry\.mjs (?:prepare-web|pull-web|stage-web)\b|\bsecrets\.|\bgithub\.token|\bGITHUB_TOKEN\b/iu);
+  assert.doesNotMatch(caller + browser, /packages:|id-token:|[a-z-]+:\s+write\b|docker .+login|registry\.mjs (?:prepare-web|pull-web|stage-web)\b|\bsecrets\.|\bgithub\.token|\b(?:GH|GITHUB)_TOKEN\b/iu);
   const image = workflowJob(browser, 'image');
   const shards = workflowJob(browser, 'browser_shards');
   const gate = workflowJob(browser, 'browser');
@@ -255,12 +256,13 @@ test('fork PR проверяет локальный образ с правом �
   assert.match(download, /name: \$\{\{ needs\.image\.outputs\.artifact_name \}\}/u);
   assert.match(download, /path: \$\{\{ runner\.temp \}\}\/web-oci/u);
   assert.doesNotMatch(download, /github-token:|repository:|run-id:|pattern:/u);
+  const transport = workflowStep(shards, /\brun: bash scripts\/ci\/install-registry-tools\.sh\b/u);
   const load = workflowStep(shards, /^(?: {8})?id: load$/mu);
-  assert.ok(shards.indexOf(download) < shards.indexOf(load));
+  assert.ok(shards.indexOf(download) < shards.indexOf(transport) && shards.indexOf(transport) < shards.indexOf(load));
   assert.match(load, /EXPECTED_ARCHIVE_SHA256: \$\{\{ needs\.image\.outputs\.archive_sha256 \}\}/u);
-  assert.match(load, /registry\.mjs load "\$archive" pero-cad-web:ci "\$GITHUB_SHA"/u);
-  assert.match(shards, /setup-web-browser\.sh "\$ACCEPTANCE_SUITE"/u);
-  assert.match(shards, /ACCEPTANCE_SUITE: \$\{\{ matrix\.suite \}\}/u);
+  assert.match(load, /prepare-web-browser\.sh "\$ACCEPTANCE_SUITE"[ \t\\\r\n]+--archive "\$RUNNER_TEMP\/web-oci\/web\.oci\.tar" "\$EXPECTED_ARCHIVE_SHA256"/u);
+  assert.match(load, /ACCEPTANCE_SUITE: \$\{\{ matrix\.suite \}\}/u);
+  assert.doesNotMatch(shards, /\bsetup-web-browser\.sh\b/u);
   const runtime = workflowStep(shards, /\bcheck-web-runtime\.sh\b/u);
   const acceptance = workflowStep(shards, /\brun-web-acceptance\.sh\b/u);
   assert.equal((shards.match(/\bcheck-web-runtime\.sh\b/gu) ?? []).length, 1);
@@ -268,8 +270,8 @@ test('fork PR проверяет локальный образ с правом �
   assert.match(runtime, /check-web-runtime\.sh pero-cad-web:ci/u);
   assert.ok(shards.indexOf(load) < shards.indexOf(runtime) && shards.indexOf(runtime) < shards.indexOf(acceptance));
   assert.doesNotMatch(acceptance, /^        if: /mu);
-  assert.match(shards, /VERIFIED_WEB_DIGEST: \$\{\{ steps\.load\.outputs\.digest \}\}/u);
-  assert.match(shards, /run-web-acceptance\.sh pero-cad-web:ci "\$VERIFIED_WEB_DIGEST" "\$RUNNER_TEMP\/pero-acceptance" "\$ACCEPTANCE_SUITE"/u);
+  assert.match(acceptance, /VERIFIED_WEB_DIGEST: \$\{\{ steps\.load\.outputs\.digest \}\}/u);
+  assert.match(acceptance, /run-web-acceptance\.sh pero-cad-web:ci "\$VERIFIED_WEB_DIGEST" "\$RUNNER_TEMP\/pero-acceptance" "\$ACCEPTANCE_SUITE" --postgres-preloaded/u);
   assert.match(shards, /name: web-ci-failure-\$\{\{ matrix\.suite \}\}-\$\{\{ github\.run_attempt \}\}/u);
   assert.match(gate, /name: Browser acceptance on the web image/u);
   assert.match(gate, /needs: \[image, browser_shards\]/u);
@@ -325,36 +327,41 @@ test('PR producer хеширует байты OCI и передаёт имя с�
   }
 });
 
-test('Bash останавливает PR до load, когда хеш скачанного tar расходится', { skip: !bash }, async () => {
-  const workflow = await readFile(prBrowserWorkflow, 'utf8');
-  const load = workflowRun(workflowStep(workflow, /^(?: {8})?id: load$/mu));
-  const dir = await mkdtemp(join(tmpdir(), 'pero PR archive-'));
-  const destination = join(dir, 'web-oci');
-  const archive = join(destination, 'web.oci.tar');
-  const marker = join(dir, 'loaded');
-  const bytes = Buffer.from([0, 24, 111, 251, 0, 13, 10, 12]);
-  const expected = sha256(bytes).slice(7);
-  const execute = hash => runPrShell('node() { printf "%s\\n" "$@" > "$LOAD_MARKER"; }\n' + load, {
-    RUNNER_TEMP: dir.replaceAll('\\', '/'), LOAD_MARKER: marker.replaceAll('\\', '/'),
-    EXPECTED_ARCHIVE_SHA256: hash, GITHUB_SHA: revision,
-  });
-  await mkdir(destination);
-  try {
-    await writeFile(archive, bytes);
-    const mismatch = execute('0'.repeat(64));
-    assert.notEqual(mismatch.status, 0, 'Архив с чужим SHA-256 прошёл шаг load');
-    await assert.rejects(readFile(marker), { code: 'ENOENT' });
-    assert.notEqual(execute('sha256:' + expected).status, 0, 'Необработанный префикс digest прошёл проверку формата');
-    await assert.rejects(readFile(marker), { code: 'ENOENT' });
-    const good = execute(expected);
-    assert.equal(good.status, 0, good.stderr);
-    assert.deepEqual((await readFile(marker, 'utf8')).trimEnd().split('\n'),
-      ['scripts/ci/registry.mjs', 'load', archive.replaceAll('\\', '/'), 'pero-cad-web:ci', revision]);
-  } finally {
-    await rm(marker, { force: true });
-    await rm(archive, { force: true });
-    await rmdir(destination);
-    await rmdir(dir);
+test('запускает подготовленный PostgreSQL без pull и сохраняет ручной запуск и проверку готовности', { skip: !bash }, async t => {
+  const temp = resolve(tmpdir());
+  const dir = await mkdtemp(join(temp, 'pero-acceptance-postgres-'));
+  assert.equal(dirname(dir), temp);
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const pgRun = join(dir, 'postgres.run');
+  const pgReady = join(dir, 'postgres.ready');
+  const acceptance = fileURLToPath(new URL('./run-web-acceptance.sh', import.meta.url)).replaceAll('\\', '/');
+  const shell = [
+    'docker() {',
+    '  case "$1" in',
+    '    network|logs|rm|volume) return 0 ;;',
+    '    run)',
+    '      [[ "${*: -1}" == postgres:16-alpine ]] || return 42',
+    '      printf "%s\\n" "$@" > "$PG_RUN" ;;',
+    '    exec) printf "%s\\n" "${@:3}" > "$PG_READY" ;;',
+    '    *) return 43 ;;',
+    '  esac',
+    '}',
+    'flags=()',
+    'if [[ "$PRELOADED" == 1 ]]; then flags+=(--postgres-preloaded); fi',
+    'source "$ACCEPTANCE" fixture-image sha256:test "$OUTPUT_DIR" viewer "${flags[@]}"',
+  ].join('\n');
+  for (const preloaded of [true, false]) {
+    await rm(pgRun, { force: true });
+    await rm(pgReady, { force: true });
+    const result = runPrShell(shell, { ACCEPTANCE: acceptance, PRELOADED: preloaded ? '1' : '0',
+      OUTPUT_DIR: join(dir, 'output').replaceAll('\\', '/'), PG_RUN: pgRun.replaceAll('\\', '/'), PG_READY: pgReady.replaceAll('\\', '/') });
+    assert.equal(result.status, 42, result.stderr);
+    const args = (await readFile(pgRun, 'utf8')).trimEnd().split(/\r?\n/u);
+    const pull = args.findIndex(arg => arg === '--pull' || arg.startsWith('--pull='));
+    const policy = pull === -1 ? 'missing' : args[pull].split('=')[1] ?? args[pull + 1];
+    assert.equal(policy, preloaded ? 'never' : 'missing');
+    assert.deepEqual((await readFile(pgReady, 'utf8')).trimEnd().split(/\r?\n/u),
+      ['pg_isready', '-h', '127.0.0.1', '-U', 'pero_ci', '-d', 'pero_ci']);
   }
 });
 

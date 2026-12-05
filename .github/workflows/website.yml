@@ -117,7 +117,7 @@ jobs:
           node-version: "22.23.5"
           cache: npm
           cache-dependency-path: scripts/acceptance/browser/package-lock.json
-      - name: Prepare Chromium and the exact candidate in parallel
+      - name: Prepare Chromium, PostgreSQL and the exact candidate in parallel
         id: pull
         env:
           GH_TOKEN: ${{ github.token }}
@@ -135,7 +135,7 @@ jobs:
           WEB_IMAGE: ${{ steps.pull.outputs.image }}
           VERIFIED_WEB_DIGEST: ${{ needs.image.outputs.digest }}
           ACCEPTANCE_SUITE: ${{ matrix.suite }}
-        run: bash scripts/ci/run-web-acceptance.sh "$WEB_IMAGE" "$VERIFIED_WEB_DIGEST" "$RUNNER_TEMP/pero-acceptance" "$ACCEPTANCE_SUITE"
+        run: bash scripts/ci/run-web-acceptance.sh "$WEB_IMAGE" "$VERIFIED_WEB_DIGEST" "$RUNNER_TEMP/pero-acceptance" "$ACCEPTANCE_SUITE" --postgres-preloaded
       - name: Collect bounded browser diagnostics
         if: failure()
         run: bash scripts/ci/collect-web-diagnostics.sh "$RUNNER_TEMP/pero-acceptance" "$RUNNER_TEMP/pero-diagnostics"

@@ -12,6 +12,8 @@ Trusted pushes run 14 browser jobs. The reference-images job checks the shipped 
 
 Pull requests build one OCI archive and pass it to the same 14 browser groups as a one-day Actions artifact. Each group checks the archive SHA-256 from the build job before loading it. The loader verifies the manifest, amd64 platform, and revision before Docker imports it into its containerd store or pulls it through a temporary loopback registry with a legacy store. The build job supplies the artifact name to support partial reruns with the original archive.
 
+Browser jobs prepare PostgreSQL 16 alongside Chromium and the exact web image. The hosted scenario step uses `--postgres-preloaded` and starts PostgreSQL with `--pull never`. Local scenarios use Docker's `missing` pull policy.
+
 Production uses the private `pero-cad-buildcache:web` cache. The weekly audit keeps the active cache and prunes old untagged BuildKit manifests. Trusted staging pushes use their own GitHub Actions BuildKit cache. Export is best effort. The first upload can add to elapsed time because the cache timeout applies to requests during export. The web image has separate dependency and source layers. A fixed epoch lets BuildKit reproduce the compressed bytes of unchanged layers across releases.
 
 The OpenCode image is keyed by a hash of its Dockerfile, pinned base image, ignore rules, config, npm manifest and lock. The publisher installs Skopeo when the key requires a new OpenCode archive. It verifies the new runtime offline before publishing. Both images carry their source repository and build revision labels.

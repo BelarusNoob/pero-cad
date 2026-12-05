@@ -14,9 +14,17 @@ const workflows = {
 for (const [workflow, expected] of Object.entries(workflows)) {
   test(`Запускает команды реестра ${workflow} через Node.js`, async () => {
     const source = await readFile(new URL(`../../.github/workflows/${workflow}.yml`, import.meta.url), 'utf8');
-    const operations = [...source.matchAll(/\bnode\s+scripts\/ci\/registry\.mjs\s+([a-z-]+)\b/gu)];
+    let commands = source;
+    if (workflow === 'website-pull-request') {
+      assert.match(source, /prepare-web-browser\.sh "[\x24]ACCEPTANCE_SUITE" --archive\b/u);
+      const preparation = await readFile(new URL('./prepare-web-browser.sh', import.meta.url), 'utf8');
+      const archive = /^load_web_archive\(\) \(\r?\n([\s\S]*?)^\)$/mu.exec(preparation)?.[1];
+      assert.ok(archive, 'Загрузка архива PR должна идти через общую подготовку браузерного стека');
+      commands += '\n' + archive;
+    }
+    const operations = [...commands.matchAll(/\bnode\s+scripts\/ci\/registry\.mjs\s+([a-z-]+)\b/gu)];
     assert.deepEqual(operations.map(([, operation]) => operation).sort(), expected);
-    assert.doesNotMatch(source, /\bpython\b[^\r\n]*\bscripts\/ci\/registry\.py\b/u);
+    assert.doesNotMatch(commands, /\bpython\b[^\r\n]*\bscripts\/ci\/registry\.py\b/u);
   });
 }
 
