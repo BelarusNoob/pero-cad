@@ -1,8 +1,8 @@
 use pero_skp_import::convert;
 use serde_json::Value as Json;
 use skpwright::{
-    Attributes, Definition, Dictionary, GeometryRun, Material, Mesh, MeshEdge, MeshFace, Model,
-    Owner, PlacedInstance, Release, StreamDocument, Value,
+    ArchiveTarget, Attributes, Definition, Dictionary, Document, GeometryRun, Material, Mesh,
+    MeshEdge, MeshFace, Model, Owner, PlacedInstance, Release, Revision, StreamDocument, Value,
 };
 
 fn attributes(owner: Owner, values: &[(&str, Value)]) -> Attributes {
@@ -301,6 +301,132 @@ fn transforms_the_board_frame_to_world_coordinates() {
 }
 
 #[test]
+fn keeps_production_and_moves_the_banded_end_on_a_mirrored_instance() {
+    let mut source = production_model();
+    for [x, y, z] in &mut source.geometry[0].mesh.vertices {
+        *x += 0.025;
+        *y += 0.012;
+        *z += 0.007;
+    }
+    let mut mirrored = source.geometry[1].placed[0].clone();
+    mirrored.transform[0] = -1.;
+    mirrored.transform[9..12]
+        .copy_from_slice(&[0.9, 0.3, 0.05].map(|metres| metres * skpwright::INCH));
+    source.geometry[1].placed.push(mirrored);
+    source.dictionaries[2].dictionaries[0]
+        .entries
+        .push(("length_increase".to_owned(), text("2mm")));
+
+    let (mut scene, glb) = convert_model(&source);
+    let [ordinary, mirrored] = scene["previewParts"].as_array().unwrap().as_slice() else {
+        panic!("ожидались обычный и зеркальный экземпляры плиты");
+    };
+    let regular = ordinary.get("production").expect("параметры обычной плиты");
+    let reflected = mirrored
+        .get("production")
+        .expect("параметры зеркальной плиты");
+    close_vec(&reflected["origin"], &[475., 57., -312.]);
+    for (axis, expected) in [[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]]
+        .iter()
+        .enumerate()
+    {
+        close_vec(&reflected["axes"][axis], expected);
+    }
+    close_vec(&mirrored["min"], &[475., 57., -562.]);
+    close_vec(&mirrored["max"], &[875., 75., -312.]);
+    close_vec(&reflected["sizeMm"], &[400., 250., 18.]);
+    close_vec(&reflected["allowanceMm"], &[5., 0., 0.]);
+    assert_eq!(reflected["grained"], true);
+    assert_eq!(mirrored["materialId"], ordinary["materialId"]);
+    assert_eq!(regular["edges"][0]["segmentIndex"], 0);
+    assert_eq!(regular["edges"][1]["segmentIndex"], 1);
+    let mut expected_edges = regular["edges"].clone();
+    expected_edges[1]["segmentIndex"] = Json::from(3);
+    assert_eq!(reflected["edges"], expected_edges);
+    assert_eq!(reflected["edges"][1]["lengthIncreaseMm"], 2.);
+
+    source.dictionaries[0].dictionaries[0].entries[0].1 = Value::Bool(false);
+    let (preview, preview_glb) = convert_model(&source);
+    for part in scene["previewParts"].as_array_mut().unwrap() {
+        part.as_object_mut().unwrap().remove("production");
+    }
+    assert_eq!(scene, preview);
+    assert!(glb == preview_glb, "производственные данные изменили GLB");
+}
+
+#[test]
+fn uses_the_composed_frame_of_a_mirrored_board_inside_a_rotated_zip_instance() {
+    let mut source = production_model();
+    let mut panel = source.geometry[1].placed[0].clone();
+    panel.transform[0] = -1.;
+    source.definitions.push(Definition {
+        name: "Вложенный узел".to_owned(),
+        map_index: Some(2),
+        ..Default::default()
+    });
+    source.definition_links.push((2, 1));
+    source.geometry.insert(
+        1,
+        GeometryRun {
+            def_index: Some(2),
+            placed: vec![panel],
+            ..Default::default()
+        },
+    );
+
+    for (sign, origin, min, max, end_segment) in [
+        (
+            1.,
+            [-140., 300., 120.],
+            [-340., 300., -350.],
+            [100., 318., 120.],
+            3,
+        ),
+        (
+            -1.,
+            [100., 300., -200.],
+            [-100., 300., -670.],
+            [340., 318., -200.],
+            1,
+        ),
+    ] {
+        let wrapper = &mut source.geometry[2].placed[0];
+        wrapper.defref = 2;
+        wrapper.transform = [
+            sign * 0.6,
+            -0.8,
+            0.,
+            sign * 0.8,
+            0.6,
+            0.,
+            0.,
+            0.,
+            1.,
+            0.1 * skpwright::INCH,
+            0.2 * skpwright::INCH,
+            0.3 * skpwright::INCH,
+            1.,
+        ];
+        let bytes = Document::from_model_for(&source, ArchiveTarget::Revision(Revision::R17))
+            .expect("записать контрольный ZIP SKP")
+            .write()
+            .expect("собрать контрольный ZIP SKP");
+        let converted = convert(&bytes, "Контроль").expect("открыть вложенную плиту из ZIP SKP");
+        let scene: Json = serde_json::from_slice(&converted.scene_json).unwrap();
+        let part = &scene["previewParts"][0];
+        let proof = part.get("production").expect("параметры вложенной плиты");
+        close_vec(&proof["origin"], &origin);
+        close_vec(&proof["axes"][0], &[0.6, 0., -0.8]);
+        close_vec(&proof["axes"][1], &[-0.8, 0., -0.6]);
+        close_vec(&proof["axes"][2], &[0., 1., 0.]);
+        close_vec(&part["min"], &min);
+        close_vec(&part["max"], &max);
+        assert_eq!(proof["edges"][0]["segmentIndex"], 0);
+        assert_eq!(proof["edges"][1]["segmentIndex"], end_segment);
+    }
+}
+
+#[test]
 fn confirms_explicit_unbanded_sides_and_honours_the_definition_grain_setting() {
     let mut source = production_model();
     for face in &mut source.geometry[0].mesh.faces {
@@ -318,13 +444,22 @@ fn confirms_explicit_unbanded_sides_and_honours_the_definition_grain_setting() {
 
 #[test]
 fn leaves_ambiguous_faces_attributes_and_transforms_as_preview_only() {
-    let changes: [(&str, fn(&mut Model)); 10] = [
+    let changes: [(&str, fn(&mut Model)); 11] = [
         ("масштаб", |source| {
             source.geometry[1].placed[0].transform[0] = 1.25
         }),
-        ("отражение", |source| {
-            source.geometry[1].placed[0].transform[0] = -1.
+        ("масштаб с отражением", |source| {
+            source.geometry[1].placed[0].transform[0] = -1.25
         }),
+        (
+            "неперпендикулярные оси с отражением",
+            |source| {
+                let transform = &mut source.geometry[1].placed[0].transform;
+                transform[0] = -1.;
+                transform[1] = 0.6;
+                transform[4] = 0.8;
+            },
+        ),
         ("незамкнутая плита", |source| {
             source.geometry[0].mesh.faces.pop();
         }),
