@@ -1,12 +1,25 @@
-use crate::{Result, geometry::Vertex, material::Paint};
+use crate::{
+    Result,
+    geometry::Vertex,
+    material::{Paint, TEXTURE_BUDGET_ERROR},
+    pbr::Maps,
+};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 const OUTPUT_LIMIT: usize = 96 * 1024 * 1024;
 const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
 pub const LINE_MATERIAL: &str = "skp-reference-lines";
 pub const LINE_NAME: &str = "Опорные линии SketchUp";
 pub const LINE_COLOR: [u8; 3] = [54, 88, 79];
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum TextureRole {
+    BaseColor,
+    MetallicRoughness,
+    Normal,
+    Occlusion,
+}
 
 #[derive(Clone, Copy)]
 pub struct Bounds {
@@ -51,9 +64,9 @@ pub struct Gltf {
     material_index: BTreeMap<(u16, bool, bool), usize>,
     line_material: Option<usize>,
     textures: Vec<Value>,
-    texture_index: BTreeMap<(u16, bool), usize>,
+    texture_index: BTreeMap<(u16, TextureRole, bool), usize>,
     images: Vec<Value>,
-    image_index: BTreeMap<u16, usize>,
+    image_index: BTreeMap<(u16, TextureRole, bool), usize>,
     image_bytes: usize,
     meshes: Vec<Value>,
     nodes: Vec<Value>,
@@ -140,6 +153,48 @@ impl Gltf {
         Ok(index)
     }
 
+    fn texture<'a>(
+        &mut self,
+        slot: u16,
+        role: TextureRole,
+        clamp_to_edge: bool,
+        mime: &str,
+        image: impl FnOnce(usize) -> Result<Cow<'a, [u8]>>,
+    ) -> Result<usize> {
+        let texture_key = (slot, role, clamp_to_edge);
+        if let Some(&index) = self.texture_index.get(&texture_key) {
+            return Ok(index);
+        }
+        // Только упаковка разноразмерных каналов зависит от способа выборки на границе.
+        let image_key = (
+            slot,
+            role,
+            role == TextureRole::MetallicRoughness && clamp_to_edge,
+        );
+        let source = if let Some(&index) = self.image_index.get(&image_key) {
+            index
+        } else {
+            let remaining = IMAGE_LIMIT - self.image_bytes;
+            let bytes = image(remaining)?;
+            if bytes.len() > remaining {
+                return Err(TEXTURE_BUDGET_ERROR);
+            }
+            let view = self.view(bytes.len(), false)?;
+            self.bin.extend_from_slice(&bytes);
+            self.image_bytes += bytes.len();
+            let index = self.images.len();
+            self.images
+                .push(json!({ "bufferView": view, "mimeType": mime }));
+            self.image_index.insert(image_key, index);
+            index
+        };
+        let index = self.textures.len();
+        self.textures
+            .push(json!({ "source": source, "sampler": usize::from(clamp_to_edge) }));
+        self.texture_index.insert(texture_key, index);
+        Ok(index)
+    }
+
     fn material(
         &mut self,
         paint: &Paint<'_>,
@@ -157,35 +212,54 @@ impl Gltf {
         let mut pbr = json!({ "baseColorFactor": [color[0], color[1], color[2], paint.opacity],
             "roughnessFactor": paint.roughness, "metallicFactor": paint.metallic });
         if let Some(image) = &paint.texture {
-            let texture_key = (paint.slot, clamp_to_edge);
-            let texture = if let Some(&index) = self.texture_index.get(&texture_key) {
-                index
-            } else {
-                let source = if let Some(&index) = self.image_index.get(&paint.slot) {
-                    index
-                } else {
-                    self.image_bytes += image.bytes.len();
-                    if self.image_bytes > IMAGE_LIMIT {
-                        return Err("Встроенные текстуры SKP превышают 16 МиБ суммарно.");
-                    }
-                    let view = self.view(image.bytes.len(), false)?;
-                    self.bin.extend_from_slice(image.bytes);
-                    let index = self.images.len();
-                    self.images
-                        .push(json!({ "bufferView": view, "mimeType": image.mime }));
-                    self.image_index.insert(paint.slot, index);
-                    index
-                };
-                let index = self.textures.len();
-                self.textures
-                    .push(json!({ "source": source, "sampler": usize::from(clamp_to_edge) }));
-                self.texture_index.insert(texture_key, index);
-                index
-            };
+            let texture = self.texture(
+                paint.slot,
+                TextureRole::BaseColor,
+                clamp_to_edge,
+                image.mime,
+                |_| Ok(Cow::Borrowed(image.bytes)),
+            )?;
             pbr["baseColorTexture"] = json!({ "index": texture });
         }
         let mut material = json!({ "name": paint.name, "doubleSided": double_sided,
-            "pbrMetallicRoughness": pbr, "extras": { "materialId": paint.id } });
+            "extras": { "materialId": paint.id } });
+        if let Some(maps) = &paint.pbr_maps {
+            if maps.has_metallic_roughness() {
+                let texture = self.texture(
+                    paint.slot,
+                    TextureRole::MetallicRoughness,
+                    clamp_to_edge,
+                    "image/png",
+                    |remaining| {
+                        maps.metallic_roughness(clamp_to_edge, remaining)
+                            .map(Cow::Owned)
+                    },
+                )?;
+                pbr["metallicRoughnessTexture"] = json!({ "index": texture });
+            }
+            if let Some(source) = maps.normal {
+                let texture = self.texture(
+                    paint.slot,
+                    TextureRole::Normal,
+                    clamp_to_edge,
+                    "image/png",
+                    |remaining| maps.normal_image(source, remaining),
+                )?;
+                material["normalTexture"] = json!({ "index": texture, "scale": maps.normal_scale });
+            }
+            if let Some(source) = maps.occlusion {
+                let texture = self.texture(
+                    paint.slot,
+                    TextureRole::Occlusion,
+                    clamp_to_edge,
+                    "image/png",
+                    |_| Maps::occlusion_image(source),
+                )?;
+                material["occlusionTexture"] =
+                    json!({ "index": texture, "strength": maps.occlusion_strength });
+            }
+        }
+        material["pbrMetallicRoughness"] = pbr;
         if paint.opacity < 1.
             || paint
                 .texture
@@ -207,6 +281,10 @@ impl Gltf {
         double_sided: bool,
         clamp_to_edge: bool,
     ) -> Result<(Value, Bounds)> {
+        let projective = vertices.iter().any(|vertex| vertex.texture_face > 0.);
+        if projective && paint.pbr_maps.is_some() {
+            return Err("Проективное размещение карт PBR SKP пока не поддерживается.");
+        }
         let mut bounds = Bounds::empty();
         for vertex in vertices {
             bounds.add(vertex.position);
@@ -216,7 +294,7 @@ impl Gltf {
         let uv = self.attribute(vertices, |v| v.uv, None)?;
         let material = self.material(paint, double_sided, clamp_to_edge)?;
         let mut attributes = json!({ "POSITION": position, "NORMAL": normal, "TEXCOORD_0": uv });
-        if vertices.iter().any(|vertex| vertex.texture_face > 0.) {
+        if projective {
             let q = self.attribute(vertices, |vertex| [vertex.texture_q], None)?;
             let face = self.attribute(vertices, |vertex| [vertex.texture_face], None)?;
             attributes["_PERO_Q"] = json!(q);
@@ -285,7 +363,7 @@ impl Gltf {
             let mut samplers = vec![
                 json!({ "wrapS": 10497, "wrapT": 10497, "magFilter": 9729, "minFilter": 9987 }),
             ];
-            if self.texture_index.keys().any(|&(_, clamped)| clamped) {
+            if self.texture_index.keys().any(|&(_, _, clamped)| clamped) {
                 samplers.push(
                     json!({ "wrapS": 33071, "wrapT": 33071, "magFilter": 9729, "minFilter": 9987 }),
                 );

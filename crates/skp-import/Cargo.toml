@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 earcutr = "=0.4.3"
 glam = "=0.30.9"
+png = "=0.18.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 skpwright = { path = "skpwright" }

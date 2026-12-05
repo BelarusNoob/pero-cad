@@ -1,4 +1,4 @@
-import { ShaderChunk, Texture } from 'three';
+import { MeshStandardMaterial, ShaderChunk, Texture } from 'three';
 import type { Material } from 'three';
 import { inheritProjectiveTextureShader } from './three-projective-texture';
 
@@ -10,12 +10,23 @@ export function createViewerSurfaceTextures() {
   const variants = new Map<Material, { material: Material; release: () => void }>();
 
   function flat(base: Material) {
-    if (!('map' in base) || !(base.map instanceof Texture)) return base;
+    const hasColorMap = 'map' in base && base.map instanceof Texture;
+    const hasSurfaceMaps = base instanceof MeshStandardMaterial &&
+      (base.normalMap || base.aoMap || base.metalnessMap || base.roughnessMap);
+    if (!hasColorMap && !hasSurfaceMaps) return base;
     const cached = variants.get(base);
     if (cached) return cached.material;
     const material = base.clone();
-    if (!('map' in material)) return base;
-    if (base.transparent || base.alphaTest > 0 || base.alphaHash || base.alphaToCoverage) {
+    if (hasColorMap && !('map' in material)) return base;
+    if (hasSurfaceMaps && material instanceof MeshStandardMaterial) {
+      material.normalMap = null;
+      material.aoMap = null;
+      material.metalnessMap = null;
+      material.roughnessMap = null;
+    }
+    material.onBeforeCompile = base.onBeforeCompile;
+    material.customProgramCacheKey = base.customProgramCacheKey;
+    if (hasColorMap && (base.transparent || base.alphaTest > 0 || base.alphaHash || base.alphaToCoverage)) {
       // Прозрачная карта оставляет форму выреза, а её цвет не заменяет цвет материала.
       material.onBeforeCompile = function (shader, renderer) {
         base.onBeforeCompile.call(this, shader, renderer);
@@ -24,10 +35,8 @@ export function createViewerSurfaceTextures() {
       };
       material.customProgramCacheKey = () => `${base.customProgramCacheKey()}:pero-map-alpha-only`;
       inheritProjectiveTextureShader(base, material);
-    } else {
+    } else if (hasColorMap && 'map' in material) {
       material.map = null;
-      material.onBeforeCompile = base.onBeforeCompile;
-      material.customProgramCacheKey = base.customProgramCacheKey;
     }
     const release = () => {
       base.removeEventListener('dispose', release);
