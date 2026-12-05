@@ -163,6 +163,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   onContext?: (pick?: ViewerContext) => void, preloadedGlb?: ArrayBuffer, initialWallEditor?: WallEditor,
   initialPlacementEditor?: PlacementEditor, onPlacementPreview?: (hint: PlacementHint | undefined) => void,
   allowEmptyScene = false, initialView: View = 'iso') {
+  const abort = new AbortController();
+  let frameRequest: number | undefined;
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor(0x000000, 0);
@@ -260,7 +262,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const groupPlanes = scene.groupSectionPlanes;
   const section = scene.sectionPlane || groupPlanes?.length
     ? createViewerSection(scene.sectionPlane, modelFrame, world, visibleObject,
-      groupPlanes?.length ? { planes: groupPlanes, ancestors: partId => parts.get(partId)?.hierarchy ?? [] } : undefined)
+      groupPlanes?.length ? { planes: groupPlanes, ancestors: partId => parts.get(partId)?.hierarchy ?? [] } : undefined, requestFrame)
     : undefined;
   if (section) renderer.localClippingEnabled = true;
   const standardEdge = new T.LineBasicMaterial({ color: 0x322e29, transparent: true, opacity: .34 });
@@ -278,7 +280,6 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selectedLine, fastenerEdge, fastenerWire, selection, white, invisible]);
   const xrayMaterials = new Map<T.Material, { material: T.Material; release: () => void }>();
   const surfaceTextures = createViewerSurfaceTextures();
-  const abort = new AbortController();
   const ray = new T.Raycaster();
   const canBatchOpaqueMeshes = coarsePointer && !section;
   if (canBatchOpaqueMeshes) ray.layers.enable(opaqueBatchSourceLayer);
@@ -336,10 +337,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let prepareOutlines = false;
   const outlineBlockers = new Set<T.Object3D>();
   let rayCandidates: ReturnType<typeof createViewerRayCandidates> | undefined;
+  let rayBoundsPrepared = false;
   const outlines = new Map<T.BufferGeometry, T.EdgesGeometry>();
   let nextOutline = 0;
   let installedParts = 0;
   let cameraDirty = false;
+  let dampingPending = false;
+  const beforeCameraPosition = new T.Vector3(), beforeCameraTarget = new T.Vector3();
   let cssWidth = 1;
   let cssHeight = 1;
   let projection: ProjectionFrame = { halfWidth: 1, halfHeight: 1 };
@@ -463,8 +467,53 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     fixed.obstacles.push(box);
   }
 
+  function requestFrame() {
+    if (!abort.signal.aborted && frameRequest === undefined) frameRequest = window.requestAnimationFrame(renderFrame);
+  }
+
+  function cancelFrame() {
+    if (frameRequest !== undefined) window.cancelAnimationFrame(frameRequest);
+    frameRequest = undefined;
+  }
+
+  function hasFrameWork() {
+    return cameraDirty || dampingPending || !motionPlayer.settled || nextOutline < records.length ||
+      canPrepareRayBounds() || canPrepareOutlineBatches() || section?.pending();
+  }
+
   function markCameraDirty() {
     cameraDirty = true;
+    requestFrame();
+  }
+
+  function advanceCamera() {
+    if (!dampingPending) {
+      controls.update();
+      return;
+    }
+    beforeCameraPosition.copy(camera.position);
+    beforeCameraTarget.copy(controls.target);
+    controls.update();
+    // Инерция продолжается и ниже порога события change в OrbitControls.
+    if (camera.position.distanceToSquared(beforeCameraPosition) <= 1e-16 &&
+        controls.target.distanceToSquared(beforeCameraTarget) <= 1e-16) stopCameraInertia();
+  }
+
+  function renderFrame(time: number) {
+    // Сохраняем ID до конца callback: OrbitControls может синхронно поднять change.
+    try {
+      if (abort.signal.aborted) return;
+      const moving = motionPlayer.advance(time);
+      if (moving) updateMotionDisplay();
+      const addedOutlines = addOutlines();
+      advanceCamera();
+      if (cameraDirty || moving || addedOutlines || section?.pending()) renderNow(cameraDirty && !moving && !addedOutlines);
+      else {
+        prepareRayBounds();
+        prepareOutlineBatches();
+      }
+    } finally { frameRequest = undefined; }
+    if (hasFrameWork()) requestFrame();
   }
 
   function renderNow(cameraOnly = false) {
@@ -496,6 +545,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       renderer.render(world, camera);
       worldMatricesCurrent = true;
     } finally { world.matrixWorldAutoUpdate = true; }
+    if (frameRequest === undefined && hasFrameWork()) requestFrame();
     const context = overlay.getContext('2d');
     if (!context) return;
     context.clearRect(0, 0, cssWidth, cssHeight);
@@ -669,6 +719,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function stopCameraInertia() {
+    dampingPending = false;
     const damping = controls.enableDamping;
     controls.enableDamping = false;
     controls.update();
@@ -1117,8 +1168,12 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     return false;
   }
 
+  function canPrepareOutlineBatches() {
+    return prepareOutlines && phase === 'ready' && nextOutline >= records.length && outlineBatchesAllowed();
+  }
+
   function prepareOutlineBatches() {
-    if (!prepareOutlines || phase !== 'ready' || nextOutline < records.length || !outlineBatchesAllowed()) return;
+    if (!canPrepareOutlineBatches()) return;
     prepareOutlines = false;
     const inputs: { line: T.LineSegments; generated: boolean }[] = [{ line: grid, generated: false }];
     for (const part of records) if (part.edges) inputs.push({ line: part.edges, generated: part.nativeOutline === undefined });
@@ -1263,6 +1318,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     model = root;
     staticModelInstalled = staticGraph;
     rayCandidates = undefined;
+    rayBoundsPrepared = false;
     records = nextRecords;
     lines = nextLines;
     recordsByPart = nextParts;
@@ -1446,6 +1502,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     pointer = event.button === 0 && event.isPrimary ? { id: event.pointerId, x: event.clientX, y: event.clientY } : undefined;
   };
   const pointerMove = (event: PointerEvent) => {
+    if (controls.enableDamping && (event.buttons || event.pointerType === 'touch') && !placementGesture.cameraLock()) {
+      dampingPending = true;
+      requestFrame();
+    }
     if (pointer?.id === event.pointerId && Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 8) {
       pointer = undefined;
       pendingTouchPick = undefined;
@@ -1560,10 +1620,14 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     return !explosionAmount && motionPlayer.settled && motionPlayer.atBase;
   }
 
+  function canPrepareRayBounds() {
+    return !rayBoundsPrepared && phase === 'ready' && records.length >= minRayCandidateMeshes && rayBoundsAtBase();
+  }
+
   function prepareRayBounds() {
-    if (abort.signal.aborted || phase !== 'ready' || records.length < minRayCandidateMeshes || !rayBoundsAtBase()) return;
+    if (!canPrepareRayBounds()) return;
     rayCandidates ??= createViewerRayCandidates(records.map(part => part.mesh));
-    rayCandidates.prepareFrame();
+    rayBoundsPrepared = rayCandidates.prepareFrame();
   }
 
   function visibleGeometryOnRay() {
@@ -1704,8 +1768,14 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const report = (next: ViewerPhase) => {
     phase = next;
     onState({ phase: next, parts: installedParts });
+    if (hasFrameWork()) requestFrame();
   };
-  const contextLost = (event: Event) => { event.preventDefault(); abort.abort(); report('unavailable'); };
+  const contextLost = (event: Event) => {
+    event.preventDefault();
+    abort.abort();
+    cancelFrame();
+    report('unavailable');
+  };
   function loadFullModel() {
     if (!url || auxiliaryOnly || loadingFullModel || abort.signal.aborted) return;
     loadingFullModel = true;
@@ -1744,17 +1814,6 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   renderer.domElement.addEventListener('contextmenu', contextMenu);
   renderer.domElement.addEventListener('webglcontextlost', contextLost);
   controls.addEventListener('change', markCameraDirty);
-  renderer.setAnimationLoop(time => {
-    const moving = motionPlayer.advance(time);
-    if (moving) updateMotionDisplay();
-    const addedOutlines = addOutlines();
-    controls.update();
-    if (cameraDirty || moving || addedOutlines || section?.pending()) renderNow(cameraDirty && !moving && !addedOutlines);
-    else {
-      prepareRayBounds();
-      prepareOutlineBatches();
-    }
-  });
   setWallEditor(initialWallEditor);
   setPlacementEditor(initialPlacementEditor);
   const sized = resizeBuffers();
@@ -1808,7 +1867,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       stopHover();
       stopPlacementFrame();
       observer.disconnect();
-      renderer.setAnimationLoop(null);
+      cancelFrame();
       controls.removeEventListener('change', markCameraDirty);
       controls.dispose();
       renderer.domElement.removeEventListener('webglcontextlost', contextLost);
