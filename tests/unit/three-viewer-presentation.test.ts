@@ -693,7 +693,9 @@ it('вращает камеру без перерасчёта статичных
   expect(world.mock.calls.length).toBe(0);
   expect(f.full.wall.matrixWorld.equals(wallMatrix)).toBe(true);
 
+  hooks.render.mockClear();
   f.viewer.setOptions({ ...initial, motionTargets: new Map([['slide', 1]]) });
+  expect(hooks.render).toHaveBeenCalledOnce();
   expect(f.full.drawer.matrixWorld.equals(drawerMatrix)).toBe(false);
   expect(f.full.wall.matrixWorld.equals(wallMatrix)).toBe(true);
 });
@@ -1574,6 +1576,87 @@ it('на большой сенсорной сцене сохраняет выб�
   f.close();
   expect(batch.parent).toBeNull();
   expect(meshes.every(mesh => mesh.layers.test(camera.layers))).toBe(true);
+});
+
+it('начинает движение готовой модели в ближайшем кадре без повторного обновления вида', async () => {
+  const f = fixture(false, false, true);
+  await f.attach();
+  vi.spyOn(performance, 'now').mockReturnValue(1_000);
+  f.frames.tick(1_000);
+  expect(f.frames.pending).toBe(0);
+
+  const { drawer, wall } = f.full;
+  const base = position(drawer);
+  let visible = wall.visible;
+  let material = wall.material;
+  const writeVisibility = vi.fn((next: typeof visible) => { visible = next; });
+  const writeMaterial = vi.fn((next: typeof material) => { material = next; });
+  Object.defineProperties(wall, {
+    visible: { configurable: true, get: () => visible, set: writeVisibility },
+    material: { configurable: true, get: () => material, set: writeMaterial },
+  });
+  const rendered = vi.fn(() => new T.Vector3().setFromMatrixPosition(drawer.matrixWorld));
+  hooks.render.mockClear();
+  hooks.render.mockImplementation(rendered);
+  f.viewer.setOptions({ ...initial, motionTargets: new Map([['slide', 1]]) });
+  const beforeFrame = { renders: hooks.render.mock.calls.length, queued: f.frames.pending,
+    materialWrites: writeMaterial.mock.calls.length, visibilityWrites: writeVisibility.mock.calls.length };
+
+  hooks.render.mockClear();
+  rendered.mockClear();
+  f.frames.tick(1_016);
+  expect(hooks.render).toHaveBeenCalledOnce();
+  expect(rendered.mock.lastCall).toBeDefined();
+  expect(rendered.mock.results[0].value.z).toBeLessThan(base.z);
+  expect(f.onDimensions).not.toHaveBeenCalled();
+
+  f.frames.tick(1_320);
+  sameVector(position(drawer), base.clone().add(new T.Vector3(0, 0, -.3)));
+  const precise = new T.Box3().setFromObject(f.full.root.parent!, true);
+  expect(f.onDimensions).toHaveBeenCalledExactlyOnceWith({
+    size: precise.getSize(new T.Vector3()).multiplyScalar(1000).toArray(), bottom: precise.min.y * 1000,
+  });
+  expect(f.frames.pending).toBe(0);
+  expect(beforeFrame).toEqual({ renders: 0, queued: 1, materialWrites: 0, visibilityWrites: 0 });
+});
+
+it.each([
+  { reason: 'смена видимости', hidden: new Set(['wall']), ruler: false },
+  { reason: 'активная линейка', hidden: initial.hidden, ruler: true },
+])('синхронно отрисовывает состояние перед движением ($reason)', async ({ hidden, ruler }) => {
+  const f = fixture(false, false, true);
+  await f.attach();
+  vi.spyOn(performance, 'now').mockReturnValue(1_000);
+  f.frames.tick(1_000);
+  if (ruler) f.viewer.setMeasurementOptions({ enabled: true, showAuthored: false, points: [] });
+  hooks.render.mockClear();
+  f.viewer.setOptions({ ...initial, hidden, motionTargets: new Map([['slide', 1]]) });
+  expect(hooks.render).toHaveBeenCalledOnce();
+  expect(f.full.wall.visible).toBe(!hidden.has('wall'));
+  expect(f.frames.pending).toBe(1);
+});
+
+it('сохраняет и восстанавливает заказанную позу механизма до первого кадра', async () => {
+  const f = fixture(false, false, true);
+  await f.attach();
+  vi.spyOn(performance, 'now').mockReturnValue(1_000);
+  f.frames.tick(1_000);
+  const base = position(f.full.drawer);
+  const closed = f.viewer.reviewCamera();
+  const targets = new Map([['slide', 1] as const]);
+  f.viewer.setOptions({ ...initial, motionTargets: targets });
+  expect(f.frames.pending).toBe(1);
+
+  const opened = f.viewer.reviewCamera();
+  expect(opened.openMotionIds).toEqual(['slide']);
+  const extended = base.clone().add(new T.Vector3(0, 0, -.3));
+  sameVector(position(f.full.drawer), extended);
+  expect(f.viewer.setReviewCamera(closed, 'drawer', initial.motionTargets)).toBe('bookmark');
+  sameVector(position(f.full.drawer), base);
+  expect(f.viewer.setReviewCamera(opened, 'drawer', targets)).toBe('bookmark');
+  sameVector(position(f.full.drawer), extended);
+  f.frames.tick(1_016);
+  expect(f.frames.pending).toBe(0);
 });
 
 it('сокращает обход рендера в промежуточной позе и заново обновляет матрицы', async () => {
