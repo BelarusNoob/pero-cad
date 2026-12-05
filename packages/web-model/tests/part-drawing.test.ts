@@ -3,7 +3,7 @@ import { arc, line, rectangle } from '../src/contours.js';
 import { renderPartDrawingSvg } from '../src/part-drawing-svg.js';
 import { createPartDrawing, listPanelDrawings } from '../src/part-drawing.js';
 import type { DrawingSegment } from '../src/part-drawing-types.js';
-import type { Milling, Scene, ScenePanel, Vec2 } from '../src/spec.js';
+import type { Milling, Scene, ScenePanel, Vec2, Vec3 } from '../src/spec.js';
 
 const outline = [
   line([0, 0], [600, 0]), line([600, 0], [600, 375]), arc([600, 375], [575, 400], [575, 375]),
@@ -45,6 +45,29 @@ function rotated() {
     ],
     milling: [groove],
   });
+}
+
+function openCutListPair() {
+  const placed = (id: string, origin: Vec3, segmentIndex: number) => {
+    const [x, y, z] = origin;
+    return panel({
+      id, min: [x, y, z - 250], max: [x + 400, y + 18, z],
+      frame: { origin, rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2], width: 400, height: 250, thickness: 18 },
+      contours: [rectangle(400, 250)],
+      openCutList: { allowanceMm: [5, 0, 0], edgeDecrementMm: [1, 1], grained: true },
+      edges: [0, segmentIndex].map(index => ({
+        contourIndex: 0, segmentIndex: index, materialId: 'border', thickness: 1, width: 22, cutLengthIncreaseMm: 2,
+      })),
+    });
+  };
+  const model = scene(placed('ordinary', [650, 50, -120], 1), placed('mirrored', [1250, 160, -340], 3));
+  model.materials.push({ id: 'border', name: 'Дуб & матовый', kind: 'edge', color: '#777777', thickness: 1, unit: 'м' });
+  return model;
+}
+
+function svgText(drawing: NonNullable<ReturnType<typeof createPartDrawing>>) {
+  const svg = renderPartDrawingSvg(drawing, { id: 'revision', number: 2 });
+  return [...svg.matchAll(/<text\b[^>]*>([^<]*)<\/text>/gu)].map(match => match[1]).join(' ').replace(/\s+/gu, ' ');
 }
 
 const pointsOf = (segments: DrawingSegment[]): Vec2[] => segments.flatMap(segment =>
@@ -104,6 +127,56 @@ describe('геометрия чертежа панели', () => {
     expect(edge.paths[0].segments).toEqual(rectangle(375, 18));
     expect(createPartDrawing(model, 'panel', 'edge', 3)?.notes).toEqual([]);
     expect(renderPartDrawingSvg(edge, { id: 'revision', number: 2 })).toContain(edge.notes[0]);
+  });
+
+  it('показывает кромку OpenCutList в SVG соответствующего торца обычной и зеркальной плит', () => {
+    const model = openCutListPair();
+    for (const [id, banded, plain] of [['ordinary', 1, 3], ['mirrored', 3, 1]] as const) {
+      const drawing = createPartDrawing(model, id, 'edge', banded)!;
+      expect(drawing.paths[0].segments).toEqual(rectangle(250, 18));
+      const text = svgText(drawing);
+      for (const label of [`Торец ${banded + 1}`, 'Кромка «Дуб &amp; матовый»', 'Толщина 1 мм',
+        'Ширина полосы 22 мм', 'Длина по контуру 250 мм', 'Длина для нарезки 252 мм', 'Продольный припуск 2 мм']) {
+        expect(text).toContain(label);
+      }
+      const opposite = svgText(createPartDrawing(model, id, 'edge', plain)!);
+      expect(opposite).toContain(`Торец ${plain + 1}`);
+      expect(opposite).not.toContain('Кромка');
+      expect(opposite).not.toContain('Длина для нарезки');
+      expect(svgText(createPartDrawing(model, id, 'edge', 0)!)).toContain('Длина для нарезки 402 мм');
+    }
+  });
+
+  it('оставляет известную кромку при неизвестном продольном припуске и учитывает явный ноль', () => {
+    const model = openCutListPair();
+    const edge = model.panels[0].edges[1];
+    delete edge.cutLengthIncreaseMm;
+    const unknown = svgText(createPartDrawing(model, 'ordinary', 'edge', 1)!);
+    expect(unknown).toContain('Кромка «Дуб &amp; матовый»');
+    expect(unknown).toContain('Длина по контуру 250 мм');
+    expect(unknown).not.toContain('Длина для нарезки');
+    expect(unknown).not.toContain('Продольный припуск');
+
+    edge.cutLengthIncreaseMm = 0;
+    const zero = svgText(createPartDrawing(model, 'ordinary', 'edge', 1)!);
+    expect(zero).toContain('Длина для нарезки 250 мм');
+    expect(zero).toContain('Продольный припуск 0 мм');
+    edge.cutLengthIncreaseMm = .004;
+    expect(svgText(createPartDrawing(model, 'ordinary', 'edge', 1)!)).toContain('Продольный припуск менее 0,01 мм');
+  });
+
+  it('требует однозначную кромку и материал соответствующего вида', () => {
+    const model = openCutListPair();
+    const { edges } = model.panels[0];
+    const band = edges[1];
+    const read = () => createPartDrawing(model, 'ordinary', 'edge', 1)!;
+    edges.push({ ...band });
+    expect(read().notes).toEqual([]);
+    edges.pop();
+    band.materialId = model.panels[0].materialId;
+    const plain = read();
+    expect(plain.notes).toEqual([]);
+    expect(plain.paths[0].segments).toEqual(rectangle(250, 18));
   });
 
   it('показывает общий нулевой отрез двенадцати дуг на обеих пластях без торцевого вида', () => {

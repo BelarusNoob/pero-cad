@@ -2,6 +2,7 @@ import { unresolvedFastenersNote, verifyB3dFastenerHoles } from './b3d-fastener-
 import { area, axes, distance, endpoint, rectangle, sample, segmentLength, transformPath } from './contours.js';
 import { validateMilling } from './milling.js';
 import type { DrawingOperation, DrawingSegment, PanelDrawing, PanelDrawingEntry, PanelDrawingView } from './part-drawing-types.js';
+import { confirmedEdgeCuttingAllowanceMm } from './production-sheet.js';
 import { validatePanelHoles } from './scene-edits-panel.js';
 import type { Edge, Hole, Milling, Scene, ScenePanel, Segment, Vec2, Vec3 } from './spec.js';
 
@@ -27,6 +28,7 @@ const maxSamplePoints = 25_000;
 const maxGeometryChecks = 4_000_000;
 const views = new Set<PanelDrawingView>(['face-a', 'face-b', 'edge', 'machining']);
 const segmentPlural = new Intl.PluralRules('ru-BY');
+const edgeLengthFormat = new Intl.NumberFormat('ru-BY', { maximumFractionDigits: 2 });
 const segmentWords: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'сегмент', few: 'сегмента' };
 
 function panelSize(panel: ScenePanel): Vec3 {
@@ -86,6 +88,22 @@ export function listPanelDrawings(scene: Scene): PanelDrawingEntry[] {
 function edgeTreatmentLabels({ allowanceMm, overhangMm }: Pick<Edge, 'allowanceMm' | 'overhangMm'>): string[] {
   return ([['Припуск', allowanceMm], ['Свес', overhangMm]] as const).flatMap(([label, mm]) =>
     mm !== undefined && Number.isFinite(mm) && mm > 0 ? [`${label} ${String(mm).replace('.', ',')} мм`] : []);
+}
+
+function openCutListBandNotes(scene: Scene, bands: readonly Edge[], edge: PanelDrawingEntry['edges'][number]): string[] {
+  if (bands.length !== 1) return [];
+  const [band] = bands;
+  const material = scene.materials.find(candidate => candidate.id === band.materialId);
+  const name = material?.name.trim();
+  if (material?.kind !== 'edge' || !name || ![band.thickness, band.width].every(size => Number.isFinite(size) && size > 0)) return [];
+  const mm = (value: number) => value > 0 && value < .005 ? 'менее 0,01 мм' : edgeLengthFormat.format(value) + ' мм';
+  const details = ['Кромка «' + name + '»', 'Толщина ' + mm(band.thickness), 'Ширина полосы ' + mm(band.width)];
+  const lengths = ['Длина по контуру ' + mm(edge.lengthMm)];
+  const increase = confirmedEdgeCuttingAllowanceMm(band.cutLengthIncreaseMm);
+  if (increase !== undefined) {
+    lengths.push('Длина для нарезки ' + mm(edge.lengthMm + increase), 'Продольный припуск ' + mm(increase));
+  }
+  return [details.join(' · ') + '.', lengths.join(' · ') + '.'];
 }
 
 function cutNotes(edges: Edge[], contours: Segment[][]): string[] {
@@ -277,9 +295,10 @@ export function createPartDrawing(
   const mills = drawingMilling(panel, geometry, holes, contourPoints, notes);
   const bands = panel.edges ?? [];
   if (edge) {
-    const band = bands.find(band => band.contourIndex === 0 && band.segmentIndex === edge.index);
-    const details = band ? edgeTreatmentLabels(band) : [];
+    const selectedBands = bands.filter(band => band.contourIndex === 0 && band.segmentIndex === edge.index);
+    const details = selectedBands.length ? edgeTreatmentLabels(selectedBands[0]) : [];
     if (details.length) notes.push(`${details.join(' · ')}.`);
+    if (panel.openCutList) notes.push(...openCutListBandNotes(scene, selectedBands, edge));
     const visible = mills.filter(mill => mill.operation.edgeIndex === edge.index);
     const paths: DrawingPath[] = [{ kind: 'outline', segments: rectangle(edge.lengthMm, thickness) }];
     for (const mill of visible) for (const section of mill.edgePaths) {
