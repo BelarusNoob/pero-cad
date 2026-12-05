@@ -85,7 +85,8 @@ function opaque(material: T.Material) {
     material.depthWrite && material.depthTest && material.depthFunc === T.LessEqualDepth && material.blending === T.NormalBlending &&
     !material.alphaMap && !material.alphaTest && !material.alphaHash && !material.alphaToCoverage &&
     !material.wireframe && !material.stencilWrite && !material.clippingPlanes?.length &&
-    (!material.polygonOffset || (material.polygonOffsetFactor === 1 && material.polygonOffsetUnits === 1)) &&
+    (!material.polygonOffset || material.polygonOffsetUnits === 1 &&
+      (material.polygonOffsetFactor === 0 || material.polygonOffsetFactor === 1)) &&
     material.onBeforeCompile === T.Material.prototype.onBeforeCompile && material.onBeforeRender === T.Material.prototype.onBeforeRender;
 }
 
