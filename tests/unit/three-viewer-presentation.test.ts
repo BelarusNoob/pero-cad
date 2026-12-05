@@ -6,6 +6,7 @@ import { applyGlbProjectiveTextures, hasProjectiveTexture } from '../../apps/web
 import type { Motion, Panel, Scene, Vec3 } from '../../apps/web/src/types.js';
 import { bindExplosion, planExplosion } from '../../apps/web/src/viewer-explosion.js';
 import { createViewerFrames } from './viewer-frames-fixture.js';
+import { opaqueBatchSourceLayer, type ViewerOpaqueBatches } from '../../apps/web/src/viewer-opaque-batches.js';
 
 type Camera = T.OrthographicCamera | T.PerspectiveCamera;
 const hooks = vi.hoisted(() => ({
@@ -18,6 +19,7 @@ const hooks = vi.hoisted(() => ({
   getContext: vi.fn(),
   cameraChanged: vi.fn<() => void>(),
   cameraStarted: vi.fn<() => void>(),
+  opaqueBatches: vi.fn<(batch: ViewerOpaqueBatches | undefined) => void>(),
   cameraStep: vi.fn<(camera: Camera) => boolean>(),
   damping: vi.fn<() => boolean>(),
   shadowFrame: vi.fn<(world: T.Scene) => void>(),
@@ -86,6 +88,15 @@ vi.mock('../../apps/web/src/three-assets', async importOriginal => ({
   ...await importOriginal<typeof import('../../apps/web/src/three-assets.js')>(), loadLocalGlb: hooks.load,
 }));
 vi.mock('../../apps/web/src/scene-preview', () => ({ createScenePreview: hooks.preview }));
+
+vi.mock('../../apps/web/src/viewer-opaque-batches', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../apps/web/src/viewer-opaque-batches.js')>();
+  return { ...actual, createViewerOpaqueBatches(parent: T.Object3D, meshes: T.Mesh[]) {
+    const batch = actual.createViewerOpaqueBatches(parent, meshes);
+    hooks.opaqueBatches(batch);
+    return batch;
+  } };
+});
 
 const initial: DisplayOptions = {
   groups: { board: true, front: true, back: true, component: true }, hidden: new Set(), hiddenGroups: new Set(),
@@ -682,6 +693,153 @@ it('вращает камеру без перерасчёта статичных
   f.viewer.setOptions({ ...initial, motionTargets: new Map([['slide', 1]]) });
   expect(f.full.drawer.matrixWorld.equals(drawerMatrix)).toBe(false);
   expect(f.full.wall.matrixWorld.equals(wallMatrix)).toBe(true);
+});
+
+function projectedOrder(root: T.Object3D, camera: T.Camera) {
+  const visited: T.Object3D[] = [];
+  const rendered: { id: number; groupOrder: number }[] = [];
+  function visit(object: T.Object3D, groupOrder: number) {
+    visited.push(object);
+    if (!object.visible) return;
+    if (object.layers.test(camera.layers)) {
+      if (object instanceof T.Group) groupOrder = object.renderOrder;
+      else if (object instanceof T.Mesh || object instanceof T.Line || object instanceof T.Points) {
+        rendered.push({ id: object.id, groupOrder });
+      }
+    }
+    for (const child of object.children) visit(child, groupOrder);
+  }
+  visit(root, 0);
+  return { visited, rendered };
+}
+
+it('сокращает обход статичной модели с сохранением DFS, порядка групп и скрытых веток', async () => {
+  const f = fixture(false, true, true, { ...scene, motions: [] });
+  const { root, door, bolt, drawer, wall } = f.full;
+  const neutral = new T.Group(), container = new T.Object3D(), ordered = new T.Group();
+  const reset = new T.Group(), excluded = new T.Group(), hidden = new T.Group();
+  neutral.add(container);
+  container.add(door);
+  ordered.renderOrder = 7;
+  excluded.renderOrder = 11;
+  excluded.layers.set(3);
+  reset.add(drawer);
+  excluded.add(wall);
+  ordered.add(bolt, reset, excluded);
+  const concealed = new T.LineSegments(new T.BufferGeometry(), new T.LineBasicMaterial());
+  hidden.visible = false;
+  hidden.add(concealed);
+  root.add(neutral, ordered, hidden);
+  await f.attach(root);
+  vi.spyOn(performance, 'now').mockReturnValue(100);
+  f.frames.tick(16);
+  const model = root.parent!;
+  const originalChildren = model.children;
+  const sourceChildren = [...root.children];
+  const parent = door.parent;
+  const matrix = door.matrixWorld.clone();
+  const [world, camera] = hooks.render.mock.lastCall!;
+  const full = projectedOrder(world, camera);
+  expect(full.rendered).toContainEqual({ id: bolt.id, groupOrder: 7 });
+  expect(full.rendered).toContainEqual({ id: drawer.id, groupOrder: 0 });
+  expect(full.rendered).toContainEqual({ id: wall.id, groupOrder: 7 });
+  expect(full.rendered.some(item => item.id === concealed.id)).toBe(false);
+
+  let compact: ReturnType<typeof projectedOrder> | undefined;
+  hooks.render.mockImplementation((world, camera) => {
+    compact = projectedOrder(world, camera);
+    expect(door.parent).toBe(parent);
+    expect(door.matrixWorld.equals(matrix)).toBe(true);
+  });
+  hooks.cameraChanged();
+  f.frames.tick(32);
+  expect(compact?.visited.length).toBeLessThan(full.visited.length);
+  expect(compact?.visited).not.toContain(container);
+  expect(compact?.visited).toContain(ordered);
+  expect(compact?.rendered).toEqual(full.rendered);
+  expect(model.children).toBe(originalChildren);
+  expect(root.children).toEqual(sourceChildren);
+  expect(world.matrixWorldAutoUpdate).toBe(true);
+});
+
+it('раскрывает исходный меш только вне слоёв камеры и учитывает изменение маски пакетом', async () => {
+  const panels = Array.from({ length: 128 }, (_, index) => {
+    const x = index * 50;
+    return createPart('source-' + index, 'module', [x - 20, -20, -20], [x + 20, 20, 20]);
+  });
+  const f = fixture(false, true, true, { ...scene, motions: [], panels });
+  const root = new T.Group();
+  const stock = new T.MeshStandardMaterial();
+  const geometry = new T.BoxGeometry(.04, .04, .04).toNonIndexed();
+  geometry.clearGroups();
+  const meshes = panels.map((panel, index) => {
+    const mesh = new T.Mesh(geometry, stock);
+    mesh.position.x = index * .05;
+    mesh.userData = { partId: panel.id, peroNativeEdges: null };
+    root.add(mesh);
+    return mesh;
+  });
+  const lineGeometry = new T.BufferGeometry().setAttribute('position', new T.Float32BufferAttribute([0, 0, 0, .02, 0, 0], 3));
+  const line = new T.LineSegments(lineGeometry, new T.LineBasicMaterial());
+  const [mesh] = meshes;
+  mesh.add(line);
+  await f.attach(root);
+  vi.spyOn(performance, 'now').mockReturnValue(100);
+  f.frames.tick(16);
+  const [world, camera] = hooks.render.mock.lastCall!;
+  expect(mesh.layers.mask).toBe(1 << opaqueBatchSourceLayer);
+  const batches = hooks.opaqueBatches.mock.lastCall?.[0];
+  expect(batches).toBeDefined();
+  let compact: ReturnType<typeof projectedOrder> | undefined;
+  hooks.render.mockImplementation((world, camera) => { compact = projectedOrder(world, camera); });
+  const orbit = (time: number) => { hooks.cameraChanged(); f.frames.tick(time); };
+
+  const full = projectedOrder(world, camera);
+  orbit(32);
+  expect(compact?.visited).not.toContain(mesh);
+  expect(compact?.visited).toContain(line);
+  expect(compact?.rendered).toEqual(full.rendered);
+  camera.layers.enable(opaqueBatchSourceLayer);
+  orbit(48);
+  expect(compact?.visited).toContain(mesh);
+  expect(compact?.rendered).toEqual(projectedOrder(world, camera).rendered);
+  camera.layers.disable(opaqueBatchSourceLayer);
+  orbit(64);
+  expect(compact?.visited).not.toContain(mesh);
+
+  const oldVersion = batches!.sourceLayerVersion;
+  mesh.material = new T.MeshStandardMaterial({ transparent: true });
+  batches!.update(mesh);
+  expect(batches!.sourceLayerVersion).toBeGreaterThan(oldVersion);
+  orbit(80);
+  expect(compact?.visited).toContain(mesh);
+  expect(compact?.rendered).toEqual(projectedOrder(world, camera).rendered);
+  expect(line.parent).toBe(mesh);
+  expect(mesh.parent).toBe(root);
+});
+
+it('возвращает исходный список детей и матрицы при ошибке отрисовки камеры', async () => {
+  const f = fixture(false, true, true, { ...scene, motions: [] });
+  await f.attach();
+  vi.spyOn(performance, 'now').mockReturnValue(100);
+  f.frames.tick(16);
+  const model = f.full.root.parent!;
+  const children = model.children;
+  const parent = f.full.door.parent;
+  const matrix = f.full.door.matrixWorld.clone();
+  const failure = new Error('Временный отказ рендера');
+  let compact = false;
+  hooks.render.mockImplementation(() => {
+    compact = model.children !== children;
+    throw failure;
+  });
+  hooks.cameraChanged();
+  expect(() => f.frames.tick(32)).toThrow(failure);
+  expect(model.children).toBe(children);
+  expect(f.full.door.parent).toBe(parent);
+  expect(f.full.door.matrixWorld.equals(matrix)).toBe(true);
+  expect(hooks.render.mock.lastCall![0].matrixWorldAutoUpdate).toBe(true);
+  expect(compact).toBe(true);
 });
 
 it('переиспользует штатное обновление матриц всего GLB с пользовательским обработчиком', async () => {
