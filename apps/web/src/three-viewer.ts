@@ -554,8 +554,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       if (moving) updateMotionDisplay();
       const addedOutlines = addOutlines();
       advanceCamera();
-      if (cameraDirty || moving || addedOutlines || section?.pending()) renderNow(cameraDirty && !moving && !addedOutlines);
-      else {
+      if (cameraDirty || moving || addedOutlines || section?.pending()) {
+        const change = addedOutlines || moving && cameraDirty ? undefined : moving ? 'motion' : cameraDirty ? 'camera' : undefined;
+        renderNow(change);
+      } else {
         prepareRayBounds();
         prepareOutlineBatches();
       }
@@ -586,7 +588,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     return children;
   }
 
-  function renderNow(cameraOnly = false) {
+  function renderNow(change?: 'camera' | 'motion') {
     cameraDirty = false;
     if (opaqueBatches) {
       // Теневая карта видит и исходные сетки вне фрустума пользовательской камеры.
@@ -603,16 +605,18 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       }
       auxiliaryLayer.update(camera, color);
     }
-    const reuseWorldMatrices = cameraOnly && worldMatricesCurrent && coarsePointer && phase === 'ready' &&
-      staticModelInstalled && motionPlayer.settled && motionPlayer.atBase && !explosionAmount &&
-      !section && !shadows.enabled && !wallEditor && !placementEditor;
+    const canReuseModel = worldMatricesCurrent && coarsePointer && phase === 'ready' && staticModelInstalled &&
+      !explosionAmount && !section && !shadows.enabled && !wallEditor && !placementEditor;
+    const reuseWorldMatrices = change === 'camera' && canReuseModel && motionPlayer.settled && motionPlayer.atBase;
+    const refreshMotionMatrices = change === 'motion' && canReuseModel && !auxiliaryLayer?.group.visible;
+    if (refreshMotionMatrices) motionPlayer.updateWorldMatrices();
     outlineBatches?.flush(camera, outlineBatchesAllowed() && !hasVisibleOutlineBlocker(), reuseWorldMatrices);
     section?.renderOutline();
     // Three.js обновляет матрицы камеры отдельно от матриц сцены.
-    world.matrixWorldAutoUpdate = !reuseWorldMatrices;
+    const renderModel = reuseWorldMatrices || refreshMotionMatrices ? model : undefined;
+    world.matrixWorldAutoUpdate = !renderModel;
     worldMatricesCurrent = false;
-    if (!reuseWorldMatrices) modelRenderList = undefined;
-    const renderModel = reuseWorldMatrices ? model : undefined;
+    if (!renderModel) modelRenderList = undefined;
     const originalChildren = renderModel?.children;
     try {
       if (renderModel) renderModel.children = renderChildren(renderModel);

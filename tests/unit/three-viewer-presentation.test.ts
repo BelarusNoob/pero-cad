@@ -1576,6 +1576,63 @@ it('на большой сенсорной сцене сохраняет выб�
   expect(meshes.every(mesh => mesh.layers.test(camera.layers))).toBe(true);
 });
 
+it('сокращает обход рендера в промежуточной позе и заново обновляет матрицы', async () => {
+  const hinge = motions[0];
+  const panels = [...scene.panels, createPart('nested', 'module', [430, 130, 410], [490, 230, 450])];
+  const f = fixture(false, false, true, { ...scene, motions: [hinge], panels });
+  const { root, door, bolt: nested, wall } = f.full;
+  nested.userData.partId = 'nested';
+  nested.position.sub(door.position);
+  door.add(nested);
+  const neutral = new T.Group();
+  const ordered = new T.Group();
+  ordered.renderOrder = 7;
+  ordered.add(wall);
+  neutral.add(ordered);
+  root.add(neutral);
+  await f.attach(root);
+  vi.spyOn(performance, 'now').mockReturnValue(1_000);
+  f.frames.tick(1_000);
+  expect(f.frames.pending).toBe(0);
+
+  const model = root.parent!;
+  const motionGroup = door.parent!;
+  const originalChildren = model.children;
+  const originalRoots = [...originalChildren];
+  const sourceChildren = [...root.children];
+  const [world, camera] = hooks.render.mock.lastCall!;
+  const originalOrder = projectedOrder(world, camera).rendered;
+  expect(originalOrder).toContainEqual({ id: wall.id, groupOrder: 7 });
+  const halfPose = new T.Matrix4().makeRotationY(-Math.PI / 4);
+  const expected = [door, nested].map(mesh => halfPose.clone().multiply(mesh.matrixWorld));
+  f.viewer.setOptions({ ...initial, motionTargets: new Map([[hinge.id, 1]]) });
+  hooks.render.mockClear();
+
+  let traversal: ReturnType<typeof projectedOrder> | undefined;
+  const matrices: T.Matrix4[] = [];
+  hooks.render.mockImplementation((currentWorld, currentCamera) => {
+    traversal = projectedOrder(currentWorld, currentCamera);
+    matrices.push(door.matrixWorld.clone(), nested.matrixWorld.clone());
+  });
+  f.frames.tick(1_160);
+  expect(hooks.render).toHaveBeenCalledOnce();
+  for (const [index, matrix] of matrices.entries()) {
+    for (const [element, value] of matrix.elements.entries()) expect(value).toBeCloseTo(expected[index].elements[element], 10);
+    const vertex = new T.Vector3(.012, .02, -.01);
+    sameVector(vertex.clone().applyMatrix4(matrix).project(camera), vertex.applyMatrix4(expected[index]).project(camera));
+  }
+  expect(traversal?.rendered).toEqual(originalOrder);
+  expect(traversal?.visited).toContain(ordered);
+  expect(traversal?.visited).not.toContain(neutral);
+  expect(traversal?.visited).not.toContain(motionGroup);
+  expect(model.children).toBe(originalChildren);
+  expect(model.children).toEqual(originalRoots);
+  expect(root.children).toEqual(sourceChildren);
+  expect(door.parent).toBe(motionGroup);
+  expect(nested.parent).toBe(door);
+  expect(world.matrixWorldAutoUpdate).toBe(true);
+});
+
 it('разносит примитивы одной детали вместе и сохраняет мировой сдвиг при повороте, выдвижении и смене GLB', async () => {
   const f = fixture();
   const base = { door: position(f.preview.door), bolt: position(f.preview.bolt), drawer: position(f.preview.drawer), wall: position(f.preview.wall) };
