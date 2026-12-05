@@ -700,6 +700,40 @@ it('вращает камеру без перерасчёта статичных
   expect(f.full.wall.matrixWorld.equals(wallMatrix)).toBe(true);
 });
 
+it('поворачивает камеру после открытия механизмов без повторного обхода модели', async () => {
+  const f = fixture(false, false, true);
+  await f.attach();
+  vi.spyOn(performance, 'now').mockReturnValue(1_000);
+  f.frames.tick(1_000);
+  const { door, drawer } = f.full;
+  const closedDoor = door.matrixWorld.clone(), closedDrawer = drawer.matrixWorld.clone();
+  f.viewer.setOptions({ ...initial, motionTargets: new Map([['hinge', 1], ['slide', 1]]) });
+  f.frames.tick(1_160);
+  f.frames.tick(1_320);
+  expect(f.frames.pending).toBe(0);
+
+  const openedDoor = door.matrixWorld.clone(), openedDrawer = drawer.matrixWorld.clone();
+  expect(openedDoor.equals(closedDoor)).toBe(false);
+  expect(openedDrawer.equals(closedDrawer)).toBe(false);
+  const [world, camera] = hooks.render.mock.lastCall!;
+  const previousCamera = camera.matrixWorld.clone();
+  const walk = vi.spyOn(world, 'updateMatrixWorld');
+  hooks.render.mockClear();
+  hooks.render.mockImplementation(() => {
+    expect(door.matrixWorld).toEqual(openedDoor);
+    expect(drawer.matrixWorld).toEqual(openedDrawer);
+  });
+  hooks.cameraStep.mockImplementationOnce(next => { next.position.x += .2; return true; });
+  hooks.cameraChanged();
+  f.frames.tick(1_336);
+
+  expect(hooks.render).toHaveBeenCalledExactlyOnceWith(world, camera);
+  expect(camera.matrixWorld.equals(previousCamera)).toBe(false);
+  expect(world.matrixWorldAutoUpdate).toBe(true);
+  expect(f.frames.pending).toBe(0);
+  expect(walk).not.toHaveBeenCalled();
+});
+
 function projectedOrder(root: T.Object3D, camera: T.Camera) {
   const visited: T.Object3D[] = [];
   const rendered: { id: number; groupOrder: number }[] = [];
