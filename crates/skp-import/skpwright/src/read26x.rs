@@ -777,6 +777,39 @@ pub(crate) fn ordered_attrs(tag: &str) -> Vec<(String, String)> {
     out
 }
 
+// Для раппорта PBR пропущенный атрибут и непрочитанная часть тега имеют разный смысл.
+fn pbr_opening_attrs(tag: &str) -> Option<Vec<(String, String)>> {
+    let space = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n');
+    let name_start = |c: u8| c.is_ascii_alphabetic() || matches!(c, b'_' | b':');
+    let mut attrs = Vec::new();
+    let mut rest = tag.strip_suffix('/').unwrap_or(tag);
+    loop {
+        let next = rest.trim_start_matches(space);
+        if next.is_empty() {
+            return Some(attrs);
+        }
+        if next.len() == rest.len() {
+            return None;
+        }
+        let (name, value) = next.split_once('=')?;
+        let name = name.trim_end_matches(space);
+        let mut bytes = name.bytes();
+        if !bytes.next().is_some_and(name_start)
+            || !bytes.all(|c| name_start(c) || c.is_ascii_digit() || matches!(c, b'.' | b'-'))
+        {
+            return None;
+        }
+        let value = value.trim_start_matches(space);
+        let quote = value.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+        let (value, tail) = value[1..].split_once(quote)?;
+        if value.contains('<') {
+            return None;
+        }
+        attrs.push((name.to_owned(), crate::read26::unescape(value)));
+        rest = tail;
+    }
+}
+
 /// One element of an XML fragment, as [`elements`] scans them.
 pub(crate) struct Elem {
     pub(crate) name: String,
@@ -882,6 +915,7 @@ fn pbr_materials(
         // material of an older file can hold it.
         let plain = PbrMaterial {
             trans_unused: p.trans_unused,
+            malformed: p.malformed,
             ..PbrMaterial::default()
         };
         if p != plain {
@@ -899,7 +933,8 @@ fn pbr_of(
     at: (usize, usize),
 ) -> PbrMaterial {
     let mut p = PbrMaterial::default();
-    let bad = |diags: &mut Vec<Diagnostic>, what: &str| {
+    let bad = |diags: &mut Vec<Diagnostic>, malformed: &mut bool, what: &str| {
+        *malformed = true;
         skipped(diags, format!("material.xml {what}"), at.0, at.1)
     };
     if let Some(i) = xml.find("<mat:material ") {
@@ -907,15 +942,16 @@ fn pbr_of(
         let tag = &tag[..crate::read26::tag_end(tag).unwrap_or(tag.len())];
         let attrs = ordered_attrs(tag);
         let get = |k: &str| attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str());
-        let uint = |k: &str, d: u32, diags: &mut Vec<Diagnostic>| match get(k) {
+        let uint = |k: &str, d: u32, diags: &mut Vec<Diagnostic>, malformed: &mut bool| match get(k)
+        {
             None => d,
             Some(v) => v.parse().unwrap_or_else(|_| {
-                bad(diags, k);
+                bad(diags, malformed, k);
                 d
             }),
         };
-        p.workflow = uint("workflow", 0, diags);
-        p.promo_state = uint("pbrPromoState", 0, diags);
+        p.workflow = uint("workflow", 0, diags, &mut p.malformed);
+        p.promo_state = uint("pbrPromoState", 0, diags, &mut p.malformed);
         if get("useTrans") != Some("1") {
             p.trans_unused = get("trans")
                 .and_then(|v| v.parse::<f64>().ok())
@@ -952,16 +988,26 @@ fn pbr_of(
     };
     let after = &xml[open + "<mat:pbrMR".len()..];
     let Some(gt) = crate::read26::tag_end(after) else {
+        p.malformed = true;
         return p;
     };
-    let attrs = ordered_attrs(&after[..gt]);
+    let opening = &after[..gt];
+    let attrs = pbr_opening_attrs(opening).unwrap_or_else(|| {
+        p.malformed = true;
+        ordered_attrs(opening)
+    });
     let inner = &after[gt + 1..];
     let inner = &inner[..inner.find("</mat:pbrMR>").unwrap_or(inner.len())];
-    let scale = |k: &str| {
-        attrs
-            .iter()
-            .find(|(a, _)| a == k)
-            .and_then(|(_, v)| v.parse::<f64>().ok())
+    let mut scale = |key: &str| {
+        let mut values = attrs.iter().filter(|(name, _)| name == key);
+        let first = values.next();
+        let value = first.and_then(|(_, value)| value.parse::<f64>().ok());
+        if values.next().is_some()
+            || first.is_some() && !value.is_some_and(|number| number.is_finite() && number > 0.)
+        {
+            p.malformed = true;
+        }
+        value
     };
     let own = own_scale();
     let (x, y) = (
@@ -977,40 +1023,46 @@ fn pbr_of(
         .collect();
     let mut seen: HashSet<String> = HashSet::new();
     for e in elements(inner) {
-        let first = seen.insert(e.name.clone());
-        let flag = |diags: &mut Vec<Diagnostic>| match e.text.as_str() {
+        if !seen.insert(e.name.clone()) {
+            p.malformed = true;
+            continue;
+        }
+        let flag = |diags: &mut Vec<Diagnostic>, malformed: &mut bool| match e.text.as_str() {
             "0" => false,
             "1" => true,
             _ => {
-                bad(diags, &e.name);
+                bad(diags, malformed, &e.name);
                 false
             }
         };
-        let float = |diags: &mut Vec<Diagnostic>| {
+        let float = |diags: &mut Vec<Diagnostic>, malformed: &mut bool| {
             e.text.parse::<f32>().unwrap_or_else(|_| {
-                bad(diags, &e.name);
+                bad(diags, malformed, &e.name);
                 1.0
             })
         };
-        let uint = |diags: &mut Vec<Diagnostic>, d: u32| {
+        let uint = |diags: &mut Vec<Diagnostic>, malformed: &mut bool, d: u32| {
             e.text.parse::<u32>().unwrap_or_else(|_| {
-                bad(diags, &e.name);
+                bad(diags, malformed, &e.name);
                 d
             })
         };
         match e.name.as_str() {
-            _ if !first => {}
-            "mat:enable_metalness" => p.enable_metalness = flag(diags),
-            "mat:enable_roughness" => p.enable_roughness = flag(diags),
-            "mat:enable_normal" => p.enable_normal = flag(diags),
-            "mat:enable_occlusion" => p.enable_occlusion = flag(diags),
-            "mat:roughness_texture_invert" => p.roughness_texture_invert = flag(diags),
-            "mat:metallicFactor" => p.metallic_factor = float(diags),
-            "mat:roughnessFactor" => p.roughness_factor = float(diags),
-            "mat:normalScale" => p.normal_scale = float(diags),
-            "mat:occlusionStrength" => p.occlusion_strength = float(diags),
-            "mat:normalMapStyle" => p.normal_map_style = uint(diags, 1),
-            "mat:baseColorFactor" => p.base_color_factor = uint(diags, 0xFFFF_FFFF),
+            "mat:enable_metalness" => p.enable_metalness = flag(diags, &mut p.malformed),
+            "mat:enable_roughness" => p.enable_roughness = flag(diags, &mut p.malformed),
+            "mat:enable_normal" => p.enable_normal = flag(diags, &mut p.malformed),
+            "mat:enable_occlusion" => p.enable_occlusion = flag(diags, &mut p.malformed),
+            "mat:roughness_texture_invert" => {
+                p.roughness_texture_invert = flag(diags, &mut p.malformed)
+            }
+            "mat:metallicFactor" => p.metallic_factor = float(diags, &mut p.malformed),
+            "mat:roughnessFactor" => p.roughness_factor = float(diags, &mut p.malformed),
+            "mat:normalScale" => p.normal_scale = float(diags, &mut p.malformed),
+            "mat:occlusionStrength" => p.occlusion_strength = float(diags, &mut p.malformed),
+            "mat:normalMapStyle" => p.normal_map_style = uint(diags, &mut p.malformed, 1),
+            "mat:baseColorFactor" => {
+                p.base_color_factor = uint(diags, &mut p.malformed, 0xFFFF_FFFF)
+            }
             n if PBR_TEXTURES.contains(&n) => {
                 let a = |k: &str| {
                     e.attrs

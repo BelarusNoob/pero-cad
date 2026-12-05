@@ -821,6 +821,51 @@ it('восстанавливает исходную текстуру без за
   expect(hooks.load).toHaveBeenCalledOnce();
 });
 
+it('выключает и восстанавливает карты PBR без цветовой текстуры при обычном просмотре и в рентгене', async () => {
+  const f = fixture(false);
+  const material = f.full.drawer.material;
+  const normal = new T.Texture(), occlusion = new T.Texture(), packed = new T.Texture(), alpha = new T.Texture();
+  const maps = { normalMap: normal, aoMap: occlusion, metalnessMap: packed, roughnessMap: packed };
+  const noMaps = { normalMap: null, aoMap: null, metalnessMap: null, roughnessMap: null };
+  const disposals = [normal, occlusion, packed, alpha].map(texture => vi.spyOn(texture, 'dispose'));
+  Object.assign(material, maps, { alphaMap: alpha, roughness: .63, metalness: .24, aoMapIntensity: .35 });
+  material.normalScale.set(.8, .65);
+  material.color.setHex(0x9a7849);
+  await f.attach();
+
+  const withoutTextures = { ...initial, presentation: { ...presentation, textures: false } };
+  f.viewer.setOptions(withoutTextures);
+  const flat = f.full.drawer.material;
+  expect(flat).not.toBe(material);
+  expect(flat).toMatchObject({ ...noMaps, map: null, roughness: .63, metalness: .24, aoMapIntensity: .35 });
+  expect(flat.alphaMap).toBe(alpha);
+  expect(flat.color.getHex()).toBe(0x9a7849);
+  expect(flat.normalScale.toArray()).toEqual([.8, .65]);
+  for (const [slot, texture] of Object.entries(maps) as [keyof typeof maps, T.Texture][]) expect(material[slot]).toBe(texture);
+
+  f.viewer.setOptions(initial);
+  expect(f.full.drawer.material).toBe(material);
+  f.viewer.setOptions(withoutTextures);
+  expect(f.full.drawer.material).toBe(flat);
+
+  f.viewer.setOptions({ ...withoutTextures, panelStyle: 'xray' });
+  const flatXray = f.full.drawer.material;
+  expect(flatXray).toMatchObject({ ...noMaps, transparent: true, depthWrite: false });
+  expect(flatXray.opacity).toBeLessThan(material.opacity);
+  expect(flatXray.alphaMap).toBe(alpha);
+  f.viewer.setOptions({ ...initial, panelStyle: 'xray' });
+  expect(f.full.drawer.material).toMatchObject({ transparent: true, opacity: flatXray.opacity, depthWrite: false });
+  for (const [slot, texture] of Object.entries(maps) as [keyof typeof maps, T.Texture][]) {
+    expect(f.full.drawer.material[slot]).toBe(texture);
+  }
+  f.viewer.setOptions(initial);
+  expect(f.full.drawer.material).toBe(material);
+  expect(hooks.load).toHaveBeenCalledOnce();
+  for (const dispose of disposals) expect(dispose).not.toHaveBeenCalled();
+  f.close();
+  for (const dispose of disposals) expect(dispose).toHaveBeenCalledOnce();
+});
+
 it('пересчитывает ограниченную теневую карту при изменении модели и переиспользует её после смены камеры', () => {
   const f = fixture();
   expect(hooks.shadowFrame).not.toHaveBeenCalled();

@@ -1,7 +1,9 @@
-use crate::{Result, label};
+use crate::{Result, label, pbr::Maps};
 use skpwright::{Material, Model};
 
 pub(crate) const MAX_TEXTURE_DIMENSION: u32 = 4096;
+pub(crate) const MAX_TEXTURE_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const TEXTURE_BUDGET_ERROR: &str = "Встроенные текстуры SKP превышают 16 МиБ суммарно.";
 
 pub struct Paint<'a> {
     pub slot: u16,
@@ -14,6 +16,7 @@ pub struct Paint<'a> {
     pub applied_size: Option<(f64, f64)>,
     pub roughness: f32,
     pub metallic: f32,
+    pub pbr_maps: Option<Maps<'a>>,
     pub editable: bool,
 }
 
@@ -72,7 +75,7 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn image(bytes: &[u8]) -> Result<Image<'_>> {
-    if bytes.len() > 8 * 1024 * 1024 {
+    if bytes.len() > MAX_TEXTURE_BYTES {
         return Err("Встроенная текстура SKP превышает 8 МиБ.");
     }
     let invalid = "Встроенная текстура SKP повреждена или имеет неподдерживаемый формат.";
@@ -126,6 +129,7 @@ impl<'a> Paint<'a> {
             applied_size: None,
             roughness: 0.75,
             metallic: 0.,
+            pbr_maps: None,
             editable: true,
         };
         if slot == 0 {
@@ -187,14 +191,28 @@ impl<'a> Paint<'a> {
                     .find(|(key, _)| key == index)
             })
         {
-            if pbr.enable_metalness && pbr.metallic.is_some()
-                || pbr.enable_roughness && pbr.roughness.is_some()
-                || pbr.enable_normal && pbr.normal.is_some()
-                || pbr.enable_occlusion && pbr.occlusion.is_some()
-            {
-                return Err(
-                    "Дополнительные карты физического материала SKP пока не поддерживаются.",
-                );
+            if let Some(maps) = Maps::from_material(pbr)? {
+                let repeat = pbr.scale.map(|[width, height]| (width, height));
+                paint.applied_size = Some(match (paint.applied_size, repeat) {
+                    (Some(base), None) => base,
+                    (Some(base), Some(repeat)) if base == repeat => base,
+                    (Some(_), Some(_)) => {
+                        return Err(
+                            "Раппорт карт PBR SKP отличается от раппорта основной текстуры.",
+                        );
+                    }
+                    (None, Some((width, height)))
+                        if width.is_finite() && height.is_finite() && width > 0. && height > 0. =>
+                    {
+                        (width, height)
+                    }
+                    (None, _) => {
+                        return Err(
+                            "В SKP не указан раппорт физического материала без основной текстуры.",
+                        );
+                    }
+                });
+                paint.pbr_maps = Some(maps);
             }
             if pbr.workflow == 1 {
                 paint.roughness = pbr.roughness_factor.clamp(0., 1.);

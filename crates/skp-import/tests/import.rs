@@ -4,9 +4,9 @@ use glam::{Vec2, Vec3};
 use pero_skp_import::{INPUT_LIMIT, convert};
 use serde_json::{Value, json};
 use skpwright::{
-    Container, Definition, DefinitionKind, Diagnostic, Document, GeometryRun, Layer, Material,
-    Mesh, MeshEdge, MeshFace, Model, Owner, PlacedInstance, Record, Release, StreamDocument,
-    Value as SkpValue, detect_container,
+    ArchiveTarget, Container, Definition, DefinitionKind, Diagnostic, Document, GeometryRun, Layer,
+    Material, Mesh, MeshEdge, MeshFace, Model, Owner, PbrMaterial, PlacedInstance, Record, Release,
+    Revision, StreamDocument, Value as SkpValue, detect_container,
 };
 use support::fixture;
 
@@ -144,6 +144,490 @@ fn glb_document(raw: &[u8]) -> (Value, &[u8]) {
         serde_json::from_slice(&raw[20..end]).unwrap(),
         &raw[end + 8..],
     )
+}
+
+fn pbr_control() -> (Model, usize, PbrMaterial) {
+    let model = Model::parse(&fixture("2026", "material-one-face.skp")).unwrap();
+    let face = model
+        .geometry
+        .iter()
+        .filter(|run| run.def_index.is_none())
+        .flat_map(|run| &run.mesh.faces)
+        .find(|face| face.pid == 4848)
+        .unwrap();
+    assert!(face.texture.is_none());
+    let slot = face.front_material.unwrap();
+    assert_eq!(model.applied_size_of(slot), Some((120., 48.)));
+    let material_index = model
+        .material_links
+        .iter()
+        .find(|(key, _)| *key == slot)
+        .unwrap()
+        .1;
+
+    let donor = Model::parse(&fixture("2027", "g-pbr-full.skp")).unwrap();
+    let [(_, paint)] = donor.features.material_pbr.as_slice() else {
+        panic!("В PBR-доноре один физический материал")
+    };
+    assert!(
+        paint.workflow == 1
+            && paint.enable_roughness
+            && paint.enable_metalness
+            && paint.enable_normal
+            && paint.enable_occlusion
+    );
+    (model, material_index, paint.clone())
+}
+
+fn write_pbr_control(model: &Model) -> Vec<u8> {
+    // Контроль записывает Skpwright. Грань и байты карт происходят из двух нативных образцов.
+    Document::from_model_for(model, ArchiveTarget::Revision(Revision::R18))
+        .unwrap()
+        .write()
+        .unwrap()
+}
+
+fn write_mapped_control(model: &mut Model, index: usize, paint: PbrMaterial) -> Vec<u8> {
+    model.features.material_pbr.retain(|(key, _)| *key != index);
+    model.features.material_pbr.push((index, paint));
+    write_pbr_control(model)
+}
+
+fn glb_image<'a>(gltf: &Value, bin: &'a [u8], texture: &Value) -> &'a [u8] {
+    let source = &gltf["textures"][texture["index"].as_u64().unwrap() as usize]["source"];
+    let image = &gltf["images"][source.as_u64().unwrap() as usize];
+    let view = &gltf["bufferViews"][image["bufferView"].as_u64().unwrap() as usize];
+    let offset = view["byteOffset"].as_u64().unwrap_or(0) as usize;
+    &bin[offset..offset + view["byteLength"].as_u64().unwrap() as usize]
+}
+
+fn png_pixels(bytes: &[u8]) -> ([u32; 2], Vec<u8>) {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let header = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(header.color_type, png::ColorType::Rgb);
+    ([header.width, header.height], pixels)
+}
+
+fn glb_vertices<const N: usize>(gltf: &Value, bin: &[u8], attribute: &str) -> Vec<[f32; N]> {
+    gltf["meshes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
+        .flat_map(|primitive| {
+            let accessor = &primitive["attributes"][attribute];
+            let info = &gltf["accessors"][accessor.as_u64().unwrap() as usize];
+            (0..info["count"].as_u64().unwrap() as usize)
+                .map(move |index| float_attribute(gltf, bin, accessor, index))
+        })
+        .collect()
+}
+
+#[test]
+fn imports_pbr_maps_applied_to_an_affine_native_face() {
+    let (mut model, index, paint) = pbr_control();
+    let baseline = convert(&write_pbr_control(&model), "Контроль PBR SketchUp").unwrap();
+    let source = write_mapped_control(&mut model, index, paint.clone());
+    let parsed = Model::parse(&source).unwrap();
+    assert_eq!(parsed.version, "{27.0.267}");
+    assert!(
+        parsed
+            .features
+            .material_pbr
+            .contains(&(index, paint.clone()))
+    );
+
+    let converted = convert(&source, "Контроль PBR SketchUp")
+        .expect("Выбранная аффинная грань отображается с четырьмя картами PBR");
+    assert!(
+        converted.scene_json == baseline.scene_json,
+        "Метаданные изделия изменились"
+    );
+    let (gltf, bin) = glb_document(&converted.glb);
+    let (plain, plain_bin) = glb_document(&baseline.glb);
+    for attribute in ["POSITION", "NORMAL"] {
+        assert_eq!(
+            glb_vertices::<3>(&gltf, bin, attribute),
+            glb_vertices::<3>(&plain, plain_bin, attribute)
+        );
+    }
+    assert_eq!(
+        glb_vertices::<2>(&gltf, bin, "TEXCOORD_0"),
+        glb_vertices::<2>(&plain, plain_bin, "TEXCOORD_0")
+    );
+    let material = gltf["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|material| material["normalTexture"].is_object())
+        .unwrap();
+    let pbr = &material["pbrMetallicRoughness"];
+    for (field, expected) in [("metallicFactor", 0.7), ("roughnessFactor", 0.3)] {
+        assert!(
+            (pbr[field].as_f64().unwrap() - expected).abs() < 1e-6,
+            "{field}"
+        );
+    }
+    assert!(pbr["baseColorTexture"].is_object());
+    assert_eq!(
+        png_pixels(glb_image(&gltf, bin, &pbr["metallicRoughnessTexture"])),
+        ([4, 4], [255, 97, 97].repeat(16))
+    );
+    assert!((material["normalTexture"]["scale"].as_f64().unwrap() - 0.6).abs() < 1e-6);
+    assert_eq!(
+        png_pixels(glb_image(&gltf, bin, &material["normalTexture"])),
+        ([4, 4], [200, 195, 20].repeat(16))
+    );
+    assert!((material["occlusionTexture"]["strength"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+    assert_eq!(
+        glb_image(&gltf, bin, &material["occlusionTexture"]),
+        paint.occlusion.unwrap().png
+    );
+}
+
+#[test]
+fn preserves_pbr_only_materials_with_the_explicit_repeat() {
+    let (mut model, index, mut paint) = pbr_control();
+    let baseline = convert(&write_pbr_control(&model), "Раппорт PBR SketchUp").unwrap();
+    let Material::Textured {
+        name,
+        avg_rgba,
+        opacity,
+        colorize_type,
+        ..
+    } = model.materials[index].clone()
+    else {
+        panic!("В контроле есть основная текстура")
+    };
+    model.materials[index] = Material::Solid {
+        name,
+        rgba: avg_rgba.unwrap(),
+        opacity,
+        colorize_type,
+    };
+    let without_repeat = write_mapped_control(&mut model, index, paint.clone());
+    assert_eq!(
+        convert(&without_repeat, "Раппорт PBR SketchUp").err(),
+        Some("В SKP не указан раппорт физического материала без основной текстуры.")
+    );
+
+    paint.scale = Some([120., 48.]);
+    let source = write_mapped_control(&mut model, index, paint);
+    let converted = convert(&source, "Раппорт PBR SketchUp").unwrap();
+    let (gltf, bin) = glb_document(&converted.glb);
+    let (plain, plain_bin) = glb_document(&baseline.glb);
+    assert_eq!(
+        glb_vertices::<2>(&gltf, bin, "TEXCOORD_0"),
+        glb_vertices::<2>(&plain, plain_bin, "TEXCOORD_0")
+    );
+    let material = gltf["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|material| material["normalTexture"].is_object())
+        .unwrap();
+    let pbr = &material["pbrMetallicRoughness"];
+    assert!(pbr.get("baseColorTexture").is_none());
+    assert!(pbr["metallicRoughnessTexture"].is_object());
+}
+
+fn gray_png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(pixels).unwrap();
+    writer.finish().unwrap();
+    bytes
+}
+
+#[test]
+fn packs_metallic_roughness_with_shared_repeat_and_neutral_missing_channels() {
+    let (mut model, index, mut paint) = pbr_control();
+    paint.enable_normal = false;
+    paint.enable_occlusion = false;
+    paint.roughness.as_mut().unwrap().png = gray_png(2, 1, &[0, 100]);
+    paint.metallic.as_mut().unwrap().png = gray_png(3, 1, &[25, 50, 75]);
+    let variants = [
+        (true, true, true, [238, 205, 172], [25, 50, 75]),
+        (false, true, false, [0, 100, 0], [255; 3]),
+        (true, false, true, [255; 3], [25, 50, 75]),
+    ];
+    for (metallic, roughness, invert, green, blue) in variants {
+        let mut paint = paint.clone();
+        paint.enable_metalness = metallic;
+        paint.enable_roughness = roughness;
+        paint.roughness_texture_invert = invert;
+        let source = write_mapped_control(&mut model, index, paint);
+        let converted = convert(&source, "Каналы PBR SketchUp").unwrap();
+        let (gltf, bin) = glb_document(&converted.glb);
+        let info = gltf["materials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|material| material["pbrMetallicRoughness"].get("metallicRoughnessTexture"))
+            .unwrap();
+        let (dims, pixels) = png_pixels(glb_image(&gltf, bin, info));
+        let width = if metallic { 3 } else { 2 };
+        assert_eq!(dims, [width, 1]);
+        let expected = (0..width as usize)
+            .flat_map(|x| [255, green[x], blue[x]])
+            .collect::<Vec<_>>();
+        assert_eq!(pixels, expected);
+    }
+}
+
+#[test]
+fn rejects_mismatched_repeats_and_projective_pbr_mapping() {
+    let (mut model, index, mut paint) = pbr_control();
+    paint.scale = Some([240., 48.]);
+    let source = write_mapped_control(&mut model, index, paint.clone());
+    assert_eq!(
+        convert(&source, "Контроль проекции PBR SketchUp").err(),
+        Some("Раппорт карт PBR SKP отличается от раппорта основной текстуры.")
+    );
+
+    let mut model = Model::parse(&fixture("2026", "pin-one.skp")).unwrap();
+    let face = model
+        .geometry
+        .iter()
+        .filter(|run| run.def_index.is_none())
+        .flat_map(|run| &run.mesh.faces)
+        .find(|face| face.pid == 4748)
+        .unwrap();
+    let slot = face.back_material.unwrap();
+    let index = model
+        .material_links
+        .iter()
+        .find(|(key, _)| *key == slot)
+        .unwrap()
+        .1;
+    paint.scale = None;
+    let source = write_mapped_control(&mut model, index, paint);
+    assert_eq!(
+        convert(&source, "Контроль проекции PBR SketchUp").err(),
+        Some("Проективное размещение карт PBR SKP пока не поддерживается.")
+    );
+}
+
+#[test]
+fn leaves_opengl_normal_bytes_unchanged() {
+    let (mut model, index, mut paint) = pbr_control();
+    paint.normal_map_style = 0;
+    let expected = paint.normal.as_ref().unwrap().png.clone();
+    let source = write_mapped_control(&mut model, index, paint);
+    let converted = convert(&source, "Нормаль PBR SketchUp").unwrap();
+    let (gltf, bin) = glb_document(&converted.glb);
+    let normal = gltf["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|material| material.get("normalTexture"))
+        .unwrap();
+    assert_eq!(glb_image(&gltf, bin, normal), expected);
+}
+
+#[test]
+fn rejects_excessive_or_damaged_pbr_pngs_inside_valid_skp() {
+    let (mut model, index, paint) = pbr_control();
+    let oversized = gray_png(4097, 1, &[0; 4097]);
+    let mut damaged = paint.occlusion.as_ref().unwrap().png.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    for (png, error) in [
+        (oversized, "Размер карты PBR SKP превышает 4096 пикселей."),
+        (
+            damaged,
+            "Карта PBR SKP повреждена или имеет неподдерживаемый формат PNG.",
+        ),
+    ] {
+        let mut paint = paint.clone();
+        paint.occlusion.as_mut().unwrap().png = png;
+        let source = write_mapped_control(&mut model, index, paint);
+        assert_eq!(
+            convert(&source, "Проверка карт PBR SketchUp").err(),
+            Some(error)
+        );
+    }
+}
+
+fn pbr_xml_controls(variants: &[(&str, &str)], enabled: bool) -> Vec<Vec<u8>> {
+    let (mut model, index, mut paint) = pbr_control();
+    paint.enable_metalness = enabled;
+    paint.enable_roughness = enabled;
+    paint.enable_normal = enabled;
+    paint.enable_occlusion = enabled;
+    let control = write_mapped_control(&mut model, index, paint);
+    let document = Document::open(&control).unwrap();
+    let entry = "materials/[Wood Floor Light]/material.xml";
+    let xml = std::str::from_utf8(document.entry(entry).unwrap()).unwrap();
+    variants
+        .iter()
+        .map(|(before, after)| {
+            assert!(
+                xml.contains(before),
+                "В контрольном XML отсутствует {before}"
+            );
+            let mut document = document.clone();
+            document.set_entry(entry, xml.replacen(before, after, 1).into_bytes());
+            document.write().unwrap()
+        })
+        .collect()
+}
+
+fn assert_ambiguous_pbr_rejected(variants: &[(&str, &str)]) {
+    let results: Vec<_> = pbr_xml_controls(variants, true)
+        .iter()
+        .map(|control| convert(control, "Контроль параметров PBR SketchUp").err())
+        .collect();
+    assert_eq!(
+        results,
+        vec![
+            Some("Неподдерживаемые параметры физического материала SKP.");
+            variants.len()
+        ]
+    );
+}
+
+#[test]
+fn rejects_ambiguous_pbr_repeat_in_material_xml() {
+    assert_ambiguous_pbr_rejected(&[
+        (
+            "<mat:pbrMR xScale=\"120\" yScale=\"48\">",
+            "<mat:pbrMR xScale=\"неизвестно\" yScale=\"48\">",
+        ),
+        (
+            "<mat:pbrMR xScale=\"120\" yScale=\"48\">",
+            "<mat:pbrMR xScale=\"120\" yScale=\"48\" yScale=\"96\">",
+        ),
+    ]);
+    let without_override = pbr_xml_controls(
+        &[("<mat:pbrMR xScale=\"120\" yScale=\"48\">", "<mat:pbrMR>")],
+        true,
+    );
+    assert!(convert(&without_override[0], "Контроль параметров PBR SketchUp").is_ok());
+}
+
+#[test]
+fn rejects_ambiguous_pbr_properties_in_material_xml() {
+    assert_ambiguous_pbr_rejected(&[
+        (
+            "<mat:enable_normal>1</mat:enable_normal>",
+            "<mat:enable_normal>1</mat:enable_normal><mat:enable_normal>0</mat:enable_normal>",
+        ),
+        (
+            "</mat:pbrMR>",
+            "<mat:normal_texture id=\"3\" path=\"./tex_2.png\" file_name=\"tex.png\"/></mat:pbrMR>",
+        ),
+    ]);
+}
+
+#[test]
+fn skp_pbr_xml_reads_the_entire_opening_tag() {
+    let original = "<mat:pbrMR xScale=\"120\" yScale=\"48\">";
+    let title = "Кавычки в раппорте SketchUp";
+    let controls = pbr_xml_controls(
+        &[
+            (original, "<mat:pbrMR xScale='240' yScale='48'>"),
+            (original, "<mat:pbrMR xScale=240 yScale=48>"),
+            (original, "<mat:pbrMR xScale=\"120\" yScale=\"48\" tail>"),
+        ],
+        true,
+    );
+    let results: Vec<_> = controls
+        .iter()
+        .map(|bytes| convert(bytes, title).err())
+        .collect();
+    assert_eq!(
+        results,
+        [
+            Some("Раппорт карт PBR SKP отличается от раппорта основной текстуры."),
+            Some("Неподдерживаемые параметры физического материала SKP."),
+            Some("Неподдерживаемые параметры физического материала SKP."),
+        ]
+    );
+
+    let controls = pbr_xml_controls(
+        &[
+            (original, original),
+            (original, "<mat:pbrMR xScale = '120' yScale\t= '48'>"),
+            (original, "<mat:pbrMR xScale = '120' yScale = \"48\">"),
+        ],
+        true,
+    );
+    let expected = convert(&controls[0], title).unwrap();
+    for bytes in &controls[1..] {
+        let actual = convert(bytes, title).unwrap();
+        assert!(actual.glb == expected.glb, "Допустимые кавычки меняют GLB");
+        assert!(
+            actual.scene_json == expected.scene_json,
+            "Допустимые кавычки меняют сцену"
+        );
+    }
+}
+
+#[test]
+fn skp_pbr_xml_marks_invalid_known_properties_before_using_defaults() {
+    let controls = pbr_xml_controls(
+        &[
+            (
+                "<mat:enable_normal>1</mat:enable_normal>",
+                "<mat:enable_normal>?</mat:enable_normal>",
+            ),
+            (
+                "<mat:normalScale>0.60000002</mat:normalScale>",
+                "<mat:normalScale>?</mat:normalScale>",
+            ),
+            (
+                "<mat:normalMapStyle>1</mat:normalMapStyle>",
+                "<mat:normalMapStyle>?</mat:normalMapStyle>",
+            ),
+        ],
+        true,
+    );
+    let results: Vec<_> = controls
+        .iter()
+        .map(|bytes| {
+            let parsed = Model::parse(bytes).unwrap();
+            let (_, paint) = parsed
+                .features
+                .material_pbr
+                .iter()
+                .find(|(_, paint)| paint.enable_roughness)
+                .unwrap();
+            paint.malformed
+        })
+        .collect();
+    assert_eq!(results, [true; 3]);
+}
+
+#[test]
+fn ignores_ambiguous_repeat_of_maps_disabled_in_sketchup() {
+    let original = "<mat:pbrMR xScale=\"120\" yScale=\"48\">";
+    let [base, damaged] = pbr_xml_controls(
+        &[
+            (original, original),
+            (
+                original,
+                "<mat:pbrMR xScale=\"120\" yScale=\"48\" yScale=\"96\">",
+            ),
+        ],
+        false,
+    )
+    .try_into()
+    .unwrap();
+    let base = convert(&base, "Неактивные карты PBR SketchUp").unwrap();
+    let damaged = convert(&damaged, "Неактивные карты PBR SketchUp").unwrap();
+    assert!(
+        damaged.glb == base.glb,
+        "GLB изменился из-за неактивных карт"
+    );
+    assert!(
+        damaged.scene_json == base.scene_json,
+        "Сцена изменилась из-за неактивных карт"
+    );
 }
 
 fn vertex(document: &Value, bin: &[u8], accessor: &Value, index: usize) -> [f32; 3] {

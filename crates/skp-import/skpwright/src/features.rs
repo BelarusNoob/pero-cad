@@ -310,6 +310,8 @@ pub struct PbrMaterial {
     /// Elements of `mat:pbrMR` the reader does not know, as the file has
     /// them, written after the known ones.
     pub other_elements: Vec<String>,
+    /// В блоке PBR обнаружен повреждённый или неоднозначный параметр.
+    pub malformed: bool,
 }
 
 impl Default for PbrMaterial {
@@ -338,6 +340,7 @@ impl Default for PbrMaterial {
             other_material_attrs: Vec::new(),
             other_pbr_attrs: Vec::new(),
             other_elements: Vec::new(),
+            malformed: false,
         }
     }
 }

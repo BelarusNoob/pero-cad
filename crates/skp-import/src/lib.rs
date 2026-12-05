@@ -3,6 +3,7 @@ mod auxiliary_objects;
 mod geometry;
 mod gltf;
 mod material;
+mod pbr;
 mod production;
 mod smoothing;
 mod source;
@@ -572,9 +573,9 @@ impl<'a> Converter<'a> {
     ) -> Result<usize> {
         let first = &mesh.faces[faces[0]];
         let first_slot = material_slot(first.front_material, inherited);
-        let double_sided = paint(self.model, &mut self.paints, first_slot)?
-            .texture
-            .is_none()
+        let first_paint = paint(self.model, &mut self.paints, first_slot)?;
+        let double_sided = first_paint.texture.is_none()
+            && first_paint.pbr_maps.is_none()
             && faces.iter().all(|&index| {
                 let face = &mesh.faces[index];
                 material_slot(face.front_material, inherited) == first_slot
