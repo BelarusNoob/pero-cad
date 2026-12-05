@@ -610,7 +610,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     }
     const canReuseModel = worldMatricesCurrent && coarsePointer && phase === 'ready' && staticModelInstalled &&
       !explosionAmount && !section && !shadows.enabled && !wallEditor && !placementEditor;
-    const reuseWorldMatrices = change === 'camera' && canReuseModel && motionPlayer.settled && motionPlayer.atBase;
+    const reuseWorldMatrices = change === 'camera' && canReuseModel && motionPlayer.settled;
     const refreshMotionMatrices = change === 'motion' && canReuseModel && !auxiliaryLayer?.group.visible;
     if (refreshMotionMatrices) motionPlayer.updateWorldMatrices();
     outlineBatches?.flush(camera, outlineBatchesAllowed() && !hasVisibleOutlineBlocker(), reuseWorldMatrices);
