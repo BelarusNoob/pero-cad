@@ -76,7 +76,8 @@ describe('Движение лотка за открываемым фасадом
     expect(front().z).toBeLessThan(-.01);
     expect(shelf().z).toBeCloseTo(.07, 8);
     expect(free().x).toBeGreaterThan(1);
-    player.advance(320);
+    expect(player.advance(320)).toBe(true);
+    expect(player.advance(320)).toBe(false);
     expect(front().y).toBeCloseTo(.115, 8);
     expect(shelf().z).toBeCloseTo(.07, 8);
     expect(player.settled).toBe(false);
