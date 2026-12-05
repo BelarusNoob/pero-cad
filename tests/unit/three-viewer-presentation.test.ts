@@ -917,6 +917,46 @@ it('при смене выбора обновляет материалы тол�
   expect(touched).toEqual(['drawer']);
 });
 
+it('даёт интерфейсу показать меню до отрисовки подсветки и рисует последний выбор один раз', async () => {
+  const f = fixture(false, true, true);
+  await f.attach();
+  f.frames.tick(16);
+  const doorMaterial = f.full.door.material;
+  hooks.render.mockClear();
+
+  f.viewer.setSelected('door');
+  f.viewer.setSelected('drawer');
+  expect(f.full.door.material).toBe(doorMaterial);
+  expect(f.full.drawer.material.color.getHexString()).toBe('746e68');
+  expect(hooks.render).not.toHaveBeenCalled();
+  expect(f.frames.pending).toBe(1);
+
+  f.frames.tick(32);
+  expect(hooks.render).not.toHaveBeenCalled();
+  expect(f.frames.pending).toBe(1);
+  f.frames.tick(48);
+  expect(hooks.render).toHaveBeenCalledOnce();
+  f.frames.tick(64);
+  expect(hooks.render).toHaveBeenCalledOnce();
+});
+
+it('рисует выделение в уже нужном кадре камеры со свежими контурами', async () => {
+  const f = fixture(false, true, true);
+  await f.attach();
+  f.frames.tick(16);
+  hooks.render.mockClear();
+  const redraw = vi.fn();
+  hooks.render.mockImplementationOnce(world => redraw(world.matrixWorldAutoUpdate));
+
+  f.viewer.setSelected('door');
+  hooks.cameraChanged();
+  expect(hooks.render).not.toHaveBeenCalled();
+  f.frames.tick(32);
+  expect(redraw).toHaveBeenCalledExactlyOnceWith(true);
+  f.frames.tick(48);
+  expect(hooks.render).toHaveBeenCalledOnce();
+});
+
 it('отмечает две детали в рентгене и обновляет только изменившиеся отметки', async () => {
   const f = fixture(false, true, true);
   await f.attach();
@@ -2038,11 +2078,14 @@ it('копирует свежий кадр 3D и размеры до асинх�
   f.viewer.setExplosion(.7);
   const [, renderCanvas] = hooks.createRenderer.mock.lastCall!;
   expect(hooks.createRenderer.mock.lastCall![0].preserveDrawingBuffer).toBeFalsy();
+  f.frames.tick(16);
   f.output.length = 0;
   f.paint.fillText.mockClear();
   Object.assign(f.host, { parentElement: {} });
   vi.stubGlobal('getComputedStyle', () => ({ backgroundColor: 'rgb(36, 34, 33)' }));
 
+  f.viewer.setSelected('wall');
+  expect(f.output).toEqual([]);
   const promise = f.viewer.capturePng();
   expect(f.output).toEqual(['render', 'overlay', 'background', 'render-copy', 'overlay-copy', 'encode']);
   expect(f.compositing.fillStyle).toBe('rgb(36, 34, 33)');
@@ -2054,6 +2097,8 @@ it('копирует свежий кадр 3D и размеры до асинх�
   const expected = new Blob(['frame'], { type: 'image/png' });
   f.snapshots[0](expected);
   expect(await promise).toBe(expected);
+  f.frames.tick(32);
+  expect(f.output).toEqual(['render', 'overlay', 'background', 'render-copy', 'overlay-copy', 'encode']);
   expect(hooks.load).toHaveBeenCalledOnce();
 });
 
