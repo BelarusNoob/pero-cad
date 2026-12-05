@@ -1,4 +1,5 @@
-import { Box, LoaderCircle, Move, Plus, Search, X } from 'lucide-react';
+import { Accordion, ActionIcon, Alert, Button, Fieldset, Group, Loader, NativeSelect, NavLink, Paper, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core';
+import { Box, Move, Plus, Search, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { request } from './api';
 import { PlannerPlacementButton } from './PlannerPlacementButton';
@@ -62,10 +63,12 @@ export async function listPlannerTemplates(signal: AbortSignal) {
 }
 
 function CatalogError({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return <div className="cad-read-error">
-    <p role="alert">{message}</p>
-    <button className="button small secondary" type="button" onClick={onRetry}>Обновить</button>
-  </div>;
+  return <Alert className="planner-catalog-error" color="red" role="alert">
+    <Stack gap="xs" align="start">
+      <Text size="sm">{message}</Text>
+      <Button variant="default" type="button" onClick={onRetry}>Обновить</Button>
+    </Stack>
+  </Alert>;
 }
 
 function CatalogSearch({ value, groups, total, invalidAxes, onChange }: {
@@ -76,40 +79,37 @@ function CatalogSearch({ value, groups, total, invalidAxes, onChange }: {
   onChange: (value: CatalogFilters) => void;
 }) {
   const active = Boolean(value.query || value.group || catalogueAxes.some(axis => value.sizes[axis].min || value.sizes[axis].max));
-  return <div className="planner-catalog-search">
+  return <Stack gap={4} className="planner-catalog-search">
     <div className="planner-catalog-search-line">
-      <label className="planner-catalog-query">
-        <span>Поиск</span>
-        <span><Search size={16} aria-hidden="true" /><input type="search" value={value.query}
-          placeholder="Название или синоним" onChange={event => onChange({ ...value, query: event.target.value })} /></span>
-      </label>
-      <label>Группа
-        <select value={value.group} onChange={event => onChange({ ...value, group: event.target.value })}>
-          <option value="">Все группы ({total})</option>
-          {groups.map(group => <option value={group.id} key={group.id}>{group.label} ({group.count})</option>)}
-        </select>
-      </label>
+      <TextInput className="planner-catalog-query" label="Поиск" type="search" value={value.query}
+        leftSection={<Search size={16} aria-hidden="true" />} placeholder="Название или синоним"
+        onChange={event => onChange({ ...value, query: event.currentTarget.value })} />
+      <NativeSelect label="Группа" value={value.group}
+        data={[{ value: '', label: `Все группы (${total})` }, ...groups.map(group => ({ value: group.id, label: `${group.label} (${group.count})` }))]}
+        onChange={event => onChange({ ...value, group: event.currentTarget.value })} />
     </div>
     <div className="planner-catalog-filter-actions">
-      <details className="planner-catalog-size-filters">
-        <summary>Размеры, мм</summary>
-        <div className="planner-catalog-size-bounds">
-          {catalogueAxes.map(axis => <fieldset key={axis}>
-            <legend>{axisNames[axis]}</legend>
-            {(['min', 'max'] as const).map(bound => <input key={bound} type="text" inputMode="decimal"
-              aria-label={`${bound === 'min' ? 'Мин.' : 'Макс.'} ${axisNames[axis].toLowerCase()}, мм`}
-              placeholder={bound === 'min' ? 'От' : 'До'} value={value.sizes[axis][bound]}
-              aria-invalid={invalidAxes.includes(axis) || undefined}
-              onChange={event => onChange({ ...value, sizes: { ...value.sizes,
-                [axis]: { ...value.sizes[axis], [bound]: event.target.value },
-              } })} />)}
-          </fieldset>)}
-        </div>
-      </details>
-      {active && <button className="button small text-action" type="button" onClick={() => onChange(catalogFilters())}>Сбросить фильтры</button>}
+      <Accordion className="planner-catalog-size-filters" variant="default" keepMountedMode="display-none" transitionDuration={0}>
+        <Accordion.Item value="sizes">
+          <Accordion.Control>Размеры, мм</Accordion.Control>
+          <Accordion.Panel>
+            <div className="planner-catalog-size-bounds">
+              {catalogueAxes.map(axis => <Fieldset key={axis} variant="unstyled" legend={axisNames[axis]}>
+                {(['min', 'max'] as const).map(bound => <TextInput key={bound} type="text" inputMode="decimal"
+                  aria-label={`${bound === 'min' ? 'Мин.' : 'Макс.'} ${axisNames[axis].toLowerCase()}, мм`}
+                  placeholder={bound === 'min' ? 'От' : 'До'} value={value.sizes[axis][bound]} error={invalidAxes.includes(axis)}
+                  onChange={event => onChange({ ...value, sizes: { ...value.sizes,
+                    [axis]: { ...value.sizes[axis], [bound]: event.currentTarget.value },
+                  } })} />)}
+              </Fieldset>)}
+            </div>
+          </Accordion.Panel>
+        </Accordion.Item>
+      </Accordion>
+      {active && <Button variant="subtle" type="button" onClick={() => onChange(catalogFilters())}>Сбросить фильтры</Button>}
     </div>
-    {!!invalidAxes.length && <p className="form-error" role="alert">Укажите размеры от меньшей границы к большей.</p>}
-  </div>;
+    {!!invalidAxes.length && <Alert color="red" role="alert">Укажите размеры от меньшей границы к большей.</Alert>}
+  </Stack>;
 }
 
 function CatalogPreview({ choice, dark, onExpired }: {
@@ -120,7 +120,7 @@ function CatalogPreview({ choice, dark, onExpired }: {
   const scenePath = previewPath(choice, 'scene');
   const read = useCallback((signal: AbortSignal) => request<Scene>(scenePath, { signal }), [scenePath]);
   const model = useCadRead(read, noPoll, onExpired);
-  const loading = <div className="empty-state" role="status"><LoaderCircle size={25} className="spin" />Открываем 3D блока…</div>;
+  const loading = <Stack className="empty-state" role="status"><Loader size="sm" /><Text size="sm">Открываем 3D блока…</Text></Stack>;
   if (model.error) return <CatalogError message={model.error} onRetry={() => model.refresh()} />;
   if (!model.data) return loading;
   return <Suspense fallback={loading}>
@@ -173,55 +173,53 @@ function CatalogWorkspace({ templates, filters, initial, dark, canAdd, onChoice,
       {templateGroups.map(group => {
         const items = templates.filter(item => item.group === group.id);
         return items.length > 0 && <section key={group.id} aria-label={group.label}>
-          <h3>{group.label}</h3>
+          <Text component="h3" size="xs" c="dimmed">{group.label}</Text>
           <ul className="cad-project-list">
-            {items.map(item => <li key={templateKey(item)}>
-              <button type="button" className="project-item planner-catalog-template"
-                aria-pressed={item.id === template.id && item.version === template.version}
-                onClick={() => select(item)}>
-                <span className="project-item-icon"><Box size={16} /></span>
-                <span className="project-item-content"><strong>{item.name}</strong></span>
-              </button>
-            </li>)}
+            {items.map(item => {
+              const active = templateKey(item) === key;
+              return <li key={templateKey(item)}>
+                <NavLink component="button" type="button" className="planner-catalog-template" aria-pressed={active} active={active}
+                  leftSection={<Box size={16} aria-hidden="true" />}
+                  label={<Text component="span" size="sm" fw={600} title={item.name} lineClamp={2}>{item.name}</Text>}
+                  onClick={() => select(item)} />
+              </li>;
+            })}
           </ul>
         </section>;
       })}
     </nav>
     <section className="planner-catalog-body" aria-label="Размеры и просмотр блока">
-      <div className="planner-catalog-heading">
-        <h3>{template.name}</h3>
-        <p className="muted">Версия {template.version} · Входит в выгрузку B3D</p>
-      </div>
-      <div className="stack-form planner-catalog-dimensions">
+      <Group className="planner-catalog-heading" gap="xs" align="baseline" justify="space-between">
+        <Title order={3} size="h5">{template.name}</Title>
+        <Text size="xs" c="dimmed">Версия {template.version} · Входит в выгрузку B3D</Text>
+      </Group>
+      <div className="planner-catalog-dimensions">
         {blockDimensionFields.map(({ id, label }) => {
           const key = `${controlId}-${id}`;
           const valid = dimensionAllowed(draft[id], template.min[id], template.max[id]);
-          return <div key={id}>
-            <label htmlFor={key}>{label}</label>
-            <input id={key} type="number" step="any" inputMode="decimal" value={draft[id]}
-              min={template.min[id]} max={template.max[id]} readOnly={template.min[id] === template.max[id]}
-              aria-invalid={valid ? undefined : true} aria-describedby={`${key}-limits`}
-              onChange={event => setDraft({ key: templateKey(template), sizes: { ...draft, [id]: event.target.value } })} />
-            <p className="muted" id={`${key}-limits`}>{blockRange(template.min[id], template.max[id])}</p>
-          </div>;
+          return <TextInput key={id} id={key} label={label} type="number" step="any" inputMode="decimal" value={draft[id]}
+            min={template.min[id]} max={template.max[id]} readOnly={template.min[id] === template.max[id]} error={!valid}
+            description={blockRange(template.min[id], template.max[id])} descriptionProps={{ id: `${key}-limits` }}
+            inputWrapperOrder={['label', 'input', 'description']}
+            onChange={event => setDraft({ key: templateKey(template), sizes: { ...draft, [id]: event.currentTarget.value } })} />;
         })}
       </div>
       <div className="planner-catalog-preview" aria-label="3D-предпросмотр блока">
-        {!choice ? <p className="empty-state" role="alert">Укажите размеры в диапазоне шаблона.</p> :
+        {!choice ? <Text size="sm" className="empty-state" role="alert">Укажите размеры в диапазоне шаблона.</Text> :
           preview && previewPath(preview, 'scene') === wantedScene ?
             <CatalogPreview key={wantedScene} choice={preview} dark={dark} onExpired={onExpired} /> :
-            <div className="empty-state" role="status"><LoaderCircle className="spin" size={25} />Обновляем 3D…</div>}
+            <Stack className="empty-state" role="status"><Loader size="sm" /><Text size="sm">Обновляем 3D…</Text></Stack>}
       </div>
-      <div className="planner-catalog-actions">
-        <button className="button secondary" type="button" disabled={!choice || !canAdd}
-          onClick={() => { if (choice && canAdd) onAdd(choice); }}>
-          <Plus size={16} />Добавить в помещение
-        </button>
+      <Group className="planner-catalog-actions" gap="xs" justify="flex-end">
+        <Button variant="default" type="button" disabled={!choice || !canAdd}
+          leftSection={<Plus size={16} aria-hidden="true" />} onClick={() => { if (choice && canAdd) onAdd(choice); }}>
+          Добавить в помещение
+        </Button>
         <PlannerPlacementButton primary disabled={!choice || !canAdd} onArm={dragging => choice && onPlace(choice, dragging)}
           onCancel={onCancelPlacement}>
           <Move size={16} />Разместить на холсте
         </PlannerPlacementButton>
-      </div>
+      </Group>
     </section>
   </div>;
 }
@@ -255,26 +253,29 @@ export function PlannerCatalog({ templates, error, initial, dark, canAdd, canAdd
   const data = isInterior ? interior.data : templates;
   const failure = isInterior ? interior.error : error;
   const matches = isInterior ? matchingInterior : matchingTemplates;
-  return <aside className="planner-floating planner-catalog-panel planner-searchable-catalog scrollable" role="dialog" aria-labelledby={title}
+  return <Paper component="aside" className="planner-floating planner-catalog-panel planner-searchable-catalog scrollable"
+    role="dialog" aria-labelledby={title}
     onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
-    <div className="dialog-heading">
-      <h2 id={title}>Каталог блоков</h2>
-      <button className="icon-button" type="button" onClick={onClose} aria-label="Закрыть"><X size={19} /></button>
-    </div>
-    <div className="planner-catalog-modes" role="group" aria-label="Разделы каталога">
-      <button type="button" aria-pressed={!isInterior} onClick={() => setMode('parametric')}>Параметрические</button>
-      <button type="button" aria-pressed={isInterior} onClick={() => setMode('interior')}>Для интерьера</button>
-    </div>
+    <Group className="dialog-heading" justify="space-between" gap="xs" wrap="nowrap">
+      <Title order={2} size="h4" id={title}>Каталог блоков</Title>
+      <ActionIcon variant="default" size={36} type="button" onClick={onClose} aria-label="Закрыть"><X size={19} aria-hidden="true" /></ActionIcon>
+    </Group>
+    <SimpleGrid cols={2} spacing={5} className="planner-catalog-modes" role="group" aria-label="Разделы каталога">
+      <Button type="button" variant={isInterior ? 'default' : 'filled'} aria-pressed={!isInterior}
+        onClick={() => setMode('parametric')}>Параметрические</Button>
+      <Button type="button" variant={isInterior ? 'filled' : 'default'} aria-pressed={isInterior}
+        onClick={() => setMode('interior')}>Для интерьера</Button>
+    </SimpleGrid>
     {failure ? <CatalogError message={failure} onRetry={isInterior ? () => interior.refresh() : onRetry} /> :
-      !data ? <div className="empty-state" role="status"><LoaderCircle size={25} className="spin" />Загружаем каталог…</div> :
-      !data.length ? <p className="empty-state">Каталог пока пуст.</p> : <>
+      !data ? <Stack className="empty-state" role="status"><Loader size="sm" /><Text size="sm">Загружаем каталог…</Text></Stack> :
+      !data.length ? <Text size="sm" className="empty-state">Каталог пока пуст.</Text> : <>
         <CatalogSearch key={mode} value={filters[mode]} groups={matches.groups} total={matches.total} invalidAxes={matches.invalidAxes}
           onChange={value => setFilters(previous => ({ ...previous, [mode]: value }))} />
-        {matches.items.length === 0 ? <p className="empty-state" role="status">По этим фильтрам ничего не найдено.</p> :
+        {matches.items.length === 0 ? <Text size="sm" className="empty-state" role="status">По этим фильтрам ничего не найдено.</Text> :
           isInterior ? <PlannerInteriorBrowser items={matchingInterior.items} dark={dark} canAdd={canAddInterior}
             onPlace={onPlaceInterior} onCancelPlacement={onCancelPlacement} onExpired={onExpired} /> :
             <CatalogWorkspace templates={matchingTemplates.items} filters={filters.parametric} initial={initial} dark={dark} canAdd={canAdd}
               onChoice={onChoice} onAdd={onAdd} onPlace={onPlace} onCancelPlacement={onCancelPlacement} onExpired={onExpired} />}
       </>}
-  </aside>;
+  </Paper>;
 }

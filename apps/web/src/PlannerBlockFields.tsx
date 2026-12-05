@@ -1,3 +1,4 @@
+import { Alert, Button, Fieldset, Group, NativeSelect, Text, TextInput } from '@mantine/core';
 import { Sparkles, Trash2 } from 'lucide-react';
 import { useId } from 'react';
 import { blockDimensionFields, blockRange } from './planner-blocks';
@@ -21,43 +22,33 @@ export function PlannerBlockFields({ block, template, number, error, walls, sele
   onAskAi?: () => void;
 }) {
   const fieldId = useId();
-  return <fieldset className="planner-opening-fields planner-block-fields" data-selected={selected}
+  return <Fieldset legend={`Блок ${number}`} className="planner-opening-fields planner-block-fields" data-selected={selected}
     id={`block-${block.id}`} disabled={disabled} onFocus={onSelect}>
-    <legend>Блок {number}</legend>
-    {template && <p className="planner-block-name">{template.name}</p>}
-    <label>Стена блока
-      <select value={block.wall} onChange={event => onChange({ ...block, wall: event.target.value })}>
-        {walls.map(wall => <option value={wall.id} key={wall.id}>{wall.label}</option>)}
-      </select>
-    </label>
-    <p className="muted">{offsetOrigin(block.wall)}</p>
+    {template && <Text size="sm" fw={650} className="planner-block-name">{template.name}</Text>}
+    <NativeSelect label="Стена блока" data={walls.map(wall => ({ value: wall.id, label: wall.label }))}
+      value={block.wall} onChange={event => onChange({ ...block, wall: event.currentTarget.value })} />
+    <Text size="sm" c="dimmed">{offsetOrigin(block.wall)}</Text>
     <div className="planner-dimension-fields">
-      <label>Отступ блока от угла
-        <input type="number" step="any" min={0} required inputMode="decimal" value={block.offsetMm}
-          onChange={event => onChange({ ...block, offsetMm: event.target.value })} />
-      </label>
-      <label>Высота блока от пола
-        <input type="number" step="any" min={0} required inputMode="decimal" value={block.elevationMm}
-          onChange={event => onChange({ ...block, elevationMm: event.target.value })} />
-      </label>
+      <TextInput label="Отступ блока от угла" type="number" step="any" min={0} required withAsterisk={false} inputMode="decimal"
+        value={block.offsetMm} onChange={event => onChange({ ...block, offsetMm: event.currentTarget.value })} />
+      <TextInput label="Высота блока от пола" type="number" step="any" min={0} required withAsterisk={false} inputMode="decimal"
+        value={block.elevationMm} onChange={event => onChange({ ...block, elevationMm: event.currentTarget.value })} />
       {blockDimensionFields.map(({ id, label }) => {
         const name = `${fieldId}-${id}`;
-        return <div key={id} className="planner-block-dimension">
-          <label htmlFor={name}>{label}</label>
-          <input id={name} type="number" step="any" inputMode="decimal" required value={block.dimensions[id]}
-            min={template?.min[id] ?? 1} max={template?.max[id]} readOnly={!!template && template.min[id] === template.max[id]}
-            aria-describedby={template ? name + '-range' : undefined}
-            onChange={event => onChange({ ...block, dimensions: { ...block.dimensions, [id]: event.target.value } })} />
-          {template && <p className="muted" id={name + '-range'}>{blockRange(template.min[id], template.max[id])}</p>}
-        </div>;
+        return <TextInput key={id} id={name} label={label} type="number" step="any" inputMode="decimal" required withAsterisk={false}
+          className="planner-block-dimension" value={block.dimensions[id]} min={template?.min[id] ?? 1} max={template?.max[id]}
+          readOnly={!!template && template.min[id] === template.max[id]}
+          description={template && blockRange(template.min[id], template.max[id])} descriptionProps={{ id: `${name}-range` }}
+          inputWrapperOrder={['label', 'input', 'description']}
+          onChange={event => onChange({ ...block, dimensions: { ...block.dimensions, [id]: event.currentTarget.value } })} />;
       })}
     </div>
-    {error && <p className="form-error" role="alert">{error}</p>}
-    <div className="cad-actions">
-      <button className="button small secondary" type="button" onClick={onRemove}><Trash2 size={15} />Удалить блок</button>
-      {onAskAi && <button className="button small secondary" type="button" disabled={!canAskAi} onClick={onAskAi}>
-        <Sparkles size={15} />Открыть ИИ для блока
-      </button>}
-    </div>
-  </fieldset>;
+    {error && <Alert color="red" role="alert">{error}</Alert>}
+    <Group gap="xs">
+      <Button variant="default" size="sm" type="button" leftSection={<Trash2 size={15} aria-hidden="true" />}
+        onClick={onRemove}>Удалить блок</Button>
+      {onAskAi && <Button variant="default" size="sm" type="button" disabled={!canAskAi} onClick={onAskAi}
+        leftSection={<Sparkles size={15} aria-hidden="true" />}>Открыть ИИ для блока</Button>}
+    </Group>
+  </Fieldset>;
 }

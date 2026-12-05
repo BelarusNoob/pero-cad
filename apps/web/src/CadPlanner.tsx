@@ -1,4 +1,4 @@
-import { ActionIcon, Alert, Button, Drawer, Fieldset, NativeSelect, Stack, Text, TextInput, Title } from '@mantine/core';
+import { ActionIcon, Alert, Button, Drawer, Fieldset, Loader, NativeSelect, Paper, Stack, Text, TextInput, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { ArrowLeft, Box, BrickWall, DoorClosed, FolderOpen, History, Layers3, LoaderCircle, Save, Sparkles, SquareDashed, Trash2, Undo2, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -89,6 +89,13 @@ function PlannerLoadError({ error, onRetry }: { error: string; onRetry: () => vo
     <Text size="sm">{error}</Text>
     <Button size="compact-sm" variant="subtle" type="button" onClick={onRetry}>Обновить</Button>
   </Stack></Alert>;
+}
+
+function PlannerLoading({ children }: { children: string }) {
+  return <div className="empty-state" role="status">
+    <Loader size="sm" aria-hidden="true" />
+    <Text size="sm" c="dimmed">{children}</Text>
+  </div>;
 }
 
 function PlannerLibrary({ onProject, onExpired, compact }: { onProject: (id: string) => void; onExpired: SessionExpired; compact: boolean }) {
@@ -193,7 +200,7 @@ function PlannerRevisionModel({ projectId, revision, preview, dark, showComments
       else partSettings?.onEdit(part);
     },
   } : partSettings;
-  const loading = <div className="empty-state" role="status"><LoaderCircle size={27} className="spin" />Открываем 3D…</div>;
+  const loading = <PlannerLoading>Открываем 3D…</PlannerLoading>;
   return <>
     {showComments && <OwnerReviewComments projectId={projectId} revisionId={revision.id}
       onFocus={commentView.focus} onExpired={onExpired} />}
@@ -224,15 +231,11 @@ function PlannerReviewHistory({ projectId, revisions, error, dark, onRetry, onCl
   return <Dialog wide title="История обзоров" onClose={onClose}>
     <div className="planner-history">
       {error ? <PlannerLoadError error={error} onRetry={onRetry} /> :
-        !revisions ? <div className="empty-state" role="status"><LoaderCircle size={25} className="spin" />Загружаем редакции…</div> :
-        !revision ? <p className="empty-state">У проекта пока нет опубликованных редакций.</p> : <>
-          <label className="planner-history-picker">Редакция обзора
-            <select className="cad-revision" value={revision.id} onChange={event => setPicked(event.target.value)}>
-              {revisions.map(item => <option key={item.id} value={item.id}>
-                Редакция {revisionNumber(item.number)} · {dateLabel(item.createdAt)}
-              </option>)}
-            </select>
-          </label>
+        !revisions ? <PlannerLoading>Загружаем редакции…</PlannerLoading> :
+        !revision ? <Text size="sm" c="dimmed" className="empty-state">У проекта пока нет опубликованных редакций.</Text> : <>
+          <NativeSelect className="planner-history-picker" label="Редакция обзора" value={revision.id}
+            data={revisions.map(item => ({ value: item.id, label: `Редакция ${revisionNumber(item.number)} · ${dateLabel(item.createdAt)}` }))}
+            onChange={event => setPicked(event.target.value)} />
           <div className="workspace-panel cad-review-view planner-history-view">
             <PlannerRevisionModel key={revision.id} projectId={projectId} revision={revision} dark={dark} showComments onExpired={onExpired} />
           </div>
@@ -251,15 +254,15 @@ function PlannerConflict({ projectId, furniture, onResolve, onExpired }: {
   const latest = useCadRead(read, noPoll, onExpired);
   const current = latest.data;
   return <div className="planner-conflict">
-    <p role="status">Помещение обновили в другой вкладке. {furniture ?
-      'Планировка и блоки сохранены в черновике.' : 'Стены и параметры сохранены в черновике.'}</p>
+    <Text size="sm" role="status">Помещение обновили в другой вкладке. {furniture ?
+      'Планировка и блоки сохранены в черновике.' : 'Стены и параметры сохранены в черновике.'}</Text>
     {latest.error && <PlannerLoadError error={latest.error} onRetry={() => latest.refresh()} />}
-    {!current && !latest.error && <p className="muted">Загружаем последнюю редакцию…</p>}
+    {!current && !latest.error && <Text size="sm" c="dimmed">Загружаем последнюю редакцию…</Text>}
     {current && <div className="cad-actions">
-      <button className="button small secondary" type="button" onClick={() => onResolve(current, false)}>Загрузить последнюю редакцию</button>
-      <button className="button small secondary" type="button" onClick={() => onResolve(current, true)}>
+      <Button variant="default" size="compact-sm" type="button" onClick={() => onResolve(current, false)}>Загрузить последнюю редакцию</Button>
+      <Button variant="default" size="compact-sm" type="button" onClick={() => onResolve(current, true)}>
         Продолжить с моим черновиком
-      </button>
+      </Button>
     </div>}
   </div>;
 }
@@ -312,7 +315,8 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [openingsOpen, setOpeningsOpen] = useState(false);
   const [armedObject, setArmedObject] = useState<Placeable>();
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<'closed' | 'open' | 'restoreFocus'>('closed');
+  const historyOpen = history === 'open';
   const [catalogChoice, setCatalogChoice] = useState<PlannerCatalogChoice>();
   const [selected, setSelected] = useState<string>();
   const [error, setError] = useState('');
@@ -703,7 +707,10 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
       setSelectedPart(part?.id);
     },
   };
-  const closeContext = () => setContext(undefined);
+  const closeContext = () => {
+    setHistory('closed');
+    setContext(undefined);
+  };
   return <main className="cad-workspace workspace planner-workspace">
     <div className="planner-project-strip">
       <div className="planner-project-heading">
@@ -742,9 +749,9 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
         onClick={() => void save()}>Сохранить</Button>
     </div>
     {(saved || appearanceRevision !== undefined || invalid || error || conflict) && <div className="planner-messages">
-      {saved && <p className="muted" role="status">Помещение сохранено.</p>}
-      {appearanceRevision !== undefined && <p className="muted" role="status">Декоры применены к редакции {revisionNumber(appearanceRevision)}.</p>}
-      {(invalid || error) && <p className="form-error" role="alert">{error || invalid}</p>}
+      {saved && <Text size="sm" c="dimmed" role="status">Помещение сохранено.</Text>}
+      {appearanceRevision !== undefined && <Text size="sm" c="dimmed" role="status">Декоры применены к редакции {revisionNumber(appearanceRevision)}.</Text>}
+      {(invalid || error) && <Alert color="red" role="alert">{error || invalid}</Alert>}
       {conflict && <PlannerConflict projectId={project.id} furniture={blockDrafts.length > 0 || originalBlocks.length > 0}
         onResolve={resolveConflict} onExpired={onExpired} />}
     </div>}
@@ -752,9 +759,11 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
       data-wall-count={walls.graph.walls.length} data-wall-vertex-count={walls.graph.vertices.length}
       data-wall-closed={walls.closed} data-wall-drafting={!!walls.start} data-ai-preview={aiPreview?.id}>
       {walls.active && <div className="planner-wall-actions">
-        <p role="status">{walls.guide}</p>
-        <button className="button small secondary" type="button" aria-label="Отменить последнее изменение стен"
-          disabled={!walls.canUndo || mutation.busy || conflict} onClick={walls.undo}><Undo2 size={15} />Отменить</button>
+        <Text size="sm" role="status">{walls.guide}</Text>
+        <Button variant="default" size="compact-sm" type="button" aria-label="Отменить последнее изменение стен"
+          leftSection={<Undo2 size={15} aria-hidden="true" />} disabled={!walls.canUndo || mutation.busy || conflict} onClick={walls.undo}>
+          Отменить
+        </Button>
       </div>}
       {walls.error && <p className="planner-wall-error form-error" role="alert">{walls.error}</p>}
       <PlannerRevisionModel key={aiPreview?.id ?? project.revision.id} projectId={project.id} revision={project.revision} preview={aiPreview}
@@ -769,12 +778,12 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
           onEdit: part => chooseBlock(part.moduleId) }}
         appearance={aiPreview ? undefined : { editable: !changed && !conflict && !walls.active, busy: mutation.busy, mode: 'planner',
           saved: project.revision.snapshot.appearance ?? [], onSave: saveOwnerDecor, onStale: () => setConflict(true) }} />
-      {walls.selected && <aside className="planner-wall-selection" aria-label="Параметры стены" data-wall-id={walls.selected.id}>
-        <p>Длина стены {millimetres(walls.selected.lengthMm / 10)} см</p>
-        <button className="button small secondary" type="button" disabled={mutation.busy || conflict} onClick={walls.remove}>
-          <Trash2 size={15} />Удалить стену
-        </button>
-      </aside>}
+      {walls.selected && <Paper component="aside" className="planner-wall-selection" radius="md" withBorder
+        aria-label="Параметры стены" data-wall-id={walls.selected.id}>
+        <Text size="sm">Длина стены {millimetres(walls.selected.lengthMm / 10)} см</Text>
+        <Button variant="default" size="compact-sm" type="button" leftSection={<Trash2 size={15} aria-hidden="true" />}
+          disabled={mutation.busy || conflict} onClick={walls.remove}>Удалить стену</Button>
+      </Paper>}
       {openingsOpen && <aside className="planner-floating planner-opening-palette" role="dialog" aria-label="Разместить проём"
         onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setOpeningsOpen(false); } }}>
         <PlannerPlacementButton disabled={!canPlace || draft.openings.length >= 64} onArm={dragging => placeOpening('door', dragging)} onCancel={cancelSourcePlacement}>
@@ -812,37 +821,35 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
         onStale={() => { showAiPreview(undefined); setConflict(true); }} onExpired={onExpired} />}
     </section>
     {context !== 'review' && <PlannerSettings context={context} historyOpen={historyOpen} onClose={closeContext}>
-      {context === 'room' && <div className="stack-form planner-context-panel">
-        <p className="muted planner-units">Размеры в миллиметрах</p>
+      {context === 'room' && <div className="planner-context-panel">
+        <Text size="sm" c="dimmed" className="planner-units">Размеры в миллиметрах</Text>
         <RoomDimensions draft={draft} rectangular={canEditRectangle} onChange={changeDimensions} disabled={mutation.busy} />
         {rectangular && <p className="planner-interior" aria-label="Внутренние размеры помещения"
           data-room-width={room.widthMm} data-room-depth={room.depthMm} data-room-height={room.heightMm}>
           Внутренние размеры {millimetres(room.widthMm)} × {millimetres(room.depthMm)} × {millimetres(room.heightMm)} мм
         </p>}
-        {draft.wallGraph && !draft.wallGraph.walls.length && <button className="button secondary" type="button" disabled={mutation.busy}
+        {draft.wallGraph && !draft.wallGraph.walls.length && <Button variant="default" type="button" disabled={mutation.busy}
           onClick={() => {
             if (walls.active) walls.toggle();
             walls.reset();
             change({ ...draft, wallGraph: plannerWallGraphFromRectangle(room) });
-          }}>Задать прямоугольник размерами</button>}
-        {!parsed.success && <p className="form-error" role="alert">{fieldsError(parsed)}</p>}
+          }}>Задать прямоугольник размерами</Button>}
+        {!parsed.success && <Alert color="red" role="alert">{fieldsError(parsed)}</Alert>}
       </div>}
-      {context === 'objects' && <div className="stack-form planner-context-panel">
+      {context === 'objects' && <div className="planner-context-panel">
         <div className="cad-actions">
-          <button className="button small secondary" type="button" disabled={!canPlace || draft.openings.length >= 64} onClick={() => addOpening('door')}>
-            <DoorClosed size={15} />Добавить дверь
-          </button>
-          <button className="button small secondary" type="button" disabled={!canPlace || draft.openings.length >= 64} onClick={() => addOpening('window')}>
-            <SquareDashed size={15} />Добавить окно
-          </button>
+          <Button variant="default" size="compact-sm" type="button" leftSection={<DoorClosed size={15} aria-hidden="true" />}
+            disabled={!canPlace || draft.openings.length >= 64} onClick={() => addOpening('door')}>Добавить дверь</Button>
+          <Button variant="default" size="compact-sm" type="button" leftSection={<SquareDashed size={15} aria-hidden="true" />}
+            disabled={!canPlace || draft.openings.length >= 64} onClick={() => addOpening('window')}>Добавить окно</Button>
         </div>
         {!!(draft.openings.length + blockDrafts.length + furnitureInteriors.length) && <div className="planner-object-list scrollable" aria-label="Выбрать объект">
-          {draft.openings.map(item => <button className="button small secondary" type="button" key={item.id}
-            aria-pressed={selected === item.id} onClick={() => chooseOpening(item.id)}>{names.get(item.id)}</button>)}
-          {blockDrafts.map((block, index) => <button className="button small secondary" type="button" key={block.id}
-            aria-pressed={selectedBlock === block.id} onClick={() => chooseBlock(block.id)}>Блок {index + 1}</button>)}
-          {furnitureInteriors.map(item => <button className="button small secondary" type="button" key={item.id}
-            aria-pressed={selectedInterior === item.id} onClick={() => chooseInterior(item.id)}>{item.asset.name}</button>)}
+          {draft.openings.map(item => <Button variant="default" size="compact-sm" type="button" key={item.id}
+            aria-pressed={selected === item.id} onClick={() => chooseOpening(item.id)}>{names.get(item.id)}</Button>)}
+          {blockDrafts.map((block, index) => <Button variant="default" size="compact-sm" type="button" key={block.id}
+            aria-pressed={selectedBlock === block.id} onClick={() => chooseBlock(block.id)}>Блок {index + 1}</Button>)}
+          {furnitureInteriors.map(item => <Button variant="default" size="compact-sm" type="button" key={item.id}
+            aria-pressed={selectedInterior === item.id} onClick={() => chooseInterior(item.id)}>{item.asset.name}</Button>)}
         </div>}
         {opening && <OpeningFields opening={opening} name={names.get(opening.id) ?? ''} walls={wallChoices} selected disabled={mutation.busy}
           onChange={next => changeOpening(opening.id, next)} onRemove={() => changeOpening(opening.id)} />}
@@ -851,10 +858,9 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
           selected onSelect={() => markBlock(selectedDraft.id)}
           onChange={next => changeBlock(selectedDraft.id, next)} onRemove={() => changeBlock(selectedDraft.id)}
           onAskAi={openAssistant} canAskAi={canAsk} />}
-        {interior && <fieldset className="planner-opening-fields" disabled={mutation.busy}>
-          <legend>{interior.asset.name}</legend>
-          <p>Для интерьера · {interior.asset.credit.author}</p>
-          {interior.anchor.kind === 'floor' && <button className="button small secondary" type="button" onClick={() => {
+        {interior && <Fieldset legend={interior.asset.name} className="planner-opening-fields" disabled={mutation.busy}>
+          <Text size="sm" c="dimmed">Для интерьера · {interior.asset.credit.author}</Text>
+          {interior.anchor.kind === 'floor' && <Button variant="default" size="compact-sm" type="button" onClick={() => {
             const anchor = interior.anchor;
             if (anchor.kind !== 'floor') return;
             const yawDegrees = (anchor.yawDegrees + 195) % 360 - 180;
@@ -864,14 +870,14 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
             setInteriors(previous => previous.map(item => item.id === interior.id ? next : item));
             setSaved(false);
             setError('');
-          }}>Повернуть на 15°</button>}
-          <button className="button small secondary" type="button" onClick={() => {
+          }}>Повернуть на 15°</Button>}
+          <Button variant="default" size="compact-sm" type="button" leftSection={<Trash2 size={15} aria-hidden="true" />} onClick={() => {
             setInteriors(previous => previous.filter(item => item.id !== interior.id));
             setSelectedInterior(undefined);
             setSaved(false);
             setError('');
-          }}><Trash2 size={15} />Удалить модель</button>
-        </fieldset>}
+          }}>Удалить модель</Button>
+        </Fieldset>}
       </div>}
     </PlannerSettings>}
     {context === 'review' && <CadShare projectId={project.id} revisionId={project.revision.id} selectedRevisionNumber={project.revision.number}
@@ -881,10 +887,12 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
           <div className="planner-sharing">
             {share}
             {(canPublish || !!reviewed.data?.length || !!reviewed.error) &&
-              <button className="button small secondary planner-history-button" type="button" onClick={() => {
+              <Button className="planner-history-button" variant="default" size="compact-sm" type="button" aria-haspopup="dialog"
+                data-autofocus={history === 'restoreFocus' || undefined}
+                leftSection={<History size={15} aria-hidden="true" />} onClick={() => {
                 reviewed.refresh();
-                setHistoryOpen(true);
-              }}><History size={15} />История обзоров</button>}
+                setHistory('open');
+              }}>История обзоров</Button>}
           </div>
           {!!project.revision.snapshot.blocks?.length &&
             <PlannerReviewAppearance key={project.revision.id} project={project} disabled={mutation.busy || conflict}
@@ -892,7 +900,7 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
         </div>
       </PlannerSettings>} />}
     {historyOpen && <PlannerReviewHistory projectId={project.id} revisions={reviewed.data} error={reviewed.error} dark={dark}
-      onRetry={() => reviewed.refresh()} onClose={() => setHistoryOpen(false)} onExpired={onExpired} />}
+      onRetry={() => reviewed.refresh()} onClose={() => setHistory('restoreFocus')} onExpired={onExpired} />}
   </main>;
 }
 
@@ -908,7 +916,7 @@ function PlannerProjectView({ id, dark, navigation, onExpired, trackReviewReques
   if (!project.data) return <main className="cad-workspace workspace">
     {navigation && <div className="planner-project-strip">{navigation}</div>}
     {project.error ? <PlannerLoadError error={project.error} onRetry={() => project.refresh()} /> :
-      <div className="empty-state" role="status"><LoaderCircle size={27} className="spin" />Открываем помещение…</div>}
+      <PlannerLoading>Открываем помещение…</PlannerLoading>}
   </main>;
   return <PlannerEditor initial={project.data} dark={dark} navigation={navigation} onExpired={onExpired}
     trackReviewRequest={trackReviewRequest} />;

@@ -5,11 +5,10 @@
   gap: 10px;
   width: min(390px, calc(100% - 22px));
   max-height: calc(100% - 56px);
-  padding: 12px;
   overscroll-behavior: contain;
 }
 
-.planner-ai-panel > .dialog-heading {
+.planner-ai-panel > .planner-ai-panel-heading {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -20,29 +19,19 @@
 
 .planner-ai-panel h2 { display: flex; align-items: center; gap: 7px; }
 .planner-ai-panel h2 svg { flex: 0 0 auto; color: var(--accent-ink); }
-.planner-ai-panel > .stack-form { display: grid; gap: 7px; }
-.planner-ai-note, .planner-ai-panel .planner-ai-clarification { font-size: 13px; overflow-wrap: anywhere; }
-.planner-ai-note[role='status'] { color: var(--muted); }
-
-.planner-ai-panel textarea {
-  width: 100%;
-  min-height: 84px;
-  resize: vertical;
-  padding: 8px 9px;
-  border: 1px solid var(--line-strong);
-  border-radius: 7px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-}
-
-.planner-ai-panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.planner-ai-panel-proposal { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
-.planner-ai-panel-proposal h3 { font-size: 14px; }
-.planner-ai-panel-proposal ul { display: grid; gap: 5px; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
+.planner-ai-note, .planner-ai-clarification, .planner-ai-panel-proposal, .planner-ai-panel .mantine-Alert-message { overflow-wrap: anywhere; }
+.planner-ai-panel .mantine-Textarea-input { min-block-size: 84px; resize: vertical; }
+.planner-ai-panel-proposal { border-block-start: 1px solid var(--line); padding-block-start: 10px; }
+.planner-ai-panel .mantine-Button-root { max-inline-size: 100%; }
+.planner-ai-panel .mantine-Button-label { white-space: normal; }
 
 @media (max-width: 620px) {
   .planner-ai-panel { inset: auto 8px 8px; width: auto; max-height: min(56dvh, calc(100% - 16px)); }
-  .planner-ai-panel textarea { min-height: 70px; font-size: 16px; }
-  .planner-ai-panel .icon-button { min-width: 38px; min-height: 38px; }
+  .planner-ai-panel .mantine-Textarea-input { min-block-size: 70px; }
+}
+
+@media (max-width: 47.99375em), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
+  .planner-ai-panel :is(.mantine-Button-root, .mantine-ActionIcon-root, .mantine-NativeSelect-input) { min-block-size: 44px; }
+  .planner-ai-panel .mantine-ActionIcon-root { min-inline-size: 44px; }
+  .planner-ai-panel :is(.mantine-Textarea-input, .mantine-NativeSelect-input) { font-size: max(16px, 1rem); }
 }

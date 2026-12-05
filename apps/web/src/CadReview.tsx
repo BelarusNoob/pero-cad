@@ -526,12 +526,12 @@ function ReviewViewer({ page, draft, setDraft, dark, opening }: {
   const diagnostics = <>
     {(archive.error || base.failed) && <div className="cad-status">
       <p role="status">Не удалось показать сохранённые декоры.</p>
-      <button className="button small secondary" type="button" onClick={archive.error ? () => archive.refresh() : base.retry}>Повторить</button>
+      <Button variant="default" size="compact-sm" type="button" onClick={archive.error ? () => archive.refresh() : base.retry}>Повторить</Button>
     </div>}
     {appearance.readError && <p className="cad-status" role="status">{appearance.readError}</p>}
     {appearance.imageError && <div className="cad-status">
       <p role="status">Не удалось показать часть декоров.</p>
-      <button className="button small secondary" type="button" onClick={appearance.retryImages}>Повторить</button>
+      <Button variant="default" size="compact-sm" type="button" onClick={appearance.retryImages}>Повторить</Button>
     </div>}
   </>;
   const sidebar = !compact && !embedded && <ModelToolsAside heading={heading} drawings={documentActions()}

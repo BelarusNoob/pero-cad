@@ -71,7 +71,10 @@ async function runLayout(page, context, project) {
     const objects = page.getByRole('dialog', { name: 'Объекты', exact: true });
     const block = objects.getByRole('group', { name: `Блок ${index}`, exact: true });
     await block.getByRole('combobox', { name: 'Стена блока' }).selectOption(wall);
-    await block.getByLabel('Отступ блока от угла', { exact: true }).fill(String(offset));
+    const blockOffset = block.getByLabel('Отступ блока от угла', { exact: true });
+    await blockOffset.fill(String(offset));
+    assert.ok(await blockOffset.evaluate(node => node.classList.contains('mantine-TextInput-input')),
+      'Размеры блока используют те же поля Mantine, что и параметры помещения.');
     await closeContext(objects);
   }
 
@@ -428,7 +431,10 @@ async function runPlannerReview(page, context, project, revision) {
       guestPage.getByRole('heading', { name: 'Ссылка на обзор недоступна' }).waitFor({ timeout: 10_000 })));
     await ownerReview.getByRole('button', { name: 'История обзоров', exact: true }).click();
     const history = page.getByRole('dialog', { name: 'История обзоров' });
-    await history.getByRole('combobox', { name: 'Редакция обзора' }).selectOption(revision);
+    const historyRevision = history.getByRole('combobox', { name: 'Редакция обзора' });
+    await historyRevision.selectOption(revision);
+    assert.ok(await historyRevision.evaluate(node => node.classList.contains('mantine-NativeSelect-input')),
+      'В истории редакций используется нативный выбор Mantine.');
     await history.locator(`[data-model-phase="ready"][data-model-revision="${revision}"]`).waitFor({ timeout: 45_000 });
     await history.getByRole('button', { name: 'Комментарии', exact: true }).click();
     await history.getByRole('button', { name: comment, exact: true }).click();
@@ -468,7 +474,10 @@ try {
   await parameters.getByLabel('Ширина помещения', { exact: true }).fill('3900');
   await closeContext(parameters);
   const objects = await openContext(page, 'Объекты');
-  await objects.getByRole('button', { name: 'Добавить дверь', exact: true }).click();
+  const addDoor = objects.getByRole('button', { name: 'Добавить дверь', exact: true });
+  await addDoor.click();
+  assert.ok(await addDoor.evaluate(node => node.classList.contains('mantine-Button-root')),
+    'Команды добавления объекта используют кнопки Mantine.');
   const door = objects.getByRole('group', { name: 'Дверь 1', exact: true });
   await door.getByLabel('Ширина проёма').fill('900');
   await door.getByLabel('Высота проёма').fill('2100');
@@ -565,6 +574,8 @@ try {
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await readyModel(page, checkedRevision).waitFor({ timeout: 45_000 });
+  const compactXray = plan.getByRole('button', { name: 'Рентген', exact: true });
+  assert.ok(await compactXray.locator('svg').isVisible(), 'Иконка рентгена видна в мобильном конструкторе.');
   const header = page.locator('.pero-shell-header');
   const mainMenu = header.getByRole('button', { name: 'Меню PERO CAD', exact: true });
   await mainMenu.waitFor();

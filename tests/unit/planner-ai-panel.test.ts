@@ -1,3 +1,4 @@
+import { MantineProvider } from '@mantine/core';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,7 +12,8 @@ const plan: PlannerAiProposal = { kind: 'proposal', id: 'preview-1', baseRevisio
 const props: PlannerAiPanelProps = { baseRevisionId: 'current', request: vi.fn(), onPreview: vi.fn(),
   onApply: vi.fn(), onClose: vi.fn(), onStale: vi.fn(), onExpired: vi.fn(), selectedLabel: 'Шкаф в прихожей' };
 
-const html = (override: Partial<PlannerAiPanelProps> = {}) => renderToStaticMarkup(createElement(PlannerAiPanel, { ...props, ...override }));
+const html = (override: Partial<PlannerAiPanelProps> = {}) => renderToStaticMarkup(createElement(MantineProvider, null,
+  createElement(PlannerAiPanel, { ...props, ...override })));
 
 describe('Правая панель ИИ в 3D-конструкторе', () => {
   it('показывает свободную текстовую команду и выбранный объект без второго холста или файловой кнопки', () => {
@@ -20,6 +22,7 @@ describe('Правая панель ИИ в 3D-конструкторе', () => 
     expect(markup).toContain('Команда для ИИ');
     expect(markup).toContain('Шкаф в прихожей');
     expect(markup).toContain('Получить предложение');
+    expect(markup).toMatch(/<textarea\b[^>]*class="[^"]*\bmantine-Textarea-input\b/u);
     expect(markup).toMatch(/maxlength="8000"/i);
     expect(markup).not.toContain('type="file"');
     expect(markup).not.toContain('<canvas');

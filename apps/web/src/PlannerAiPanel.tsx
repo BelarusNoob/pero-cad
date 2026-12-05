@@ -1,4 +1,5 @@
-import { LoaderCircle, Sparkles, X } from 'lucide-react';
+import { ActionIcon, Alert, Button, Group, List, Paper, Stack, Text, Textarea } from '@mantine/core';
+import { Sparkles, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import type { PlannerAiProposal, PlannerAiReply } from '../../../packages/web-model/src/planner-ai-types';
@@ -187,7 +188,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
     onClose();
   }
 
-  return <aside className="planner-floating planner-ai-panel scrollable" aria-labelledby={titleId}
+  return <Paper component="aside" className="planner-floating planner-ai-panel scrollable" p="sm" aria-labelledby={titleId}
     data-ai-state={busy ? 'applying' : loading ? 'loading' : active ? 'preview' : clarification ? 'clarify' : 'idle'}
     onKeyDown={event => {
       if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
@@ -196,17 +197,18 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
         close();
       }
     }}>
-    <div className="dialog-heading">
-      <h2 id={titleId}><Sparkles size={17} aria-hidden="true" />ИИ‑помощник</h2>
-      <button type="button" className="icon-button" aria-label="Закрыть ИИ‑помощник" disabled={busy} onClick={close}><X size={19} /></button>
-    </div>
-    {selectedLabel && <p className="muted planner-ai-note">Выбрано {selectedLabel}</p>}
-    {blockedReason && <p className="planner-ai-note" role="status">{blockedReason}</p>}
-    <form className="stack-form" onSubmit={ask}>
-      <label htmlFor={instructionId}>Команда для ИИ</label>
-      <textarea id={instructionId} rows={3} maxLength={maxInstructionLength} value={instruction} disabled={loading || busy}
+    <Group component="header" className="planner-ai-panel-heading" justify="space-between" wrap="nowrap" gap="xs">
+      <Text component="h2" id={titleId} size="md" fw={650}><Sparkles size={17} aria-hidden="true" />ИИ‑помощник</Text>
+      <ActionIcon type="button" variant="subtle" aria-label="Закрыть ИИ‑помощник" disabled={busy} onClick={close}>
+        <X size={19} aria-hidden="true" />
+      </ActionIcon>
+    </Group>
+    {selectedLabel && <Text size="sm" c="dimmed" className="planner-ai-note">Выбрано {selectedLabel}</Text>}
+    {blockedReason && <Text size="sm" c="dimmed" className="planner-ai-note" role="status">{blockedReason}</Text>}
+    <Stack gap="xs" renderRoot={props => <form {...props} method="post" onSubmit={ask} />}>
+      <Textarea id={instructionId} label="Команда для ИИ" rows={3} maxLength={maxInstructionLength} value={instruction} disabled={loading || busy}
         placeholder="Например, размести шкаф вдоль задней стены"
-        onChange={event => { setInstruction(event.target.value); setError(''); setClarification(''); }}
+        onChange={event => { setInstruction(event.currentTarget.value); setError(''); setClarification(''); }}
         onKeyDown={event => {
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
             event.preventDefault();
@@ -214,29 +216,29 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
           }
         }} />
       {attachmentSlot}
-      <div className="planner-ai-panel-actions">
-        <button type="submit" className="button secondary" aria-label="Получить предложение"
-          disabled={!instruction.trim() || loading || busy || !!blockedReason}>
-          {loading ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
-          {loading ? 'Готовим предложение…' : 'Получить предложение'}
-        </button>
-        {loading && <button ref={cancelButton} type="button" className="button small text-action" onClick={cancelRequest}>Отменить запрос</button>}
-      </div>
-    </form>
-    {clarification && <p className="planner-ai-clarification" role="status">{clarification}</p>}
-    {error && <p role="alert" className="form-error">{error}</p>}
-    {active && <section className="planner-ai-panel-proposal" aria-labelledby={summaryId}>
-      <h3 id={summaryId}>Предлагаемые изменения</h3>
-      <ul aria-labelledby={summaryId}>
-        {active.summary.map((line, index) => <li key={`${active.id}-${index}`}>{line}</li>)}
-      </ul>
-      <div className="planner-ai-panel-actions">
-        <button type="button" className="button primary" disabled={busy || loading || !!blockedReason || !previewReady}
+      <Group className="planner-ai-panel-actions" gap={6}>
+        <Button type="submit" variant="default" aria-label="Получить предложение" loading={loading}
+          disabled={!instruction.trim() || loading || busy || !!blockedReason} leftSection={<Sparkles size={16} aria-hidden="true" />}>
+          Получить предложение
+        </Button>
+        {loading && <Button ref={cancelButton} type="button" variant="subtle" onClick={cancelRequest}>Отменить запрос</Button>}
+      </Group>
+      {loading && <Text size="sm" c="dimmed" role="status">Готовим предложение…</Text>}
+    </Stack>
+    {clarification && <Alert className="planner-ai-clarification" role="status">{clarification}</Alert>}
+    {error && <Alert color="red" role="alert">{error}</Alert>}
+    {active && <Stack component="section" className="planner-ai-panel-proposal" aria-labelledby={summaryId} gap="xs">
+      <Text component="h3" id={summaryId} size="sm" fw={650}>Предлагаемые изменения</Text>
+      <List size="sm" spacing={5} aria-labelledby={summaryId}>
+        {active.summary.map((line, index) => <List.Item key={`${active.id}-${index}`}>{line}</List.Item>)}
+      </List>
+      <Group className="planner-ai-panel-actions" gap={6}>
+        <Button type="button" loading={busy} disabled={busy || loading || !!blockedReason || !previewReady}
           title={!previewReady ? 'Дождитесь загрузки 3D' : undefined} onClick={() => void apply()}>
-          {busy && <LoaderCircle size={16} className="spin" />}Применить предложение
-        </button>
-        <button type="button" className="button small secondary" disabled={busy} onClick={discard}>Отменить предложение</button>
-      </div>
-    </section>}
-  </aside>;
+          Применить предложение
+        </Button>
+        <Button type="button" variant="default" disabled={busy} onClick={discard}>Отменить предложение</Button>
+      </Group>
+    </Stack>}
+  </Paper>;
 }

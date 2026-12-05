@@ -1,4 +1,5 @@
-import { Download, LoaderCircle, Paperclip, X } from 'lucide-react';
+import { ActionIcon, Alert, Button, Group, Loader, NativeSelect, Paper, Stack, Text } from '@mantine/core';
+import { Download, Paperclip, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { PlannerAiRendition, PlannerAiSource, PlannerAiSourceKind } from '../../../packages/web-model/src/planner-ai-source-types';
 import { ApiError, errorText } from './api';
@@ -186,44 +187,52 @@ export function PlannerAiAttachment(props: PlannerAiAttachmentProps) {
   const preview = value?.stage === 'ready' ? localAssetPath(value.rendition.previewUrl) : undefined;
   const filename = value?.name;
   const attachLabel = value ? labels.replace : labels.attach;
-  return <div className="planner-ai-attachment" role="group" aria-label={labels.file} data-attachment-stage={value?.stage ?? 'empty'}>
+  return <Stack className="planner-ai-attachment" align="start" gap={5} role="group" aria-label={labels.file}
+    data-attachment-stage={value?.stage ?? 'empty'}>
     <input ref={input} hidden type="file" accept="image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf" disabled={disabled}
       onChange={event => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = '';
         if (file) void attach(file);
       }} />
-    {filename && <div className="planner-ai-attachment-file">
-      {preview && <img className="planner-ai-attachment-thumb" src={preview} alt={`Предпросмотр файла ${filename}`} loading="lazy" decoding="async" />}
-      <span className="planner-ai-attachment-name" title={filename}>
-        {compact && <span className="planner-ai-attachment-role" aria-hidden="true">{labels.file}</span>}{filename}
-      </span>
-      <button type="button" className="icon-button" aria-label={labels.remove} disabled={disabled}
-        onClick={() => { stop(); onChange(undefined); }}><X size={15} /></button>
-    </div>}
-    <div className="planner-ai-attachment-actions">
-      <button type="button" className="button small secondary" aria-label={attachLabel} title={compact ? attachLabel : undefined}
-        disabled={disabled} onClick={() => input.current?.click()}>
-        <Paperclip size={15} />{compact && !value ? labels.short : attachLabel}
-      </button>
-      {original && <a className="button small text-action" href={original} download={source?.name}><Download size={14} />Скачать исходник</a>}
-    </div>
+    {filename && <Paper className="planner-ai-attachment-file" radius="sm" withBorder bg="var(--raised)" px={6} py={3}>
+      <Group gap={7} wrap="nowrap">
+        {preview && <img className="planner-ai-attachment-thumb" src={preview} alt={`Предпросмотр файла ${filename}`} loading="lazy" decoding="async" />}
+        <Text component="span" size="sm" truncate className="planner-ai-attachment-name" title={filename}>
+          {compact && <Text component="span" size="xs" c="dimmed" display="block" aria-hidden="true">{labels.file}</Text>}{filename}
+        </Text>
+        <ActionIcon type="button" variant="subtle" size={28} aria-label={labels.remove} disabled={disabled}
+          onClick={() => { stop(); onChange(undefined); }}><X size={15} aria-hidden="true" /></ActionIcon>
+      </Group>
+    </Paper>}
+    <Group gap={6} className="planner-ai-attachment-actions">
+      <Button type="button" variant="default" size="compact-sm" aria-label={attachLabel} title={compact ? attachLabel : undefined}
+        leftSection={<Paperclip size={15} aria-hidden="true" />} disabled={disabled} onClick={() => input.current?.click()}>
+        {compact && !value ? labels.short : attachLabel}
+      </Button>
+      {original && <Button component="a" variant="subtle" size="compact-sm" href={original} download={source?.name}
+        leftSection={<Download size={14} aria-hidden="true" />}>Скачать исходник</Button>}
+    </Group>
     {source && source.mimeType === 'application/pdf' && source.pageCount > 1 && source.pageCount <= 50 &&
-      <label className="planner-ai-attachment-page">Страница
-        <select value={value?.page ?? ''} disabled={disabled} onChange={event => select(source, event.target.value)}>
-          <option value="">Выберите страницу</option>
-          {Array.from({ length: source.pageCount }, (_, index) => <option value={index + 1} key={index + 1}>{index + 1}</option>)}
-        </select>
-      </label>}
-    {value?.pending && <div className="planner-ai-attachment-actions">
-      <span className="planner-ai-attachment-progress" role="status"><LoaderCircle size={14} className="spin" />
-        {value.stage === 'uploading' ? 'Загружаем файл…' : 'Готовим страницу…'}</span>
-      <button type="button" className="button small text-action" disabled={disabled} onClick={() => onChange(stop()?.restore)}>Отменить подготовку</button>
-    </div>}
-    {value?.stage === 'error' && <p className="form-error" role="alert">{value.error}</p>}
+      <NativeSelect className="planner-ai-attachment-page" label="Страница" size="sm" value={String(value?.page ?? '')} disabled={disabled}
+        data={[{ value: '', label: 'Выберите страницу' }, ...Array.from({ length: source.pageCount }, (_, index) => String(index + 1))]}
+        onChange={event => select(source, event.currentTarget.value)} />}
+    {value?.pending && <Group gap={6} className="planner-ai-attachment-actions">
+      <Group gap={5} role="status"><Loader size="xs" aria-hidden="true" />
+        <Text size="xs" c="dimmed">{value.stage === 'uploading' ? 'Загружаем файл…' : 'Готовим страницу…'}</Text>
+      </Group>
+      <Button type="button" variant="subtle" size="compact-sm" disabled={disabled} onClick={() => onChange(stop()?.restore)}>
+        Отменить подготовку
+      </Button>
+    </Group>}
+    {value?.stage === 'error' && <Alert color="red" role="alert">{value.error}</Alert>}
     {source && value?.stage === 'error' && value.page !== undefined &&
-      <button type="button" className="button small secondary" disabled={disabled} onClick={() => select(source, String(value.page))}>Повторить подготовку</button>}
+      <Button type="button" variant="default" size="compact-sm" disabled={disabled} onClick={() => select(source, String(value.page))}>
+        Повторить подготовку
+      </Button>}
     {source?.pageCount === 1 && value?.stage === 'choosing-page' &&
-      <button type="button" className="button small secondary" disabled={disabled} onClick={() => select(source, '1')}>Подготовить страницу</button>}
-  </div>;
+      <Button type="button" variant="default" size="compact-sm" disabled={disabled} onClick={() => select(source, '1')}>
+        Подготовить страницу
+      </Button>}
+  </Stack>;
 }
