@@ -359,12 +359,24 @@ try {
     const blockedRoute = url => blockedReads.has(url.href);
     const abortRead = route => route.abort('failed');
     const focus = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    async function observeFocusRead(read) {
+      let done = false;
+      const observed = read.finally(() => { done = true; });
+      async function requestFocus() {
+        // Пока предыдущая проверка выполняется, одно событие фокуса может быть объединено с ней.
+        while (!done) {
+          await focus();
+          if (!done) await pause(100);
+        }
+      }
+      try { await Promise.all([observed, requestFocus()]); }
+      finally { done = true; }
+    }
     async function failWorkspaceRead(url) {
       const failed = page.waitForEvent('requestfailed', {
         predicate: request => request.url() === url && request.method() === 'GET',
       });
-      await focus();
-      await failed;
+      await observeFocusRead(failed);
       assert.equal(await page.evaluate(() => navigator.onLine), true, 'Браузер по-прежнему сообщает о доступной сети.');
     }
     const offlineStatus = page.getByText('Работа без сети', { exact: true });
@@ -389,8 +401,7 @@ try {
 
     phase = 'возврат доступа к серверу без смены состояния браузера';
     const listRestored = page.waitForResponse(response => response.url() === listUrl && response.ok() && response.request().method() === 'GET');
-    await focus();
-    await listRestored;
+    await observeFocusRead(listRestored);
     await offlineStatus.waitFor({ state: 'hidden' });
     await assignmentLink.waitFor();
 
