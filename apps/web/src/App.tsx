@@ -192,7 +192,7 @@ export function ShellNavigation({ current, master, sysadmin, compact, account, o
   </Menu>;
   return <nav className="pero-shell-nav" aria-label="Основная навигация">
     {links.map(({ id, title, label, href, icon: Icon }) => {
-      if (!sysadmin && id === 'planner') return <NavLink key={id} component="button" type="button" disabled className="pero-shell-link"
+      if (!sysadmin && id === 'planner') return <NavLink key={id} component="button" type="button" disabled aria-disabled="true" tabIndex={-1} className="pero-shell-link"
         aria-label="Конструктор · В разработке" leftSection={<Icon size={16} aria-hidden="true" />}
         label={<><span className="pero-shell-link-full">Конструктор · В разработке</span>
           <span className="pero-shell-link-compact">Конструктор<span className="pero-shell-link-status">В разработке</span></span></>} />;

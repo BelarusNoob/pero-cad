@@ -1,4 +1,5 @@
-import { LoaderCircle, Palette, RefreshCw } from 'lucide-react';
+import { Alert, Button, Group, Stack, Text } from '@mantine/core';
+import { Palette, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, errorText } from './api';
 import { count } from './format';
@@ -72,21 +73,21 @@ export function PlannerReviewAppearance({ project, disabled, onApply, onStaleBas
     }
   }
 
-  return <section className="planner-appearance" aria-label="Декоры обзора">
-    <div className="cad-actions">
-      <button className="button small secondary" type="button" disabled={loading || disabled || applying}
-        onClick={() => { setSubmitError(''); refresh(); }}>
-        {loading ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}Обновить выбор клиента
-      </button>
-      {appearance && <span className="muted" role="status">
-        Выбор клиента · версия {appearance.appearanceVersion} · {count(changes, 'деталь', 'детали', 'деталей')}
-      </span>}
-      {!loading && !selection.error && !changes && <span className="muted">У этой редакции пока нет выбранных декоров.</span>}
-      {!!changes && <button className="button small secondary" type="button" disabled={disabled || applying || !detail.data || !!detail.error}
-        onClick={() => void apply()}>
-        {applying ? <LoaderCircle size={15} className="spin" /> : <Palette size={15} />}Применить декоры обзора
-      </button>}
-    </div>
+  return <Stack component="section" gap="xs" className="planner-appearance" aria-label="Декоры обзора">
+    <Group gap="xs">
+      <Button type="button" variant="default" loading={loading} disabled={disabled || applying}
+        leftSection={<RefreshCw size={15} aria-hidden="true" />} onClick={() => { setSubmitError(''); refresh(); }}>
+        Обновить выбор клиента
+      </Button>
+      {!!changes && <Button type="button" loading={applying} disabled={disabled || !detail.data || !!detail.error}
+        leftSection={<Palette size={15} aria-hidden="true" />} onClick={() => void apply()}>
+        Применить декоры обзора
+      </Button>}
+    </Group>
+    {appearance && <Text size="sm" c="dimmed" role="status">
+      Выбор клиента · версия {appearance.appearanceVersion} · {count(changes, 'деталь', 'детали', 'деталей')}
+    </Text>}
+    {!loading && !selection.error && !changes && <Text size="sm" c="dimmed">У этой редакции пока нет выбранных декоров.</Text>}
     {appearance && changes > 0 && (detail.data && !detail.error ?
       <ul className="planner-review-choices scrollable" aria-label="Декоры по деталям">
         {appearance.overrides.map(item => {
@@ -102,9 +103,9 @@ export function PlannerReviewAppearance({ project, disabled, onApply, onStaleBas
             </span>
           </li>;
         })}
-      </ul> : detail.error ? <p className="form-error" role="alert">{detail.error}</p> :
-        <p className="muted" role="status">Загружаем названия деталей…</p>)}
-    {selection.error && <p className="form-error" role="alert">{selection.error}</p>}
-    {submitError && <p className="form-error" role="alert">{submitError}</p>}
-  </section>;
+      </ul> : detail.error ? <Alert color="red" role="alert">{detail.error}</Alert> :
+        <Text size="sm" c="dimmed" role="status">Загружаем названия деталей…</Text>)}
+    {selection.error && <Alert color="red" role="alert">{selection.error}</Alert>}
+    {submitError && <Alert color="red" role="alert">{submitError}</Alert>}
+  </Stack>;
 }

@@ -1,6 +1,6 @@
 import { Accordion, ActionIcon, Button, Checkbox, Drawer, Group as MantineGroup, Kbd, Loader, NativeSelect, SimpleGrid, Stack, Switch, Tabs, Text, TextInput, UnstyledButton, VisuallyHidden } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { BookOpen, Box, BrickWall, Camera, ChevronDown, DoorClosed, DoorOpen, Download, Eye, EyeOff, Focus, Hash, Keyboard, Layers3, ListFilter, ListTree,
+import { BookOpen, Box, BrickWall, Camera, DoorClosed, DoorOpen, Download, Eye, EyeOff, Focus, Hash, Keyboard, Layers3, ListFilter, ListTree,
   LoaderCircle, Maximize, Menu as MenuIcon, Minimize, Minus, Mouse, Plus, RotateCcw, Ruler, Search, SlidersHorizontal, TriangleAlert, Wrench, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
@@ -1061,7 +1061,8 @@ export default function ModelView({
   </div>;
   if (unavailable) return <div className="empty-state"><Box size={29} /><h2>{viewer.phase === 'failed' ? '3D-модель не загрузилась' : '3D недоступно в браузере'}</h2>
     {size && <p>Габариты Ш × В × Г {size.map(millimetres).join(' × ')} мм</p>}
-    {onExport && revision.bazis?.status === 'ready' && <button type="button" className="button secondary" onClick={onExport}><Download size={16} /> В Базис</button>}
+    {onExport && revision.bazis?.status === 'ready' && <Button variant="default" type="button"
+      leftSection={<Download size={16} aria-hidden="true" />} onClick={onExport}>В Базис</Button>}
     {viewportActions && <MantineGroup gap="xs">{viewportActions}</MantineGroup>}
     {fallbackActions}
   </div>;
@@ -1333,13 +1334,15 @@ export default function ModelView({
   const modelInfo = hasParts && (!desktopChrome || !sharedDesktopTools && hidden.size > 0 ||
     suspension > 1 || showOverallDimensions && size) && <div className="model-info" data-viewport-obstacle>
     <div className="model-stats">
-      {!desktopChrome && <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={panel === 'parts'}
+      {!desktopChrome && <Button ref={detailsButton} className="details-button" variant="default" size="compact-sm"
+        leftSection={<ListFilter size={15} aria-hidden="true" />} type="button" aria-expanded={panel === 'parts'}
         aria-controls={panel === 'parts' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}
         onClick={() => setMenu(panel === 'parts' ? undefined : 'parts')}>
-        <ListFilter size={15} />{count(parts.length, 'деталь', 'детали', 'деталей')}
-      </button>}
+        {count(parts.length, 'деталь', 'детали', 'деталей')}
+      </Button>}
       {!sharedDesktopTools && hidden.size > 0 &&
-        <button className="button small text-action" type="button" onClick={restoreHidden}>Вернуть скрытые ({hidden.size})</button>}
+        <Button className="viewer-restore-hidden" variant="subtle" size="compact-sm" type="button"
+          onClick={restoreHidden}>Вернуть скрытые ({hidden.size})</Button>}
       {modelDimensions}
     </div>
   </div>;
@@ -1366,12 +1369,14 @@ export default function ModelView({
         number={revision.number} onClose={() => setArRevision(undefined)} focusAfterClose={getArOrigin} />
     </Suspense>}
     {!compactWorkspace && !desktopChrome && hasParts && (canToggleWalls || motions.length > 0) && <div className="model-commands">
-      {canToggleWalls && <button className="button small secondary" type="button" onClick={toggleWalls}>
-        <BrickWall size={16} aria-hidden="true" />{wallsVisible ? 'Скрыть стены' : 'Показать стены'}
-      </button>}
-      {motions.length > 0 && <button className="button small secondary motion-all" type="button" onClick={toggleAllMotions}>
-        {allOpen ? <DoorClosed size={16} /> : <DoorOpen size={16} />}{allOpen ? 'Закрыть всё' : 'Открыть всё'}
-      </button>}
+      {canToggleWalls && <Button variant="default" size="compact-sm" type="button"
+        leftSection={<BrickWall size={16} aria-hidden="true" />} onClick={toggleWalls}>
+        {wallsVisible ? 'Скрыть стены' : 'Показать стены'}
+      </Button>}
+      {motions.length > 0 && <Button className="motion-all" variant="default" size="compact-sm" type="button"
+        leftSection={allOpen ? <DoorClosed size={16} aria-hidden="true" /> : <DoorOpen size={16} aria-hidden="true" />} onClick={toggleAllMotions}>
+        {allOpen ? 'Закрыть всё' : 'Открыть всё'}
+      </Button>}
     </div>}
     {motionStatus}
     <div className="viewport">
@@ -1386,7 +1391,8 @@ export default function ModelView({
       <canvas className="dimension-canvas" ref={dimensionsOverlay} aria-hidden="true" />
       {(viewer.phase === 'preview' || viewer.phase === 'loading') && <div className="viewport-load" role="status"><LoaderCircle size={14} className="spin" />Загружаем полную 3D-модель…</div>}
       {viewer.phase === 'limited' && <div className="viewport-load"><span role="status"><TriangleAlert size={14} />Упрощённая модель</span>
-        {glbUrl && <button type="button" className="text-action" onClick={() => controller.current?.loadFullModel()}>Повторить загрузку</button>}</div>}
+        {glbUrl && <Button type="button" size="compact-xs" variant="subtle"
+          onClick={() => controller.current?.loadFullModel()}>Повторить загрузку</Button>}</div>}
       {!wallActive && placementStatus && <p className="viewer-placement-status" role="status"
         data-placement-valid={placementStatus.valid} data-placement-wall={placementStatus.wallId}>{placementStatus.label}</p>}
       {compactWorkspace && hasSceneObjects ? <MantineGroup className="viewer-compact-top-actions" gap={6} wrap="nowrap">
@@ -1444,24 +1450,30 @@ export default function ModelView({
         {cameraInToolbar && cameraPresets}
         {hasSceneObjects && <div className="view-tools">
           {xrayControl}
-          {credits.length > 0 && <button className="viewer-tool" type="button" aria-label="Модели и лицензии" title="Модели и лицензии"
-            onClick={() => setCreditsOpen(true)}><BookOpen size={16} aria-hidden="true" /></button>}
-          {canShowDimensions && <button type="button" className="viewer-tool" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}><Ruler size={16} /><span>Размеры</span></button>}
-          {hasParts && <button ref={layersButton} type="button" className="viewer-tool layers-button" aria-expanded={panel === 'groups'}
+          {credits.length > 0 && <ActionIcon size={edgeSize} variant="subtle" type="button" aria-label="Модели и лицензии" title="Модели и лицензии"
+            onClick={() => setCreditsOpen(true)}><BookOpen size={16} aria-hidden="true" /></ActionIcon>}
+          {canShowDimensions && <ActionIcon size={edgeSize} variant={dimensions ? 'filled' : 'subtle'} type="button"
+            aria-label="Размеры" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}>
+            <Ruler size={16} aria-hidden="true" />
+          </ActionIcon>}
+          {hasParts && <ActionIcon ref={layersButton} size={edgeSize} variant={panel === 'groups' ? 'filled' : 'subtle'}
+            type="button" className="layers-button" aria-expanded={panel === 'groups'}
             aria-controls={panel === 'groups' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}
             aria-label="Группы деталей" title="Группы деталей" onClick={() => setMenu(panel === 'groups' ? undefined : 'groups')}>
-            <Layers3 size={16} /><ChevronDown className="layers-arrow" size={12} />
-          </button>}
-          {fasteners.length > 0 && <button type="button" className="viewer-tool fastener-highlight-button" aria-pressed={highlightFasteners}
+            <Layers3 size={16} aria-hidden="true" />
+          </ActionIcon>}
+          {fasteners.length > 0 && <ActionIcon size={edgeSize} variant={highlightFasteners ? 'filled' : 'subtle'}
+            type="button" className="fastener-highlight-button" aria-pressed={highlightFasteners}
             aria-label="Подсветить крепёж" title="Подсветить крепёж" onClick={toggleFasteners}>
             <Wrench size={16} aria-hidden="true" />
-          </button>}
-          {!plannerEditing && <button ref={toolsButton} type="button" className="viewer-tool viewer-tools-trigger" aria-expanded={panel === 'tools'}
+          </ActionIcon>}
+          {!plannerEditing && <ActionIcon ref={toolsButton} size={edgeSize} variant={panel === 'tools' ? 'filled' : 'subtle'}
+            type="button" className="viewer-tools-trigger" aria-expanded={panel === 'tools'}
             aria-controls={panel === 'tools' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}
             aria-label="Инструменты 3D" title="Инструменты 3D" onClick={toggleTools}>
             <SlidersHorizontal size={16} aria-hidden="true" />
-          </button>}
-          {hasParts && <ActionIcon type="button" variant="subtle" className="viewer-tool" title="Все клавиши" aria-label="Все клавиши"
+          </ActionIcon>}
+          {hasParts && <ActionIcon size={edgeSize} type="button" variant="subtle" title="Все клавиши" aria-label="Все клавиши"
             onClick={openShortcutHelp}><Keyboard size={16} aria-hidden="true" /></ActionIcon>}
           {fullscreenControl}
         </div>}
@@ -1477,14 +1489,15 @@ export default function ModelView({
             event.preventDefault(); event.stopPropagation(); setWallLengthInput(undefined);
           }
         }}>
-          <input autoFocus aria-label="Длина стены, см" inputMode="decimal" value={wallLengthInput}
-            onFocus={event => event.currentTarget.select()} onChange={event => setWallLengthInput(event.target.value)} />
-          <span aria-hidden="true">см</span>
-          <button type="submit" className="button small secondary" disabled={manualLength === undefined}>Применить длину</button>
-        </form> : <button type="button" className="button small secondary" aria-label="Задать точную длину стены"
+          <TextInput autoFocus size="xs" w={96} aria-label="Длина стены, см" inputMode="decimal" value={wallLengthInput}
+            rightSection={<Text component="span" size="xs" c="dimmed" aria-hidden="true">см</Text>} rightSectionPointerEvents="none"
+            onFocus={event => event.currentTarget.select()} onChange={event => setWallLengthInput(event.currentTarget.value)} />
+          <Button type="submit" variant="default" size="compact-sm" disabled={manualLength === undefined}>Применить длину</Button>
+        </form> : <Button type="button" variant="default" size="compact-sm" aria-label="Задать точную длину стены"
+          leftSection={<Ruler size={15} aria-hidden="true" />}
           title="Задать точную длину стены (Enter)" onClick={() => setWallLengthInput(centimetreInput(draftLength))}>
-          <Ruler size={15} />{wallCentimetres(draftLength)} см
-        </button>}
+          {wallCentimetres(draftLength)} см
+        </Button>}
       </div>}
       {typeof menu === 'object' && menuPart && <PartActions part={menuPart} point={menu.point} touch={menu.touch} compact={compact} motion={menuMechanism}
         warning={menuMechanism && warnings.get(menuMechanism.id)} open={!!menuMechanism && isOpen(menuMechanism)} onHide={() => hidePart(menuPart.id)} onToggle={() => { if (menuMechanism) toggle(menuMechanism); }}
@@ -1543,7 +1556,8 @@ export default function ModelView({
               dismissMenu();
               toggle(mechanism);
             }}>{isOpen(mechanism) ? 'Закрыть' : 'Открыть'}</Button>}
-          <button className="icon-button" type="button" title="Скрыть деталь" aria-label="Скрыть деталь" onClick={() => hidePart(part.id)}><EyeOff size={17} /></button>
+          <ActionIcon size={30} variant="subtle" type="button" title="Скрыть деталь" aria-label="Скрыть деталь"
+            onClick={() => hidePart(part.id)}><EyeOff size={17} aria-hidden="true" /></ActionIcon>
         </div>}
         <div className="viewport-help"><Mouse size={16} />{wallActive && view === 'top' ? <>
           <span>Щелчок — вершина · Колесо — масштаб</span><span className="touch-help">Касание — вершина · Перетаскивание — черновик</span>

@@ -1,3 +1,4 @@
+import { MantineProvider } from '@mantine/core';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,7 +12,8 @@ const source = (kind: PlannerAiSourceKind, name: string, pageCount = 1): Planner
 });
 
 const props: PlannerAiSourcesProps = { values: {}, onChange: vi.fn(), upload: vi.fn(), renderPage: vi.fn(), onExpired: vi.fn() };
-const html = (override: Partial<PlannerAiSourcesProps> = {}) => renderToStaticMarkup(createElement(PlannerAiSources, { ...props, ...override }));
+const html = (override: Partial<PlannerAiSourcesProps> = {}) => renderToStaticMarkup(createElement(MantineProvider, null,
+  createElement(PlannerAiSources, { ...props, ...override })));
 
 describe('Три независимых вложения для команды конструктора', () => {
   it('показывает три компактных действия с доступными названиями ролей', () => {

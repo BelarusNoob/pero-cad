@@ -1,3 +1,4 @@
+import { MantineProvider } from '@mantine/core';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -10,7 +11,8 @@ const pdf: PlannerAiSource = { id: 'pdf', kind: 'room-plan', name: 'План.pdf
 const page: PlannerAiRendition = { id: 'page-2', sourceId: pdf.id, page: 2, widthPx: 620, heightPx: 800,
   sha256: '1'.repeat(64), previewUrl: '/api/web/cad/sources/pdf/pages/2' };
 const props: PlannerAiAttachmentProps = { onChange: vi.fn(), upload: vi.fn(), renderPage: vi.fn(), onExpired: vi.fn() };
-const html = (override: Partial<PlannerAiAttachmentProps> = {}) => renderToStaticMarkup(createElement(PlannerAiAttachment, { ...props, ...override }));
+const html = (override: Partial<PlannerAiAttachmentProps> = {}) => renderToStaticMarkup(createElement(MantineProvider, null,
+  createElement(PlannerAiAttachment, { ...props, ...override })));
 
 describe('Файл плана в правой панели ИИ', () => {
   it('показывает один файловый элемент с PDF и JPEG/PNG без будущих ролей', () => {
@@ -27,6 +29,7 @@ describe('Файл плана в правой панели ИИ', () => {
   it('оставляет многостраничный PDF без выбранной страницы, сохраняя исходник', () => {
     const markup = html({ value: { name: pdf.name, source: pdf, stage: 'choosing-page', pending: false } });
     expect(markup).toContain('Страница');
+    expect(markup).toMatch(/<select\b[^>]*class="[^"]*\bmantine-NativeSelect-input\b/u);
     expect(markup).toContain('Выберите страницу');
     expect(markup).toContain('<option value="" selected="">');
     expect(markup).toContain('<option value="3">3</option>');

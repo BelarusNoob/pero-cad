@@ -1,4 +1,5 @@
-import { Download, LoaderCircle } from 'lucide-react';
+import { Alert, Button, Loader, Text } from '@mantine/core';
+import { Download } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, errorText } from './api';
 import { revisionNumber } from './format';
@@ -77,12 +78,12 @@ export function PlannerDownload({ project, dirty, onExpired }: {
   if (!revision.snapshot.blocks?.length) return null;
   const number = revisionNumber(downloading ?? revision.number);
   return <div className="planner-download">
-    <button className="button secondary" type="button" aria-label="Скачать B3D" disabled={downloading !== undefined}
+    <Button variant="default" size="compact-sm" type="button" aria-label="Скачать B3D" disabled={downloading !== undefined}
+      leftSection={downloading !== undefined ? <Loader size={16} aria-hidden="true" /> : <Download size={16} aria-hidden="true" />}
       title={`Файл из сохранённой редакции ${number}`} onClick={() => void download()}>
-      {downloading !== undefined ? <LoaderCircle size={16} className="spin" /> : <Download size={16} />}
       {downloading !== undefined ? 'Загружаем B3D…' : 'Скачать B3D'}
-    </button>
-    {(dirty || downloading !== undefined) && <small className="muted">Файл из сохранённой редакции {number}</small>}
-    {error && <p className="form-error" role="alert">{error}</p>}
+    </Button>
+    {(dirty || downloading !== undefined) && <Text component="small" c="dimmed" size="xs">Файл из сохранённой редакции {number}</Text>}
+    {error && <Alert color="red" role="alert">{error}</Alert>}
   </div>;
 }

@@ -18,12 +18,7 @@
   box-shadow: 0 2px 9px var(--shadow);
 }
 
-.wall-editor-length input {
-  width: 79px;
-  min-height: 28px;
-  padding: 3px 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  color: var(--text);
-  background: var(--bg);
+@media (pointer: coarse) {
+  .wall-editor-length .mantine-TextInput-input { min-block-size: 44px; font-size: max(16px, 1rem); }
+  .wall-editor-length .mantine-Button-root { min-block-size: 44px; }
 }

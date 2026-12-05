@@ -1,3 +1,4 @@
+import { Button } from '@mantine/core';
 import { useRef } from 'react';
 import type { ReactNode } from 'react';
 import { plannerCatalogDragType } from './planner-placement-editor-types';
@@ -10,7 +11,8 @@ export function PlannerPlacementButton({ children, disabled, onArm, onCancel, pr
   primary?: boolean;
 }) {
   const source = useRef<string>(undefined);
-  return <button className={`button ${primary ? 'primary' : 'secondary'}`} type="button"
+  return <Button variant={primary ? 'filled' : 'default'} autoContrast={primary} type="button"
+    classNames={{ label: 'planner-placement-label' }}
     draggable={!disabled} disabled={disabled} onClick={() => onArm(false)} onDragStart={event => {
       const id = onArm(true);
       if (!id) { event.preventDefault(); return; }
@@ -21,5 +23,5 @@ export function PlannerPlacementButton({ children, disabled, onArm, onCancel, pr
       const id = source.current;
       source.current = undefined;
       if (id && event.dataTransfer.dropEffect === 'none') onCancel(id);
-    }}>{children}</button>;
+    }}>{children}</Button>;
 }
