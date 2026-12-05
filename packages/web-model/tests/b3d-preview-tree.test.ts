@@ -1,6 +1,9 @@
+import { mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { importB3d, importB3dWithNativeMeshes } from '../src/b3d-import.js';
+import { importB3d, importB3dFileWithNativeMeshes, importB3dWithNativeMeshes } from '../src/b3d-import.js';
 import { readNativeB3dMotions } from '../src/b3d-native-motion.js';
 import { makeGlb } from '../src/glb.js';
 import { applyImportedMotion } from '../src/imported-motion.js';
@@ -50,11 +53,15 @@ function section(root: NativeRecord) {
   }), ...contents]);
 }
 
-function fixture(major: 10 | 23 | 25, ...objects: NativeRecord[]) {
+function documentFixture(major: 10 | 23 | 25, objects: NativeRecord[], ...settings: NativeRecord[]) {
   const minor = major === 23 ? 15 : major === 25 ? 17 : 13;
-  const document = node('Document', field('VersionMajor', major), field('VersionMinor', minor), node('Model', ...objects));
+  const document = node('Document', field('VersionMajor', major), field('VersionMinor', minor), node('Model', ...objects), ...settings);
   return Buffer.concat([Buffer.of(0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0), section(node('Header', field('Version', minor))),
     Buffer.of(1, 0, 0, 255, 1), deflateSync(section(document))]);
+}
+
+function fixture(major: 10 | 23 | 25, ...objects: NativeRecord[]) {
+  return documentFixture(major, objects);
 }
 
 function object(type: number, id: number, ...fields: NativeRecord[]) {
@@ -100,6 +107,71 @@ const animation = (type: 1 | 2, start: Vec3, end: Vec3, ...properties: NativeRec
 function expectPoint(actual: Vec3, expected: Vec3) {
   actual.forEach((coordinate, axis) => expect(coordinate).toBeCloseTo(expected[axis], 8));
 }
+
+describe('Сохранённый ракурс B3D', () => {
+  const rotation: Frame['rotation'] = [0.2241438680420134, 0.4829629131445341, 0.12940952255126037, 0.8365163037378079];
+  const valid = node('Camera', field('AngleX', 30), field('AngleY', 60), field('Perspective', true),
+    node('NavRot', ...['x', 'y', 'z', 'q'].map((name, axis) => field(name, rotation[axis]))));
+
+  it('сохраняет направление перспективы файла без переноса сдвига, масштаба, геометрии и движений', () => {
+    const objects = [group(1005, 104, [panel()], animation(1, [0, 0, 0], [0, 50, 0], field('Limit', -75)))];
+    const base = importB3dWithNativeMeshes(documentFixture(23, objects), 'Контроль');
+    expect(base.scene.motions).toHaveLength(1);
+    const camera = node('Camera', ...valid.children, field('MoveX', -120), field('MoveY', 90), field('Scale', 0.01),
+      animationPoint('FixedPos', [1000, 125, -710]), animationPoint('NavPos', [5250, -1800, 2100]), field('NavAngleOfView', 42));
+    const imported = importB3dWithNativeMeshes(documentFixture(23, objects, camera), 'Контроль');
+    const { referenceView, ...other } = imported.scene;
+    expect(referenceView).toMatchObject({ flipDepth: true, perspectiveOnly: true });
+    expectPoint(referenceView!.direction, [-0.75, 0.5, Math.sqrt(3) / 4]);
+    expect(other).toEqual(base.scene);
+    expect(makeGlb(imported.scene, undefined, imported.nativeMeshes)).toEqual(makeGlb(base.scene, undefined, base.nativeMeshes));
+  });
+
+  it('даёт одинаковое направление из буфера и при файловом импорте', async () => {
+    const withNegativeRotation = node('Camera', field('AngleX', 30), field('AngleY', 60),
+      node('NavRot', ...['x', 'y', 'z', 'q'].map((name, axis) => field(name, -rotation[axis]))));
+    const bytes = documentFixture(25, [panel()], withNegativeRotation);
+    const buffer = importB3dWithNativeMeshes(bytes, 'Контроль');
+    const folder = await mkdtemp(join(tmpdir(), 'pero-b3d-camera-'));
+    const source = join(folder, 'source.b3d');
+    const scratch = join(folder, 'document.bin');
+    try {
+      await writeFile(source, bytes);
+      const file = await importB3dFileWithNativeMeshes(source, scratch, 'Контроль');
+      expect(file).toEqual(buffer);
+      expect(file.scene.referenceView).toMatchObject({ flipDepth: true, perspectiveOnly: true });
+      expectPoint(file.scene.referenceView!.direction, [-0.75, 0.5, Math.sqrt(3) / 4]);
+    } finally {
+      await rm(source, { force: true });
+      await rmdir(folder);
+    }
+  });
+
+  it('сохраняет полюсное направление при согласованных углах и кватернионе', () => {
+    const camera = node('Camera', field('AngleX', 90), field('AngleY', 0), field('Perspective', false),
+      node('NavRot', field('x', Math.SQRT1_2), field('y', 0), field('z', 0), field('q', Math.SQRT1_2)));
+    const scene = importB3d(documentFixture(23, [panel()], camera), 'Контроль');
+    expect(scene.referenceView).toMatchObject({ flipDepth: true, perspectiveOnly: true });
+    expectPoint(scene.referenceView!.direction, [0, 1, 0]);
+  });
+
+  it('импортирует модель со штатным ракурсом при отсутствующих или противоречивых данных камеры', () => {
+    const objects = [panel()];
+    const baseline = importB3d(documentFixture(23, objects), 'Контроль');
+    expect(baseline.referenceView).toBeUndefined();
+    const withField = (record: NativeRecord) => node('Camera', ...valid.children.map(child => child.name === record.name ? record : child));
+    const variants = [
+      [node('Camera')], [valid, valid], [node('Camera', ...valid.children, field('AngleX', 30))],
+      [node('Camera', ...valid.children, field('Perspective', false))],
+      [withField(field('Perspective', 1))], [withField(field('AngleY', NaN))], [withField(field('AngleY', -60))],
+      [withField(node('NavRot', field('x', 0), field('y', 0), field('z', 0), field('q', 2)))],
+      [withField(node('NavRot', field('x', 0), field('x', 0), field('z', 0), field('q', 1)))],
+    ];
+    for (const fields of variants) {
+      expect(importB3d(documentFixture(23, objects, ...fields), 'Контроль')).toEqual(baseline);
+    }
+  });
+});
 
 describe('Нативные движения групп B3D 23.15', () => {
   it('преобразует ось вложенной петли и сохраняет знаковый угол, исходные ID и GLB', () => {

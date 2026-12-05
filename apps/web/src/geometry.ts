@@ -65,8 +65,9 @@ export function cameraDirection(scene: Scene, view: View): Vec3 {
   // Полюс OrbitControls требует направления, немного отклонённого от оси вверх.
   if (view === 'top') return [0, 1, front * .00001];
   if (view === 'bottom') return [0, -1, front * .00001];
-  if (scene.referenceView) {
-    const [x,y,z] = scene.referenceView.direction;
+  const referenceView = scene.referenceView;
+  if (referenceView && (!referenceView.perspectiveOnly || view === 'perspective')) {
+    const [x, y, z] = referenceView.direction;
     return [x,y,z * depthSign];
   }
   const round = scene.panels.find(panel => (panel.bend?.arcDegrees ?? 0) > 180 &&
