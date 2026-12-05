@@ -583,6 +583,71 @@ it('вписывает модель в портретную перспектив
   expect(hooks.createRenderer).toHaveBeenCalledOnce();
 });
 
+it('различает фасад и скрытый контур при отдалении перспективной камеры', () => {
+  const f = fixture(true, true, true, scene, initial, { view: 'perspective', width: 844, height: 390 });
+  const camera = hooks.render.mock.lastCall![1];
+  if (!(camera instanceof T.PerspectiveCamera)) throw Error('Нет перспективной камеры.');
+  const initialPose = f.viewer.reviewCamera();
+  const far = camera.far;
+  const center = new T.Vector3(...initialPose.target);
+  const move = (distance: number, time: number) => {
+    camera.position.copy(center).add(new T.Vector3(0, 0, distance));
+    hooks.cameraChanged();
+    f.frames.tick(time);
+  };
+  const depth24 = (point: T.Vector3) => Math.round((point.clone().project(camera).z + 1) * ((2 ** 24 - 1) / 2));
+  move(18, 16);
+  const facadeDepth = depth24(center);
+  const innerContourDepth = depth24(center.clone().add(new T.Vector3(0, 0, -.012)));
+  expect(innerContourDepth - facadeDepth).toBeGreaterThan(2);
+  expect(camera.far).toBe(far);
+
+  const world = hooks.render.mock.lastCall![0];
+  const grid = world.children.find(object => object instanceof T.GridHelper)!;
+  grid.geometry.computeBoundingBox();
+  const nearestGridCorner = grid.geometry.boundingBox!.max.clone().applyMatrix4(grid.matrixWorld);
+  expect(nearestGridCorner.project(camera).z).toBeGreaterThan(-1);
+  move(.1, 32);
+  expect(camera.near).toBe(.001);
+  move(18, 48);
+  f.viewer.setView('perspective');
+  expect(f.viewer.reviewCamera()).toEqual(initialPose);
+});
+
+it('показывает авторский размер, который вынесен перед моделью', () => {
+  const modelScene: Scene = { ...scene, authoredDimensions: [{ id: 'outside', source: 'b3d', kind: 'linear',
+    start: [0, 400, -16000], end: [80, 400, -16000], lineStart: [0, 500, -16000], lineEnd: [80, 500, -16000],
+    valueMm: 80, label: 'Выносной размер' }] };
+  const f = fixture(true, true, true, modelScene, initial, { view: 'perspective', width: 844, height: 390 });
+  const camera = hooks.render.mock.lastCall![1];
+  if (!(camera instanceof T.PerspectiveCamera)) throw Error('Нет перспективной камеры.');
+  camera.position.set(0, .6, 18);
+  hooks.cameraChanged();
+  f.frames.tick(16);
+  const point = new T.Vector3(0, .5, 16);
+  expect(point.clone().project(camera).z).toBeLessThan(-1);
+  f.viewer.setMeasurementOptions({ enabled: false, showAuthored: true, points: [] });
+  expect(f.paint.fillText.mock.calls.map(([label]) => label)).toContain('Выносной размер');
+  expect(point.clone().project(camera).z).toBeLessThan(-1);
+});
+
+it('не отсекает вершину створки между положениями, проверенными при вписывании', () => {
+  const y = Math.cos(Math.PI / 8);
+  const z = Math.sin(Math.PI / 8);
+  const modelScene: Scene = { ...scene, panels: [createPart('door', 'module', [-10, y * 1000 - 10, z * 1000 - 10],
+    [10, y * 1000 + 10, z * 1000 + 10])], motions: [{ id: 'hinge', kind: 'door', label: 'Фасад', base: 0,
+    tracks: [{ type: 'hinge', partIds: ['door'], pivot: [0, 0, 0], axis: [1, 0, 0], angleDegrees: -180 }] }] };
+  const f = fixture(true, true, true, modelScene, initial, { view: 'perspective', width: 844, height: 390 });
+  const camera = hooks.render.mock.lastCall![1];
+  const [cameraX, , cameraZ] = f.viewer.reviewCamera().target;
+  camera.position.set(cameraX, 1.04, cameraZ);
+  hooks.cameraChanged();
+  f.frames.tick(16);
+  const vertexAtEighth = new T.Vector3(.01, y + .01, z + .01).applyAxisAngle(new T.Vector3(1, 0, 0), -Math.PI / 8);
+  vertexAtEighth.z *= -1;
+  expect(vertexAtEighth.project(camera).z).toBeGreaterThan(-1);
+});
+
 it('вписывает нетронутую перспективу после появления холста и сохраняет пользовательскую позу при повороте окна', () => {
   const f = fixture(true, true, true, scene, initial, { view: 'perspective', width: 0, height: 0 });
   f.resize(844, 390);
@@ -1011,6 +1076,15 @@ it('выделяет выбранную деталь оттенком PERO и о
   f.viewer.setOptions({ ...initial, selected: 'door', dark: true });
   expect(f.full.door.material.color.getHexString()).toBe('ada7a1');
   expect(f.full.drawer.material).toBe(original);
+});
+
+it('использует постоянный сдвиг глубины для панели и выделения', async () => {
+  const f = fixture(false);
+  await f.attach();
+  const depthOffset = { polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 1 };
+  expect(f.full.door.material).toMatchObject(depthOffset);
+  f.viewer.setSelected('door');
+  expect(f.full.door.material).toMatchObject(depthOffset);
 });
 
 it('скрывает обычные контуры и сетку независимо, оставляя выбранный контур, крепёж и каркас', () => {

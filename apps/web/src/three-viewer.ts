@@ -198,8 +198,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   renderer.setClearColor(0x000000, 0);
   renderer.domElement.setAttribute('aria-hidden', 'true');
   host.append(renderer.domElement);
+  const minimumPerspectiveNear = .001;
   const orthographicCamera = new T.OrthographicCamera(-1, 1, 1, -1, .001, 100);
-  const perspectiveCamera = new T.PerspectiveCamera(reviewPerspectiveFov, 1, .001, 100);
+  const perspectiveCamera = new T.PerspectiveCamera(reviewPerspectiveFov, 1, minimumPerspectiveNear, 100);
   let camera: T.OrthographicCamera | T.PerspectiveCamera = orthographicCamera;
   const controls = new OrbitControls(camera, renderer.domElement);
   const coarsePointer = window.matchMedia('(pointer: coarse)').matches;
@@ -262,9 +263,20 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   } else fitBox.min.y = Math.min(fitBox.min.y, floor);
   const center = fitBox.getCenter(new T.Vector3());
   const fitDiagonal = fitBox.getSize(new T.Vector3()).length();
+  // Пять поз шарнира дают дуги до 90°. Их максимальное отклонение от хорды не превышает этот запас.
+  const hingeArcPadding = motions.some(motion => motion.tracks.some(track => track.type === 'hinge'))
+    ? fitDiagonal * (Math.SQRT2 - 1) / 2 : 0;
   const diameter = Math.max(...size) * .001;
-  const grid = new T.GridHelper(Math.max(.4, diameter * 1.7), 48);
+  const gridSize = Math.max(.4, diameter * 1.7);
+  const grid = new T.GridHelper(gridSize, 48);
   grid.position.set(center.x, floor - .003, center.z);
+  const gridHalf = gridSize / 2;
+  const depthBounds = fitBox.clone()
+    .expandByPoint(new T.Vector3(center.x - gridHalf, grid.position.y, center.z - gridHalf))
+    .expandByPoint(new T.Vector3(center.x + gridHalf, grid.position.y, center.z + gridHalf));
+  const depthCenter = depthBounds.getCenter(new T.Vector3());
+  const depthHalfSize = depthBounds.getSize(new T.Vector3()).multiplyScalar(.5);
+  const cameraForward = new T.Vector3();
   const gridPaint = grid.material as T.LineBasicMaterial;
   gridPaint.transparent = true;
   gridPaint.opacity = .18;
@@ -280,8 +292,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   fill.position.set(4, 2, 5);
   world.add(hemisphere, key, rim, fill);
   for (const node of [world, modelFrame, grid, hemisphere, key, rim, fill]) fixLocalMatrix(node);
-  const shadows = createViewerShadows(renderer, world, key, center, floor,
-    Math.max(.05, fitDiagonal / 2 + explosionPlan.reach), coarsePointer);
+  const shadowRadius = Math.max(.05, fitDiagonal / 2 + explosionPlan.reach);
+  const shadows = createViewerShadows(renderer, world, key, center, floor, shadowRadius, coarsePointer);
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
 
@@ -302,9 +314,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const fastenerEdge = new T.LineBasicMaterial({ color: 0xb95500, transparent: true, opacity: .96, depthWrite: false, toneMapped: false });
   const fastenerWire = new T.MeshBasicMaterial({ color: fastenerEdge.color, wireframe: true, transparent: true,
     opacity: .69, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  const selection = new T.MeshStandardMaterial({ color: initialSelection.fill, roughness: .82, emissive: pero[9],
-    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
-  const white = new T.MeshStandardMaterial({ color: 0xe3e7e9, roughness: .82, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+  // Постоянный сдвиг сохраняет контур на поверхности, а зависящий от наклона проявляет скрытые линии.
+  const panelDepthOffset = { polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 1 };
+  const selection = new T.MeshStandardMaterial({ color: initialSelection.fill, roughness: .82, emissive: pero[9], ...panelDepthOffset });
+  const white = new T.MeshStandardMaterial({ color: 0xe3e7e9, roughness: .82, ...panelDepthOffset });
   const invisible = new T.MeshBasicMaterial({ visible: false });
   const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selectedLine, fastenerEdge, fastenerWire, selection, white, invisible]);
   const xrayMaterials = new Map<T.Material, { material: T.Material; release: () => void }>();
@@ -438,8 +451,15 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function projectMeasurement(point: Vec3): Vec2 | undefined {
-    const projected = new T.Vector3(...point).multiplyScalar(.001).applyMatrix4(modelFrame.matrixWorld).project(camera);
-    if (![projected.x, projected.y, projected.z].every(Number.isFinite) || Math.abs(projected.z) > 1) return;
+    const projected = new T.Vector3(...point).multiplyScalar(.001).applyMatrix4(modelFrame.matrixWorld);
+    if (camera instanceof T.PerspectiveCamera) {
+      // Выносная линия находится в 2D-слое и может лежать перед ближайшей поверхностью модели.
+      const depth = cameraDepth(projected);
+      if (depth < minimumPerspectiveNear || depth > camera.far) return;
+    }
+    projected.project(camera);
+    if (![projected.x, projected.y, projected.z].every(Number.isFinite) ||
+        camera instanceof T.OrthographicCamera && Math.abs(projected.z) > 1) return;
     return [(projected.x + 1) * cssWidth / 2, (1 - projected.y) * cssHeight / 2];
   }
 
@@ -599,6 +619,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   function renderNow(change?: 'camera' | 'motion') {
     cameraDirty = false;
     selectionRedraw = undefined;
+    updatePerspectiveNear();
     if (opaqueBatches) {
       // Теневая карта видит и исходные сетки вне фрустума пользовательской камеры.
       opaqueBatches.setEnabled(!shadows.pending && options.panelStyle === 'color' && !explosionAmount && motionPlayer.settled &&
@@ -1045,7 +1066,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function perspectiveDistanceLimits(distance: number, diagonal: number) {
-    const near = perspectiveCamera.near;
+    const near = minimumPerspectiveNear;
     const minDistance = Math.min(distance, Math.max(near * 2, diagonal / 512));
     const maxDistance = Math.max(distance, Math.max(diagonal * 2, 1) * 4);
     return { near, far: Math.max(maxDistance + diagonal * 2, 20), minDistance, maxDistance };
@@ -1056,6 +1077,29 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     controls.minDistance = minDistance;
     controls.maxDistance = maxDistance;
     perspectiveCamera.far = far;
+  }
+
+  function updatePerspectiveNear() {
+    if (!(camera instanceof T.PerspectiveCamera)) return;
+    let near = minimumPerspectiveNear;
+    if (!wallEditor && !placementEditor && !options.auxiliaryObjectsVisible) {
+      // Дальний ракурс требует различать слои толщиной в миллиметры. Держим плоскость перед всеми деталями и сеткой.
+      const direction = cameraForward.set(0, 0, -1).applyQuaternion(camera.quaternion);
+      const x = Math.abs(direction.x), y = Math.abs(direction.y), z = Math.abs(direction.z);
+      const cameraOffset = direction.dot(camera.position);
+      const explosionPadding = explosionPlan.reach * explosionAmount;
+      let firstDepth = direction.dot(depthCenter) - cameraOffset - hingeArcPadding -
+        (depthHalfSize.x + explosionPadding) * x - (depthHalfSize.y + explosionPadding) * y - (depthHalfSize.z + explosionPadding) * z;
+      if (shadows.enabled) {
+        const shadowFloorDepth = center.x * direction.x + (floor - .006) * direction.y + center.z * direction.z -
+          cameraOffset - shadowRadius * 3 * (x + z);
+        firstDepth = Math.min(firstDepth, shadowFloorDepth);
+      }
+      near = T.MathUtils.clamp(firstDepth / 2, minimumPerspectiveNear, camera.far / 2);
+    }
+    if (camera.near === near) return;
+    camera.near = near;
+    camera.updateProjectionMatrix();
   }
 
   function frameCamera(direction: T.Vector3) {
@@ -1076,13 +1120,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const aspect = cssWidth / cssHeight;
     const tangent = Math.tan(reviewPerspectiveFov * Math.PI / 360);
     const appliedDistance = camera.position.distanceTo(focus);
-    let halfWidth = 0, halfHeight = 0, perspectiveDistance = camera.near * 2;
+    let halfWidth = 0, halfHeight = 0, perspectiveDistance = minimumPerspectiveNear * 2;
     for (const x of [frame.min.x, frame.max.x]) for (const y of [frame.min.y, frame.max.y]) for (const z of [frame.min.z, frame.max.z]) {
       const point = new T.Vector3(x, y, z).applyMatrix4(camera.matrixWorldInverse);
       if (perspective) {
         const height = frameHalfHeight({ halfWidth: Math.abs(point.x), halfHeight: Math.abs(point.y) }, aspect);
         // Ближняя вершина и ширина окна могут ограничивать вписывание сильнее центра модели.
-        perspectiveDistance = Math.max(perspectiveDistance, appliedDistance + point.z + Math.max(camera.near * 2, height / tangent));
+        perspectiveDistance = Math.max(perspectiveDistance, appliedDistance + point.z + Math.max(minimumPerspectiveNear * 2, height / tangent));
       } else {
         halfWidth = Math.max(halfWidth, Math.abs(point.x));
         halfHeight = Math.max(halfHeight, Math.abs(point.y));
@@ -1700,9 +1744,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
         fixLocalMatrix(record.edges);
       }
       for (const material of Array.isArray(record.original) ? record.original : [record.original]) {
-        material.polygonOffset = true;
-        material.polygonOffsetFactor = 1;
-        material.polygonOffsetUnits = 1;
+        Object.assign(material, panelDepthOffset);
       }
     }
     modelFrame.add(root);
@@ -1931,6 +1973,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const point: Vec2 = [clientX - rect.left, clientY - rect.top];
     const screen = new T.Vector2(point[0] / rect.width * 2 - 1, 1 - point[1] / rect.height * 2);
     if (camera instanceof T.PerspectiveCamera) {
+      updatePerspectiveNear();
       camera.updateMatrixWorld();
       // Raycaster принимает один допуск на все глубины. Экранный допуск проверяем у каждого попадания.
       const height = camera.getViewSize(camera.far, new T.Vector2()).y;
