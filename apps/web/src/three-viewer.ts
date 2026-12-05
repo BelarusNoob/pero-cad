@@ -142,6 +142,7 @@ const opaqueSourceMask = 1 << opaqueBatchSourceLayer;
 const numberOcclusionBudgetMs = 1.5;
 const maxNumberRaysPerFrame = 24;
 const maxClippedBoundsPerFrame = 32;
+const maxCachedMotionPoses = 8;
 const clippedNumberSamples = [[.5, .5], [.22, .22], [.78, .22], [.22, .78], [.78, .78]] as const;
 const xrayOpacity = .22;
 
@@ -245,6 +246,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     new T.Box3(new T.Vector3(value.min.x, value.min.y, -value.max.z),
       new T.Vector3(value.max.x, value.max.y, -value.min.z));
   const savedBox = viewerBox(cadBox);
+  const cachedMotionBounds = new Map<string, T.Box3>();
   let box = savedBox;
   let dimensions = size;
   const fitBox = viewerBox(motionPlayer.envelope(cadBox, sourceParts));
@@ -1335,8 +1337,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function applyExplosion() {
     invalidateNumberPose();
-    if (!moveExplosion && model && explosionAmount && explosionPlan.reach)
+    if (!moveExplosion && model && explosionAmount && explosionPlan.reach) {
+      cachedMotionBounds.clear();
       moveExplosion = bindExplosion(modelFrame, model, explosionAnchors, explosionPlan.offsets);
+    }
     moveExplosion?.(explosionAmount);
     section?.moved();
     shadows.invalidate();
@@ -1506,10 +1510,26 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   function refreshDimensions() {
     if (!model) return;
     // Размеры учитывают положение механизмов. Разнесение и видимость меняют только показ.
+    // Сгенерированные контуры используют вершины тех же сеток.
     if (motionPlayer.atBase) box = savedBox;
     else {
       moveExplosion?.(0);
-      box = (staticModelInstalled ? packedModelBounds(model) : undefined) ?? new T.Box3().setFromObject(model, true);
+      // Порядок механизмов берём из достигнутой позы, включая зависимости между ними.
+      const pose = staticModelInstalled && motionPlayer.settled && !explosionAmount && !wallEditor && !placementEditor
+        ? JSON.stringify(motionPlayer.openMotionIds) : undefined;
+      const cached = pose === undefined ? undefined : cachedMotionBounds.get(pose);
+      if (cached) box = cached;
+      else {
+        const packed = staticModelInstalled ? packedModelBounds(model) : undefined;
+        box = packed ?? new T.Box3().setFromObject(model, true);
+        if (pose !== undefined && packed) {
+          cachedMotionBounds.set(pose, packed);
+          if (cachedMotionBounds.size > maxCachedMotionPoses) {
+            const oldest = cachedMotionBounds.keys().next();
+            if (!oldest.done) cachedMotionBounds.delete(oldest.value);
+          }
+        }
+      }
     }
     applyExplosion();
     dimensions = motionPlayer.atBase ? size : box.getSize(new T.Vector3()).multiplyScalar(1000).toArray();
@@ -1635,6 +1655,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (staticGraph) next.traverse(object => { object.matrixAutoUpdate = false; });
     fixLocalMatrix(root);
     model = root;
+    cachedMotionBounds.clear();
     clearTapSequence();
     modelRenderList = undefined;
     staticModelInstalled = staticGraph;

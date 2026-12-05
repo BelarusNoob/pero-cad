@@ -1752,6 +1752,91 @@ it.each([
   expect(usedFullScan).toBe(fallback);
 });
 
+it('переиспользует точные габариты ранее достигнутых поз створки и ящика', async () => {
+  const hinge: Motion = { id: 'hinge', kind: 'door', label: 'Створка', base: 0, tracks: [
+    { type: 'hinge', partIds: ['door'], pivot: [140, 80, 110], axis: [0, .6, .8], angleDegrees: 37 },
+  ] };
+  const slide: Motion = { id: 'slide', kind: 'drawer', label: 'Ящик', base: 0, tracks: [
+    { type: 'slide', partIds: ['drawer'], offset: [0, 0, 900] },
+  ] };
+  const panels = [createPart('door', 'module', [220, 140, 200], [1020, 790, 330]),
+    createPart('drawer', 'module', [-580, 90, 265], [-120, 310, 335]),
+    createPart('fixed', 'module', [-110, -510, -245], [130, -330, -135])];
+  const display = { ...initial, dimensions: false, hidden: new Set(['fixed']) };
+  const f = fixture(false, true, true, { ...scene, panels, motions: [hinge, slide] }, display);
+  const face = [0, 0, 0, .8, 0, 0, .15, .65, .13];
+  const vertices = Array.from({ length: 96 }, () => face).flat();
+  const shape = new T.BufferGeometry().setAttribute('position', new T.Float32BufferAttribute(vertices, 3));
+  const door = new T.Mesh(shape, new T.MeshStandardMaterial());
+  const drawer = new T.Mesh(new T.BoxGeometry(.46, .22, .07, 8, 8, 8), new T.MeshStandardMaterial());
+  const fixed = new T.Mesh(new T.BoxGeometry(.24, .18, .11, 8, 8, 8), new T.MeshStandardMaterial());
+  door.position.set(.22, .14, .2);
+  drawer.position.set(-.35, .2, .3);
+  fixed.position.set(.01, -.42, -.19);
+
+  const meshes = { door, drawer, fixed };
+  const reads = { door: 0, drawer: 0, fixed: 0 };
+  for (const id of ['door', 'drawer', 'fixed'] as const) {
+    const mesh = meshes[id];
+    mesh.userData = { partId: id, peroNativeEdges: null };
+    const positions = mesh.geometry.getAttribute('position') as T.BufferAttribute;
+    positions.array = new Proxy(positions.array, {
+      get(values, key) {
+        if (typeof key === 'string' && /^\d+$/u.test(key)) reads[id]++;
+        return Reflect.get(values, key, values);
+      },
+    });
+  }
+  const source = new T.Group().add(door, drawer, fixed);
+  await f.attach(source);
+  f.frames.tick(performance.now());
+  const model = source.parent!;
+  expect(fixed.visible).toBe(false);
+
+  function applyPose(...ids: string[]) {
+    reads.door = reads.drawer = reads.fixed = 0;
+    f.onDimensions.mockClear();
+    f.viewer.setOptions({ ...display, motionTargets: new Map(ids.map(id => [id, 1] as const)) });
+    const positionReads = { ...reads };
+    const reference = new T.Box3().setFromObject(model, true);
+    const dimensions = { size: reference.getSize(new T.Vector3()).multiplyScalar(1000).toArray(), bottom: reference.min.y * 1000 };
+    expect(f.onDimensions).toHaveBeenCalledExactlyOnceWith(dimensions);
+    return { positionReads, dimensions };
+  }
+
+  const movedDrawer = applyPose(slide.id);
+  const movedBoth = applyPose(slide.id, hinge.id);
+  const returnedDrawer = applyPose(slide.id);
+  f.viewer.setOptions(display);
+  const reopenedBoth = applyPose(hinge.id, slide.id);
+  expect(movedBoth.dimensions.size).not.toEqual(movedDrawer.dimensions.size);
+  expect(returnedDrawer.dimensions).toEqual(movedDrawer.dimensions);
+  expect(reopenedBoth.dimensions).toEqual(movedBoth.dimensions);
+  expect(Object.values(movedDrawer.positionReads).every(value => value > 0)).toBe(true);
+  expect(Object.values(movedBoth.positionReads).every(value => value > 0)).toBe(true);
+  expect(returnedDrawer.positionReads).toEqual({ door: 0, drawer: 0, fixed: 0 });
+  expect(reopenedBoth.positionReads).toEqual({ door: 0, drawer: 0, fixed: 0 });
+});
+
+it('пересчитывает габариты той же открытой позы после замены предпросмотра на GLB', async () => {
+  const f = fixture(true, true, true);
+  const open = { ...initial, motionTargets: new Map([['hinge', 1] as const]) };
+  f.viewer.setOptions(open);
+  const previewDimensions = f.onDimensions.mock.lastCall?.[0];
+  expect(previewDimensions).toBeDefined();
+  f.viewer.setOptions(initial);
+  f.viewer.setOptions(open);
+  expect(f.onDimensions.mock.lastCall?.[0]).toEqual(previewDimensions);
+
+  f.full.wall.position.y += 1.2;
+  f.onDimensions.mockClear();
+  await f.attach();
+  const precise = new T.Box3().setFromObject(f.full.root.parent!, true);
+  const dimensions = { size: precise.getSize(new T.Vector3()).multiplyScalar(1000).toArray(), bottom: precise.min.y * 1000 };
+  expect(dimensions).not.toEqual(previewDimensions);
+  expect(f.onDimensions).toHaveBeenCalledExactlyOnceWith(dimensions);
+});
+
 it('разводит совпавшие детали и сохраняет положение вложенного контекста', () => {
   const first = createPart('one', 'module', [0, 0, 0], [100, 100, 100]);
   const second = { ...first, id: 'two' };
