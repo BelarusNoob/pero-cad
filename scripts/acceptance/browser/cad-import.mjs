@@ -5,7 +5,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { pixelDifference } from './viewer-pixels.mjs';
+import { pixelDifference, renderedTextContrast } from './viewer-pixels.mjs';
 
 export function cadAcceptanceOrigin(value) {
   let target;
@@ -132,28 +132,7 @@ async function checkAssemblyWarningContrast(page, screenshots) {
     const dialog = page.getByRole('dialog', { name: 'Сборочные виды', exact: true });
     const title = dialog.getByText('Неполная геометрия B3D', { exact: true });
     await title.waitFor();
-    ratios[scheme] = await title.evaluate(element => {
-      const sample = document.createElement('canvas').getContext('2d');
-      const layers = [];
-      for (let ancestor = element; ancestor; ancestor = ancestor.parentElement)
-        layers.unshift(getComputedStyle(ancestor).backgroundColor);
-      function luminance() {
-        const channels = [...sample.getImageData(0, 0, 1, 1).data].slice(0, 3).map(value => {
-          const channel = value / 255;
-          return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
-        });
-        return .2126 * channels[0] + .7152 * channels[1] + .0722 * channels[2];
-      }
-      for (const color of layers) {
-        sample.fillStyle = color;
-        sample.fillRect(0, 0, 1, 1);
-      }
-      const background = luminance();
-      sample.fillStyle = getComputedStyle(element).color;
-      sample.fillRect(0, 0, 1, 1);
-      const foreground = luminance();
-      return (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05);
-    });
+    ratios[scheme] = await renderedTextContrast(title);
     await dialog.getByRole('img', { name: 'Сборочный вид', exact: true }).waitFor();
     if (screenshots) await page.screenshot({ path: join(screenshots, `cad-assembly-warning-${scheme}-390.png`), animations: 'disabled' });
     await page.keyboard.press('Escape');

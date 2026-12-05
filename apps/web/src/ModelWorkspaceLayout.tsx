@@ -34,6 +34,30 @@ function isViewerSection(section: ModelToolSection): section is ViewerSection {
   return section === 'ruler' || section === 'view' || section === 'motion';
 }
 
+export function ModelToolTabs({ sections, value, onChange, viewTab, surface, children }: {
+  sections: readonly ModelToolSection[];
+  value: ModelToolSection;
+  onChange?: (section: ModelToolSection) => void;
+  viewTab?: Ref<HTMLButtonElement>;
+  surface: 'aside' | 'drawer' | 'fullscreen';
+  children: ReactNode;
+}) {
+  const aside = surface === 'aside';
+  const layout = aside ? 'model-workspace-tabs' : surface === 'drawer' ? 'viewer-compact-tabs' : 'viewer-fullscreen-tabs';
+  return <Tabs variant="pills" value={value} keepMounted={aside} keepMountedMode="display-none" className={`model-tool-tabs ${layout}`}
+    onChange={value => {
+      const section = sections.find(id => id === value);
+      if (section) onChange?.(section);
+    }}>
+    <Tabs.List aria-label="Разделы инструментов 3D">
+      {sectionLabels.filter(({ id }) => sections.includes(id)).map(({ id, label, icon: Icon }) =>
+        <Tabs.Tab key={id} value={id} data-model-tool-section={aside ? id : undefined}
+          ref={id === 'view' ? viewTab : undefined} leftSection={<Icon size={16} aria-hidden="true" />}>{label}</Tabs.Tab>)}
+    </Tabs.List>
+    {children}
+  </Tabs>;
+}
+
 export function useDesktopViewerTools(): DesktopViewerTools | null {
   return useContext(ModelToolsContext);
 }
@@ -81,11 +105,11 @@ export function ModelToolsAside({ heading, drawings, project, analysis, viewExtr
 }) {
   const tools = useContext(ModelToolsContext);
   const extra = { drawings, project, analysis };
-  const sections = sectionLabels.filter(({ id }) => isViewerSection(id)
+  const sections = sectionLabels.map(({ id }) => id).filter(id => isViewerSection(id)
     ? id === 'view' || !tools?.partsToolsHidden
     : Boolean(extra[id]));
   const section = tools?.section ?? 'view';
-  const active = sections.some(({ id }) => id === section) ? section : 'view';
+  const active = sections.includes(section) ? section : 'view';
   const select = tools?.setSection;
   const viewTab = useRef<HTMLButtonElement>(null);
   const scrollViewport = useRef<HTMLDivElement>(null);
@@ -101,24 +125,16 @@ export function ModelToolsAside({ heading, drawings, project, analysis, viewExtr
 
   return <aside className="model-workspace-tools" aria-label="Инструменты модели">
     {heading && <div className="model-workspace-tools-heading">{heading}</div>}
-    <Tabs variant="pills" value={active} keepMounted keepMountedMode="display-none" className="model-workspace-tabs"
-      onChange={value => {
-        const next = sections.find(({ id }) => id === value);
-        if (next) select?.(next.id);
-      }}>
-      <Tabs.List aria-label="Разделы инструментов 3D">
-        {sections.map(({ id, label, icon: Icon }) => <Tabs.Tab key={id} value={id} data-model-tool-section={id}
-          ref={id === 'view' ? viewTab : undefined} leftSection={<Icon size={16} aria-hidden="true" />}>{label}</Tabs.Tab>)}
-      </Tabs.List>
+    <ModelToolTabs sections={sections} value={active} viewTab={viewTab} onChange={select} surface="aside">
       <ScrollArea type="auto" scrollbars="y" scrollbarSize={8} offsetScrollbars overscrollBehavior="contain"
         viewportRef={scrollViewport} viewportProps={{ tabIndex: 0 }}>
-        {sections.map(({ id }) => <Tabs.Panel key={id} value={id} p="sm">
+        {sections.map(id => <Tabs.Panel key={id} value={id} p="sm">
           {isViewerSection(id) ? <>
             <div ref={tools?.attach[id]} className="model-workspace-viewer-controls" />
             {id === 'view' && viewExtras}
           </> : extra[id]}
         </Tabs.Panel>)}
       </ScrollArea>
-    </Tabs>
+    </ModelToolTabs>
   </aside>;
 }

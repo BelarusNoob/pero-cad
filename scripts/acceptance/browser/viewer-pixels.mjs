@@ -1,5 +1,30 @@
 import assert from 'node:assert/strict';
 
+export function renderedTextContrast(locator) {
+  return locator.evaluate(element => {
+    const sample = document.createElement('canvas').getContext('2d');
+    const layers = [];
+    for (let ancestor = element; ancestor; ancestor = ancestor.parentElement)
+      layers.unshift(getComputedStyle(ancestor).backgroundColor);
+    function luminance() {
+      const channels = [...sample.getImageData(0, 0, 1, 1).data].slice(0, 3).map(value => {
+        const channel = value / 255;
+        return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
+      });
+      return .2126 * channels[0] + .7152 * channels[1] + .0722 * channels[2];
+    }
+    for (const color of layers) {
+      sample.fillStyle = color;
+      sample.fillRect(0, 0, 1, 1);
+    }
+    const background = luminance();
+    sample.fillStyle = getComputedStyle(element).color;
+    sample.fillRect(0, 0, 1, 1);
+    const foreground = luminance();
+    return (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05);
+  });
+}
+
 export async function pixelDifference(page, before, after) {
   const size = png => [png.readUInt32BE(16), png.readUInt32BE(20)];
   assert.deepEqual(size(before), size(after), 'Сравниваемые кадры имеют одинаковый размер');

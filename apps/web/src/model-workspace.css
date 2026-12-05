@@ -80,15 +80,15 @@
   min-block-size: 0;
 }
 .model-workspace-tabs > .mantine-ScrollArea-root { flex: 1 1 0; min-block-size: 0; }
-.model-workspace-tabs .mantine-Tabs-list {
+.model-tool-tabs > .mantine-Tabs-list {
   display: grid;
   flex: 0 0 auto;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--model-tools-columns, 2), minmax(0, 1fr));
   gap: 6px;
   padding: var(--mantine-spacing-sm);
   border-block-end: 1px solid var(--line);
 }
-.model-workspace-tabs .mantine-Tabs-tab {
+.model-tool-tabs > .mantine-Tabs-list > .mantine-Tabs-tab {
   justify-content: center;
   min-block-size: 44px;
   min-inline-size: 0;
@@ -96,12 +96,17 @@
   border: 1px solid var(--line);
   border-radius: 8px;
 }
-.model-workspace-tabs .mantine-Tabs-tab:not([data-active]) { background: var(--bg); }
-.model-workspace-tabs .mantine-Tabs-tab:not([data-active]):hover { background: var(--hover); }
-.model-workspace-tabs .mantine-Tabs-tabLabel {
+.model-tool-tabs > .mantine-Tabs-list > .mantine-Tabs-tab:not([data-active]) { background: var(--bg); }
+.model-tool-tabs > .mantine-Tabs-list > .mantine-Tabs-tab:not([data-active]):hover { background: var(--hover); }
+.model-tool-tabs > .mantine-Tabs-list > .mantine-Tabs-tab[data-active] { color: var(--on-accent); }
+.model-tool-tabs > .mantine-Tabs-list .mantine-Tabs-tabSection { flex: none; }
+.model-tool-tabs > .mantine-Tabs-list .mantine-Tabs-tabLabel {
+  min-inline-size: 0;
+  max-inline-size: 100%;
   line-height: 1.2;
   text-align: center;
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 .model-workspace-tools .cad-actions > :is(.button, .cad-revision, .mantine-Button-root) { max-inline-size: 100%; }
 .model-workspace-tools-heading { padding: var(--mantine-spacing-sm) var(--mantine-spacing-sm) 0; }
