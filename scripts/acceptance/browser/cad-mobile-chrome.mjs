@@ -720,8 +720,10 @@ try {
   assert.equal(await model.getAttribute('data-camera-view'), 'perspective', 'Просмотр открывается сразу в перспективе.');
   const portraitCanvas = await expectVisibleCanvas(canvas, 585);
   await fitPage(page, 320);
-  assert.equal(await page.locator('.viewer-compact-actions').getByRole('button').count(), 1,
-    'Под холстом одна кнопка меню инструментов модели.');
+  const toolsTrigger = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
+  assert.equal(await toolsTrigger.count(), 1, 'У модели одна кнопка инструментов.');
+  assert.equal((await toolsTrigger.textContent()).trim(), 'Инструменты 3D',
+    'Под холстом подписана кнопка инструментов модели.');
   const help = await expectViewportHelpClear(canvas);
   const header = page.locator('.pero-shell-header');
   const mainMenu = header.getByRole('button', { name: 'Меню PERO CAD', exact: true });
@@ -738,10 +740,15 @@ try {
   await menu.waitFor({ state: 'hidden' });
   await mainMenu.and(page.locator(':focus')).waitFor();
 
-  const toolsTrigger = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
   await page.getByRole('button', { name: 'Приблизить', exact: true }).tap();
   await page.getByRole('button', { name: 'Отдалить', exact: true }).tap();
   const quickActions = page.getByRole('group', { name: 'Быстрые действия 3D', exact: true });
+  assert.equal(await quickActions.getAttribute('data-orientation'), 'vertical', 'Быстрые действия собраны в группу Mantine.');
+  const actionSizes = await quickActions.getByRole('button').evaluateAll(buttons => buttons.map(button => {
+    const { width, height } = button.getBoundingClientRect();
+    return Math.min(width, height);
+  }));
+  assert.ok(actionSizes.length >= 6 && actionSizes.every(size => size >= 44), 'У рейки сохраняются зоны касания 44 px.');
   const numbers = quickActions.getByRole('button', { name: 'Номера деталей', exact: true });
   assert.equal(await numbers.count(), 1, 'Номера деталей доступны у холста.');
   assert.equal(await numbers.getAttribute('aria-pressed'), 'false');
@@ -921,6 +928,7 @@ try {
   assert.ok(await page.getByRole('button', { name: 'Предупреждения модели', exact: true }).isVisible(),
     'Предупреждения готовой модели доступны в компактной панели на первом ландшафтном экране.');
   const firstLandscapeCanvas = await expectVisibleCanvas(canvas, 120);
+  assert.equal(await quickActions.getAttribute('data-orientation'), 'horizontal', 'В короткой ориентации рейка лежит вдоль холста.');
   await capture('viewport-start-844x390');
   await canvas.scrollIntoViewIfNeeded();
   await expectVisibleCanvas(canvas, 120);
@@ -1010,6 +1018,12 @@ try {
   const restoreParts = page.getByRole('button', { name: 'Показать скрытое · 2', exact: true });
   await restoreParts.waitFor();
   await capture('multi-hide-hidden-390');
+  await page.setViewportSize({ width: 320, height: 780 });
+  await fitPage(page, 320);
+  assert.ok(await restoreParts.locator('.mantine-Button-label').evaluate(label => label.scrollWidth <= label.clientWidth),
+    'Название команды восстановления помещается целиком.');
+  await toolsTrigger.tap({ trial: true });
+  await page.setViewportSize({ width: 390, height: 844 });
   await restoreParts.tap();
   await restoreParts.waitFor({ state: 'hidden' });
   await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();

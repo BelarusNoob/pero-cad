@@ -187,7 +187,8 @@
 }
 .viewer-compact-actions .viewer-panel-area-separator { display: none; }
 .viewer-compact-actions .viewer-panel-area-count { display: block; white-space: nowrap; }
-.viewer-compact-actions:has(> .viewer-panel-area-actions) > .viewer-tools-trigger {
+.viewer-compact-actions > .viewer-tools-trigger { align-self: center; }
+.viewer-compact-actions:has(> :is(.viewer-panel-area-actions, .viewer-restore-hidden)) > .viewer-tools-trigger {
   flex: 0 0 44px;
   width: 44px;
   padding-inline: 0;
@@ -211,6 +212,7 @@
   pointer-events: none;
 }
 .viewer-quick-actions .mantine-ActionIcon-root { pointer-events: auto; }
+.model-body-compact .viewer-quick-actions { gap: 0; }
 .model-body-desktop-tools {
   --viewer-edge-top: var(--viewer-fullscreen-top, 8px);
   --viewer-edge-left: var(--viewer-fullscreen-left, 8px);
