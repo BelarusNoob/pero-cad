@@ -1323,8 +1323,7 @@ export default function ModelView({
     </div>
   </div>;
   const compactToolsIcon = <MenuIcon size={17} aria-hidden="true" />;
-  const compactToolsIconOnly = Boolean(hideActions || areaActions);
-  const compactPartSummary = compactWorkspace && part && menuPart?.id === part.id;
+  const compactToolsIconOnly = areaActive || canBatchHide && hiddenCount > 0;
 
   return <div className={`model-body${compactWorkspace ? ' model-body-compact' : ''}${desktopChrome ? ' model-body-desktop-tools' : ''}${fullscreen.active ? ' model-body-fullscreen' : ''}`}
     onKeyDown={handleViewerKey}>
@@ -1514,18 +1513,16 @@ export default function ModelView({
         {!compactWorkspace && areaActions}
         {!cameraInToolbar && cameraPresets}
         {part && <div className="selected-part" aria-live="polite">
-          <div className="selected-label">{!compactPartSummary && <i style={{ background: material?.color }} />}<div>
-            <strong title={part.name}>{part.name}</strong>
-            {!compactPartSummary && <span>{[module?.name, groupName, material?.name].filter(Boolean).join(' · ')}</span>}
+          <div className="selected-label"><i style={{ background: material?.color }} /><div>
+            <strong>{part.name}</strong><span>{[module?.name, groupName, material?.name].filter(Boolean).join(' · ')}</span>
           </div></div>
           <span className="part-measures">{part.max.map((value, index) => millimetres(value - part.min[index])).join(' × ')} мм</span>
-          {!compactPartSummary && mechanism && !plannerEditing && <Button type="button" size="compact-xs" variant="default"
+          {mechanism && !plannerEditing && <Button type="button" size="compact-xs" variant="default"
             h={compact ? 44 : 30} miw={44} px={8} style={{ flexShrink: 0 }} onClick={() => {
               dismissMenu();
               toggle(mechanism);
             }}>{isOpen(mechanism) ? 'Закрыть' : 'Открыть'}</Button>}
-          {!compactPartSummary && <button className="icon-button" type="button" title="Скрыть деталь" aria-label="Скрыть деталь"
-            onClick={() => hidePart(part.id)}><EyeOff size={17} /></button>}
+          <button className="icon-button" type="button" title="Скрыть деталь" aria-label="Скрыть деталь" onClick={() => hidePart(part.id)}><EyeOff size={17} /></button>
         </div>}
         <div className="viewport-help"><Mouse size={16} />{wallActive && view === 'top' ? <>
           <span>Щелчок — вершина · Колесо — масштаб</span><span className="touch-help">Касание — вершина · Перетаскивание — черновик</span>
@@ -1536,18 +1533,17 @@ export default function ModelView({
         </> : auxiliaryOnly ? <><span>Колесо — масштаб</span><span className="touch-help">Перетаскивание — вращение</span></>
           : <><span>Щелчок — деталь · Колесо — масштаб</span><span className="touch-help">Касание — деталь · Перетаскивание — вращение</span></>}</div>
         {sharedDesktopTools && modelInfo}
-        {compactWorkspace && hasSceneObjects && <div className="viewer-compact-actions">
-          {hideActions}
-          {areaActions}
-          <Button ref={toolsButton} className="viewer-tools-trigger viewer-compact-tools-trigger"
-            type="button" size="sm" variant="default" leftSection={compactToolsIconOnly ? undefined : compactToolsIcon}
-            hidden={!!hideSelection} aria-label="Меню инструментов 3D" aria-haspopup="dialog" data-viewport-obstacle
-            disabled={plannerEditing} aria-expanded={panel === 'tools'} aria-controls={panel === 'tools' ? panelId : undefined}
-            onClick={toggleTools}>{compactToolsIconOnly ? compactToolsIcon : 'Инструменты 3D'}</Button>
-        </div>}
       </div>
     </div>
     {!sharedDesktopTools && measurementFeedback}
-    {hasSceneObjects && !compactWorkspace && !sharedDesktopTools && modelInfo}
+    {hasSceneObjects && (compactWorkspace ? <div className="viewer-compact-actions">
+      {hideActions}
+      {areaActions}
+      <Button ref={toolsButton} className="viewer-tools-trigger"
+        type="button" size="sm" variant="default" leftSection={compactToolsIconOnly ? undefined : compactToolsIcon}
+        aria-label="Меню инструментов 3D" aria-haspopup="dialog" disabled={plannerEditing}
+        aria-expanded={panel === 'tools'} aria-controls={panel === 'tools' ? panelId : undefined}
+        onClick={toggleTools}>{compactToolsIconOnly ? compactToolsIcon : 'Инструменты 3D'}</Button>
+    </div> : !sharedDesktopTools && modelInfo)}
   </div>;
 }

@@ -718,12 +718,12 @@ try {
   const canvas = model.locator('canvas');
   const originalCanvas = await canvas.elementHandle();
   assert.equal(await model.getAttribute('data-camera-view'), 'perspective', 'Просмотр открывается сразу в перспективе.');
-  const portraitCanvas = await expectVisibleCanvas(canvas, 650);
+  const portraitCanvas = await expectVisibleCanvas(canvas, 585);
   await fitPage(page, 320);
   const toolsTrigger = page.getByRole('button', { name: /^(Инструменты 3D|Меню инструментов 3D)$/u });
   assert.equal(await toolsTrigger.count(), 1, 'У модели одна кнопка инструментов.');
-  assert.ok(await toolsTrigger.evaluate(element => element.closest('.viewport') !== null),
-    'Кнопка инструментов находится на холсте.');
+  assert.equal((await toolsTrigger.textContent()).trim(), 'Инструменты 3D',
+    'Под холстом подписана кнопка инструментов модели.');
   const help = await expectViewportHelpClear(canvas);
   const header = page.locator('.pero-shell-header');
   const mainMenu = header.getByRole('button', { name: 'Меню PERO CAD', exact: true });
@@ -846,13 +846,11 @@ try {
   const selectedModel = model.and(page.locator('[data-selected-part="left"]'));
   await selectedModel.waitFor();
   const partMenu = await checkPartMenu(page, parts[0].name);
-  const card = page.locator('.selected-part');
-  assert.equal(await card.getByRole('button', { name: /^(Открыть|Скрыть деталь)$/u }).count(), 0,
-    'Карточка не повторяет команды открытого меню детали.');
   await capture('part-menu-320');
   await partMenu.getByRole('menuitem', { name: 'Открыть', exact: true }).tap();
   await partMenu.waitFor({ state: 'hidden' });
   await page.getByRole('status').filter({ hasText: 'Открыто 1 из 1' }).waitFor({ state: 'attached' });
+  const card = page.locator('.selected-part');
   await card.getByRole('button', { name: 'Закрыть', exact: true }).tap();
   await page.getByRole('status').filter({ hasText: 'Открыто 0 из 1' }).waitFor({ state: 'attached' });
   const hidePart = card.getByRole('button', { name: 'Скрыть деталь', exact: true });
@@ -1020,6 +1018,12 @@ try {
   const restoreParts = page.getByRole('button', { name: 'Показать скрытое · 2', exact: true });
   await restoreParts.waitFor();
   await capture('multi-hide-hidden-390');
+  await page.setViewportSize({ width: 320, height: 780 });
+  await fitPage(page, 320);
+  assert.ok(await restoreParts.locator('.mantine-Button-label').evaluate(label => label.scrollWidth <= label.clientWidth),
+    'Название команды восстановления помещается целиком.');
+  await toolsTrigger.tap({ trial: true });
+  await page.setViewportSize({ width: 390, height: 844 });
   await restoreParts.tap();
   await restoreParts.waitFor({ state: 'hidden' });
   await model.and(page.locator('[data-filter-visible-parts="2"]')).waitFor();
