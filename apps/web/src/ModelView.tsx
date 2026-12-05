@@ -331,7 +331,7 @@ export default function ModelView({
   };
   // Обычный клик. Пока открыта панель декоров, клик по детали тоже меняет цель:
   // подсветка выбранной детали скрыла бы предпросмотр текстуры.
-  const selectPick = useRef<(pick?: ViewerPick) => void>(() => undefined);
+  const selectPick = useRef<(pick?: ViewerPick) => boolean | void>(() => undefined);
   selectPick.current = pick => {
     if (rulerActive) return;
     if (areaActive) {
@@ -347,8 +347,13 @@ export default function ModelView({
       return;
     }
     setSelected(pick?.id);
-    setMenu(pick);
+    const motion = pick && !plannerEditing && roomVisibilityMode === 'environment' && viewer.phase === 'ready'
+      ? mechanismByPart.get(pick.id) : undefined;
+    const doubleTap = motion && pick?.previousPartId && mechanismByPart.get(pick.previousPartId)?.id === motion.id;
+    if (motion && doubleTap) toggle(motion);
+    else setMenu(pick);
     onPartPick?.(pick ? parts.find(part => part.id === pick.id) : undefined);
+    return motion !== undefined && !doubleTap;
   };
   // Идентификатор проекта берём из адреса страницы: 3D-модель открыта только у активного проекта.
   const projectId = new URLSearchParams(window.location.search).get('project') ?? '';

@@ -87,6 +87,7 @@ export interface ViewerPick {
   id: string;
   point: Vec2;
   touch: boolean;
+  previousPartId?: string;
 }
 
 // Позиция контекстного меню: та же система координат, что у ViewerPick.
@@ -115,6 +116,8 @@ export interface ViewerState { phase: ViewerPhase; parts: number }
 type FixedMeasurements = { captions: { text: string; box: ScreenRect }[]; strokes: ScreenSegment[]; obstacles: ScreenRect[] };
 const noPendingPlacements: readonly PlacementHint[] = [];
 const maxFixedLabelOffset = 48;
+const tapPairWindowMs = 350;
+const tapDistancePx = 8;
 const minRayCandidateMeshes = 128;
 const opaqueSourceMask = 1 << opaqueBatchSourceLayer;
 const xrayOpacity = .22;
@@ -159,7 +162,7 @@ function releaseViewerContext(context: WebGL2RenderingContext) {
 }
 
 export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, scene: Scene, url: string | undefined,
-  motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => void,
+  motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => boolean | void,
   onDimensions: (dimensions: ViewerDimensions) => void, onState: (state: ViewerState) => void,
   onContext?: (pick?: ViewerContext) => void, preloadedGlb?: ArrayBuffer, initialWallEditor?: WallEditor,
   initialPlacementEditor?: PlacementEditor, onPlacementPreview?: (hint: PlacementHint | undefined) => void,
@@ -355,7 +358,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let phase: ViewerPhase = 'loading';
   let loadingFullModel = false;
   let pointer: { id: number; x: number; y: number } | undefined;
-  let pendingTouchPick: { id: number; x: number; y: number; pick: ViewerPick } | undefined;
+  let pendingPick: { id: number; x: number; y: number; at: number; source: 'mouse' | 'touch'; pick: ViewerPick } | undefined;
+  let previousTap: { partId: string; point: Vec2; source: string; at: number } | undefined;
   let selectablePartIds: ReadonlySet<string> | undefined;
   let wallEditor: WallEditor | undefined;
   let wallLayer: ReturnType<typeof createWallEditorOverlay> | undefined;
@@ -743,6 +747,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (abort.signal.aborted || !Number.isFinite(factor) || factor <= 0) return;
     const zoom = T.MathUtils.clamp(camera.zoom * factor, controls.minZoom, controls.maxZoom);
     if (zoom === camera.zoom) return;
+    clearTapSequence();
     keepCameraPose();
     camera.zoom = zoom;
     camera.updateProjectionMatrix();
@@ -832,6 +837,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function setView(view: View) {
+    clearTapSequence();
     keepCameraPose();
     configureView(view);
     renderNow();
@@ -839,6 +845,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function fitView() {
     if (abort.signal.aborted) return;
+    clearTapSequence();
     keepCameraPose();
     const direction = camera.position.clone().sub(controls.target).normalize();
     stopCameraInertia();
@@ -910,6 +917,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   function setReviewCamera(view: ReviewCamera, partId: string, targets?: MotionTargets): 'bookmark' | 'iso' | false {
     const part = sourceParts.find(item => item.id === partId);
     if (abort.signal.aborted || !model || !part) return false;
+    clearTapSequence();
     // Проверяем видимость детали уже в сохранённой позе механизма.
     if (targets) settleReviewMotion(targets);
     const aspect = cssWidth / cssHeight;
@@ -1039,6 +1047,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function setMeasurementOptions(next: ViewerMeasurementOptions) {
+    if (next.enabled !== measurements.enabled) clearTapSequence();
     if (abort.signal.aborted) return;
     const redraw = next.enabled !== measurements.enabled || next.showAuthored !== measurements.showAuthored ||
       next.points !== measurements.points;
@@ -1347,6 +1356,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (staticGraph) next.traverse(object => { object.matrixAutoUpdate = false; });
     fixLocalMatrix(root);
     model = root;
+    clearTapSequence();
     modelRenderList = undefined;
     staticModelInstalled = staticGraph;
     rayCandidates = undefined;
@@ -1524,6 +1534,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   };
 
   const pointerDown = (event: PointerEvent) => {
+    if (!event.isPrimary || event.button !== 0) clearTapSequence();
     if (drawingWalls() && event.pointerType === 'touch') {
       drawingTouches.add(event.pointerId);
       if (drawingTouches.size > 1) {
@@ -1538,9 +1549,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       dampingPending = true;
       requestFrame();
     }
-    if (pointer?.id === event.pointerId && Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 8) {
+    if (pointer?.id === event.pointerId && Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > tapDistancePx) {
       pointer = undefined;
-      pendingTouchPick = undefined;
+      clearTapSequence();
     }
     movePlacement(event);
     const hovering = event.pointerType === 'touch'
@@ -1579,7 +1590,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     placementGesture.cancelPointer(event);
     updatePointerControls();
     pointer = undefined;
-    pendingTouchPick = undefined;
+    clearTapSequence();
     clearDrawingHover();
   };
   const placementCaptureLost = (event: PointerEvent) => {
@@ -1726,45 +1737,82 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     stopPlacementFrame();
     const handledPlacement = placementGesture.end(event);
     updatePointerControls();
-    if (handledPlacement) { pointer = undefined; return; }
-    if (finishDrawingTouch(event)) { pointer = undefined; return; }
-    if (!pointer || pointer.id !== event.pointerId || Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 8) return;
+    if (handledPlacement || finishDrawingTouch(event)) {
+      pointer = undefined;
+      clearTapSequence();
+      return;
+    }
+    if (!pointer || pointer.id !== event.pointerId ||
+        Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > tapDistancePx) {
+      clearTapSequence();
+      return;
+    }
     pointer = undefined;
     if (drawingWalls() && wallEditor) {
+      clearTapSequence();
       stopHover();
       if (lengthEditing) return;
       const hit = floorPointAt(ray, camera, host.getBoundingClientRect(), event.clientX, event.clientY, depthSign);
       if (hit) wallEditor.onPoint(hit.point, hit.toleranceMm);
       return;
     }
-    if (measurements.enabled) { measureAt(event); return; }
+    if (measurements.enabled) { clearTapSequence(); measureAt(event); return; }
     const picked = pickAt(event.clientX, event.clientY, selectablePartIds);
-    if (picked && event.pointerType === 'touch') {
-      // Меню открывается после фиксации цели click, чтобы действие не получило первый тап.
-      pendingTouchPick = { id: event.pointerId, x: event.clientX, y: event.clientY, pick: { ...picked, touch: true } };
+    const source = event.pointerType;
+    if (picked && (source === 'touch' || source === 'mouse')) {
+      // Луч уже проверен. Тач ждёт подтверждения цели, мышь получает системное число щелчков.
+      pendingPick = { id: event.pointerId, x: event.clientX, y: event.clientY, at: performance.now(), source,
+        pick: { ...picked, touch: source === 'touch' } };
       return;
     }
-    onSelect(picked ? { id: picked.id, point: picked.point, touch: event.pointerType === 'touch' } : undefined);
+    clearTapSequence();
+    onSelect(picked && { ...picked, touch: false });
   };
-  const clearPendingTouchPick = () => { pendingTouchPick = undefined; };
-  const finishTouchPick = (event: MouseEvent) => {
-    const pending = pendingTouchPick;
-    clearPendingTouchPick();
-    if (!pending || event.button !== 0 || !event.detail) return;
+
+  function selectTap(pick: ViewerPick, source: 'mouse' | 'touch', at: number, clickCount: number) {
+    const previous = previousTap;
+    const repeat = source === 'mouse' ? clickCount === 2 : previous && at - previous.at <= tapPairWindowMs;
+    const pair = previous && repeat && previous.source === source &&
+      Math.hypot(previous.point[0] - pick.point[0], previous.point[1] - pick.point[1]) <= tapDistancePx;
+    // Только обычный выбор с известным механизмом может начать пару.
+    const repeatable = onSelect(pair ? { ...pick, previousPartId: previous.partId } : pick);
+    previousTap = repeatable === true ? { partId: pick.id, point: pick.point, source, at } : undefined;
+  }
+
+  function clearTapSequence() {
+    previousTap = undefined;
+    pendingPick = undefined;
+  }
+
+  const beforePointerDown = (event: PointerEvent) => {
+    if (pendingPick || event.target !== renderer.domElement || !event.isPrimary || event.button !== 0) clearTapSequence();
+  };
+  const finishTap = (event: MouseEvent) => {
+    const pending = pendingPick;
+    pendingPick = undefined;
+    if (!pending) return;
     const pointerType = 'pointerType' in event ? event.pointerType : undefined;
-    if (pointerType && pointerType !== 'touch' && pointerType !== 'mouse') return;
+    const pointerId = 'pointerId' in event && typeof event.pointerId === 'number' ? event.pointerId : 0;
+    const fromTouch = pending.source === 'touch';
+    const near = Math.hypot(event.clientX - pending.x, event.clientY - pending.y) <= tapDistancePx;
     // В WebKit click может перейти на тип mouse и другой pointerId после касания.
-    if (pointerType === 'touch' && pending.id > 0 && 'pointerId' in event && typeof event.pointerId === 'number' && event.pointerId > 0) {
-      if (event.pointerId !== pending.id) return;
-    } else if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 8) return;
+    const sameTouch = pointerType === 'touch' && pending.id > 0 && pointerId > 0 ? pointerId === pending.id : near;
+    const matches = fromTouch
+      ? (!pointerType || pointerType === 'touch' || pointerType === 'mouse') && sameTouch
+      : (!pointerType || pointerType === 'mouse') && near && event.target === renderer.domElement;
+    if (event.button !== 0 || !event.detail || !matches) {
+      clearTapSequence();
+      return;
+    }
     // Браузер может перенаправить click соседней кнопке при уточнении попадания пальцем.
-    if (event.target !== renderer.domElement) {
+    if (fromTouch && event.target !== renderer.domElement) {
       event.preventDefault();
       event.stopPropagation();
     }
-    onSelect(pending.pick);
+    selectTap(pending.pick, pending.source, pending.at, event.detail);
   };
   const contextMenu = (event: MouseEvent) => {
+    clearTapSequence();
     event.preventDefault();
     if (!onContext || drawingWalls()) return;
     const picked = pickAt(event.clientX, event.clientY);
@@ -1781,6 +1829,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   };
   const dragLeave = () => placementGesture.leave();
   const preventDragZoom = (event: WheelEvent) => {
+    clearTapSequence();
     if (placementGesture.cameraLock()) { event.preventDefault(); event.stopImmediatePropagation(); }
   };
   const cancelPlacement = () => {
@@ -1837,9 +1886,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   renderer.domElement.addEventListener('dragover', dragOver);
   renderer.domElement.addEventListener('drop', drop);
   renderer.domElement.addEventListener('dragleave', dragLeave);
-  window.addEventListener('pointerdown', clearPendingTouchPick, { capture: true, signal: abort.signal });
-  window.addEventListener('click', finishTouchPick, { capture: true, signal: abort.signal });
-  window.addEventListener('blur', clearPendingTouchPick, { signal: abort.signal });
+  window.addEventListener('pointerdown', beforePointerDown, { capture: true, signal: abort.signal });
+  window.addEventListener('click', finishTap, { capture: true, signal: abort.signal });
+  window.addEventListener('blur', clearTapSequence, { signal: abort.signal });
   window.addEventListener('blur', cancelPlacement);
   window.addEventListener('keydown', cancelPlacementKey);
   stage.addEventListener('pointerleave', pointerLeave);
@@ -1872,7 +1921,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     setMarkedParts,
     setPickFilter: (ids: ReadonlySet<string> | undefined) => {
       selectablePartIds = ids;
-      pendingTouchPick = undefined;
+      clearTapSequence();
     },
     setOptions,
     setFastenerHighlight,
