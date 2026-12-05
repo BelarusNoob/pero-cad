@@ -390,6 +390,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let nextOutline = 0;
   let installedParts = 0;
   let cameraDirty = false;
+  let selectionRedraw: 'wait-for-paint' | 'ready' | undefined;
   let dampingPending = false;
   const beforeCameraPosition = new T.Vector3(), beforeCameraTarget = new T.Vector3();
   let cssWidth = 1;
@@ -526,7 +527,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function hasFrameWork() {
-    return cameraDirty || dampingPending || !motionPlayer.settled || nextOutline < records.length ||
+    return cameraDirty || selectionRedraw !== undefined || dampingPending || !motionPlayer.settled || nextOutline < records.length ||
       canPrepareRayBounds() || canPrepareOutlineBatches() || section?.pending();
   }
 
@@ -557,9 +558,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       // Совмещаем дорисовку контуров с изменением позы или выполняем её в покое.
       const addedOutlines = (moving || motionPlayer.settled) && addOutlines();
       advanceCamera();
-      if (cameraDirty || moving || addedOutlines || section?.pending()) {
-        const change = addedOutlines || moving && cameraDirty ? undefined : moving ? 'motion' : cameraDirty ? 'camera' : undefined;
+      if (cameraDirty || moving || addedOutlines || section?.pending() || selectionRedraw === 'ready') {
+        const change = selectionRedraw || addedOutlines || moving && cameraDirty
+          ? undefined : moving ? 'motion' : cameraDirty ? 'camera' : undefined;
         renderNow(change);
+      } else if (selectionRedraw === 'wait-for-paint') {
+        // На свободном кадре браузер сначала показывает меню и карточку детали.
+        selectionRedraw = 'ready';
       } else {
         prepareRayBounds();
         prepareOutlineBatches();
@@ -593,6 +598,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function renderNow(change?: 'camera' | 'motion') {
     cameraDirty = false;
+    selectionRedraw = undefined;
     if (opaqueBatches) {
       // Теневая карта видит и исходные сетки вне фрустума пользовательской камеры.
       opaqueBatches.setEnabled(!shadows.pending && options.panelStyle === 'color' && !explosionAmount && motionPlayer.settled &&
@@ -1390,7 +1396,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       refreshPartDisplay(id);
       redraw = true;
     }
-    if (redraw) renderNow();
+    if (redraw) {
+      selectionRedraw ??= 'wait-for-paint';
+      requestFrame();
+    }
   }
 
   function setMarkedParts(ids: ReadonlySet<string>) {
