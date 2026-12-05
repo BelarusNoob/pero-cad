@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { sceneParts } from '../../apps/web/src/geometry.js';
 import { fastenerPartIds } from '../../apps/web/src/part-tree.js';
 import { createViewer } from '../../apps/web/src/three-viewer.js';
+import { createViewerFrames } from './viewer-frames-fixture.js';
 import type { DisplayOptions, ViewerState } from '../../apps/web/src/three-viewer.js';
 import type { Panel, PreviewPart, Scene, Solid } from '../../apps/web/src/types.js';
 
@@ -11,14 +12,12 @@ const hooks = vi.hoisted(() => ({
   load: vi.fn(),
   preview: vi.fn(),
   loadTexture: vi.fn(),
-  animate: vi.fn<(frame: ((time: number) => void) | null) => void>(),
 }));
 
 vi.mock('three', async importOriginal => {
   const actual = await importOriginal<typeof T>();
   class Renderer {
     domElement = Object.assign(new EventTarget(), { style: {}, setAttribute() {}, remove() {} });
-    setAnimationLoop = hooks.animate;
     setPixelRatio() {}
     getPixelRatio() { return 1; }
     setClearColor() {}
@@ -79,7 +78,8 @@ afterEach(() => {
 });
 
 function fixture(firstGeometry?: T.BufferGeometry, viewerScene = scene, ids = ['one', 'one', 'two', 'unlisted']) {
-  const window = Object.assign(new EventTarget(), { devicePixelRatio: 1, matchMedia: () => ({ matches: true }) });
+  const frames = createViewerFrames();
+  const window = Object.assign(new EventTarget(), frames, { devicePixelRatio: 1, matchMedia: () => ({ matches: true }) });
   vi.stubGlobal('window', window);
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   const host = Object.assign(new EventTarget(), { clientWidth: 520, clientHeight: 420, append() {} });
@@ -104,9 +104,7 @@ function fixture(firstGeometry?: T.BufferGeometry, viewerScene = scene, ids = ['
     const associations = new Map(meshes.map(({ mesh }) => [mesh, { primitives: 0 }]));
     resolve({ scene: group, parser: { associations, ...parser } });
     await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: sceneParts(viewerScene).length }));
-    const frame = hooks.animate.mock.lastCall?.[0];
-    expect(frame).toBeTypeOf('function');
-    for (let i = 0; i < meshes.length; i++) frame?.(performance.now());
+    for (let i = 0; i < meshes.length; i++) frames.tick(performance.now());
   }
   return { viewer, meshes, group, attach, close() { viewer.close(); active = undefined; } };
 }

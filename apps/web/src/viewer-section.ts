@@ -74,7 +74,7 @@ interface FillCopy extends FillJob {
 }
 
 export function createViewerSection(definition: SectionPlane | undefined, frame: Object3D,
-  world: Object3D, visible: (object: Object3D) => boolean, groups?: GroupSections) {
+  world: Object3D, visible: (object: Object3D) => boolean, groups?: GroupSections, wake?: () => void) {
   frame.updateWorldMatrix(true, false);
   const cutFor = (source: SectionPlane): SectionCut => ({
     plane: new Plane(new Vector3(...source.normal), source.constantMm * .001).applyMatrix4(frame.matrixWorld),
@@ -371,6 +371,8 @@ export function createViewerSection(definition: SectionPlane | undefined, frame:
           if (worker !== instance || !requested) return;
           completed = { job: requested, fill: data };
           requested = undefined;
+          // Пустой ответ тоже освобождает очередь для следующей заливки.
+          wake?.();
         });
         instance.addEventListener('error', discardWorker);
         instance.addEventListener('messageerror', discardWorker);

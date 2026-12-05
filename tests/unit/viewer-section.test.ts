@@ -12,7 +12,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function viewer(separateAnchors = false, constantMm = 0) {
+function viewer(separateAnchors = false, constantMm = 0, wake?: () => void) {
   const world = new Scene();
   const frame = new Group();
   world.add(frame);
@@ -44,7 +44,7 @@ function viewer(separateAnchors = false, constantMm = 0) {
   const rendering = { normal: [0, 1, 0] as const, constantMm, lineColor: '#010203', lineWidthPx: 3, fillColor: '#FEDCBA' };
   const instance = createViewerSection(rendering, frame, world, object => {
     return object.visible && (object.parent?.visible ?? true);
-  });
+  }, undefined, wake);
   section = instance;
   instance.bind([first, second], mesh => mesh === first ? firstAnchor : secondAnchor);
 
@@ -63,12 +63,16 @@ function viewer(separateAnchors = false, constantMm = 0) {
 }
 
 it('закрашивает и скрывает деталь, разрез которой собран из нескольких материалов', () => {
-  const { instance, workers, firstAnchor, draw, caps } = viewer();
+  const wake = vi.fn();
+  const { instance, workers, firstAnchor, draw, caps } = viewer(false, 0, wake);
   expect(workers).toHaveLength(1);
   const [worker] = workers;
   expect(worker.requests).toHaveLength(1);
   expect(worker.requests[0].slices).toHaveLength(2);
+  expect(instance.pending()).toBe(false);
+  expect(wake).not.toHaveBeenCalled();
   worker.answer(worker.requests[0]);
+  expect(wake).toHaveBeenCalledOnce();
   draw();
   expect(caps()).toHaveLength(1);
   const [cap] = caps();
@@ -83,26 +87,37 @@ it('закрашивает и скрывает деталь, разрез кот
 });
 
 it('не закрашивает контур, который замкнулся бы только между независимыми деталями', () => {
-  const { workers, draw, caps } = viewer(true);
+  const wake = vi.fn<() => void>();
+  const { instance, workers, draw, caps } = viewer(true, 0, wake);
   expect(workers).toHaveLength(1);
   const [worker] = workers;
+  expect(wake).not.toHaveBeenCalled();
+  wake.mockImplementation(draw);
   for (let i = 0; i < 2; i++) {
     expect(worker.requests[i].slices).toHaveLength(1);
+    expect(instance.pending()).toBe(false);
     worker.answer(worker.requests[i]);
-    draw();
+    expect(wake).toHaveBeenCalledTimes(i + 1);
   }
   expect(worker.requests).toHaveLength(2);
   expect(caps()).toEqual([]);
+  instance.close();
+  worker.answer(worker.requests[1]);
+  expect(wake).toHaveBeenCalledTimes(2);
 });
 
 it('отбрасывает запоздалый результат после движения детали из сечения', () => {
-  const { instance, workers, firstAnchor, draw, caps } = viewer();
+  const wake = vi.fn();
+  const { instance, workers, firstAnchor, draw, caps } = viewer(false, 0, wake);
   expect(workers).toHaveLength(1);
   const [worker] = workers;
   firstAnchor.position.y = 2;
   instance.moved();
   draw();
+  expect(instance.pending()).toBe(false);
+  expect(wake).not.toHaveBeenCalled();
   worker.answer(worker.requests[0]);
+  expect(wake).toHaveBeenCalledOnce();
   draw();
   expect(caps()).toEqual([]);
   expect(worker.requests).toHaveLength(1);

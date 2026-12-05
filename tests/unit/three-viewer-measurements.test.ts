@@ -5,11 +5,12 @@ import { createViewer } from '../../apps/web/src/three-viewer.js';
 import type { DisplayOptions, ViewerMeasurementPoint, ViewerState } from '../../apps/web/src/three-viewer.js';
 import type { Motion, Panel, Scene, SectionPlane, Vec3 } from '../../apps/web/src/types.js';
 import { snapMeasurement } from '../../apps/web/src/viewer-measurements.js';
+import { createViewerFrames } from './viewer-frames-fixture.js';
 
 type Camera = T.OrthographicCamera | T.PerspectiveCamera;
 const hooks = vi.hoisted(() => ({
   load: vi.fn(), preview: vi.fn(), render: vi.fn<(camera: Camera, world: T.Scene) => void>(),
-  animate: vi.fn<(frame: ((time: number) => void) | null) => void>(), dom: vi.fn<(canvas: EventTarget) => void>(),
+  dom: vi.fn<(canvas: EventTarget) => void>(),
 }));
 
 vi.mock('three', async importOriginal => {
@@ -21,7 +22,6 @@ vi.mock('three', async importOriginal => {
     getPixelRatio() { return 1; }
     setClearColor() {}
     setSize() {}
-    setAnimationLoop = hooks.animate;
     render(world: T.Scene, camera: Camera) {
       world.updateMatrixWorld();
       camera.updateMatrixWorld();
@@ -97,7 +97,8 @@ type TestRect = Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom' | 'width' | 'h
 
 function fixture(reducedMotion = true, width = 650, source = scene, controls?: readonly TestRect[],
   wire?: T.LineSegments, height = 480) {
-  vi.stubGlobal('window', Object.assign(new EventTarget(), { devicePixelRatio: 1, matchMedia: () => ({ matches: reducedMotion }) }));
+  const frames = createViewerFrames();
+  vi.stubGlobal('window', Object.assign(new EventTarget(), frames, { devicePixelRatio: 1, matchMedia: () => ({ matches: reducedMotion }) }));
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   const rect = { left: 30, top: 50, width, height };
   const viewport = controls && Object.assign(new EventTarget(), {
@@ -158,7 +159,7 @@ function fixture(reducedMotion = true, width = 650, source = scene, controls?: r
     if (options?.touch && !options.deferClick && !options.drag) click();
     return click;
   }
-  return { viewer, preview, attach, rejectGlb, full, onSelect, paint, tap };
+  return { viewer, frames, preview, attach, rejectGlb, full, onSelect, paint, tap };
 }
 
 it('привязка перспективной линейки пересчитывает экранную долю ребра в мировую', () => {
@@ -206,7 +207,7 @@ it('проверяет лучом только близкие кандидаты
   wire.position.set(-100, .9, 0);
   f.full.root.add(wire);
   await f.attach(131);
-  const frame = hooks.animate.mock.lastCall![0]!;
+  const frame = f.frames.tick;
   for (let time = 0; time <= 160; time += 16) frame(time);
   const intersect = vi.spyOn(T.Raycaster.prototype, 'intersectObjects');
 
@@ -254,7 +255,7 @@ it('показывает сечение модели с контуром и ис
   expect(contour!.geometry.getAttribute('instanceStart').getY(0)).toBeCloseTo(0);
   const grid = world.getObjectsByProperty('type', 'GridHelper')[0] as T.GridHelper;
   expect((grid.material as T.Material).clippingPlanes).toBeNull();
-  hooks.animate.mock.lastCall![0]!(1000);
+  f.frames.tick(1000);
   for (const style of ['color', 'white', 'xray', 'wire'] as const) {
     f.viewer.setOptions({ ...visible, panelStyle: style });
     const [plane] = f.full.board.material.clippingPlanes ?? [];
@@ -287,7 +288,7 @@ it('переключает оформление заливки сечения б
     positions: new Float32Array([-.5, 0, -.02, .5, 0, -.02, .5, 0, .02, -.5, 0, .02]),
     indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
   } }));
-  hooks.animate.mock.lastCall![0]!(1000);
+  f.frames.tick(1000);
 
   const world = hooks.render.mock.lastCall![1];
   const caps = () => world.getObjectsByProperty('isMesh', true).filter((object): object is T.Mesh<T.BufferGeometry, T.MeshBasicMaterial> =>
@@ -374,7 +375,7 @@ it('режет дочернюю деталь двумя плоскостями. 
   const shader = vi.fn();
   shared.onBeforeCompile = shader;
   await f.attach();
-  hooks.animate.mock.lastCall![0]!(1000);
+  f.frames.tick(1000);
   const board = f.full.board;
   expect(board.material).not.toBe(shared);
   expect(board.material.onBeforeCompile).toBe(shader);
@@ -670,7 +671,7 @@ it('рисует авторскую подпись по отдельному п�
   f.viewer.setOptions({ ...initial, hidden: new Set(['front']), motionTargets: new Map([['slide', 1]]) });
   f.tap(f.full.board, [0, 0, -.02]);
   expect(onPick).not.toHaveBeenCalled();
-  hooks.animate.mock.lastCall![0]!(1_320);
+  f.frames.tick(1_320);
   f.tap(f.full.board, [0, 0, -.02]);
   expect(onPick).toHaveBeenCalledOnce();
   expect(onPick.mock.lastCall?.[0].point[2]).toBeCloseTo(100, 4);
