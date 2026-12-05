@@ -1414,15 +1414,27 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function setOptions(next: DisplayOptions) {
+    const reduceMotion = reducedMotion.matches;
+    const canStartOnFrame = phase === 'ready' && staticModelInstalled && motionPlayer.settled && !reduceMotion &&
+      !measurements.enabled && !explosionAmount && !section && !shadows.enabled && !wallEditor && !placementEditor &&
+      next.motionTargets !== options.motionTargets && next.groups === options.groups &&
+      next.hiddenGroups === options.hiddenGroups && next.hidden === options.hidden && next.selected === options.selected &&
+      next.dimensions === options.dimensions && next.dark === options.dark && next.panelStyle === options.panelStyle &&
+      next.presentation === options.presentation && next.auxiliaryObjectsVisible === options.auxiliaryObjectsVisible;
     const leaveXray = options.panelStyle === 'xray' && next.panelStyle !== 'xray';
     const appearanceChanged = options.dark !== next.dark;
     options = next;
+    const motionChanged = motionPlayer.setTargets(next.motionTargets, performance.now(), reduceMotion);
+    if (canStartOnFrame && motionChanged && !motionPlayer.settled) {
+      // Первый кадр применит движение. До него поза и настройки отображения те же.
+      requestFrame();
+      return;
+    }
     if (auxiliaryLayer) auxiliaryLayer.group.visible = next.auxiliaryObjectsVisible === true;
     shadows.setEnabled(next.presentation?.shadows === true);
     opaqueBatches?.setReceiveShadow(shadows.enabled);
     updateGrid();
     section?.setFillOpacity(next.panelStyle === 'wire' ? 0 : next.panelStyle === 'xray' ? xrayOpacity : 1);
-    const motionChanged = motionPlayer.setTargets(next.motionTargets, performance.now(), reducedMotion.matches);
     if (motionChanged) updateMotionDisplay();
     gridPaint.color.set(next.dark ? '#465760' : '#859ba1');
     wireEdge.color.set(next.dark ? '#b3c5cd' : '#43565f');
