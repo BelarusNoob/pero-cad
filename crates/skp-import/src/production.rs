@@ -219,8 +219,8 @@ impl OclSource {
         if !run.placed.is_empty() {
             return None;
         }
-        let axes = rigid_axes(transform)?;
-        let (origin_m, size_mm, faces) = rectangular_shell(&run.mesh)?;
+        let (axes, mirrored) = rigid_axes(transform)?;
+        let (mut origin_m, size_mm, faces) = rectangular_shell(&run.mesh)?;
         let front = |index: usize| faces[index].front_material.filter(|&slot| slot != 0);
         let back = |index: usize| {
             faces[index]
@@ -245,7 +245,13 @@ impl OclSource {
         let mut edges = Vec::new();
         let mut decrements = [0.; 2];
         // В сцене прямоугольник начинается с Y−, затем идёт X+, Y+, X−.
-        for (segment_index, side) in [2, 1, 3, 0].into_iter().enumerate() {
+        let mut sides = [2, 1, 3, 0];
+        if mirrored {
+            // Обращённая ось X начинается на исходном торце X+.
+            origin_m.x += size_mm[0] / 1_000.;
+            sides.swap(1, 3);
+        }
+        for (segment_index, side) in sides.into_iter().enumerate() {
             let slot = front(side)?;
             let reverse_slot = back(side);
             if slot == sheet && reverse_slot == sheet {
@@ -297,7 +303,7 @@ impl OclSource {
     }
 }
 
-fn rigid_axes(transform: &PlacementTransform) -> Option<[[f64; 3]; 3]> {
+fn rigid_axes(transform: &PlacementTransform) -> Option<([[f64; 3]; 3], bool)> {
     let [u, v, n] =
         [DVec3::X, DVec3::Y, DVec3::Z].map(|axis| transform.matrix.transform_vector3(axis));
     if [u, v, n]
@@ -306,11 +312,15 @@ fn rigid_axes(transform: &PlacementTransform) -> Option<[[f64; 3]; 3]> {
         || [u.dot(v), u.dot(n), v.dot(n)]
             .iter()
             .any(|dot| dot.abs() > AXIS_TOLERANCE)
-        || u.cross(v).dot(n) <= 0.
     {
         return None;
     }
-    Some([u, v, n].map(|axis| y_up(axis.normalize()).to_array()))
+    let mirrored = u.cross(v).dot(n) < 0.;
+    let u = if mirrored { -u } else { u };
+    Some((
+        [u, v, n].map(|axis| y_up(axis.normalize()).to_array()),
+        mirrored,
+    ))
 }
 
 fn rectangular_shell(mesh: &Mesh) -> Option<(DVec3, [f64; 3], [&MeshFace; 6])> {
