@@ -1,5 +1,6 @@
 import { createFastenerCatalog, readFastenerCatalogReference, type B3dCatalogEntry } from './b3d-fastener-catalog.js';
 import { readB3dBendSurface } from './b3d-bend-surface.js';
+import { readB3dCamera } from './b3d-camera.js';
 import { readB3dComplexExtrusion } from './b3d-extrusion-reference.js';
 import { checkImportBounds, isUnconfirmedArcSweep, readPanelGeometry, readSolidGeometry, type GeometryBudget } from './b3d-import-geometry.js';
 import { inferB3dDrawerMotions } from './b3d-import-motion.js';
@@ -538,7 +539,7 @@ export async function importB3dFileWithNativeMeshes(path: string, scratchFile: s
   return assembleB3dImport(await readNativePreviewFile(path, scratchFile), name);
 }
 
-function assembleB3dImport({ model, profile, furnitureList }: ReturnType<typeof readNativePreviewModel>, name: string):
+function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType<typeof readNativePreviewModel>, name: string):
   { scene: Scene; nativeMeshes: B3dViewMesh[] } {
   const { objects, objectId, authoredDimensions, unresolvedB3dFasteners } = collectObjects(model, profile, furnitureList);
   const title = label(name, 'Импортированная модель');
@@ -703,8 +704,10 @@ function assembleB3dImport({ model, profile, furnitureList }: ReturnType<typeof 
   if (!panels.length && !solids.length && !previewParts.length) badNative('в модели нет деталей для просмотра.');
   const sceneBounds = bounds.min[0] === Infinity ? referenceBounds : bounds;
   if (sceneBounds === bounds) checkImportBounds(bounds);
+  const referenceView = readB3dCamera(camera);
   const scene: Scene = { name: title, units: 'mm', bounds: sceneBounds, modules: [{ id: moduleId, name: title }],
     materials: [...materials.values()], groups, panels, solids, ...(importWarnings.length && { importWarnings }),
+    ...(referenceView && { referenceView }),
     ...(authoredDimensions.length && { authoredDimensions }),
     ...(previewParts.length && { previewParts }),
     ...(unresolvedB3dBendThickness && { unresolvedB3dBendThickness }),

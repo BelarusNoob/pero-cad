@@ -10,7 +10,7 @@ type Value = string | number | boolean | Buffer | undefined;
 export type NativeNode = { name: string; value: Value; children: NativeNode[] };
 export type NativePart = { node: NativeNode; world: Matrix4; properties: ReadonlyMap<string, string>; kind: 'panel' | 'solid' };
 export type B3dImportProfile = '10.13' | '23.15' | '25.17';
-type NativePreviewModel = { model: NativeNode; profile: B3dImportProfile; furnitureList?: NativeNode };
+type NativePreviewModel = { model: NativeNode; profile: B3dImportProfile; furnitureList?: NativeNode; camera?: NativeNode };
 type SectionBytes = { length: number; subarray(start: number, end: number): Buffer };
 type NodeBudget = { remaining: number };
 
@@ -113,7 +113,9 @@ function readDocument(uncompressed: Buffer, profile: Profile, budget?: NodeBudge
   const model = nativeChild(document.root, 'Model');
   if (!model?.children.length) return badNative('в файле нет модели.');
   const furnitureLists = document.root.children.filter(node => node.name === 'FurnList');
-  return { model, profile: profile.name, furnitureList: furnitureLists.length === 1 ? furnitureLists[0] : undefined };
+  const cameras = document.root.children.filter(node => node.name === 'Camera');
+  return { model, profile: profile.name, furnitureList: furnitureLists.length === 1 ? furnitureLists[0] : undefined,
+    ...(cameras.length === 1 && { camera: cameras[0] }) };
 }
 
 function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean): NativePreviewModel {

@@ -455,7 +455,7 @@ export type SectionPlane = {
   fillColor?: string;
 };
 export type Scene = {
-  referenceView?: { direction: Vec3; flipDepth: boolean };
+  referenceView?: { direction: Vec3; flipDepth: boolean; perspectiveOnly?: true };
   sectionPlane?: SectionPlane;
   groupSectionPlanes?: (SectionPlane & { groupId: string })[];
   units: 'mm';
