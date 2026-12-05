@@ -7,7 +7,7 @@ it('показывает библиотеку в импорте и этапы т
   const [importer, share] = await Promise.all(['CadImport', 'CadShare'].map(name =>
     readFile(new URL(`../../apps/web/src/${name}.tsx`, import.meta.url), 'utf8')));
   expect(importer.includes('<CadLibrary')).toBe(true);
-  expect(share).toMatch(/\{active && <CadReviewStages\b[^>]*\breviewId=\{active\.id\}/u);
+  expect(share).toMatch(/\{active && <Stack\b[^>]*>\s*<Accordion\b[\s\S]*?<\/Accordion>\s*<CadReviewStages\b[^>]*\breviewId=\{active\.id\}[^>]*\/>\s*<\/Stack>\}/u);
 });
 
 it('передаёт папку, поиск и точную сумму заказа отдельно от модели', async () => {

@@ -131,7 +131,8 @@ function LibraryEditor({ editor, folders, compact, onClose, onSaved, onExpired, 
   const close = () => { if (!sending.current) onClose(); };
   const content = <>
     {!loaded && !error && <Text size="sm" role="status">Загружаем данные заказа…</Text>}
-    {loaded && <form method="post" className="pero-access-form" onSubmit={event => { void save(event); }}>
+    {loaded && <Stack className="cad-library-editor" gap="sm" aria-busy={busy}
+      renderRoot={props => <form {...props} method="post" onSubmit={event => { void save(event); }} />}>
       {projectId ? <>
         <Text fw={600} className="cad-library-name">{original?.name}</Text>
         <TextInput label="Номер заказа" value={order} onChange={event => setOrder(event.target.value)} maxLength={120} disabled={busy} />
@@ -141,7 +142,7 @@ function LibraryEditor({ editor, folders, compact, onClose, onSaved, onExpired, 
       <Select label={projectId ? 'Папка' : 'Родительская папка'} data={options} value={placement} searchable allowDeselect={false}
         comboboxProps={{ withinPortal: false }} onChange={value => { if (value) setPlacement(value); }} disabled={busy} />
       <Button type="submit" loading={busy} disabled={busy || !projectId && !name.trim()}>{editor.kind === 'new-folder' ? 'Создать папку' : 'Сохранить'}</Button>
-    </form>}
+    </Stack>}
     {error && <Text role="alert" size="sm" className="form-error">{error}</Text>}
   </>;
   return compact ? <Drawer opened onClose={close} title={title} position="bottom" size="auto" radius="lg"
@@ -220,12 +221,12 @@ export function CadLibrary({ compact, statusLabels, onProject, onExpired, trackR
           const value = (event.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]')?.dataset.value;
           if (value) { event.preventDefault(); tree.select(value); }
         }} renderNode={({ node, selected, expanded, hasChildren, elementProps }) =>
-          <div {...elementProps} data-open={expanded || undefined}>
+          <Group {...elementProps} gap={8} wrap="nowrap" data-open={expanded || undefined}>
             {hasChildren ? <ChevronRight className="cad-folder-chevron" size={14} aria-hidden="true" />
               : selected ? <FolderOpen size={16} aria-hidden="true" /> : <Folder size={16} aria-hidden="true" />}
             <Text component="span" size="sm" truncate className="cad-folder-label-text"
               title={typeof node.label === 'string' ? node.label : undefined}>{node.label}</Text>
-          </div>} />}
+          </Group>} />}
       <div className="cad-library-results">
         {!projects && !error && <div className="pero-access-loading" role="status"><Loader size="sm" /><Text size="sm">Загружаем список…</Text></div>}
         {error && <Alert color="red" role="alert"><Stack gap={6}>

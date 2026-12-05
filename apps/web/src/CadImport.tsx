@@ -1,4 +1,4 @@
-import { ActionIcon, Alert, Box as MantineBox, Button, Divider, Drawer, FileButton, Group, Progress, Stack, Text, Title } from '@mantine/core';
+import { ActionIcon, Alert, Box as MantineBox, Button, Divider, Drawer, FileButton, Group, NativeSelect, Progress, Stack, Text, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FilePenLine, FolderOpen, Layers, LoaderCircle, QrCode, ScanLine, Scissors, Upload, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -622,15 +622,15 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, compactActio
 
   const revisionActions = (close: () => void) => <>
     {revision && <>
-      <select className="cad-revision" aria-label="Редакция" disabled={mutation.busy} value={revision.id} onChange={event => {
-        close();
-        onRevision(event.target.value === latest?.id ? undefined : event.target.value);
-      }}>
-        {project.revisions.map(item => <option key={item.id} value={item.id}>Редакция {revisionNumber(item.number)}</option>)}
-      </select>
-      <a className="button secondary" href={`/api/web/cad${assetPath(id, revision.id, 'source')}`} download={revision.sourceName}>
-        <Download size={16} />Скачать исходник
-      </a>
+      <NativeSelect className="cad-import-revision-picker" aria-label="Редакция" size="sm" disabled={mutation.busy} value={revision.id}
+        data={project.revisions.map(item => ({ value: item.id, label: `Редакция ${revisionNumber(item.number)}` }))}
+        onChange={event => {
+          const next = event.currentTarget.value;
+          close();
+          onRevision(next === latest?.id ? undefined : next);
+        }} />
+      <Button component="a" variant="default" size="sm" leftSection={<Download size={16} aria-hidden="true" />}
+        href={`/api/web/cad${assetPath(id, revision.id, 'source')}`} download={revision.sourceName}>Скачать исходник</Button>
     </>}
   </>;
 

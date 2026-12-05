@@ -64,11 +64,8 @@
 }
 
 .cad-folder-tree .mantine-Tree-label {
-  display: flex;
   min-width: 0;
   min-height: 36px;
-  align-items: center;
-  gap: 8px;
   padding-inline-start: calc(8px + min(32px, var(--label-offset, 0px)));
   padding-inline-end: 8px;
   border-radius: var(--mantine-radius-sm);
@@ -82,7 +79,10 @@
 .cad-folder-label-text { min-width: 0; }
 .cad-library-results { min-width: 0; }
 .cad-library-name { overflow-wrap: anywhere; }
+.cad-library-editor { min-inline-size: 0; }
+.cad-library-editor .mantine-Input-input { font-size: max(16px, 1rem); }
 .cad-library-drawer.mantine-Drawer-content { max-height: 86dvh; }
+.cad-library-drawer .cad-library-editor :is(.mantine-Input-input, .mantine-Button-root) { min-block-size: 44px; }
 
 .cad-stage-settings { display: grid; gap: 12px; }
 .cad-stage-list {

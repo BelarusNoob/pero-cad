@@ -13,7 +13,7 @@ afterEach(() => vi.unstubAllGlobals());
 it('показывает настройки доступа к документам и переключатель исходника только при импорте', async () => {
   const [share, importer, planner] = await Promise.all(['CadShare', 'CadImport', 'CadPlanner'].map(name =>
     readFile(new URL(`../../apps/web/src/${name}.tsx`, import.meta.url), 'utf8')));
-  expect(share).toMatch(/\{originalDownloadAvailable && <label[\s\S]*?Разрешить скачивать исходный файл/u);
+  expect(share).toMatch(/\{originalDownloadAvailable && <Checkbox\b[^>]*label="Разрешить скачивать исходный файл"/u);
   expect(share).toContain('Разрешить скачивать чертежи');
   expect(share).toContain('Встраивание на сайт');
   expect(importer).toMatch(/<CadShare\b[^>]*\boriginalDownloadAvailable\b/u);

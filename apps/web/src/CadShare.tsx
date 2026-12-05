@@ -1,5 +1,5 @@
-import { Button, Group } from '@mantine/core';
-import { Download, Link2, LoaderCircle, Printer, QrCode as QrIcon, RefreshCw, Unlink } from 'lucide-react';
+import { Accordion, Button, Checkbox, Group, Stack, Text, Textarea, TextInput } from '@mantine/core';
+import { Download, Link2, Printer, QrCode as QrIcon, RefreshCw, Unlink } from 'lucide-react';
 import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ApiError, errorText, json } from './api';
@@ -378,104 +378,107 @@ function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublis
   }
 
   if (!canPublish && (active === null || active === undefined && !error)) return renderContainer?.(null) ?? null;
-  const content = <section className="cad-share" aria-label="Обзор по ссылке">
-    <div className="cad-actions">
-      {active === undefined && (error ?
-        <button className="button secondary" type="button" disabled={busy} onClick={() => { setError(''); refreshReview(); }}>Повторить проверку обзора</button> :
-        <span className="muted" role="status">Проверяем обзор…</span>)}
-      {(active || active === null && canPublish) && <>
-        {canRepublish && <button className="button primary" type="button" disabled={busy} onClick={() => void changeReview('republish')}>
-          {pendingAction === 'republish' ? <LoaderCircle size={16} className="spin" /> : <RefreshCw size={16} />}
+  const content = <Stack component="section" gap="xs" className="cad-share" aria-label="Обзор по ссылке">
+    {active === undefined && (error ? <Group gap="xs">
+      <Button variant="default" type="button" disabled={busy} onClick={() => { setError(''); refreshReview(); }}>
+        Повторить проверку обзора
+      </Button>
+    </Group> : <Text size="sm" c="dimmed" role="status">Проверяем обзор…</Text>)}
+    {(active || active === null && canPublish) && <>
+      {active === null && <Stack gap={0}>
+        <Checkbox className="cad-share-option" label="Разрешить менять декоры" checked={allowAppearance} disabled={busy}
+          onChange={event => setAllowAppearance(event.currentTarget.checked)} />
+        <Checkbox className="cad-share-option" label="Разрешить комментарии" checked={allowComments} disabled={busy}
+          onChange={event => setAllowComments(event.currentTarget.checked)} />
+      </Stack>}
+      <Group gap="xs">
+        {canRepublish && <Button type="button" disabled={busy} loading={pendingAction === 'republish'}
+          leftSection={<RefreshCw size={16} aria-hidden="true" />} onClick={() => void changeReview('republish')}>
           Опубликовать редакцию {revisionNumber(selectedRevisionNumber)}
-        </button>}
-        <button className="button secondary" type="button" disabled={busy} onClick={() => void changeReview('toggle')}>
-          {pendingAction && pendingAction !== 'republish' ? <LoaderCircle size={16} className="spin" /> : active ? <Unlink size={16} /> : <Link2 size={16} />}
+        </Button>}
+        <Button type="button" variant={active ? 'default' : 'filled'} disabled={busy}
+          loading={pendingAction === 'create' || pendingAction === 'revoke'}
+          leftSection={active ? <Unlink size={16} aria-hidden="true" /> : <Link2 size={16} aria-hidden="true" />}
+          onClick={() => void changeReview('toggle')}>
           {active ? 'Отключить обзор' : 'Опубликовать обзор'}
-        </button>
-        {active && <p className="muted">Обзор открыт · Редакция {revisionNumber(active.number)}
-          {active.allowAppearance && ' · Смена декоров разрешена'}
-          {active.allowComments && ' · Комментарии разрешены'}</p>}
-        {active === null && <>
-          <label className="cad-share-option">
-            <input type="checkbox" checked={allowAppearance} disabled={busy}
-              onChange={event => setAllowAppearance(event.target.checked)} />Разрешить менять декоры
-          </label>
-          <label className="cad-share-option">
-            <input type="checkbox" checked={allowComments} disabled={busy}
-              onChange={event => setAllowComments(event.target.checked)} />Разрешить комментарии
-          </label>
-        </>}
-      </>}
-    </div>
-    {active && (link ? <>
-      <div className="cad-share-link">
-        <input ref={linkField} type="url" aria-label="Ссылка на обзор" value={link} readOnly onFocus={event => event.currentTarget.select()} />
-        <button className="button secondary" type="button" disabled={busy} onClick={() => void copy('link')}>Скопировать ссылку</button>
-      </div>
-      <ReviewQr key={link} link={link} disabled={busy} onPrint={() => printReview(active.number)} />
-    </> : <p className="muted">Используйте сохранённую ссылку на этот обзор. Чтобы выдать новую, отключите обзор и опубликуйте его снова.</p>)}
-    {active && <>
-      <details className="cad-share-settings">
-        <summary>Доступ к документам</summary>
-        <form className="cad-share-settings-body" method="post" onSubmit={savePermissions}>
-          {originalDownloadAvailable && <label className="cad-share-option">
-            <input type="checkbox" checked={permissions.allowOriginal} disabled={busy} onChange={event => setPermissionDraft({
-              reviewId: active.id, values: { ...permissions, allowOriginal: event.target.checked },
-            })} />Разрешить скачивать исходный файл
-          </label>}
-          <label className="cad-share-option">
-            <input type="checkbox" checked={permissions.allowDrawings} disabled={busy} onChange={event => setPermissionDraft({
-              reviewId: active.id, values: { ...permissions, allowDrawings: event.target.checked },
-            })} />Разрешить скачивать чертежи
-          </label>
-          <p className="muted">Гость сможет скачать чертежи после их добавления к редакции.</p>
-          <div className="cad-actions">
-            <button type="submit" className="button secondary" disabled={busy || !permissionsChanged}>
-              {pendingAction === 'permissions' && <LoaderCircle size={16} className="spin" />}
-              Сохранить права скачивания
-            </button>
-          </div>
-        </form>
-      </details>
-      <details className="cad-share-settings">
-        <summary>Встраивание на сайт</summary>
-        <div className="cad-share-settings-body">
-          {embed === undefined && (embedError ? <>
-            <p className="form-error" role="alert">{embedError}</p>
-            <div className="cad-actions">
-              <button type="button" className="button secondary" disabled={busy} onClick={() => { setError(''); refreshReview(); }}>
-                Повторить проверку встраивания
-              </button>
-            </div>
-          </> : <p className="muted" role="status">Проверяем встраивание…</p>)}
-          {embed === null && <div className="cad-actions">
-            <button type="button" className="button secondary" disabled={busy} onClick={createEmbed}>
-              {pendingAction === 'create-embed' && <LoaderCircle size={16} className="spin" />}
-              Создать код встраивания
-            </button>
-          </div>}
-          {embed && <>
-            {embedCode ? <label className="cad-share-embed-field">Код встраивания
-              <textarea ref={embedField} readOnly spellCheck={false} value={embedCode} rows={3}
-                onFocus={event => event.currentTarget.select()} />
-            </label> : <p className="muted">Используйте ранее выданный код. Чтобы получить новый, отзовите встраивание и создайте его снова.</p>}
-            <div className="cad-actions">
-              {embedCode && <button type="button" className="button secondary" disabled={busy} onClick={() => void copy('embed')}>
-                Скопировать код
-              </button>}
-              <button type="button" className="button secondary" disabled={busy} onClick={revokeEmbed}>
-                {pendingAction === 'revoke-embed' && <LoaderCircle size={16} className="spin" />}
-                Отозвать встраивание
-              </button>
-            </div>
-          </>}
-        </div>
-      </details>
+        </Button>
+      </Group>
+      {active && <Text size="sm" c="dimmed">Обзор открыт · Редакция {revisionNumber(active.number)}
+        {active.allowAppearance && ' · Смена декоров разрешена'}
+        {active.allowComments && ' · Комментарии разрешены'}</Text>}
     </>}
-    {active && <CadReviewStages key={active.id} projectId={projectId} reviewId={active.id} prefillLibraryPrice={prefillLibraryPrice}
-      blocked={busy} trackRequest={trackReviewRequest} onExpired={onExpired} onStale={refreshReview} />}
-    {actionStatus && <p role="status">{actionStatus}</p>}
-    {error && <p className="form-error" role="alert">{error}</p>}
-  </section>;
+    {active && (link ? <>
+      <Group gap="xs">
+        <TextInput className="cad-share-link-field" ref={linkField} type="url" aria-label="Ссылка на обзор" value={link} readOnly
+          onFocus={event => event.currentTarget.select()} />
+        <Button variant="default" type="button" disabled={busy} onClick={() => void copy('link')}>Скопировать ссылку</Button>
+      </Group>
+      <ReviewQr key={link} link={link} disabled={busy} onPrint={() => printReview(active.number)} />
+    </> : <Text size="sm" c="dimmed">Используйте сохранённую ссылку на этот обзор. Чтобы выдать новую, отключите обзор и опубликуйте его снова.</Text>)}
+    {active && <Stack gap={0}>
+      <Accordion className="cad-share-settings" multiple order={3} transitionDuration={0} keepMountedMode="display-none">
+        <Accordion.Item value="documents">
+          <Accordion.Control>Доступ к документам</Accordion.Control>
+          <Accordion.Panel>
+            <form method="post" onSubmit={savePermissions}>
+              <Stack gap="xs">
+                {originalDownloadAvailable && <Checkbox className="cad-share-option" label="Разрешить скачивать исходный файл"
+                  checked={permissions.allowOriginal} disabled={busy} onChange={event => setPermissionDraft({
+                    reviewId: active.id, values: { ...permissions, allowOriginal: event.currentTarget.checked },
+                  })} />}
+                <Checkbox className="cad-share-option" label="Разрешить скачивать чертежи"
+                  checked={permissions.allowDrawings} disabled={busy} onChange={event => setPermissionDraft({
+                    reviewId: active.id, values: { ...permissions, allowDrawings: event.currentTarget.checked },
+                  })} />
+                <Text size="sm" c="dimmed">Гость сможет скачать чертежи после их добавления к редакции.</Text>
+                <Group gap="xs">
+                  <Button type="submit" variant="default" disabled={busy || !permissionsChanged} loading={pendingAction === 'permissions'}>
+                    Сохранить права скачивания
+                  </Button>
+                </Group>
+              </Stack>
+            </form>
+          </Accordion.Panel>
+        </Accordion.Item>
+        <Accordion.Item value="embed">
+          <Accordion.Control>Встраивание на сайт</Accordion.Control>
+          <Accordion.Panel>
+            <Stack gap="xs">
+              {embed === undefined && (embedError ? <>
+                <Text size="sm" className="form-error" role="alert">{embedError}</Text>
+                <Group gap="xs">
+                  <Button type="button" variant="default" disabled={busy} onClick={() => { setError(''); refreshReview(); }}>
+                    Повторить проверку встраивания
+                  </Button>
+                </Group>
+              </> : <Text size="sm" c="dimmed" role="status">Проверяем встраивание…</Text>)}
+              {embed === null && <Group gap="xs">
+                <Button type="button" variant="default" disabled={busy} loading={pendingAction === 'create-embed'} onClick={createEmbed}>
+                  Создать код встраивания
+                </Button>
+              </Group>}
+              {embed && <>
+                {embedCode ? <Textarea label="Код встраивания" ref={embedField} readOnly spellCheck={false} value={embedCode} rows={3}
+                  onFocus={event => event.currentTarget.select()} /> :
+                  <Text size="sm" c="dimmed">Используйте ранее выданный код. Чтобы получить новый, отзовите встраивание и создайте его снова.</Text>}
+                <Group gap="xs">
+                  {embedCode && <Button type="button" variant="default" disabled={busy} onClick={() => void copy('embed')}>
+                    Скопировать код
+                  </Button>}
+                  <Button type="button" variant="default" disabled={busy} loading={pendingAction === 'revoke-embed'} onClick={revokeEmbed}>
+                    Отозвать встраивание
+                  </Button>
+                </Group>
+              </>}
+            </Stack>
+          </Accordion.Panel>
+        </Accordion.Item>
+      </Accordion>
+      <CadReviewStages key={active.id} projectId={projectId} reviewId={active.id} prefillLibraryPrice={prefillLibraryPrice}
+        blocked={busy} trackRequest={trackReviewRequest} onExpired={onExpired} onStale={refreshReview} />
+    </Stack>}
+    {actionStatus && <Text size="sm" role="status">{actionStatus}</Text>}
+    {error && <Text size="sm" className="form-error" role="alert">{error}</Text>}
+  </Stack>;
   return <>{renderContainer ? renderContainer(content) : content}{link && printSheet}</>;
 }
