@@ -10,6 +10,8 @@ import type { DrawingRequestScope } from './use-drawing-document';
 import './production-sheet.css';
 import './part-drawing.css';
 
+const compactDrawingQuery = '(max-width: 47.99375em)';
+
 export type DrawingDialogProps = DrawingRequestScope & {
   target: PartDrawingTarget;
   number: number;
@@ -26,7 +28,7 @@ export function DrawingDialog({ title, closeLabel, number, onClose, focusAfterCl
   closeButton: RefObject<HTMLButtonElement | null>;
   children: ReactNode;
 }) {
-  const compact = useMediaQuery('(max-width: 47.99375em)', undefined, { getInitialValueInEffect: false });
+  const compact = useMediaQuery(compactDrawingQuery, undefined, { getInitialValueInEffect: false });
 
   useLayoutEffect(() => () => {
     window.requestAnimationFrame(() => {
@@ -57,12 +59,23 @@ export function DrawingImage({ url, alt, image }: {
   const viewportId = useId();
   const viewport = useRef<HTMLDivElement>(null);
 
+  useLayoutEffect(() => {
+    const region = viewport.current;
+    if (!region) return;
+    const center = enlarged && window.matchMedia(compactDrawingQuery).matches;
+    const scroll = () => region.scrollTo(center ? (region.scrollWidth - region.clientWidth) / 2 : 0, 0);
+    const source = image.current;
+    if (center && source && !source.complete) {
+      source.addEventListener('load', scroll, { once: true });
+      return () => source.removeEventListener('load', scroll);
+    }
+    scroll();
+  }, [enlarged, image, url]);
+
   return <>
     <Group>
-      <Button type="button" variant="default" aria-controls={viewportId} onClick={() => {
-        viewport.current?.scrollTo(0, 0);
-        setEnlarged(value => !value);
-      }} leftSection={enlarged ? <ZoomOut size={16} aria-hidden="true" /> : <ZoomIn size={16} aria-hidden="true" />}>
+      <Button type="button" variant="default" aria-controls={viewportId} onClick={() => setEnlarged(value => !value)}
+        leftSection={enlarged ? <ZoomOut size={16} aria-hidden="true" /> : <ZoomIn size={16} aria-hidden="true" />}>
         {enlarged ? 'Вписать чертёж' : 'Увеличить чертёж'}
       </Button>
     </Group>
