@@ -124,6 +124,12 @@ export class MotionPlayer {
     return this.mechanisms.filter(motion => motion.value === 1).map(motion => motion.id);
   }
 
+  updateWorldMatrices() {
+    for (const mechanism of this.mechanisms) for (const { group } of mechanism.tracks) {
+      if (group?.matrixWorldNeedsUpdate) group.updateMatrixWorld();
+    }
+  }
+
   /** Fit a fixed frame to the entire motion, keeping camera and dimensions still during playback. */
   envelope(initial: Box3, parts: Part[]) {
     const result = initial.clone();
