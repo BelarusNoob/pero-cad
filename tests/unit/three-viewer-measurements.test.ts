@@ -138,25 +138,38 @@ function fixture(reducedMotion = true, width = 650, source = scene, controls?: r
     reject(new Error('Не удалось загрузить GLB редакции.'));
     await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'limited', parts: 2 }));
   }
-  function tap(mesh: T.Object3D, point: Vec3, options?: { touch?: boolean; drag?: boolean; deferClick?: boolean; pointerId?: number }) {
+  function tap(mesh: T.Object3D, point: Vec3, options?: {
+    touch?: boolean; drag?: boolean; deferClick?: boolean; pointerId?: number; clickDetail?: number;
+    multiTouch?: boolean;
+  }) {
     const camera = hooks.render.mock.lastCall![0];
     const projected = mesh.localToWorld(new T.Vector3(...point)).project(camera);
     const canvas = hooks.dom.mock.lastCall![0];
     const mouse = { clientX: rect.left + (projected.x + 1) * rect.width / 2,
       clientY: rect.top + (1 - projected.y) * rect.height / 2, button: 0, isPrimary: true, pointerId: options?.pointerId ?? 1,
       pointerType: options?.touch ? 'touch' : 'mouse' };
-    window.dispatchEvent(Object.assign(new Event('pointerdown'), mouse));
-    canvas.dispatchEvent(Object.assign(new Event('pointerdown'), mouse));
+    function down(pointer: typeof mouse) {
+      const event = Object.assign(new Event('pointerdown'), pointer);
+      Object.defineProperty(event, 'target', { value: canvas });
+      window.dispatchEvent(event);
+      canvas.dispatchEvent(Object.assign(new Event('pointerdown'), pointer));
+    }
+    down(mouse);
+    const secondary = { ...mouse, isPrimary: false, pointerId: mouse.pointerId + 1, clientX: mouse.clientX + 15 };
+    if (options?.multiTouch) down(secondary);
     if (options?.drag) canvas.dispatchEvent(Object.assign(new Event('pointermove'), { ...mouse, clientX: mouse.clientX + 30 }));
     canvas.dispatchEvent(Object.assign(new Event('pointerup'), mouse));
+    if (options?.multiTouch) canvas.dispatchEvent(Object.assign(new Event('pointerup'), secondary));
     const click = (legacy = false, overrides?: Partial<PointerEvent>) => {
       const { pointerId, pointerType, ...coordinates } = mouse;
+      const detail = options?.clickDetail ?? 1;
       const event = Object.assign(new Event('click', { cancelable: true }), coordinates,
-        legacy ? { detail: 1 } : { detail: 1, pointerId, pointerType }, overrides);
+        legacy ? { detail } : { detail, pointerId, pointerType }, overrides);
+      if (!options?.touch) Object.defineProperty(event, 'target', { value: canvas });
       window.dispatchEvent(event);
       return event;
     };
-    if (options?.touch && !options.deferClick && !options.drag) click();
+    if (!options?.deferClick && !options?.drag && !options?.multiTouch) click();
     return click;
   }
   return { viewer, frames, preview, attach, rejectGlb, full, onSelect, paint, tap };
@@ -472,6 +485,64 @@ it('принимает совместимый click WebKit в той же точ
   expect(nearby(false, mouse).defaultPrevented).toBe(true);
   expect(nearby(false, mouse).defaultPrevented).toBe(false);
   expect(f.onSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'board', touch: true }));
+});
+
+it.each([false, true])('передаёт пару по правилам браузера для мыши или по интервалу касаний, touch=%s', async touch => {
+  const f = fixture(true, 390);
+  await f.attach();
+  f.viewer.setOptions({ ...initial, hidden: new Set(['front']) });
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+  f.onSelect.mockImplementation(pick => Boolean(pick && !pick.previousPartId));
+  const point: Vec3 = [0, -.25, -.02];
+  f.tap(f.full.board, point, { touch, pointerId: 1 });
+  expect(f.onSelect).toHaveBeenCalledOnce();
+  expect(f.onSelect.mock.lastCall?.[0]).not.toHaveProperty('previousPartId');
+
+  clock.mockReturnValue(touch ? 220 : 520);
+  const next = f.tap(f.full.board, point, { touch, pointerId: touch ? 2 : 1, deferClick: touch, clickDetail: touch ? 1 : 2 });
+  if (touch) {
+    expect(f.onSelect).toHaveBeenCalledOnce();
+    next(false, { pointerType: 'mouse', pointerId: 9 });
+  }
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'board', previousPartId: 'board', touch }));
+  expect(f.onSelect).toHaveBeenCalledTimes(2);
+
+  clock.mockReturnValue(touch ? 300 : 600);
+  f.tap(f.full.board, point, { touch, pointerId: touch ? 3 : 1, clickDetail: touch ? 1 : 3 });
+  expect(f.onSelect.mock.lastCall?.[0]).not.toHaveProperty('previousPartId');
+});
+
+it('два близких щелчка остаются одиночными при отсутствии нативной пары', async () => {
+  const f = fixture(true, 390);
+  await f.attach();
+  f.viewer.setOptions({ ...initial, hidden: new Set(['front']) });
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+  f.onSelect.mockReturnValue(true);
+  const point: Vec3 = [0, -.25, -.02];
+  f.tap(f.full.board, point);
+  clock.mockReturnValue(220);
+  f.tap(f.full.board, point);
+  expect(f.onSelect).toHaveBeenCalledTimes(2);
+  expect(f.onSelect.mock.lastCall?.[0]).not.toHaveProperty('previousPartId');
+});
+
+it.each(['пауза', 'перетаскивание', 'щипок', 'другая точка'] as const)('разрывает пару касаний в сценарии «%s»', async changed => {
+  const f = fixture(true, 390);
+  await f.attach();
+  f.viewer.setOptions({ ...initial, hidden: new Set(['front']) });
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+  f.onSelect.mockReturnValue(true);
+  const point: Vec3 = [0, -.25, -.02];
+  f.tap(f.full.board, point, { touch: true });
+  clock.mockReturnValue(changed === 'пауза' ? 1350 : 160);
+  if (changed === 'перетаскивание' || changed === 'щипок') {
+    f.tap(f.full.board, point, { touch: true, drag: changed === 'перетаскивание', multiTouch: changed === 'щипок' });
+    expect(f.onSelect).toHaveBeenCalledOnce();
+    clock.mockReturnValue(220);
+  }
+  f.tap(f.full.board, changed === 'другая точка' ? [.25, -.25, -.02] : point, { touch: true });
+  expect(f.onSelect).toHaveBeenCalledTimes(2);
+  expect(f.onSelect.mock.lastCall?.[0]).not.toHaveProperty('previousPartId');
 });
 
 it('выбирает для площади панель за исключённым объектом и восстанавливает обычный выбор', async () => {
