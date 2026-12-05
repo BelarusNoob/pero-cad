@@ -125,6 +125,40 @@ it('учитывает плоскости отсечения перспекти�
   expect(hidden()).toBe(false);
 });
 
+it('проверяет препятствие у ближней плоскости по расстоянию до самой поверхности', () => {
+  const camera = viewerCamera(new T.PerspectiveCamera(60, 1, .1, 10));
+  const door = new T.Mesh(new T.PlaneGeometry(3, 3), paint());
+  door.position.z = 2.89995;
+  const index = prepare([{ id: 'target', mesh: panel() }, { id: 'door', mesh: door }]);
+  expect(index.visibleDepth('target', 90, 50, camera, size, size, false)).toBeDefined();
+  expect(index.visibleDepth('target', 90, 50, camera, size, size, true)).toBeUndefined();
+  door.visible = false;
+  expect(index.visibleDepth('target', 90, 50, camera, size, size, true)).toBeDefined();
+});
+
+it('не подтверждает запасную подпись за материалом с неизвестной обработкой фрагментов', () => {
+  const camera = viewerCamera(new T.PerspectiveCamera(60, 1, .1, 10));
+  const material = paint();
+  material.onBeforeCompile = () => {};
+  const door = panel(1, material);
+  const index = prepare([{ id: 'target', mesh: panel() }, { id: 'door', mesh: door }]);
+  expect(index.visibleDepth('target', 90, 50, camera, size, size, true)).toBeUndefined();
+  door.material = new T.MeshStandardMaterial({ transparent: true, opacity: 1, depthWrite: false });
+  expect(index.visibleDepth('target', 90, 50, camera, size, size, true)).toBeUndefined();
+});
+
+it('проверяет альфа-канал текстуры при поиске запасной подписи', () => {
+  const camera = viewerCamera(new T.PerspectiveCamera(60, 1, .1, 10));
+  const map = new T.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+  const transparent = new T.MeshStandardMaterial({ map, transparent: true });
+  const target = panel(0, transparent);
+  target.updateWorldMatrix(true, false);
+  const index = prepare([{ id: 'target', mesh: target }]);
+  expect(index.visibleDepth('target', 90, 50, camera, size, size, false)).toBeUndefined();
+  transparent.map = new T.DataTexture(new Uint8Array([0, 0, 0]), 1, 1, T.RGBFormat);
+  expect(index.visibleDepth('target', 90, 50, camera, size, size, false)).toBeDefined();
+});
+
 it('обрабатывает большие наборы порциями и оставляет тяжёлый случай открытым', () => {
   const target = panel();
   const heavy = panel(1);
@@ -148,5 +182,6 @@ it('обрабатывает большие наборы порциями и о�
   for (let frame = 0; frame < 1000 && !ready; frame++) ready = index.prepareFrame();
   expect(ready).toBe(true);
   expect(index.isHidden('target', 50, 50, camera, size, size)).toBe(false);
+  expect(index.visibleDepth('target', 50, 50, camera, size, size, true)).toBeUndefined();
   expect(reads).not.toHaveBeenCalled();
 });

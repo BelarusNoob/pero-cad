@@ -1,4 +1,5 @@
 import * as T from 'three';
+import type { ScreenRect } from './viewer-measurement-overlay';
 import { opaqueBatchSourceLayer } from './viewer-opaque-batches';
 
 const axes = ['x', 'y', 'z'] as const;
@@ -24,7 +25,7 @@ type MeshSource = { id: string; mesh: T.Mesh };
 type GeometryState = MeshSource & { geometry: T.BufferGeometry; position: Position; positionVersion: number;
   index: T.BufferAttribute | null; indexVersion: number | undefined };
 type Occluder = GeometryState & { box: T.Box3 };
-type PartBox = { box: T.Box3; members: GeometryState[]; complete: boolean };
+type PartBox = { box: T.Box3; members: Occluder[]; complete: boolean };
 type BoundsNode = { box: T.Box3; start: number; end: number; left?: BoundsNode; right?: BoundsNode };
 type Split = { node: BoundsNode; axis: typeof axes[number]; pivot: number; next: number; middle: number;
   left: T.Box3; right: T.Box3; collecting: boolean };
@@ -92,7 +93,7 @@ function wholeTriangles(count: number) {
   return Number.isSafeInteger(count) && count >= 0 && count % 3 === 0;
 }
 
-function raycastWork({ mesh, geometry, position, index }: Occluder): number {
+function raycastWork({ mesh, geometry, position, index }: Occluder, accepts: (material: T.Material) => boolean): number {
   const { material } = mesh;
   const { start, count } = geometry.drawRange;
   if (!wholeTriangles(start) || !(count === Infinity || wholeTriangles(count))) return 0;
@@ -102,7 +103,7 @@ function raycastWork({ mesh, geometry, position, index }: Occluder): number {
   let triangles = (end - start) / 3;
   if (Array.isArray(material)) {
     if (geometry.groups.length > maxGroupsPerMesh) return 0;
-    let hasOpaque = false;
+    let hasSurface = false;
     triangles = 0;
     for (const group of geometry.groups) {
       const paint = group.materialIndex === undefined ? undefined : material[group.materialIndex];
@@ -110,12 +111,34 @@ function raycastWork({ mesh, geometry, position, index }: Occluder): number {
       const length = Math.min(end, group.start + group.count) - Math.max(start, group.start);
       if (length <= 0) continue;
       triangles += length / 3;
-      hasOpaque ||= opaque(paint);
+      hasSurface ||= accepts(paint);
     }
-    if (!hasOpaque) return 0;
-  } else if (!opaque(material)) return 0;
+    if (!hasSurface) return 0;
+  } else if (!accepts(material)) return 0;
   // Three.js при первом raycast может просканировать вершины и для своей сферы.
   return triangles + (geometry.boundingSphere === null ? Math.ceil(position.count / 3) : 0);
+}
+
+function surface(material: T.Material) {
+  return (material instanceof T.MeshStandardMaterial || material instanceof T.MeshBasicMaterial) &&
+    material.visible && material.colorWrite && material.opacity > 0 && !material.wireframe &&
+    !material.alphaMap && !material.alphaHash && material.alphaTest === 0 &&
+    (!material.transparent || !material.map || material.map.format === T.RGBFormat ||
+      material.map.userData.mimeType === 'image/jpeg');
+}
+
+function mayOcclude(material: T.Material) {
+  return material.visible && material.colorWrite &&
+    (!material.transparent || material.opacity >= 1) &&
+    !(material instanceof T.MeshPhysicalMaterial && material.transmission !== 0);
+}
+
+function hasOccludingMaterial(material: T.Material | T.Material[], test: (material: T.Material) => boolean) {
+  return Array.isArray(material) ? material.length > maxGroupsPerMesh || material.some(test) : test(material);
+}
+
+function hitMaterial(mesh: T.Mesh, hit: T.Intersection) {
+  return Array.isArray(mesh.material) ? mesh.material[hit.face!.materialIndex] : mesh.material;
 }
 
 function startSplit(node: BoundsNode): Split {
@@ -172,14 +195,96 @@ function rayEntry(ray: T.Ray, box: T.Box3, near: number, far: number) {
 export function createViewerNumberOcclusion(meshes: readonly MeshSource[], isBatchedSource?: (mesh: T.Mesh) => boolean) {
   const parts = new Map<string, PartBox>();
   const occluders: Occluder[] = [];
+  const largeOccluders: Occluder[] = [];
   const work: BoundsNode[] = [];
   const overall = new T.Box3(), scratch = new T.Box3();
   const vertex = new T.Vector3(), coords = new T.Vector2(), raycaster = new T.Raycaster();
+  const corners = Array.from({ length: 8 }, () => new T.Vector3());
+  const projected = new T.Vector3();
   const stack: BoundsNode[] = [], hits: T.Intersection[] = [];
   let nextMesh = 0;
   let root: BoundsNode | undefined;
   let splitting: Split | undefined;
   let ready = meshes.length > maxMeshes;
+
+  function setRay(x: number, y: number, camera: Camera, width: number, height: number) {
+    if (!Number.isFinite(camera.near + camera.far + x + y + width + height) ||
+        width <= 0 || height <= 0 || x < 0 || x > width || y < 0 || y > height) return false;
+    coords.set(2 * x / width - 1, 1 - 2 * y / height);
+    raycaster.setFromCamera(coords, camera);
+    const { origin, direction } = raycaster.ray;
+    const m = camera.matrixWorldInverse.elements;
+    const depth = -(m[2] * origin.x + m[6] * origin.y + m[10] * origin.z + m[14]);
+    const perMetre = -(m[2] * direction.x + m[6] * direction.y + m[10] * direction.z);
+    if (!(perMetre > 0) || !Number.isFinite(depth + perMetre)) return false;
+    raycaster.near = Math.max(0, (camera.near - depth) / perMetre);
+    raycaster.far = (camera.far - depth) / perMetre;
+    return raycaster.far >= raycaster.near;
+  }
+
+  function inCamera(mesh: T.Mesh, camera: Camera) {
+    return camera.layers.test(mesh.layers) ||
+      mesh.layers.mask === sourceMask && (camera.layers.mask & 1) !== 0 && !!isBatchedSource?.(mesh);
+  }
+
+  function blockedBefore(id: string, depth: number, camera: Camera, requireProof = false) {
+    // Зазор исключает почти совпадающие поверхности и погрешность преобразования.
+    const margin = Math.max(.0001, depth * .00001);
+    if (!requireProof) raycaster.near += margin;
+    raycaster.far = depth - margin;
+    if (!(raycaster.far > raycaster.near)) return false;
+    const ray = raycaster.ray;
+    const distance = (box: T.Box3) => rayEntry(ray, box, raycaster.near, raycaster.far);
+    let boxesLeft = maxBoxesPerRay, trianglesLeft = maxTrianglesPerRay;
+    if (requireProof) {
+      for (const candidate of largeOccluders) {
+        if (boxesLeft-- <= 0) return;
+        const { mesh } = candidate;
+        if (candidate.id === id || distance(candidate.box) === Infinity || !current(candidate) || !visible(mesh) || !inCamera(mesh, camera)) continue;
+        if (hasOccludingMaterial(mesh.material, mayOcclude)) return;
+      }
+    }
+    stack.length = 0;
+    if (!root || distance(root.box) === Infinity) return false;
+    stack.push(root);
+    while (stack.length && boxesLeft >= 2 && trianglesLeft > 0) {
+      const node = stack.pop()!;
+      if (node.left && node.right) {
+        boxesLeft -= 2;
+        const left = distance(node.left.box), right = distance(node.right.box);
+        if (left <= right) {
+          if (right < Infinity) stack.push(node.right);
+          if (left < Infinity) stack.push(node.left);
+        } else {
+          if (left < Infinity) stack.push(node.left);
+          if (right < Infinity) stack.push(node.right);
+        }
+        continue;
+      }
+      for (let at = node.start; at < node.end; at++) {
+        if (boxesLeft <= 0 || trianglesLeft <= 0) return requireProof ? undefined : false;
+        const candidate = occluders[at];
+        const { mesh } = candidate;
+        boxesLeft--;
+        if (candidate.id === id || distance(candidate.box) === Infinity || !current(candidate) || !visible(mesh) || !inCamera(mesh, camera)) continue;
+        if (requireProof && hasOccludingMaterial(mesh.material, material => mayOcclude(material) && !opaque(material))) return;
+        const cost = raycastWork(candidate, opaque);
+        if (!cost) {
+          if (requireProof && hasOccludingMaterial(mesh.material, opaque)) return;
+          continue;
+        }
+        if (cost > trianglesLeft) {
+          if (requireProof) return;
+          continue;
+        }
+        trianglesLeft -= cost;
+        hits.length = 0;
+        mesh.raycast(raycaster, hits);
+        if (hits.some(hit => opaque(hitMaterial(mesh, hit)))) return true;
+      }
+    }
+    return requireProof && stack.length ? undefined : false;
+  }
 
   return {
     prepareFrame(): boolean {
@@ -196,12 +301,13 @@ export function createViewerNumberOcclusion(meshes: readonly MeshSource[], isBat
         const state = geometryState(source);
         if (state && worldBox(state, scratch, vertex)) {
           part.box.union(scratch);
-          part.members.push(state);
+          const member = { ...state, box: scratch.clone() };
+          part.members.push(member);
           const count = state.index?.count ?? state.position.count;
           if (wholeTriangles(count) && count / 3 <= maxTrianglesPerMesh) {
             overall.union(scratch);
-            occluders.push({ ...state, box: scratch.clone() });
-          }
+            occluders.push(member);
+          } else largeOccluders.push(member);
         } else part.complete = false;
         if (performance.now() >= deadline) break;
       }
@@ -228,60 +334,66 @@ export function createViewerNumberOcclusion(meshes: readonly MeshSource[], isBat
     },
     isHidden(id: string, x: number, y: number, camera: Camera, width: number, height: number): boolean {
       const part = parts.get(id);
-      if (!ready || !root || !part?.complete || !part.members.every(current) || !Number.isFinite(camera.near + camera.far) ||
-          ![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0 || x < 0 || x > width || y < 0 || y > height) return false;
-      coords.set(2 * x / width - 1, 1 - 2 * y / height);
-      raycaster.setFromCamera(coords, camera);
-      const ray = raycaster.ray;
-      const m = camera.matrixWorldInverse.elements;
-      const depth = -(m[2] * ray.origin.x + m[6] * ray.origin.y + m[10] * ray.origin.z + m[14]);
-      const perMetre = -(m[2] * ray.direction.x + m[6] * ray.direction.y + m[10] * ray.direction.z);
-      if (!(perMetre > 0) || !Number.isFinite(depth + perMetre)) return false;
-      const near = Math.max(0, (camera.near - depth) / perMetre);
-      const far = (camera.far - depth) / perMetre;
-      const own = rayEntry(ray, part.box, 0, far);
-      if (!Number.isFinite(own)) return false;
-      // Зазор исключает почти совпадающие поверхности и погрешность преобразования.
-      const margin = Math.max(.0001, own * .00001);
-      raycaster.near = near + margin;
-      raycaster.far = own - margin;
-      if (!(raycaster.far > raycaster.near)) return false;
+      if (!ready || !root || !part?.complete || !part.members.every(current) || !setRay(x, y, camera, width, height)) return false;
+      const own = rayEntry(raycaster.ray, part.box, 0, raycaster.far);
+      return Number.isFinite(own) && blockedBefore(id, own, camera) === true;
+    },
 
-      const distance = (box: T.Box3) => rayEntry(ray, box, raycaster.near, raycaster.far);
-      stack.length = 0;
-      if (distance(root.box) === Infinity) return false;
-      stack.push(root);
-      let boxesLeft = maxBoxesPerRay, trianglesLeft = maxTrianglesPerRay;
-      while (stack.length && boxesLeft >= 2 && trianglesLeft > 0) {
-        const node = stack.pop()!;
-        if (node.left && node.right) {
-          boxesLeft -= 2;
-          const left = distance(node.left.box), right = distance(node.right.box);
-          if (left <= right) {
-            if (right < Infinity) stack.push(node.right);
-            if (left < Infinity) stack.push(node.left);
-          } else {
-            if (left < Infinity) stack.push(node.left);
-            if (right < Infinity) stack.push(node.right);
-          }
-          continue;
-        }
-        for (let at = node.start; at < node.end && boxesLeft > 0 && trianglesLeft > 0; at++) {
-          const candidate = occluders[at];
-          const { mesh } = candidate;
-          boxesLeft--;
-          if (candidate.id === id || distance(candidate.box) === Infinity || !current(candidate) || !visible(mesh)) continue;
-          const batched = mesh.layers.mask === sourceMask && (camera.layers.mask & 1) && isBatchedSource?.(mesh);
-          if (!camera.layers.test(mesh.layers) && !batched) continue;
-          const cost = raycastWork(candidate);
-          if (!cost || cost > trianglesLeft) continue;
-          trianglesLeft -= cost;
-          hits.length = 0;
-          mesh.raycast(raycaster, hits);
-          if (hits.some(hit => opaque(Array.isArray(mesh.material) ? mesh.material[hit.face!.materialIndex] : mesh.material))) return true;
+    clippedBounds(id: string, camera: Camera, width: number, height: number): ScreenRect | undefined {
+      const part = parts.get(id);
+      if (!ready || !part?.complete || !part.members.length || part.members.length > maxBoxesPerRay) return;
+      const { min, max } = part.box;
+      const nearZ = -camera.near, farZ = -camera.far;
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+      let minZ = Infinity, maxZ = -Infinity;
+      function include(point: T.Vector3) {
+        projected.copy(point).applyMatrix4(camera.projectionMatrix);
+        const x = (projected.x + 1) * width / 2, y = (1 - projected.y) * height / 2;
+        left = Math.min(left, x); right = Math.max(right, x);
+        top = Math.min(top, y); bottom = Math.max(bottom, y);
+      }
+      for (let mask = 0; mask < corners.length; mask++) {
+        const corner = corners[mask].set(mask & 1 ? max.x : min.x, mask & 2 ? max.y : min.y, mask & 4 ? max.z : min.z)
+          .applyMatrix4(camera.matrixWorldInverse);
+        minZ = Math.min(minZ, corner.z); maxZ = Math.max(maxZ, corner.z);
+        if (corner.z >= farZ && corner.z <= nearZ) include(corner);
+      }
+      // Добавляем точки пересечения рёбер с ближней и дальней плоскостями камеры.
+      for (const plane of [nearZ, farZ]) {
+        if (plane <= minZ || plane >= maxZ) continue;
+        for (let mask = 0; mask < corners.length; mask++) for (const axis of [1, 2, 4]) {
+          if (mask & axis) continue;
+          const start = corners[mask], end = corners[mask | axis];
+          if (plane <= Math.min(start.z, end.z) || plane >= Math.max(start.z, end.z)) continue;
+          include(vertex.lerpVectors(start, end, (plane - start.z) / (end.z - start.z)));
         }
       }
-      return false;
+      left = Math.max(2, left); right = Math.min(width - 2, right);
+      top = Math.max(10, top); bottom = Math.min(height - 10, bottom);
+      if (left < right && top < bottom && Number.isFinite(left + top + right + bottom)) return { left, top, right, bottom };
+    },
+
+    visibleDepth(id: string, x: number, y: number, camera: Camera, width: number, height: number,
+      opaqueView: boolean, contains?: (point: T.Vector3, id: string) => boolean): number | undefined {
+      const part = parts.get(id);
+      if (!ready || !part?.complete || !setRay(x, y, camera, width, height)) return;
+      let nearest = Infinity, trianglesLeft = maxTrianglesPerRay;
+      for (const candidate of part.members) {
+        const { mesh } = candidate;
+        if (!current(candidate) || !visible(mesh) || !inCamera(mesh, camera) ||
+            rayEntry(raycaster.ray, candidate.box, raycaster.near, Math.min(raycaster.far, nearest)) === Infinity) continue;
+        const cost = raycastWork(candidate, surface);
+        if (!cost) continue;
+        if (cost > trianglesLeft) return;
+        trianglesLeft -= cost;
+        hits.length = 0;
+        mesh.raycast(raycaster, hits);
+        for (const hit of hits) {
+          if (hit.distance < nearest && surface(hitMaterial(mesh, hit)) && (!contains || contains(hit.point, id))) nearest = hit.distance;
+        }
+      }
+      if (!Number.isFinite(nearest) || opaqueView && blockedBefore(id, nearest, camera, true) !== false) return;
+      return projected.copy(raycaster.ray.at(nearest, vertex)).project(camera).z;
     },
   };
 }

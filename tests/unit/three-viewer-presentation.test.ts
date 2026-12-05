@@ -6,6 +6,7 @@ import { applyGlbProjectiveTextures, hasProjectiveTexture } from '../../apps/web
 import type { Motion, Panel, Scene, Vec3 } from '../../apps/web/src/types.js';
 import { bindExplosion, planExplosion } from '../../apps/web/src/viewer-explosion.js';
 import { createViewerFrames } from './viewer-frames-fixture.js';
+import { createViewerNumberOcclusion } from '../../apps/web/src/viewer-number-occlusion.js';
 import { opaqueBatchSourceLayer, type ViewerOpaqueBatches } from '../../apps/web/src/viewer-opaque-batches.js';
 
 type Camera = T.OrthographicCamera | T.PerspectiveCamera;
@@ -1184,6 +1185,98 @@ it('скрывает номер за фасадом и обновляет под
   f.viewer.setOptions({ ...display, motionTargets: new Map([[motion.id, 1]]) });
   settle();
   expect(numbers()).toContain('П-02');
+});
+
+it('показывает номер на видимой части панели с центром за краем холста', async () => {
+  const shelf = { ...createPart('edge-shelf', 'module', [-850, 200, 40], [-50, 560, 80]), sourcePartNumber: 'П-02' };
+  const front = { ...createPart('front', 'module', [-900, -200, -500], [200, 560, -450]), sourcePartNumber: 'Ф-01' };
+  const reference = createPart('reference', 'module', [100, 900, 0], [200, 950, 20]);
+  const panels = [shelf, front, reference];
+  const display = { ...initial, dimensions: false, hidden: new Set([front.id]), presentation: { ...presentation, partNumbers: true } };
+  const f = fixture(false, true, true, { ...scene, panels, motions: [] }, display);
+  f.resize(390, 780);
+  const model = new T.Group();
+  const meshes = panels.map(panel => {
+    const size = panel.max.map((value, index) => (value - panel.min[index]) / 1000);
+    const center = panel.max.map((value, index) => (value + panel.min[index]) / 2000) as Vec3;
+    const mesh = new T.Mesh(new T.BoxGeometry(...size), new T.MeshStandardMaterial());
+    mesh.position.set(...center);
+    mesh.userData.partId = panel.id;
+    model.add(mesh);
+    return mesh;
+  });
+  await f.attach(model);
+  f.paint.clearRect = () => { f.paint.fillText.mockClear(); };
+  vi.spyOn(performance, 'now').mockReturnValue(0);
+  let time = 0;
+  function settle() {
+    for (let frame = 0; frame < 60 && f.frames.pending; frame++) f.frames.tick(time += 16);
+    expect(f.frames.pending).toBe(0);
+  }
+  const number = () => f.paint.fillText.mock.calls.find(([text]) => text === shelf.sourcePartNumber);
+  f.viewer.setView('front');
+  settle();
+  expect(number()).toBeDefined();
+
+  f.viewer.zoomBy(2);
+  settle();
+  const camera = hooks.render.mock.lastCall![1];
+  if (!(camera instanceof T.OrthographicCamera)) throw Error('Нет ортографической камеры.');
+  const pose = f.viewer.reviewCamera();
+  const halfWidth = camera.right / camera.zoom;
+  const center = position(meshes[0]);
+  const box = new T.Box3().setFromObject(meshes[0]);
+  const projectX = (x: number) => new T.Vector3(x, center.y, center.z).project(camera).x;
+  function panTo(targetX: number) {
+    expect(f.viewer.setReviewCamera({ ...pose, target: [targetX, pose.target[1], pose.target[2]],
+      position: [pose.position[0] + targetX - pose.target[0], pose.position[1], pose.position[2]] }, reference.id)).toBe('bookmark');
+    settle();
+  }
+  f.viewer.setOptions({ ...display, hidden: new Set([front.id, reference.id]) });
+  panTo(center.x + halfWidth + .10);
+  expect(meshes.filter(mesh => mesh.visible).map(mesh => mesh.userData.partId)).toEqual([shelf.id]);
+  expect(projectX(center.x)).toBeLessThan(-1);
+  const visibleRight = (projectX(box.max.x) + 1) * f.host.clientWidth / 2;
+  expect(visibleRight).toBeGreaterThan(100);
+  expect(number(), 'В видимой части широкой панели должен остаться её номер').toBeDefined();
+  expect(number()![1]).toBeGreaterThan(0);
+  expect(number()![1]).toBeLessThan(visibleRight);
+
+  const allPanels = { ...display, hidden: new Set<string>() };
+  f.viewer.setOptions(allPanels);
+  settle();
+  expect(number()).toBeUndefined();
+  f.viewer.setOptions({ ...allPanels, panelStyle: 'xray' });
+  settle();
+  expect(number()).toBeDefined();
+
+  panTo(box.max.x + halfWidth + .05);
+  expect(projectX(box.max.x)).toBeLessThan(-1);
+  expect(number()).toBeUndefined();
+});
+
+it('требует попадания луча в треугольник внутри обрезанных габаритов детали', () => {
+  const geometry = new T.BufferGeometry().setAttribute('position', new T.Float32BufferAttribute([
+    -3, -.25, 0, -2.8, -.25, 0, -3, .25, 0,
+    .2, 1.5, 0, .4, 1.5, 0, .2, 1.7, 0,
+  ], 3));
+  const mesh = new T.Mesh(geometry, new T.MeshStandardMaterial());
+  mesh.updateMatrixWorld();
+  const camera = new T.OrthographicCamera(-1, 1, 1, -1, .1, 10);
+  camera.position.z = 3;
+  camera.updateMatrixWorld();
+  const width = 390, height = 780;
+  const index = createViewerNumberOcclusion([{ id: 'cutout', mesh }]);
+  vi.spyOn(performance, 'now').mockReturnValue(0);
+  expect(index.prepareFrame()).toBe(true);
+  const clipped = index.clippedBounds('cutout', camera, width, height);
+  expect(clipped).toBeDefined();
+  const { left, top, right, bottom } = clipped!;
+  expect(index.visibleDepth('cutout', (left + right) / 2, (top + bottom) / 2, camera, width, height, false)).toBeUndefined();
+
+  camera.position.x = -2.95;
+  camera.updateMatrixWorld();
+  expect(index.visibleDepth('cutout', width / 2, height / 2, camera, width, height, false)).toEqual(expect.any(Number));
 });
 
 it.each([1, 300])('проверяет %i перекрытых номеров порциями и дорисовывает последние видимые', async shelfCount => {
