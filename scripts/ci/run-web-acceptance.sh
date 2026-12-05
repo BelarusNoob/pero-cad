@@ -5,6 +5,12 @@ image="$1"
 digest="$2"
 output="$3"
 suite="${4:-all}"
+postgres_pull=missing
+case "${5:-}" in
+  --postgres-preloaded) postgres_pull=never ;;
+  '') ;;
+  *) echo "Unknown PostgreSQL preparation option $5" >&2; exit 64 ;;
+esac
 case "$suite" in
   ai-planner) active_suites=(reference-images mobile-planner) ;;
   skp-scenes) active_suites=(skp-scenes-2017 skp-scenes-2026) ;;
@@ -109,7 +115,7 @@ chmod 700 "$tmp"
 printf '%s\n' "$invite" > "$tmp/invite"
 docker network create --internal "$network" >/dev/null
 docker network create "$ingress" >/dev/null
-docker run -d --name "$postgres" --network "$network" --network-alias postgres \
+docker run -d --pull "$postgres_pull" --name "$postgres" --network "$network" --network-alias postgres \
   -e POSTGRES_DB=pero_ci -e POSTGRES_USER=pero_ci -e POSTGRES_PASSWORD=isolated-ci \
   postgres:16-alpine >/dev/null
 wait_for postgres docker exec "$postgres" pg_isready -h 127.0.0.1 -U pero_ci -d pero_ci
