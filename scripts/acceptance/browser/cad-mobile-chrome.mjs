@@ -611,12 +611,21 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await selectViewerTab(tools, 'Проверка модели');
     await tools.getByText('Пропущенные обработки в 3D', { exact: true }).waitFor();
     await selectViewerTab(tools, 'Проект');
-    assert.equal(await tools.getByLabel('Редакция', { exact: true }).inputValue(), revisionId);
-    assert.equal(await tools.getByRole('link', { name: 'Скачать исходник', exact: true }).getAttribute('download'), 'Контрольные панели.b3d');
+    const revisionChoice = tools.getByLabel('Редакция', { exact: true });
+    assert.equal(await revisionChoice.inputValue(), revisionId);
+    assert.ok(await revisionChoice.evaluate(element => element.classList.contains('mantine-NativeSelect-input')),
+      'Выбор редакции использует NativeSelect Mantine.');
+    const downloadSource = tools.getByRole('link', { name: 'Скачать исходник', exact: true });
+    assert.equal(await downloadSource.getAttribute('download'), 'Контрольные панели.b3d');
+    assert.ok(await downloadSource.evaluate(element => element.classList.contains('mantine-Button-root')));
     await tools.getByRole('button', { name: 'Назначения сборщиков', exact: true }).waitFor();
     const commentsTrigger = tools.getByRole('button', { name: 'Комментарии', exact: true });
     const publication = tools.getByRole('region', { name: 'Обзор по ссылке', exact: true });
     const permission = publication.getByRole('checkbox', { name: 'Разрешить комментарии', exact: true });
+    const publishReview = publication.getByRole('button', { name: 'Опубликовать обзор', exact: true });
+    assert.ok(await publishReview.evaluate(element => element.classList.contains('mantine-Button-root')));
+    assert.ok(await permission.evaluate(element => element.classList.contains('mantine-Checkbox-input')));
+    assert.equal(await publication.getByRole('button', { name: 'Этапы проекта', exact: true }).count(), 0);
     await permission.setChecked(true);
     await commentsTrigger.click();
     const comments = tools.getByRole('dialog', { name: 'Комментарии', exact: true });
@@ -672,7 +681,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await page.keyboard.press('Escape');
     await mobileActions.waitFor({ state: 'hidden' });
     await quickHide.press('Enter');
-    await mobileBackThickness.focus();
+    await mobileBackThickness.click();
     await mobileBackThickness.and(page.locator(':focus')).waitFor();
     await page.setViewportSize({ width: 1440, height: 900 });
     await tools.waitFor();
@@ -735,18 +744,53 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     await retry.click();
     await readyModel(page);
     await selectViewerTab(tools, 'Проект');
-    await publication.getByText('Этапы проекта', { exact: true }).click();
+    const documentSettings = publication.getByRole('button', { name: 'Доступ к документам', exact: true });
+    const embedSettings = publication.getByRole('button', { name: 'Встраивание на сайт', exact: true });
+    const stagesSettings = publication.getByRole('button', { name: 'Этапы проекта', exact: true });
+    for (const section of [documentSettings, embedSettings, stagesSettings]) {
+      assert.equal(await section.getAttribute('aria-expanded'), 'false');
+      assert.ok(await section.evaluate(element => element.classList.contains('mantine-Accordion-control')));
+    }
+    await documentSettings.click();
+    const canDrawings = publication.getByRole('checkbox', { name: 'Разрешить скачивать чертежи', exact: true });
+    await canDrawings.check();
+    await embedSettings.click();
+    await publication.getByRole('button', { name: 'Создать код встраивания', exact: true }).waitFor();
+    assert.equal(await documentSettings.getAttribute('aria-expanded'), 'true', 'Разделы настроек открываются независимо.');
+    assert.ok(await canDrawings.isChecked());
+    await stagesSettings.click();
     const stage = publication.getByLabel('Название этапа', { exact: true });
     const stageComment = publication.getByLabel('Комментарий к этапу', { exact: true });
     await stage.fill('Согласование материалов');
     await stageComment.fill('Выбрали фанеру.');
-    await page.setViewportSize({ width: 390, height: 844 });
+    const stagePhoto = { name: 'этап.png', mimeType: 'image/png',
+      buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rboAAAAASUVORK5CYII=', 'base64') };
+    await publication.locator('input[type="file"]').setInputFiles(stagePhoto);
+    await stagesSettings.click();
+    assert.equal(await stagesSettings.getAttribute('aria-expanded'), 'false');
+    await stagesSettings.click();
+    await publication.getByText(stagePhoto.name, { exact: true }).waitFor();
+    await page.setViewportSize({ width: 320, height: 780 });
     await tools.waitFor({ state: 'hidden' });
     await page.getByRole('button', { name: 'Действия модели', exact: true }).click();
-    const stageSummary = mobileActions.getByText('Этапы проекта', { exact: true });
-    assert.ok(await stageSummary.evaluate(element => element.closest('details').open), 'При смене ширины открытый этап остаётся развёрнут.');
+    await fitPage(page, 320);
+    const mobileRevision = mobileActions.getByLabel('Редакция', { exact: true });
+    assert.equal(await mobileRevision.inputValue(), revisionId);
+    assert.ok(await mobileRevision.evaluate(element => element.offsetHeight >= 44));
+    const stageSummary = mobileActions.getByRole('button', { name: 'Этапы проекта', exact: true });
+    assert.equal(await stageSummary.getAttribute('aria-expanded'), 'true', 'При смене ширины открытый этап остаётся развёрнут.');
+    assert.ok(await mobileActions.getByRole('checkbox', { name: 'Разрешить скачивать чертежи', exact: true }).isChecked(),
+      'Мобильные настройки сохраняют черновик прав скачивания.');
     assert.equal(await mobileActions.getByLabel('Название этапа', { exact: true }).inputValue(), 'Согласование материалов');
     assert.equal(await mobileActions.getByLabel('Комментарий к этапу', { exact: true }).inputValue(), 'Выбрали фанеру.');
+    const selectedPhoto = mobileActions.getByText(stagePhoto.name, { exact: true });
+    await selectedPhoto.waitFor();
+    if (screenshotDir) {
+      await mobileActions.getByRole('button', { name: 'Доступ к документам', exact: true }).scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(screenshotDir, 'publication-settings-320.png'), animations: 'disabled' });
+      await selectedPhoto.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(screenshotDir, 'publication-stage-draft-320.png'), animations: 'disabled' });
+    }
     await page.keyboard.press('Escape');
     await mobileActions.waitFor({ state: 'hidden' });
     await page.setViewportSize({ width: 1440, height: 900 });

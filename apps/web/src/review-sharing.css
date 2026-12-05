@@ -1,43 +1,45 @@
-.cad-share-settings {
+.cad-share-settings:first-child {
   border-top: 1px solid var(--line);
 }
 
-.cad-share-settings > summary {
-  width: fit-content;
-  padding-block: 8px;
-  cursor: pointer;
-  font-weight: 650;
+.cad-share-settings :is(.mantine-Accordion-control, .mantine-Accordion-content) {
+  padding-inline: var(--mantine-spacing-xs);
 }
 
-.cad-share-settings-body {
-  display: grid;
-  gap: 7px;
-  padding-block-end: 8px;
+.cad-share-settings .mantine-Accordion-control {
+  font-weight: 600;
 }
 
-.cad-share-embed-field {
-  display: grid;
-  gap: 5px;
+.cad-share .mantine-Button-root {
+  max-inline-size: 100%;
+  min-block-size: var(--button-height);
+  block-size: auto;
 }
 
-.cad-share-embed-field textarea {
-  width: min(100%, 520px);
-  min-height: 70px;
-  resize: vertical;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--bg);
-  color: var(--text);
-  padding: 7px 10px;
+.cad-share .mantine-Button-label {
+  white-space: normal;
+  text-align: start;
 }
 
-@media (max-width: 47.99375em) {
-  .cad-share-settings > summary,
-  .cad-share-settings .cad-share-option {
-    min-height: 44px;
+.cad-share-link-field {
+  flex: 1 1 15rem;
+  min-inline-size: 0;
+  max-inline-size: 32rem;
+}
+
+.cad-share-option .mantine-Checkbox-body { align-items: center; }
+.cad-share-option .mantine-Checkbox-label {
+  display: flex;
+  align-items: center;
+  min-block-size: 32px;
+}
+
+@media (max-width: 47.99375em), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
+  .cad-share :is(.mantine-Accordion-control, .mantine-Button-root, .mantine-Checkbox-label, .mantine-Input-input) {
+    min-block-size: 44px;
   }
 
-  .cad-share-settings > summary {
-    align-content: center;
+  .cad-share :is(input, textarea).mantine-Input-input {
+    font-size: max(16px, 1rem);
   }
 }

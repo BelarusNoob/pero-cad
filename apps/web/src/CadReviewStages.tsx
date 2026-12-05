@@ -1,4 +1,4 @@
-import { Alert, Button, FileInput, Stack, Text, Textarea, TextInput } from '@mantine/core';
+import { Accordion, Alert, Button, FileInput, List, Stack, Text, Textarea, TextInput } from '@mantine/core';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { actionKey, ApiError, errorText, unconfirmedResponse } from './api';
@@ -125,43 +125,50 @@ export function CadReviewStages({ projectId, reviewId, prefillLibraryPrice, bloc
   }
 
   const disabled = busy || blocked;
-  return <details className="cad-share-settings" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>Этапы проекта</summary>
-    <div className="cad-share-settings-body cad-stage-settings">
-      {open && !snapshot && !readError && <p className="muted" role="status">Загружаем этапы…</p>}
-      {readError && <Alert color="red" role="alert">
-        <Text size="sm">{readError}</Text>
-        <Button type="button" variant="subtle" disabled={disabled} onClick={() => setRefresh(value => value + 1)}>Обновить</Button>
-      </Alert>}
-      {snapshot && <>
-        <form className="pero-access-form" method="post" onSubmit={event => { void publish(event); }}>
-          <TextInput label="Название этапа" value={label} onChange={event => setLabel(event.target.value)} maxLength={120}
-            required withAsterisk={false} disabled={disabled} />
-          <Textarea label="Комментарий к этапу" value={comment} onChange={event => setComment(event.target.value)}
-            maxLength={2000} autosize minRows={2} maxRows={6} disabled={disabled} />
-          <CadPriceInput value={price} onChange={value => { priceEdited.current = true; setPrice(value); }} disabled={disabled} />
-          <FileInput label="Фото этапа" placeholder="Выберите фото" description="PNG или JPEG до 8 МиБ" accept="image/png,image/jpeg,.png,.jpeg,.jpg"
-            value={photo} onChange={setPhoto} disabled={disabled} error={photoError || undefined}
-            clearable clearButtonProps={{ 'aria-label': 'Убрать фото' }} />
-          {writeError && <Text size="sm" role="alert" className="form-error">{writeError}</Text>}
-          <Button type="submit" loading={busy} disabled={disabled || !label.trim() || !!photoError}>Опубликовать этап</Button>
-        </form>
-        {notice && <Text size="sm" role="status">{notice}</Text>}
-        <Stack gap={8}>
-          <Text component="h3" fw={650}>Опубликованные этапы</Text>
-          {snapshot.stages.length === 0 && <p className="muted">Опубликованных этапов пока нет.</p>}
-          {snapshot.stages.length > 0 && <ol className="cad-stage-list">
-            {[...snapshot.stages].sort((a, b) => b.sequence - a.sequence).map(item => <li key={item.id}>
-              <Text fw={600}>{item.label}</Text>
-              <Text size="sm" className="muted">Редакция {revisionNumber(item.revisionNumber)} · {fullDate(item.createdAt)}</Text>
-              {item.priceByn !== null && <Text size="sm">{money(item.priceByn as Decimal)}</Text>}
-              {item.comment && <Text size="sm" className="cad-stage-comment">{item.comment}</Text>}
-              {item.photo && <img src={cadReviewStagesApi.photoUrl(projectId, reviewId, item.id)} loading="lazy"
-                alt={`Фото этапа «${item.label}»`} />}
-            </li>)}
-          </ol>}
-        </Stack>
-      </>}
-    </div>
-  </details>;
+  return <Accordion className="cad-share-settings" order={3} transitionDuration={0} keepMountedMode="display-none"
+    value={open ? 'stages' : null} onChange={value => setOpen(value === 'stages')}>
+    <Accordion.Item value="stages">
+      <Accordion.Control>Этапы проекта</Accordion.Control>
+      <Accordion.Panel>
+        <div className="cad-stage-settings">
+          {open && !snapshot && !readError && <Text size="sm" c="dimmed" role="status">Загружаем этапы…</Text>}
+          {readError && <Alert color="red" role="alert">
+            <Text size="sm">{readError}</Text>
+            <Button type="button" variant="subtle" disabled={disabled} onClick={() => setRefresh(value => value + 1)}>Обновить</Button>
+          </Alert>}
+          {snapshot && <>
+            <form className="pero-access-form" method="post" onSubmit={event => { void publish(event); }}>
+              <TextInput label="Название этапа" value={label} onChange={event => setLabel(event.target.value)} maxLength={120}
+                required withAsterisk={false} disabled={disabled} />
+              <Textarea label="Комментарий к этапу" value={comment} onChange={event => setComment(event.target.value)}
+                maxLength={2000} autosize minRows={2} maxRows={6} disabled={disabled} />
+              <CadPriceInput value={price} onChange={value => { priceEdited.current = true; setPrice(value); }} disabled={disabled} />
+              <FileInput label="Фото этапа" placeholder="Выберите фото" description="PNG или JPEG до 8 МиБ" accept="image/png,image/jpeg,.png,.jpeg,.jpg"
+                value={photo} onChange={setPhoto} disabled={disabled} error={photoError || undefined}
+                clearable clearButtonProps={{ 'aria-label': 'Убрать фото' }} />
+              {writeError && <Text size="sm" role="alert" className="form-error">{writeError}</Text>}
+              <Button type="submit" loading={busy} disabled={disabled || !label.trim() || !!photoError}>Опубликовать этап</Button>
+            </form>
+            {notice && <Text size="sm" role="status">{notice}</Text>}
+            <Stack gap="xs">
+              <Text component="h3" fw={650}>Опубликованные этапы</Text>
+              {snapshot.stages.length === 0 && <Text size="sm" c="dimmed">Опубликованных этапов пока нет.</Text>}
+              {snapshot.stages.length > 0 && <List type="ordered" role="list" className="cad-stage-list" listStyleType="none">
+                {[...snapshot.stages].sort((a, b) => b.sequence - a.sequence).map(item => <List.Item key={item.id}>
+                  <Text component="span" display="block" fw={600}>{item.label}</Text>
+                  <Text component="span" display="block" size="sm" c="dimmed">
+                    Редакция {revisionNumber(item.revisionNumber)} · {fullDate(item.createdAt)}
+                  </Text>
+                  {item.priceByn !== null && <Text component="span" display="block" size="sm">{money(item.priceByn as Decimal)}</Text>}
+                  {item.comment && <Text component="span" display="block" size="sm" className="cad-stage-comment">{item.comment}</Text>}
+                  {item.photo && <img src={cadReviewStagesApi.photoUrl(projectId, reviewId, item.id)} loading="lazy"
+                    alt={`Фото этапа «${item.label}»`} />}
+                </List.Item>)}
+              </List>}
+            </Stack>
+          </>}
+        </div>
+      </Accordion.Panel>
+    </Accordion.Item>
+  </Accordion>;
 }
