@@ -87,7 +87,7 @@ export function PartTree({ scene, compact, selected, visible, hiddenParts, hidde
                 rightSection={active ? <Check size={14} aria-hidden="true" /> : !shown ? <EyeOff size={14} aria-hidden="true" /> : undefined}
                 onClick={event => { event.stopPropagation(); onSelect(item.part, event.currentTarget); }}>
                 <span className="part-tree-item">
-                  <small id={numberId} className="part-tree-number">№{item.number}</small>
+                  <small id={numberId} className="part-tree-number" title={`№${item.number}`}>№{item.number}</small>
                   <span>{item.part.name}</span>
                 </span>
               </Button>

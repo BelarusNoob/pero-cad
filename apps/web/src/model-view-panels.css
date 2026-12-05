@@ -128,7 +128,15 @@
   overflow-wrap: anywhere;
 }
 .part-tree-item > span { min-inline-size: 0; }
-.part-tree-number { flex: none; max-inline-size: min(40%, 12ch); color: var(--muted); font-variant-numeric: tabular-nums; }
+.part-tree-number {
+  flex: none;
+  max-inline-size: 12ch;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .part-tree-visibility {
   display: grid;
   inline-size: var(--part-tree-action-size);

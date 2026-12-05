@@ -9,8 +9,8 @@ const projectId = 'c0bf0779-3e2e-4323-bf98-a619f31d634f';
 const revisionId = '15bc3d01-f0a4-4d27-988e-522de7ebb0b9';
 const projectPath = `/api/web/cad/projects/${projectId}`;
 const revisionPath = `${projectPath}/revisions/${revisionId}`;
-const parts = ['left', 'right'].map((partId, index) => ({ partId, number: `${index + 1}`,
-  name: index ? 'Правая панель' : 'Левая панель', materialName: 'Фанера', sizeMm: [620, 400, index ? 3 : 18], bent: false,
+const parts = ['left', 'right'].map((partId, index) => ({ partId, number: index ? '2' : '17',
+  name: index ? 'Правая панель' : 'З.с.', materialName: 'Фанера', sizeMm: [620, 400, index ? 3 : 18], bent: false,
   edges: [{ index: 0, lengthMm: 620 }] }));
 const failedRevisionError = 'Не удалось прочитать B3D. Проверка B3D — неверный заголовок BZ85.';
 
@@ -63,7 +63,8 @@ async function installReadOnlyFixture(context, base, failedRevision = false) {
     importWarnings: [{ code: 'UNSUPPORTED_B3D_MACHINING', partId: 'left', count: 1 }],
     motions: [{ id: 'left-drawer', label: 'Ящик', kind: 'drawer', base: 0,
       tracks: [{ type: 'slide', partIds: ['left'], offset: [0, 0, 120] }] }],
-    panels: parts.map((part, index) => ({ id: part.partId, name: part.name, role: index ? 'back_panel' : 'facade', moduleId: 'm',
+    panels: parts.map((part, index) => ({ id: part.partId, name: part.name, sourcePartNumber: part.number,
+      role: index ? 'back_panel' : 'facade', moduleId: 'm',
       groupId: `${part.partId}-block`, materialId: index ? 'back' : board,
       plane: 'xy', min: [index * 650, 0, 0], max: [index * 650 + part.sizeMm[0], part.sizeMm[1], part.sizeMm[2]], holes: [], edges: [] })) };
   const project = { id: projectId, name: scene.name, kind: 'import', status: failedRevision ? 'failed' : 'ready', updatedAt,
@@ -363,7 +364,7 @@ async function checkDesktopWorkspace(browser, base, screenshotDir) {
     assert.equal(await expandBlock.getAttribute('aria-expanded'), 'false');
     await leftPart.waitFor({ state: 'hidden' });
     const treeSearch = partTree.getByLabel('Поиск деталей', { exact: true });
-    await treeSearch.fill('№1');
+    await treeSearch.fill('№17');
     await leftPart.waitFor();
     assert.equal(await collapseBlock.isDisabled(), true, 'Поиск раскрывает пути к результатам.');
     assert.equal(await partTree.getByRole('button', { name: parts[1].name, exact: true }).count(), 0);
@@ -885,6 +886,13 @@ try {
     mobileVisibility.locator('xpath=ancestor::label[1]').boundingBox()]);
   assert.ok(targets.every(box => box && box.width >= 44 && box.height >= 44),
     'Раскрытие, выбор и видимость имеют собственные зоны касания не меньше 44 × 44 px.');
+  const numberFit = await mobileName.locator('.part-tree-number').evaluate(number => {
+    const text = document.createRange();
+    text.selectNodeContents(number);
+    return { text: number.textContent, lines: new Set([...text.getClientRects()].map(box => box.top)).size,
+      fits: number.scrollWidth <= number.clientWidth };
+  });
+  assert.deepEqual(numberFit, { text: '№17', lines: 1, fits: true }, 'Короткий номер помещается целиком в одной строке.');
   await mobileToggle.tap();
   await mobileName.waitFor({ state: 'hidden' });
   await mobileBlock.getByRole('button', { name: 'Раскрыть Левый блок', exact: true }).tap();
