@@ -28,8 +28,25 @@ pub fn decode(bytes: &[u8]) -> Result<Model> {
     let supported = match container {
         Container::Stream => matches!(major, Some(3..=8 | 13..=20)),
         Container::Zip => {
+            let revision = model.revision.map(|value| value.0);
+            // SketchUp открывает контрольный ZIP 26.2 с нулевой служебной ревизией и заголовком 17.
+            let known_zero_revision = revision == Some(0)
+                && model.version == "{26.2.0}"
+                && model.diagnostics.iter().any(|entry| {
+                    matches!(
+                        entry,
+                        Diagnostic::RevisionMismatch {
+                            meta: 0,
+                            header: 17
+                        }
+                    )
+                })
+                && !model
+                    .diagnostics
+                    .iter()
+                    .any(|entry| matches!(entry, Diagnostic::MalformedMeta { .. }));
             matches!(major, Some(21..=27))
-                && matches!(model.revision.map(|value| value.0), Some(17 | 18))
+                && (matches!(revision, Some(17 | 18)) || known_zero_revision)
         }
         Container::Unknown => false,
     };
