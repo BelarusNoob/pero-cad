@@ -172,13 +172,11 @@ svg { flex-shrink: 0; }
 .view-tools .viewer-tool { gap: 6px; }
 .viewer-popover { position: absolute; top: 54px; right: 11px; width: 180px; z-index: 4; background: var(--surface); padding: 9px; border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 10px 27px var(--shadow); }
 .viewer-popover h3 { font-size: 12px; padding: 4px 5px 8px; font-weight: 700; }
-.viewer-popover.part-context { width: min(214px, calc(100% - 16px)); z-index: 5; right: auto; padding: 5px; }
-.part-context h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; padding: 5px 6px 7px; }
-.part-context button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 33px; text-align: left; padding: 5px 7px; background: transparent; border-radius: 5px; font-size: 13px; }
-.part-context button:hover, .part-context button:focus-visible { background: var(--hover); color: var(--text); }
-.part-context button svg { color: var(--accent-ink); }
+.part-context-anchor { position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px; pointer-events: none; }
+.part-context { overflow: auto; overscroll-behavior: contain; }
+.part-context-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .movement-warning { display: flex; align-items: flex-start; gap: 6px; color: var(--warning); line-height: 1.42; font-size: 11px; }
-.part-context .movement-warning { margin: 4px 3px 2px; padding: 6px 3px 2px; border-top: 1px solid var(--line-strong); }
+.part-context .movement-warning { padding: 4px 8px; }
 .movement-warnings { position: absolute; z-index: 2; top: 57px; right: 11px; width: min(275px, calc(100% - 22px)); max-height: min(20%, 100px); margin: 0; padding: 7px 8px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 7px; box-shadow: 0 4px 12px var(--shadow); }
 .movement-warnings .movement-warning + .movement-warning { margin-top: 6px; }
 .viewer-popover.part-popover { top: auto; bottom: 39px; left: 11px; right: auto; width: min(290px, calc(100% - 22px)); }
@@ -438,10 +436,6 @@ svg { flex-shrink: 0; }
 .stack-form label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 12.5px; }
 .stack-form input, .stack-form select { width: 100%; min-height: 41px; padding: 8px 10px; border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); border-radius: 7px; }
 .stack-form .primary { align-self: flex-end; }
-.motion-settings > p { font-size: 12.5px; }
-.motion-settings .cad-actions { justify-content: flex-end; }
-.motion-vector-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; padding: 0; border: 0; min-width: 0; }
-.motion-vector-fields legend { margin-bottom: 5px; font-size: 12.5px; }
 .form-error { margin-top: 6px; color: var(--error); font-size: 12px; overflow-wrap: anywhere; }
 .team-access { min-height: 100dvh; display: grid; place-items: center; background: var(--bg); padding: 20px; }
 .team-access-card { width: min(100%, 384px); padding: 28px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; }
@@ -510,7 +504,7 @@ svg { flex-shrink: 0; }
 @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2.9s; } }
 
 @media (pointer: coarse) {
-  .part-context button { min-height: 43px; }
+  .part-context [data-menu-item] { min-height: 44px; }
   .chat-model-option { min-height: 43px; }
   .dimension-review-actions .button, .dimension-review-prepare { min-height: 43px; }
   .viewport-help svg, .viewport-help span:not(.touch-help) { display: none; }

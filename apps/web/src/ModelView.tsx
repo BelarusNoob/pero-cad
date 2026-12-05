@@ -59,7 +59,7 @@ const panelTitles = { groups: 'Видимость групп', parts: 'Дета�
 const noFastenerHighlight: readonly string[] = [];
 const noRulerPoints: readonly ViewerMeasurementPoint[] = [];
 const noMarkedParts: ReadonlySet<string> = new Set();
-type Menu = keyof typeof panelTitles | ViewerPick;
+type Menu = keyof typeof panelTitles | (ViewerPick & { opener?: HTMLElement | null });
 type HideSelection = { kind: 'parts' | 'groups'; ids: Set<string> };
 type PanelAreaTotal = ReturnType<typeof summarizePanelArea>;
 type PlacementStatus = Pick<PlacementHint, 'valid' | 'wallId'> & { label: string };
@@ -83,7 +83,7 @@ export type CompactWorkspaceActions = Partial<Record<'drawings' | 'project' | 'a
 
 export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
-  onMotionSettings, nativeMotionRead, nativeCameraRead, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
+  nativeMotionRead, nativeCameraRead, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
   roomVisibilityMode = 'environment', allowEmptyScene = false, initialView = 'iso', focusPartId, focusPartKey, compactWorkspace = false,
   initialDimensions = true, viewportActions, fallbackActions, compactActions,
 }: {
@@ -94,7 +94,6 @@ export default function ModelView({
   initialDimensions?: boolean;
   reviewAppearance?: { textures: ReadonlyMap<string, ReviewSurfaceTexture>; onEdit?: (part: Part) => void };
   reviewComment?: { onCreate?: (part: Part, view: ReviewCamera) => void; active?: { key: string; partId: string; view: ReviewCamera } };
-  onMotionSettings?: (part: Part, motionId?: string) => void;
   nativeMotionRead?: NativeSourceRead;
   nativeCameraRead?: NativeSourceRead;
   onPartPick?: (part: Part | undefined) => void;
@@ -354,7 +353,7 @@ export default function ModelView({
       setMenu(undefined);
       return;
     }
-    setMenu({ id: pick.id, point: pick.point, touch: false });
+    setMenu({ id: pick.id, point: pick.point, touch: false, opener: cameraHost.current });
   };
   // Обычный клик. Пока открыта панель декоров, клик по детали тоже меняет цель:
   // подсветка выбранной детали скрыла бы предпросмотр текстуры.
@@ -378,7 +377,7 @@ export default function ModelView({
       ? mechanismByPart.get(pick.id) : undefined;
     const doubleTap = motion && pick?.previousPartId && mechanismByPart.get(pick.previousPartId)?.id === motion.id;
     if (motion && doubleTap) toggle(motion);
-    else setMenu(pick);
+    else setMenu(pick && { ...pick, opener: cameraHost.current });
     onPartPick?.(pick ? parts.find(part => part.id === pick.id) : undefined);
     return motion !== undefined && !doubleTap;
   };
@@ -600,7 +599,7 @@ export default function ModelView({
     }
     function outside(event: PointerEvent) {
       if (!(event.target instanceof Element) ||
-        !event.target.closest('.viewer-popover, .viewport-toolbar, .view-segment, .viewer-compact-actions, .viewer-quick-actions, .details-button')) setMenu(undefined);
+        !event.target.closest('.viewer-popover, .part-context, .viewport-toolbar, .view-segment, .viewer-compact-actions, .viewer-quick-actions, .details-button')) setMenu(undefined);
     }
     window.addEventListener('keydown', close);
     window.addEventListener('pointerdown', outside, true);
@@ -699,7 +698,10 @@ export default function ModelView({
     setMenu(undefined);
     if (menu === 'groups') layersButton.current?.focus({ preventScroll: true });
     if (menu === 'tools') toolsButton.current?.focus({ preventScroll: true });
-    if (menu === 'parts' || (typeof menu === 'object' && !menu.touch)) detailsButton.current?.focus({ preventScroll: true });
+    if (menu === 'parts') detailsButton.current?.focus({ preventScroll: true });
+    if (typeof menu === 'object' && !menu.touch) {
+      (menu.opener?.isConnected ? menu.opener : cameraHost.current)?.focus({ preventScroll: true });
+    }
   }
 
   function closeDesktopHide() {
@@ -969,16 +971,19 @@ export default function ModelView({
     setMenu(previous => typeof previous === 'object' && environmentIds.has(previous.id) ? undefined : previous);
   }
 
-  function selectTreePart(item: Part) {
+  function selectTreePart(item: Part, opener: HTMLButtonElement) {
     if (!visibleParts.has(item.id)) return;
     if (areaActive) { togglePanelArea(item.id); return; }
     if (hideSelection) { markForHiding(item.id); return; }
     setSelected(item.id);
     onPartPick?.(item);
+    const viewport = cameraHost.current;
     const tree = desktopTreePanel.current;
-    setMenu({ id: item.id, touch: false, point: tree
-      ? [tree.offsetLeft + tree.offsetWidth, tree.offsetTop]
-      : [12, (cameraHost.current?.clientHeight ?? 200) - 22] });
+    const bounds = viewport?.getBoundingClientRect();
+    const row = tree && opener.getBoundingClientRect();
+    setMenu({ id: item.id, touch: false, opener: tree ? opener : detailsButton.current, point: row && bounds
+      ? [row.right - bounds.left, row.top + row.height / 2 - bounds.top]
+      : [12, (viewport?.clientHeight ?? 200) - 22] });
   }
 
   function toggleWalls() {
@@ -1458,12 +1463,6 @@ export default function ModelView({
       </div>}
       {typeof menu === 'object' && menuPart && <PartActions part={menuPart} point={menu.point} touch={menu.touch} compact={compact} motion={menuMechanism}
         warning={menuMechanism && warnings.get(menuMechanism.id)} open={!!menuMechanism && isOpen(menuMechanism)} onHide={() => hidePart(menuPart.id)} onToggle={() => { if (menuMechanism) toggle(menuMechanism); }}
-        onMotionSettings={onMotionSettings && (() => {
-          setMenu(undefined);
-          setSelected(menuPart.id);
-          focusViewport();
-          onMotionSettings(menuPart, menuMechanism?.id);
-        })}
         onPlannerSettings={mayEditBlock ? () => { setMenu(undefined); setSelected(menuPart.id); plannerPartSettings?.onEdit(menuPart); } : undefined}
         onMaterial={mayEditMaterial ? () => editMaterial(menuPart) : undefined}
         onComment={reviewComment?.onCreate ? () => commentOnPart(menuPart) : undefined} />}
