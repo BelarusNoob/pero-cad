@@ -20,10 +20,8 @@ export interface PlannerAiProposal {
   inferences?: PlannerAiInference[];
 }
 
-export type PlannerAiReply = PlannerAiProposal | {
-  kind: 'clarify';
+export type PlannerAiReply = PlannerAiProposal | (import('./clarification.js').PlannerClarification & {
   baseRevisionId: string;
-  message: string;
   inference?: PlannerAiInference;
   inferences?: PlannerAiInference[];
-};
+});

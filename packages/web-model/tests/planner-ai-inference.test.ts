@@ -31,6 +31,26 @@ const system = (call: ModelCall) => (call.messages[0] as { content: string }).co
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe('Разбор ИИ-команд конструктора', () => {
+  it('передаёт вопросы, причины выбора и вариант без догадок о размерах', async () => {
+    const clarify = { kind: 'clarify', message: 'Уточните размещение шкафа.', questions: [
+      { question: 'У какой стены поставить шкаф?', options: [
+        { label: 'У задней', description: 'Останется свободен проход к окну.', recommended: true },
+        { label: 'У правой', description: 'Шкаф будет ближе ко входу.' },
+      ] },
+      { question: 'Какой нужен отступ от угла в мм?' },
+    ] };
+    const invoke = vi.fn(async (_: ModelCall) => reply(clarify));
+    await expect(inferPlannerCommands(input, invoke)).resolves.toEqual(clarify);
+    expect(system(invoke.mock.calls[0][0])).toContain('questions');
+    expect(invoke).toHaveBeenCalledTimes(1);
+    for (const questions of [[], Array(4).fill(clarify.questions[0]),
+      [{ question: 'Размер?', options: [{ label: '  ', description: 'Пример' }] }],
+      [{ question: 'Размер?', commands: resize.commands }]]) {
+      await expect(inferPlannerCommands(input, async () => reply({ ...clarify, questions })))
+        .rejects.toMatchObject({ code: 'MODEL_INVALID' });
+    }
+  });
+
   it('передаёт точные текущие габариты, косую стену, выбранную деталь и версии каталога', async () => {
     const invoke = vi.fn(async (_: ModelCall) => reply(resize));
     await expect(inferPlannerCommands(input, invoke)).resolves.toEqual(resize);

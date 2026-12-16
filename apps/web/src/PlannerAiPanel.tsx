@@ -1,15 +1,19 @@
 import { ActionIcon, Alert, Button, Group, List, Paper, Stack, Text, Textarea } from '@mantine/core';
 import { Sparkles, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent, ReactNode } from 'react';
-import type { PlannerAiProposal, PlannerAiReply } from '../../../packages/web-model/src/planner-ai-types';
+import type { ReactNode } from 'react';
+import type { PlannerAiProposal, PlannerAiReply, PlannerAiSelection } from '../../../packages/web-model/src/planner-ai-types';
 import { ApiError, errorText } from './api';
+import { ClarificationDialog, continueInstruction } from './ClarificationDialog';
+import { readQuestionDraft, saveQuestionDraft } from './question-draft';
 import type { SessionExpired } from './use-cad-read';
 import './planner-ai-panel.css';
 
 export interface PlannerAiPanelProps {
   proposal?: PlannerAiProposal;
   baseRevisionId: string;
+  contextKey?: string;
+  selection?: PlannerAiSelection;
   request(instruction: string, signal: AbortSignal): Promise<PlannerAiReply>;
   onPreview(proposal: PlannerAiProposal | undefined): void;
   onApply(proposal: PlannerAiProposal): Promise<boolean | void>;
@@ -25,6 +29,7 @@ export interface PlannerAiPanelProps {
 
 const previewExpired = 'Срок предложения истёк. Запросите новое.';
 const maxInstructionLength = 8000;
+type Clarification = Extract<PlannerAiReply, { kind: 'clarify' }>;
 
 function wellFormedProposal(proposal: PlannerAiProposal) {
   return typeof proposal.id === 'string' && !!proposal.id && typeof proposal.expiresAt === 'string' &&
@@ -40,10 +45,16 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
   const { proposal, baseRevisionId, request, onPreview, onApply, onClose, blockedReason, selectedLabel, applying,
     previewReady = true, attachmentSlot } = props;
   const titleId = useId(), instructionId = useId(), summaryId = useId();
-  const [instruction, setInstruction] = useState('');
+  const draftId = 'planner:' + baseRevisionId;
+  const [saved] = useState(() => {
+    const data = readQuestionDraft<{context?: string; instruction: string; question: Clarification}>(draftId);
+    if (data && data.context === props.contextKey && data.question?.baseRevisionId === baseRevisionId) return data;
+  });
+  const [instruction, setInstruction] = useState(saved?.instruction ?? '');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [clarification, setClarification] = useState('');
+  const [clarification, setClarification] = useState<Clarification | undefined>(saved?.question);
+  const context = useRef(props.contextKey);
   const [error, setError] = useState('');
   const pending = useRef<{ controller: AbortController; baseRevisionId: string }>(undefined);
   const committing = useRef<PlannerAiProposal>(undefined);
@@ -73,9 +84,20 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
     if (previousRevision.current === baseRevisionId) return;
     previousRevision.current = baseRevisionId;
     if (pending.current?.baseRevisionId !== baseRevisionId) cancelRequest();
-    setClarification('');
+    setClarification(undefined);
     setError('');
   }, [baseRevisionId]);
+
+  useEffect(() => {
+    if (context.current !== props.contextKey) {
+      context.current = props.contextKey;
+      setClarification(undefined);
+      return;
+    }
+    if (clarification && clarification.baseRevisionId === baseRevisionId)
+      saveQuestionDraft(draftId, { context: props.contextKey, selection: props.selection, instruction, question: clarification });
+    else if (!loading) saveQuestionDraft(draftId);
+  }, [props.contextKey, clarification, instruction, draftId, baseRevisionId, loading]);
 
   useEffect(() => {
     if (blockedReason) cancelRequest();
@@ -119,15 +141,16 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
     } else setError(errorText(failure));
   }
 
-  async function ask(event: FormEvent) {
-    event.preventDefault();
-    const text = instruction.trim();
-    if (!text || text.length > maxInstructionLength || pending.current || committing.current || blockedReason || applying) return;
+  async function ask(text: string) {
+    if (text.length > maxInstructionLength) {
+      setError('Задание с ответами превышает 8 000 символов. Сократите текст команды и повторите запрос.');
+      return;
+    }
+    if (!text || pending.current || committing.current || blockedReason || applying) return;
     const flight = { controller: new AbortController(), baseRevisionId };
     pending.current = flight;
     setLoading(true);
     setError('');
-    setClarification('');
     onPreview(undefined);
     try {
       const reply = await request(text, flight.controller.signal);
@@ -135,11 +158,17 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
           latest.current.blockedReason || latest.current.applying) return;
       if (!reply || typeof reply !== 'object') throw new Error('ИИ вернул неполное предложение.');
       if (reply.baseRevisionId !== baseRevisionId) throw new ApiError(409, 'Предложение относится к другой редакции.');
-      if (reply.kind === 'clarify' && typeof reply.message === 'string' && reply.message.trim()) setClarification(reply.message);
+      if (reply.kind === 'clarify' && typeof reply.message === 'string' && reply.message.trim()) {
+        setInstruction(text);
+        setClarification(reply);
+      }
       else if (reply.kind === 'proposal' && wellFormedProposal(reply)) {
+        setInstruction(text);
+        setClarification(undefined);
         if (Date.parse(reply.expiresAt) <= Date.now()) setError(previewExpired);
         else latest.current.onPreview(reply);
       } else throw new Error('ИИ вернул неполное предложение.');
+      saveQuestionDraft('answers:' + draftId);
     } catch (failure) {
       if (pending.current === flight && !flight.controller.signal.aborted && latest.current.baseRevisionId === baseRevisionId) report(failure);
     } finally {
@@ -191,7 +220,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
   return <Paper component="aside" className="planner-floating planner-ai-panel scrollable" p="sm" aria-labelledby={titleId}
     data-ai-state={busy ? 'applying' : loading ? 'loading' : active ? 'preview' : clarification ? 'clarify' : 'idle'}
     onKeyDown={event => {
-      if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+      if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.currentTarget.contains(event.target as Node)) {
         event.preventDefault();
         event.stopPropagation();
         close();
@@ -205,10 +234,13 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
     </Group>
     {selectedLabel && <Text size="sm" c="dimmed" className="planner-ai-note">Выбрано {selectedLabel}</Text>}
     {blockedReason && <Text size="sm" c="dimmed" className="planner-ai-note" role="status">{blockedReason}</Text>}
-    <Stack gap="xs" renderRoot={props => <form {...props} method="post" onSubmit={ask} />}>
+    <Stack gap="xs" renderRoot={props => <form {...props} method="post" onSubmit={event => {
+      event.preventDefault();
+      void ask(instruction.trim());
+    }} />}>
       <Textarea id={instructionId} label="Команда для ИИ" rows={3} maxLength={maxInstructionLength} value={instruction} disabled={loading || busy}
         placeholder="Например, размести шкаф вдоль задней стены"
-        onChange={event => { setInstruction(event.currentTarget.value); setError(''); setClarification(''); }}
+        onChange={event => { setInstruction(event.currentTarget.value); setError(''); setClarification(undefined); }}
         onKeyDown={event => {
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
             event.preventDefault();
@@ -225,7 +257,12 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
       </Group>
       {loading && <Text size="sm" c="dimmed" role="status">Готовим предложение…</Text>}
     </Stack>
-    {clarification && <Alert className="planner-ai-clarification" role="status">{clarification}</Alert>}
+    {clarification && <Stack gap="xs" className="planner-ai-clarification">
+      <Text size="sm" role="status">{clarification.message}</Text>
+      <ClarificationDialog key={instruction} draftId={draftId} questions={clarification.questions ?? [{ question: clarification.message }]}
+        disabled={loading || busy || !!blockedReason}
+        onAnswer={answers => void ask(continueInstruction(instruction, answers))} />
+    </Stack>}
     {error && <Alert color="red" role="alert">{error}</Alert>}
     {active && <Stack component="section" className="planner-ai-panel-proposal" aria-labelledby={summaryId} gap="xs">
       <Text component="h3" id={summaryId} size="sm" fw={650}>Предлагаемые изменения</Text>

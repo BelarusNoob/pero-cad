@@ -37,6 +37,7 @@ import { makeReviewImage } from './reference-preview.js';
 import { explicitEnvelope } from './dimensions.js';
 import { requestedCabinetEdit, verifyCabinetEdit } from './cabinet-edit.js';
 import { z } from 'zod';
+import { questionsSchema, questionInstructions, type ClarificationQuestion } from './clarification.js';
 import { createStepContext, furnitureTool as tool } from './model-steps.js';
 import {
   asksForInformation,
@@ -117,7 +118,7 @@ export interface WebTurnInput {
 export type WebTurnExecution = 'local-parameters' | 'fast-casework';
 export type WebTurnResult = (
   | { kind: 'answer'; text: string }
-  | { kind: 'clarify'; text: string; dimensionReview?: import('./dimension-review-types.js').DimensionReviewDraft;
+  | { kind: 'clarify'; text: string; questions?: ClarificationQuestion[]; dimensionReview?: import('./dimension-review-types.js').DimensionReviewDraft;
       pendingEdit?: import('./current-edit.js').PendingEdit;
       clarificationReference?: PhotoClarificationReference;
       dimensionPrompt?: { missing: ('width'|'height'|'depth'|'elevation'|'handleLength')[]; canEstimate: boolean } }
@@ -159,6 +160,7 @@ const edits = z
   })
   .strict();
 const reply = z.object({ text: z.string().trim().min(1).max(3000) }).strict();
+const clarification = reply.extend({ questions: questionsSchema.optional() });
 const resize = z
   .object({
     id: keyId,
@@ -458,8 +460,8 @@ const tools = [
   ),
   tool(
     'furniture_clarify',
-    'Задать конкретный вопрос, когда по фото или тексту невозможно определить существенный параметр.',
-    reply,
+    'Задать конкретный вопрос, когда по фото или тексту невозможно определить существенный параметр. ' + questionInstructions,
+    clarification,
   ),
   tool(
     'furniture_answer',
@@ -1583,7 +1585,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
         design?.wantsDesign &&
         (call.name === 'furniture_answer' || call.name === 'furniture_clarify')
       ) {
-        const { text } = reply.parse(args);
+        const { text } = (call.name === 'furniture_clarify' ? clarification : reply).parse(args);
         if (
           design.allowScaleEstimate &&
           call.name === 'furniture_clarify' &&
@@ -1610,11 +1612,8 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
         if (input.current) return await verifyUnchangedAppearance(input.current, checked);
         throw Error('Для визуальной сверки целевого изображения сначала предложи конструкцию CAD.');
       }
-      if (call.name === 'furniture_clarify' || call.name === 'furniture_answer')
-        return {
-          kind: call.name === 'furniture_clarify' ? 'clarify' : 'answer',
-          text: reply.parse(args).text,
-        };
+      if (call.name === 'furniture_clarify') return { kind: 'clarify', ...clarification.parse(args) };
+      if (call.name === 'furniture_answer') return { kind: 'answer', text: reply.parse(args).text };
       throw Error('Неизвестная операция.');
     } catch (e) {
       if (e instanceof AppearanceReviewError) throw e;

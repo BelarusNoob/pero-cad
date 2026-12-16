@@ -43,6 +43,9 @@ const handleRequest =
   'ручка для открытия ящика находится не ровно по середине, не по оси ящика, поставь ее ровно';
 
 it('завершает выбор после повторного чтения той же геометрии без ошибки и серии одинаковых запросов',async()=>{
+  const questions = [{question:'Какую опору переставить?',options:[
+    {label:'Левую',description:'Справа положение не изменится.'},
+    {label:'Правую',description:'Слева положение не изменится.'}]}];
   vi.stubEnv('OPENCODE_GO_API_KEY','test');
   const calls:string[][]=[];
   vi.stubGlobal('fetch',async (_url:unknown,init:RequestInit)=>{
@@ -53,11 +56,11 @@ it('завершает выбор после повторного чтения �
     const lookup=names.includes('furniture_features');
     return Response.json({choices:[{finish_reason:'tool_calls',message:{role:'assistant',tool_calls:[
       {id:'step-'+calls.length,type:'function',function:{name:lookup?'furniture_features':'furniture_clarify',
-        arguments:JSON.stringify(lookup?{}:{text:'Какую опору переставить — левую или правую?'})}},
+        arguments:JSON.stringify(lookup?{}:{text:'Какую опору переставить — левую или правую?',questions})}},
     ]}}]});
   });
   const r=await planWebTurn({current:round,history:[],images:[],text:'Переставь опору ближе к фасаду.'});
-  expect(r.kind).toBe('clarify');
+  expect(r).toMatchObject({kind:'clarify',questions});
   expect(calls.length).toBe(4);
   expect(calls.at(-1)).toContain('furniture_edit_objects');
   expect(calls.at(-1)).not.toContain('furniture_inspect');

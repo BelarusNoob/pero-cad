@@ -234,7 +234,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
             const attachmentId = reference && planImages[reference.image - 1]?.attachmentId;
             return { status: 'clarify', text: plan.text, execution,
               pendingEdit:plan.pendingEdit, pendingEditBase:plan.pendingEdit ? base?.id : undefined,
-              dimensionPrompt:plan.dimensionPrompt,
+              dimensionPrompt:plan.dimensionPrompt, questions: plan.questions,
               clarificationReference: reference && attachmentId ? {
                 attachmentId, label: reference.label, bounds: reference.bounds, imageSize: reference.imageSize,
               } : undefined,

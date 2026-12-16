@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { plannerClarification, questionInstructions, type PlannerClarification } from './clarification.js';
 import { callModel, type ProviderMessage } from './go.js';
 import { inferenceCancelled } from './inference-watchdog.js';
 import { plannerTemplates } from './planner-catalog.js';
@@ -12,19 +13,20 @@ import { modelError } from './spec.js';
 export type PlannerKitchenInferenceInput = { room: PlannerRoom; instruction: string; signal?: AbortSignal };
 export type PlannerKitchenAnswer =
   | { kind: 'kitchen'; layout: PlannerKitchenIntent }
-  | { kind: 'clarify'; message: string };
+  | PlannerClarification;
 
 const operation = 'planner_kitchen';
 const deadlineMs = 75_000;
 const modelAnswer = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('kitchen'), layout: plannerKitchenIntentSchema }).strict(),
-  z.object({ kind: z.literal('clarify'), message: z.string().trim().min(1).max(300).regex(/[а-яё]/iu) }).strict(),
+  plannerClarification,
 ]).refine(answer => answer.kind === 'clarify' || answer.layout.shape === 'straight' ||
   answer.layout.legs.every(leg => leg.offsetMm === undefined));
 
 const catalog = JSON.stringify(plannerTemplates.filter(item => plannerKitchenTemplateIds.has(item.id))
   .map(({ id, name, group, min, max }) => ({ id, name, group, min, max })));
 const instructions = [
+  questionInstructions,
   'Преобразуй просьбу пользователя в задание для параметрического конструктора кухни. Поддерживаются прямая (straight) и Г-образная (corner) кухни из каталога.',
   'Используй внутренние размеры сохранённой комнаты и проёмы. Ширина комнаты — длина стен back (задней) и front (передней), глубина — длина left (левой) и right (правой).',
   'Смещение offsetMm для проёмов и прямого ряда отсчитывается вдоль стены: back слева направо, left спереди назад, right сзади вперёд, front справа налево.',

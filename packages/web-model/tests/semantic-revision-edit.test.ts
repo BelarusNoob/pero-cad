@@ -105,13 +105,16 @@ describe('Смысловая транзакция правки сохранён�
     const saved = input('Здесь щит должен подходить вплотную.');
     const before = structuredClone(saved.current);
     const question = 'Узкая стойка должна примыкать к торцу вставки или к её лицевой плоскости?';
-    decide({kind:'clarify',missing:'joint',text:question});
+    const questions = [{question, options:[
+      {label:'К торцу',description:'Детали стыкуются боковыми поверхностями.'},
+      {label:'К лицевой плоскости',description:'Стойка частично закрывает вставку.'}]}];
+    decide({kind:'clarify',missing:'joint',text:question,questions});
     const result = await planSemanticRevision({...saved,revisionSources:true,
       history:[{role:'assistant',text:'Под щитом обсуждаем узкую стойку.'}],
       images:[{name:'reference.png',mimeType:'image/png',data:image,source:'project'},
         {name:'defect.png',mimeType:'image/png',data:image,source:'current'}],
     });
-    expect(result).toEqual({kind:'clarify',text:question});
+    expect(result).toEqual({kind:'clarify',text:question,questions});
     expect(saved.current).toEqual(before);
     expect(callModel).toHaveBeenCalledTimes(1);
     const user = callModel.mock.calls[0][0].messages[1] as {content: {text?:string;type:string}[]};

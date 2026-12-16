@@ -42,7 +42,7 @@ async function readEvidence<T>(result: Promise<T>, purpose: string) {
 export async function composePlannerVision({ name, snapshot, pages, instruction, selection, signal }: {
   name: string; snapshot: PlannerSnapshot; pages: readonly PreparedPage[]; instruction: string;
   selection: PlannerAiSelection; signal: AbortSignal;
-}, invoke: typeof callModel): Promise<{ kind: 'edited'; edit: Edited } | { kind: 'clarify'; message: string }> {
+}, invoke: typeof callModel): Promise<{ kind: 'edited'; edit: Edited } | import('../../../../packages/web-model/src/clarification.js').PlannerClarification> {
   const plan = pages.find(page => page.receipt.kind === 'room-plan');
   const diagram = pages.find(page => page.receipt.kind === 'furniture-diagram');
   const reference = pages.find(page => page.receipt.kind === 'reference');

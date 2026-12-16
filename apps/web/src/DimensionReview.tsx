@@ -1,4 +1,5 @@
-import { Camera, Check, LoaderCircle, Pencil, Ruler } from 'lucide-react';
+import { Camera, Check, LoaderCircle, Ruler } from 'lucide-react';
+import { ClarificationDialog } from './ClarificationDialog';
 import { useId } from 'react';
 import { quantity } from './format';
 import type { DimensionPrompt, DimensionReview, ReviewDimension, ReviewSubmission } from './types';
@@ -15,12 +16,13 @@ const requestedDimensions: Record<DimensionPrompt['missing'][number], string> = 
   width: 'Ширина', height: 'Высота', depth: 'Глубина', elevation: 'Высота установки от пола', handleLength: 'Длина ручек',
 };
 
-export function DimensionChoiceCard({ prompt, message, disabled, estimating, onEnter, onEstimate, onAttach }: {
+export function DimensionChoiceCard({ prompt, message, draftId, disabled, estimating, onEnter, onEstimate, onAttach }: {
   prompt: DimensionPrompt;
   message?: string;
   disabled: boolean;
   estimating: boolean;
-  onEnter: () => void;
+  draftId: string;
+  onEnter: (text: string) => void;
   onEstimate?: () => void;
   onAttach?: () => void;
 }) {
@@ -33,9 +35,9 @@ export function DimensionChoiceCard({ prompt, message, disabled, estimating, onE
     {message ? <p>{message}</p> : missing.length > 0 && <p>{missing.join(' · ')}</p>}
     {!onEstimate && prompt.missing.length === 1 && prompt.missing[0] === 'depth' && <p>Измерьте расстояние от лицевой плоскости фасада до задней стенки.</p>}
     <div className="dimension-review-actions">
-      <button type="button" className="button small primary" disabled={disabled} onClick={onEnter}>
-        <Pencil size={15} aria-hidden="true" />Ввести размер
-      </button>
+      {missing.length > 0 && <ClarificationDialog draftId={draftId} startOpen={false} disabled={disabled}
+        questions={missing.map(question => ({ question, unit: 'mm' }))}
+        onAnswer={answers => onEnter(answers.map(({ question, answer }) => question + ' ' + answer).join('\n'))} />}
       {onEstimate && <button type="button" className="button small secondary" disabled={disabled} onClick={onEstimate}>
         {estimating ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <Camera size={15} aria-hidden="true" />}
         Оценить по фото

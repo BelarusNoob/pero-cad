@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { plannerClarification, questionInstructions, type PlannerClarification } from './clarification.js';
 import { callModel } from './go.js';
 import type { ProviderMessage } from './go.js';
 import { inferenceCancelled } from './inference-watchdog.js';
@@ -22,7 +23,7 @@ export type PlannerResizeInput = {
 
 export type PlannerResizeAnswer =
   | { kind: 'resize'; blockId: string; before: PlannerDimensions; after: PlannerDimensions; blocks: PlannerBlockInstance[] }
-  | { kind: 'clarify'; message: string };
+  | PlannerClarification;
 
 const dimensionKeys = ['widthMm', 'heightMm', 'depthMm'] as const;
 const operation = 'planner_resize';
@@ -38,10 +39,11 @@ const modelAnswer = z.discriminatedUnion('kind', [
     dimensions: z.object({ widthMm: change.optional(), heightMm: change.optional(), depthMm: change.optional() })
       .strict().refine(value => dimensionKeys.some(key => value[key] !== undefined)),
   }).strict(),
-  z.object({ kind: z.literal('clarify'), message: z.string().trim().min(1).max(300) }).strict(),
+  plannerClarification.extend({ message: z.string().trim().min(1).max(300) }),
 ]);
 
 const resizeInstructions = [
+  questionInstructions,
   'Помоги изменить размеры одного выбранного кухонного блока. Пользователь уже выбрал блок в интерфейсе.',
   'Допустимы только явно запрошенные ширина (widthMm), высота (heightMm) и глубина (depthMm) блока.',
   'Отличай изменение высоты от поднимания блока и изменение глубины от его перемещения.',

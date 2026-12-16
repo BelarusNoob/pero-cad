@@ -16,6 +16,22 @@ const html = (override: Partial<PlannerAiPanelProps> = {}) => renderToStaticMark
   createElement(PlannerAiPanel, { ...props, ...override })));
 
 describe('Правая панель ИИ в 3D-конструкторе', () => {
+  it('восстанавливает выбор блока для отложенного уточнения только из прежней редакции', async () => {
+    const { restoreSelection } = await import('../../apps/web/src/question-draft.js');
+    const selected = {blockId:'sideboard',partId:'sideboard/front'};
+    expect(restoreSelection(selected, ['sideboard'], [])).toEqual(selected);
+    expect(restoreSelection(selected, ['other'], [])).toEqual({});
+    expect(restoreSelection({openingId:'window'}, [], ['window'])).toEqual({openingId:'window'});
+  });
+  it('сохраняет задание, вопрос и ответ при уточнении, не подставляет другие варианты', async () => {
+    const { continueInstruction } = await import('../../apps/web/src/ClarificationDialog.js');
+    const text = continueInstruction('Поставь тумбу.', [
+      { question: 'У какой стены?', answer: 'У правой' }, { question: 'Какой отступ?', answer: ' 350 мм ' },
+    ]);
+    expect(text).toBe('Поставь тумбу.\nУ какой стены? — У правой\nКакой отступ? — 350 мм');
+    expect(continueInstruction(text, [{question:'Цвет?',answer:'Дуб'}])).toBe(text+'\nЦвет? — Дуб');
+  });
+
   it('показывает свободную текстовую команду и выбранный объект без второго холста или файловой кнопки', () => {
     const markup = html();
     expect(markup).toContain('ИИ‑помощник');
