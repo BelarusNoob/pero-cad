@@ -96,6 +96,7 @@ export type Outcome =
       caseworkSource?: StoredCaseworkSource; compoundSource?: StoredCompoundSource; referenceSourceIds?: string[]; dimensionParentId?: string;
       artifactReview?: import('@bazis/web-model').ArtifactReview }
   | { status: 'clarify'; text: string; execution?: WebTurnExecution; dimensionPrompt?: DimensionPrompt;
+      questions?: import('../../../../packages/web-model/src/clarification.js').ClarificationQuestion[];
       clarificationReference?: StoredClarificationReference;
       pendingEdit?: import('@bazis/web-model').WebTurnInput['pendingEdit']; pendingEditBase?: string;
       dimensionReview?: { draft: DimensionReviewDraft; sourceIds: string[]; brief: string } }

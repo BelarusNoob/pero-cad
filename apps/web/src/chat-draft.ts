@@ -1,4 +1,5 @@
 import type { ChatSubmission } from './types';
+import { clearQuestionDrafts } from './question-draft';
 
 const storageKey = 'pero-chat-recovery-v1';
 const table = 'submissions';
@@ -138,6 +139,7 @@ export async function removeChatDraft(projectId: string, requestKey: string): Pr
 }
 
 export async function clearTabChatDrafts(): Promise<void> {
+  clearQuestionDrafts();
   try {
     const tabId = sessionStorage.getItem(storageKey)?.split('.')[0];
     sessionStorage.removeItem(storageKey);

@@ -25,4 +25,4 @@ export interface PlannerReferenceStyle {
 
 export type PlannerFurnitureVisionAnswer =
   | { kind: 'layout'; rows: PlannerMeasuredFurnitureRow[]; style?: PlannerReferenceStyle }
-  | { kind: 'clarify'; message: string };
+  | import('./clarification.js').PlannerClarification;

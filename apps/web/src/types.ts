@@ -253,6 +253,7 @@ export interface Message {
   dimensionReview?: DimensionReview;
   dimensionPrompt?: DimensionPrompt;
   clarificationReference?: ClarificationReference;
+  questions?: import('../../../packages/web-model/src/clarification').ClarificationQuestion[];
 }
 
 export interface ChatSubmission {

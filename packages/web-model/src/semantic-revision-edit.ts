@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { questionsSchema, questionInstructions } from './clarification.js';
 import { declaredSchemaPath } from './cad-schema-diagnostic.js';
 import { verifyCompoundAssemblyGeometry } from './compound-geometry.js';
 import { applyCompoundRevision, compoundRevisionOperationSchema } from './compound-revision-edit.js';
@@ -34,7 +35,7 @@ const reply = z.string().trim().min(1).max(900);
 
 export const semanticRevisionDecisionSchema = z.object({ decision:z.discriminatedUnion('kind', [
   patch,
-  z.object({ kind:z.literal('clarify'), missing:z.enum(['target','dimension','datum','joint','source','conflict']), text:reply }).strict(),
+  z.object({ kind:z.literal('clarify'), missing:z.enum(['target','dimension','datum','joint','source','conflict']), text:reply, questions:questionsSchema.optional() }).strict(),
   z.object({ kind:z.literal('answer'), text:reply }).strict(),
   z.object({ kind:z.literal('new-product'), quote:z.string().trim().min(8).max(500) }).strict(),
 ]) }).strict();
@@ -66,6 +67,7 @@ class RejectedRevisionPatch extends Error {
 
 const revisionTool = furnitureTool('furniture_plan_revision', 'Один законченный результат по текущему запросу к сохранённой модели.', semanticRevisionDecisionSchema);
 const system = [
+  questionInstructions,
   'Ты планировщик правок готовой мебели. Определи по смыслу текущего сообщения ровно одно решение: patch, clarify, answer или new-product.',
   'Рассматривай всю просьбу, включая несколько замечаний, синонимы, описания дефекта, указания «здесь» и ответы на предыдущие вопросы. Прежние сообщения разъясняют ссылки и ограничения, но не добавляют новых изменений сами по себе.',
   'Сопоставь утверждённый исходник, текущее вложение и опубликованную геометрию. Скриншот существующей модели служит свидетельством дефекта. Если пользователь передал новый эталон, следуй его прямому указанию.',
@@ -84,7 +86,7 @@ const system = [
 
 const jsonContract = [
   'Верни ровно один JSON-объект {"decision":{...}} без пояснений и Markdown. Бери одно значение kind. Имена ключей и строки заключай в двойные кавычки. Знак ? ниже означает необязательное поле и в JSON не пишется.',
-  'Варианты decision: {"kind":"answer","text":"…"}; {"kind":"clarify","missing":"target|dimension|datum|joint|source|conflict","text":"…"}; {"kind":"new-product","quote":"…"}; {"kind":"patch","compoundEdits"?:[],"orientationChecks"?:[],"objectEdits"?:{...}}. В patch нужен хотя бы один непустой раздел. В missing подставь одно значение.',
+  'Варианты decision: {"kind":"answer","text":"…"}; {"kind":"clarify","missing":"target|dimension|datum|joint|source|conflict","text":"…","questions"?:[]}; {"kind":"new-product","quote":"…"}; {"kind":"patch","compoundEdits"?:[],"orientationChecks"?:[],"objectEdits"?:{...}}. В patch нужен хотя бы один непустой раздел. В missing подставь одно значение.',
   'compoundEdits: до 12 записей {request,operation}. operation для поворота — {action:"rotateCasework",nodeId,angleDegrees}, угол кратен 90° и отличен от нуля, -270..270.',
   'operation для стыков — {action:"fitMemberToFaces",nodeId,scope?,constraints,replaceContacts?}. scope:"continuousMember" для целого ребра или опоры по их роли, когда допустима пригонка другого звена той же связанной конструкции; "selectedNode" для прямо указанной отдельной детали.',
   'constraints: 1..6 записей {kind:"contact"|"align",axis:"x"|"y"|"z",side:"min"|"max",targetId,targetSide:"min"|"max"}. В contact также допустимы targetSide:"nearest" и whenMissingFixedWall:"integrateStile" по указанному разрешению. replaceContacts: до 6 записей {nodeId,axis}.',
@@ -97,9 +99,6 @@ const jsonContract = [
   'Сегмент: {type:"line",start,end}, {type:"arc",start,end,center,clockwise}, либо {type:"circle",center,radius}; точки — [u,v]. addHole {hole}; replaceHoles {holes}; отверстие {center:[u,v],diameter,depth,face:"min"|"max",name?}. addMilling {operation}; replaceMilling {operations}; фрезеровка {id,name,face,path,profile,boundary?}, path — сегменты, profile — точки, boundary — edge-open.',
 ].join('\n');
 
-function clarify(text: string): WebTurnResult {
-  return { kind:'clarify',text };
-}
 
 function validatePatch(plan: RevisionPatch) {
   if (!plan.objectEdits && !plan.compoundEdits && !plan.orientationChecks)
@@ -305,7 +304,7 @@ export async function planSemanticRevision(input: WebTurnInput): Promise<Semanti
     case 'answer':
       if (rejected) throw revisionError(input,original,{kind:'plan'});
       return {kind:'answer',text:decision.text};
-    case 'clarify': return clarify(decision.text);
+    case 'clarify': return { kind: 'clarify', text: decision.text, questions: decision.questions };
     case 'new-product': {
       const normalize = (text:string) => text.normalize('NFKC').replace(/\s+/gu,' ').trim();
       if (rejected || !normalize(input.text).includes(normalize(decision.quote)))

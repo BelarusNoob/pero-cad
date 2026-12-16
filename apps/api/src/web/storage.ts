@@ -42,6 +42,7 @@ interface MessageRow extends TurnRow {
   failure: TurnFailure | null;
   dimension_prompt: DimensionPrompt | null;
   clarification_reference: StoredClarificationReference | null;
+  questions: import('../../../../packages/web-model/src/clarification.js').ClarificationQuestion[] | null;
   request_key: string;
   text: string;
   kind: WorkRequest['kind'];
@@ -357,7 +358,7 @@ export class WebStore {
                 t.request->>'kind' AS kind, t.request->>'modelId' AS model_id,
                 t.request->>'modelName' AS model_name, t.request->>'referenceMode' AS reference_mode,
                 t.request->>'execution' AS execution, t.request->'failure' AS failure, t.request->'dimensionPrompt' AS dimension_prompt,
-                t.request->'clarificationReference' AS clarification_reference,
+                t.request->'clarificationReference' AS clarification_reference, t.request->'questions' AS questions,
                 r.id AS revision_id,
                 CASE WHEN d.id IS NOT NULL THEN jsonb_build_object('id',d.id,'version',d.version,'state',d.state,
                   'groups',d.draft->'groups','calibration',${reviewCalibration}) END AS dimension_review,
@@ -408,6 +409,7 @@ export class WebStore {
           id: `${turn.id}-reply`, role: 'assistant', text: turn.reply_text,
           createdAt: turn.completed_at, revisionId: turn.revision_id ?? undefined,
           ...(turn.dimension_prompt && {dimensionPrompt: turn.dimension_prompt}),
+          ...(turn.status === 'clarify' && turn.questions && { questions: turn.questions }),
           ...(photo && frame && frame.success && { clarificationReference: {
             ...frame.data, attachment: { ...photo, url: `${projectUrl}/attachments/${photo.id}` },
           } }),
@@ -1097,16 +1099,19 @@ export class WebStore {
   }
 
   async history(job: Job): Promise<History> {
-    const result = await this.pool.query<{ text: string; reply_text: string | null }>(
-      `SELECT t.request->>'text' AS text,CASE WHEN t.completed_at<=active.created_at THEN t.reply_text END AS reply_text
+    const result = await this.pool.query<Pick<MessageRow, 'questions'> & { text: string; reply_text: string | null }>(
+      `SELECT t.request->>'text' AS text,t.request->'questions' AS questions,
+              CASE WHEN t.completed_at<=active.created_at THEN t.reply_text END AS reply_text
        FROM web_turns t JOIN web_turns active ON active.project_id=t.project_id AND active.id=$2
        WHERE t.project_id=$1 AND t.position<active.position AND (t.request->>'kind') IS DISTINCT FROM 'rebuild'
        ORDER BY t.position DESC LIMIT 24`,
       [job.project_id, job.id],
     );
-    return result.rows.reverse().flatMap(({ text, reply_text }): History => {
+    return result.rows.reverse().flatMap(({ text, reply_text, questions }): History => {
       const user = { role: 'user' as const, text };
-      return reply_text === null ? [user] : [user, { role: 'assistant', text: reply_text }];
+      if (reply_text === null) return [user];
+      const context = questions?.length ? reply_text + '\n' + JSON.stringify({ questions }) : reply_text;
+      return [user, { role: 'assistant', text: context }];
     });
   }
 
@@ -1315,7 +1320,7 @@ export class WebStore {
         `UPDATE web_turns SET status=$2,reply_text=$3,error=$4,completed_at=clock_timestamp(),
                               request=((CASE WHEN $5::text IS NULL THEN request - 'execution'
                                            ELSE jsonb_set(request,'{execution}',to_jsonb($5::text)) END)
-                                          - 'failure' - 'pendingEdit' - 'pendingEditBase' - 'dimensionPrompt' - 'clarificationReference') || $6::jsonb ||
+                                          - 'failure' - 'pendingEdit' - 'pendingEditBase' - 'dimensionPrompt' - 'clarificationReference' - 'questions') || $6::jsonb ||
                                  CASE WHEN request->>'kind'='chat' AND NOT(request ? 'firstOutcome')
                                    AND coalesce((request->>'retryGeneration')::int,0)=0 THEN
                                    jsonb_build_object('firstOutcome',$7::text) ELSE '{}'::jsonb END,
@@ -1324,7 +1329,7 @@ export class WebStore {
           job.request.kind === 'chat' && result.status !== 'failed' ? turnExecution(result.execution) ?? null : null,
           JSON.stringify(result.status === 'failed' ? {failure: result.failure} : result.status === 'clarify'
             ? {pendingEdit: result.pendingEdit, pendingEditBase: result.pendingEditBase, dimensionPrompt: result.dimensionPrompt,
-                clarificationReference: result.clarificationReference}
+                clarificationReference: result.clarificationReference, questions: result.questions}
             : result.artifact ? {caseworkSource:result.caseworkSource,compoundSource:result.compoundSource,
                 referenceSourceIds:result.referenceSourceIds,artifactReview:result.artifactReview} : {}),
           result.status==='ready'?(result.artifact?'built':'answered'):result.status],

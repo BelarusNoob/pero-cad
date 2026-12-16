@@ -18,6 +18,7 @@ import type { OwnerDecorActions } from './use-owner-decor';
 import { Dialog } from './Dialog';
 import { PlannerReviewAppearance } from './PlannerReviewAppearance';
 import { PlannerAiPanel } from './PlannerAiPanel';
+import { readQuestionDraft, restoreSelection, saveQuestionDraft } from './question-draft';
 import type { PlannerAiAttachmentState } from './PlannerAiAttachment';
 import { PlannerAiSources } from './PlannerAiSources';
 import { useCommentFocus } from './review-comments';
@@ -300,10 +301,21 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
   const [blockDrafts, setBlockDrafts] = useState(() => (initial.revision.snapshot.blocks ?? []).map(toBlockDraft));
   const [interiors, setInteriors] = useState(() => initial.revision.snapshot.catalogItems ?? []);
   const [selectedInterior, setSelectedInterior] = useState<string>();
-  const [selectedBlock, setSelectedBlock] = useState<string>();
-  const [selectedPart, setSelectedPart] = useState<string>();
+  const [savedTarget] = useState(() => {
+    const snapshot = initial.revision.snapshot;
+    return restoreSelection(readQuestionDraft<{ selection?: Parameters<typeof restoreSelection>[0] }>(
+      'planner:' + initial.revision.id)?.selection, (snapshot.blocks ?? []).map(b => b.id), snapshot.room.openings.map(o => o.id));
+  });
+  const [selectedBlock, setSelectedBlock] = useState(savedTarget.blockId);
+  const [selectedPart, setSelectedPart] = useState(savedTarget.partId);
   const [assistantOpen, setAssistantOpen] = useState(false);
-  const [attachments, setAttachments] = useState<Partial<Record<PlannerAiSourceKind, PlannerAiAttachmentState>>>({});
+  type AttachmentDraft = Partial<Record<PlannerAiSourceKind, PlannerAiAttachmentState>>;
+  const [attachments, setAttachments] = useState<AttachmentDraft>(() =>
+    readQuestionDraft<AttachmentDraft>('attachments:' + initial.revision.id) ?? {});
+  useEffect(() => {
+    const ready = Object.entries(attachments).filter(([, entry]) => entry.stage === 'ready');
+    saveQuestionDraft('attachments:' + project.revision.id, ready.length ? Object.fromEntries(ready) : undefined);
+  }, [attachments, project.revision.id]);
   const [aiPreview, setAiPreview] = useState<PlannerAiProposal>();
   const [readyPreviewId, setReadyPreviewId] = useState<string>();
   const previewRef = useRef<PlannerAiProposal | undefined>(undefined);
@@ -318,7 +330,7 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
   const [history, setHistory] = useState<'closed' | 'open' | 'restoreFocus'>('closed');
   const historyOpen = history === 'open';
   const [catalogChoice, setCatalogChoice] = useState<PlannerCatalogChoice>();
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState(savedTarget.openingId);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const [appearanceRevision, setAppearanceRevision] = useState<number>();
@@ -799,7 +811,8 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
         canAddInterior={canPlace && interiors.length < 24} onPlaceInterior={placeInterior}
         onCancelPlacement={cancelSourcePlacement}
         onClose={() => setCatalogOpen(false)} onRetry={() => catalogue.refresh()} onExpired={onExpired} />}
-      {assistantOpen && <PlannerAiPanel proposal={aiPreview} baseRevisionId={project.revision.id}
+      {assistantOpen && <PlannerAiPanel proposal={aiPreview} baseRevisionId={project.revision.id} contextKey={aiContext.current}
+        selection={{ blockId: selectedBlock, partId: selectedPart, openingId: selected }}
         previewReady={aiPreview?.id === readyPreviewId}
         selectedLabel={selectedCabinet ? blockTemplate(selectedCabinet, catalogue.data)?.name ?? 'Шкаф' : selected ? names.get(selected) : undefined}
         blockedReason={!canAsk && !mutation.busy ? invalid || 'Откройте актуальную редакцию проекта.' :

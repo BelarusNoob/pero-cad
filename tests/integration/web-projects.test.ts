@@ -269,14 +269,17 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{id:'cabinet',kind:'cabinet',bbox:[0,0,1000,1000],
         faces:[{kind:'fixed',bbox:[0,0,500,1000]},{kind:'fixed',bbox:[500,0,1000,1000]}]}]}};
     const request='Исправь ручки по фото.';
+    const questions=[{question:'Сделать полотна дверцами?',options:[
+      {label:'Да',description:'Добавить открывание.'},{label:'Нет',description:'Оставить полотна неподвижными.'}]}];
     const pending:NonNullable<WebTurnInput['pendingEdit']>={request,missing:[],caseworkDoorPair:[
       {bbox:[0,0,500,1000],pull:[480,430,495,960]},{bbox:[500,0,1000,1000],pull:[505,430,520,960]},
     ]};
     let resumed=false;
     controlledPlan=async input=>{
       if(!input.current)return {kind:'propose',spec:original,caseworkSource:outline,text:'Сохранена исходная разметка.'};
-      if(input.text===request)return {kind:'clarify',execution:'local-parameters',pendingEdit:pending,text:'Сделать полотна дверцами?'};
+      if(input.text===request)return {kind:'clarify',execution:'local-parameters',pendingEdit:pending,text:'Сделать полотна дверцами?',questions};
       expect(input.text).toBe('Да.');
+      expect(input.history.at(-1)?.text).toContain('Добавить открывание.');
       expect(input.pendingEdit).toEqual(pending);
       expect(input.caseworkSource).toEqual(outline);
       expect(input.images).toHaveLength(1);
@@ -292,7 +295,9 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
         {'idempotency-key':randomUUID(),'content-type':upload.headers.get('content-type')!})).statusCode).toBe(202);
       const first=await waitProject(cookie,id,'ready');
       expect((await send('POST',url(id)+'/messages',cookie,{text:request},{'idempotency-key':randomUUID()})).statusCode).toBe(202);
-      expect((await waitProject(cookie,id,'clarify')).revisions.map((r:{id:string})=>r.id)).toEqual([first.revisions[0].id]);
+      const asked=await waitProject(cookie,id,'clarify');
+      expect(asked.revisions.map((r:{id:string})=>r.id)).toEqual([first.revisions[0].id]);
+      expect(asked.messages.at(-1)).toMatchObject({role:'assistant',questions});
       expect((await send('POST',url(id)+'/messages',cookie,{text:'Да.'},{'idempotency-key':randomUUID()})).statusCode).toBe(202);
       const edited=await waitProject(cookie,id,'ready');
       expect(resumed).toBe(true);

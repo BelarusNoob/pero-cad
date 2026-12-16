@@ -3,6 +3,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent } from 'react';
 import { actionKey, errorText } from './api';
 import { Dialog } from './Dialog';
+import { ClarificationDialog, type QuestionAnswer } from './ClarificationDialog';
+import { saveQuestionDraft } from './question-draft';
 import { DimensionChoiceCard, DimensionReviewCard } from './DimensionReview';
 import { ChatModelPicker, useModelSelection } from './ChatModelPicker';
 import { clockTime } from './format';
@@ -106,7 +108,6 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
   const [retryError, setRetryError] = useState<{ turn: FailedTurn; text: string }>();
   const [drop, setDrop] = useState(false);
   const [error, setError] = useState('');
-  const [enteringDimension, setEnteringDimension] = useState(false);
   const modelNoticeId = useId();
   const draftKey = useRef<string | null>(null);
   const nextAttachmentId = useRef(0);
@@ -163,13 +164,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
   }, [composerDisabled, activeReview]);
 
   useEffect(() => { draftKey.current = null; }, [activeReview?.id, activeReview?.version]);
-  useEffect(() => { setEnteringDimension(false); draftKey.current = null; }, [promptMessage?.id]);
-
-  function enterDimension() {
-    if (composerDisabled) return;
-    setEnteringDimension(true);
-    textarea.current?.focus();
-  }
+  useEffect(() => { draftKey.current = null; }, [promptMessage?.id]);
 
   useEffect(() => {
     const container = thread.current;
@@ -235,6 +230,14 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
     }
   }
 
+  function answerQuestions(answers: QuestionAnswer[]) {
+    if (composerDisabled || actionInFlight.current || !dimensionPrompt && (models.waiting || modelProblem)) return;
+    const text = answers.length === 1 ? answers[0].answer :
+      answers.map(({ question, answer }) => question + ' — ' + answer).join('\n');
+    void post({ text, key: actionKey(), createdAt: new Date().toISOString(), modelId: dimensionPrompt && !models.selected.available ? undefined : models.modelId,
+      files: files.map(attachment => attachment.file) }, true);
+  }
+
   async function post(submission: ChatSubmission, clearDraft = false) {
     if (disabled || actionInFlight.current) return;
     actionInFlight.current = true;
@@ -245,6 +248,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
     setError('');
     try {
       await onSend(submission);
+      if (promptMessage) saveQuestionDraft('answers:' + promptMessage.id);
       if (clearDraft) { setValue(''); setFiles([]); draftKey.current = null; }
     } catch (failure) {
       declineFocus.current = undefined;
@@ -307,6 +311,10 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
             {message.createdAt && <time dateTime={message.createdAt}>{clockTime(message.createdAt)}</time>}
           </div>
           {message.text && !needsDimension && <p className="message-text">{message.text}</p>}
+          {assistant && message.id === promptMessage?.id && !needsDimension && !readOnly && !archived &&
+            !hasReview && !unconfirmed && !value.trim() && message.text &&
+            <ClarificationDialog key={message.id} draftId={message.id} questions={message.questions ?? [{ question: message.text }]}
+              disabled={composerDisabled || models.waiting || !!modelProblem} onAnswer={answerQuestions} />}
           {reference && <button type="button" className="clarification-photo-button"
             aria-label={`Увеличить фото с отметкой «${reference.label}»`} onClick={() => setPreview(reference)}>
             <ClarificationPhoto reference={reference} />
@@ -319,7 +327,8 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
             onConfirm={canDecide ? () => decide(reviewSubmission(review, 'confirm')) : undefined}
             onDecline={canDecide && review.state === 'pending' ? () => decide(reviewSubmission(review, 'decline')) : undefined} />}
           {needsDimension && <DimensionChoiceCard prompt={needsDimension} message={message.text}
-            disabled={composerDisabled} estimating={reviewBusy === 'prepare'} onEnter={enterDimension}
+            disabled={composerDisabled || !!archived} estimating={reviewBusy === 'prepare'} draftId={message.id}
+            onEnter={text => answerQuestions([{ question: message.text, answer: text }])}
             onAttach={!project?.activeRevisionId && !needsDimension.canEstimate ? () => fileInput.current?.click() : undefined}
             onEstimate={canPrepare && needsDimension.canEstimate ? () => decide({ reviewId: recoveryTurnId, reviewVersion: 0, reviewAction: 'prepare' }) : undefined} />}
           {canPrepare && !needsDimension && <button className="button small secondary dimension-review-prepare" type="button" disabled={composerDisabled}
@@ -377,8 +386,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
             remove={() => { setFiles(previous => previous.filter(item => item.id !== attachment.id)); draftKey.current = null; setError(''); }} />)}
         </div>}
         <textarea ref={textarea} aria-label={activeReview ? 'Напишите поправку' : 'Сообщение'}
-          placeholder={activeReview ? 'Напишите поправку' :
-            enteringDimension ? 'Напишите размер в миллиметрах…' : 'Опишите изделие или задайте правку…'} value={value}
+          placeholder={activeReview ? 'Напишите поправку' : 'Опишите изделие или задайте правку…'} value={value}
           rows={2} maxLength={8000} disabled={composerDisabled} onPaste={paste} onChange={event => { setValue(event.target.value); setError(''); draftKey.current = null; }}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {

@@ -150,7 +150,9 @@ async function exercise(browser, base, width) {
     const choice = chat.getByRole('region', { name: 'Уточните размеры', exact: true });
     phase = 'фокус на поле размера';
     await choice.getByRole('button', { name: 'Ввести размер', exact: true }).click();
-    await page.waitForFunction(() => document.activeElement?.getAttribute('placeholder') === 'Напишите размер в миллиметрах…');
+    await page.getByRole('dialog').getByRole('textbox', { name: 'Размер, мм' }).waitFor();
+    await page.getByRole('button', { name: 'Позже', exact: true }).click();
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
     assert.equal(await chat.getByText('Укажите глубину корпуса.', { exact: true }).count(), 1);
     assert.equal(actions.length, 0);
     assert.equal(cabinet.revisions.length, 0);
