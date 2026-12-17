@@ -2,6 +2,7 @@ import {it,expect} from 'vitest';
 import sharp from 'sharp';
 import {webSpecSchema} from '../src/spec.js';
 import {compileScene} from '../src/scene.js';
+import {makeGlb} from '../src/glb.js';
 import * as review from '../src/product-review.js';
 
 async function input(mirror=false){
@@ -34,4 +35,46 @@ it('сопоставляет рамки открывающихся фасадо�
  expect(review.photoAxisConflict(make(0),evidence)).toMatch(/ориентац|направлен/iu);
  expect(review.photoAxisConflict(make(90),evidence)).toBeUndefined();
  expect(review.photoAxisConflict(make(270),evidence)).toBeUndefined();
+});
+
+it('показывает измерения наблюдателю и не засчитывает ответ о совпадении при несовпадении направления и числа элементов',async()=>{
+  const png=await input();
+  const task={instruction:'Собрать по фотографии',references:[{png,page:1,labels:[]}],signal:new AbortController().signal};
+  const data={layout:'Перпендикулярные секции',sources:[1],parts:[{name:'Модуль',shape:'Корпус',position:'Слева',finish:'Дерево'}],
+    counts:{doors:2,drawers:1},lowerSurface:'fronts',frame:[{from:'пята',to:'узел',direction:'inclined',shape:'раскос'}],joints:[],unknowns:[]};
+  let prompt='';
+  const observation=await review.observeProduct(task,async call=>{
+    prompt=JSON.stringify(call.messages);return {role:'assistant',content:JSON.stringify(data)};
+  });
+  expect(prompt.includes('crosswise')).toBe(true);
+  expect(observation?.axes?.relation).toBe('crosswise');
+  const scene=compileScene(webSpecSchema.parse({name:'Два узла',version:1,
+    panels:[{id:'p',name:'Верх',role:'countertop',plane:'xz',uSize:1850,vSize:690,thickness:22,y:730,materialId:'board-oak'}],
+    modules:[{id:'m',name:'Секция',width:530,height:730,depth:420,x:700,z:0,doors:1}]}));
+  const positive=async()=>({role:'assistant' as const,content:JSON.stringify({verdict:'match',compared:[1],
+    observations:['Совпадает'],differences:[]})});
+  const result=await review.reviewProduct({...task,scene,glb:makeGlb(scene),observation},positive);
+  expect(result.verdict).toBe('different');
+  for(const field of [/ориентац/iu,/створк/iu,/ящик/iu,/наклон/iu])expect(result.differences.join(' ')).toMatch(field);
+  const changed=await review.reviewProduct({...task,instruction:'Покрась одну дверь в белый.',scene,glb:makeGlb(scene),observation},positive);
+  expect(changed.verdict).toBe('different');
+  expect(changed.differences.join(' ')).toMatch(/створк/iu);
+  for(const instruction of ['Ничего не переставляй, только измени цвет.','Поверни только ручку тумбы.',
+    'Не нужно поворачивать секцию.','Поверни полку внутри корпуса.']){
+    const r=await review.reviewProduct({...task,instruction,scene,glb:makeGlb(scene),observation},positive);
+    expect(r.differences.join(' ')).toMatch(/ориентац/iu);
+  }
+  const side={...observation!,lowerSurface:'side' as const,counts:{doors:2,drawers:0},frame:[]};
+  const edited=await review.reviewProduct({...task,instruction:'Сделай одну дверь вместо двух.',scene,glb:makeGlb(scene),observation:side},positive);
+  expect(edited.verdict).toBe('match');
+  const unknown=await review.reviewProduct({...task,scene,glb:makeGlb(scene),observation:{...side,counts:{},lowerSurface:'unknown'}},positive);
+  expect(unknown.verdict).toBe('uncertain');
+});
+
+it('не переносит выводы о параллельности при явной просьбе изменить планировку',async()=>{
+  const png=await input(),source={instruction:'Поверни секции по сравнению с фото',signal:new AbortController().signal,references:[{png,page:1,labels:[]}]};
+  const data={layout:'Две секции',sources:[1],parts:[{name:'Модуль',shape:'Плита',position:'У стены',finish:'МДФ'}],frame:[],joints:[],unknowns:[]};
+  const answer=await review.observeProduct(source,async()=>({role:'assistant',content:JSON.stringify(data)}));
+  expect(answer?.axes).toBeUndefined();
+  expect(answer?.layout).toBe(data.layout);
 });
