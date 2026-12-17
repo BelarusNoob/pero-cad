@@ -141,6 +141,17 @@ export function ProductStudio({initial,navigation,onExpired,renderModel}:Props) 
           </div>)}
         </details>}
         historySlot={<>
+          {product.checks && <div className="product-checks">
+            <Text size="sm" fw={600}>{product.checks.modelStatus==='checked'?'Конструкция проверена':'Конструкция требует проверки'}</Text>
+            <Text size="sm">Готовность к цеху · {product.checks.productionReadiness==='incomplete'?'неполные данные':'нужна приёмка технолога'}</Text>
+            <details><summary>Проверки · Панели {product.checks.panelCount} · Механизмы {product.checks.motionCount}</summary>
+              {[...product.checks.blocking,...product.checks.review,...product.checks.productionNotes].map((note,i)=>
+                <Text size="sm" key={i} mt={6}>{note}</Text>)}
+              {product.checks.clearances.map(item=><Text key={item.first+'-'+item.second} size="xs" mt={4}>
+                {item.first} / {item.second} · {item.gapMm} мм
+              </Text>)}
+            </details>
+          </div>}
           {!!product.turns.length && <div ref={thread} className="product-history scrollable" role="log" aria-label="История изделия">
             {product.turns.map((turn,i)=><div key={i}>
               <Text fw={600} size="xs">Вы</Text><Text size="sm">{turn.request}</Text>
