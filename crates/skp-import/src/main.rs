@@ -43,6 +43,13 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [mode, input, target] = args.as_slice()
+        && mode == "--inventory"
+    {
+        let report = pero_skp_import::inventory(&read_input(Path::new(input))?)?;
+        let json = serde_json::to_vec(&report).map_err(|_| "Ошибка сериализации описи SKP.")?;
+        return write_new(Path::new(target), &json);
+    }
     let [input, glb, scene, title] = args.as_slice() else {
         return Err("Используйте pero-skp-import INPUT.skp OUTPUT.glb OUTPUT.json TITLE.");
     };

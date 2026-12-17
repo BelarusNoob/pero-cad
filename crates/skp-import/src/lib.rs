@@ -2,6 +2,7 @@ mod authored_dimensions;
 mod auxiliary_objects;
 mod geometry;
 mod gltf;
+mod inventory;
 mod material;
 mod pbr;
 mod production;
@@ -28,6 +29,24 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use std::rc::Rc;
 
 pub use source::INPUT_LIMIT;
+pub use inventory::inventory;
+
+#[cfg(test)]
+mod inventory_tests {
+    #[test]
+    fn reads_component_evidence_without_promoting_it_to_machining() {
+        let bytes = include_bytes!("../tests/fixtures/ocl-board-2017.skp");
+        let report = super::inventory(bytes).expect("контрольный SKP");
+        assert_eq!(report["coverage"], "partial");
+        assert_eq!(report["units"], "mm");
+        let parts = report["components"].as_array().unwrap();
+        assert!(!parts.is_empty());
+        assert!(parts.iter().any(|part| part["sizeMm"].as_array().is_some_and(|size|
+            size.iter().any(|x| (x.as_f64().unwrap() - 400.0).abs() < 0.02))));
+        assert!(report.get("holes").is_none());
+        assert!(super::inventory(b"not a model").is_err());
+    }
+}
 pub type Result<T> = std::result::Result<T, &'static str>;
 
 const MODULE: &str = "skp-model";
