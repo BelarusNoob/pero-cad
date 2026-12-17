@@ -190,7 +190,7 @@ export const freePanelSchema = z
     milling: z.array(millingSchema).max(24).optional(),
   })
   .strict();
-const profileEnd=z.enum(['square','x','y','z']).default('square');
+const profileEnd=z.enum(['auto','square','x','y','z']).default('auto');
 const profilePoint=z.tuple([coordinate,coordinate,coordinate]);
 export const profileSchema=z.object({
   id,name:title,groupId:id.optional(),materialId:id,
