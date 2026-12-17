@@ -50,6 +50,49 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
       expect(page.json()).toMatchObject({total:1,items:[{family:'Шкаф'}]});
       expect((await app.inject({url:url+'?thickness=16',headers})).json().total).toBe(0);
       expect((await app.inject({url:url+'/'+card.id,headers})).json().card.boxes).toEqual(card.boxes);
+      const side=(x:number)=>({...card.boxes[0],role:'Боковина',min:[x,0,0],max:[x+18,720,400]});
+      const eligible={...card,materialized:true,boxes:[side(0),side(582),{...card.boxes[0],min:[18,0,0],max:[582,18,400]}]};
+      await writeFile(file,JSON.stringify({version:1,cards:[eligible]}));
+      const list=await app.inject({url:url+'?reusable=1',headers});
+      expect(list.json().items).toHaveLength(1);
+      const root=prefix+'/planner/projects';
+      const created=await app.inject({method:'POST',url:root,headers:{...headers,'idempotency-key':randomUUID()},
+        payload:{name:'Полка',mode:'product'}});
+      const {project}=created.json();
+      const address=root+'/'+project.id;
+      const source=new FormData();
+      source.append('purpose','reference');
+      source.append('file',new Blob([await sharp({create:{channels:3,width:120,height:100,background:'#223344'}}).png().toBuffer()],
+        {type:'image/png'}),'cabinet.png');
+      const upload=new Request('http://localhost',{method:'POST',body:source});
+      const uploaded=await app.inject({method:'POST',url:address+'/sources',headers:{...headers,'content-type':upload.headers.get('content-type')!},
+        payload:Buffer.from(await upload.arrayBuffer())});
+      const rendition=uploaded.json().rendition.id;
+      const brief='Открытый шкаф для книг';
+      callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify({kind:'clarify',message:'Какая ширина шкафа?'})});
+      const question=await app.inject({method:'POST',url:address+'/command-proposal',headers,payload:{
+        instruction:brief,baseRevisionId:project.revision.id,renditions:[rendition],
+      }});
+      expect(question.json().matches[0].id).toBe(card.id);
+      const request={method:'POST' as const,url:address+'/command-proposal',headers,payload:{
+        instruction:brief,baseRevisionId:project.revision.id,renditions:[rendition],reuse:{card:card.id,width:800,height:720,depth:400},
+      }};
+      expect((await app.inject({...request,headers:{cookie:bob}})).statusCode).toBe(404);
+      const proposed=await app.inject(request);
+      expect(proposed.statusCode,proposed.body).toBe(200);
+      expect(proposed.json().summary.join(' ')).toContain(card.source);
+      expect(callPlannerModel).toHaveBeenCalledTimes(1);
+      expect((await app.inject({url:address,headers})).json().project.revision.id).toBe(project.revision.id);
+      const applied=await app.inject({method:'POST',url:address+'/proposals/'+proposed.json().id+'/apply',
+        headers:{...headers,'idempotency-key':randomUUID()}});
+      expect(applied.json().project.revision.snapshot.product.spec.panels[2].uSize).toBe(764);
+      callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify({kind:'clarify',message:'На сколько сместить полку?'})});
+      const next=await app.inject({method:'POST',url:address+'/command-proposal',headers,payload:{
+        baseRevisionId:applied.json().project.revision.id,instruction:'Смести полку.'}});
+      expect(next.statusCode).toBe(200);
+      const context=JSON.stringify(callPlannerModel.mock.calls.at(-1)?.[0].messages);
+      expect(context).toContain(brief);
+      expect(context).toContain('data:image/png;base64,');
     } finally {vi.unstubAllEnvs();await rm(file,{force:true});}
   });
 

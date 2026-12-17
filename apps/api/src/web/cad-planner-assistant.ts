@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { defaultDecorCatalog } from '../../../../packages/web-model/src/decor-catalog.js';
 import { callModel } from '../../../../packages/web-model/src/go.js';
 import { designProduct, type ProductReference } from '../../../../packages/web-model/src/product-design.js';
+import { reuseConstruction, reuseRequest } from '../../../../packages/web-model/src/construction-reuse.js';
+import { constructionIndex, suggestions } from './construction-search.js';
 import { cadInvoker, parseCadProfile } from '../../../../packages/web-model/src/cad-profile.js';
 import { inferenceCancelled } from '../../../../packages/web-model/src/inference-watchdog.js';
 import { applyPlannerCommands } from '../../../../packages/web-model/src/planner-ai-commands.js';
@@ -24,7 +26,7 @@ import { id, requestKey, stringValue } from './web-input.js';
 
 type ProposalInput = { baseRevisionId?: unknown; instruction?: unknown; profile?: unknown };
 type ResizeInput = ProposalInput & { blockId?: unknown };
-type CommandInput = ProposalInput & { selection?: unknown; draft?: unknown; renditions?: unknown };
+type CommandInput = ProposalInput & { selection?: unknown; draft?: unknown; renditions?: unknown; reuse?: unknown; useExamples?: unknown };
 const selectionSchema = z.object({ blockId: z.string().min(1).max(64).optional(),
   openingId: z.string().min(1).max(128).optional(), partId: z.string().min(1).max(768).optional() }).strict();
 const draftSchema = z.object({ room: z.unknown(), blocks: z.unknown().optional(), catalogItems: z.unknown().optional() }).strict();
@@ -220,8 +222,19 @@ export function registerCadPlannerAssistant(
             references.push({png:page.png,page:page.receipt.page,labels:page.labels.map(label=>label.text)});
             sourceInputs.push(page.receipt);
           }
-          const answer = await designProduct({ instruction, previous:base.product, references, signal }, invoke);
-          if (answer.kind === 'clarify') return answer;
+          let answer;
+          if(request.body.reuse!==undefined){
+            const parsed=reuseRequest.safeParse(request.body.reuse);
+            if(!parsed.success||request.body.useExamples===false) throw new WebError(422,'Выберите узел и укажите его размеры.');
+            const item=(await constructionIndex()).find(c=>c.id===parsed.data.card);
+            if(!item)throw new WebError(404,'Узел не найден в базе конструкций.');
+            answer=reuseConstruction(base.product,item,parsed.data);
+            const turn=answer.product.turns.at(-1)!;
+            turn.request=instruction+'\n'+turn.request;
+          } else {
+            answer = await designProduct({ instruction, previous:base.product, references, signal }, invoke);
+            if (answer.kind === 'clarify') return answer;
+          }
           const archived = base.appearance?.length ? await store.revisionProjection(owner,project.id,project.revision.id) : undefined;
           const projection = await projectPlannerScene(project.name,{...base,product:answer.product,sourceInputs},archived,answer.scene);
           return {kind:'prepared' as const,projection,summary:answer.summary};
@@ -252,9 +265,11 @@ export function registerCadPlannerAssistant(
         const projection = await projectPlannerScene(project.name, edited.snapshot, archived, edited.scene, edited.appearanceChanges);
         return { kind: 'prepared' as const, projection, summary: edited.summary };
       });
-      if (proposal.kind === 'clarify') return { ...proposal, inference, inferences };
+      const matches=project.revision.snapshot.product && request.body.useExamples!==false && !request.body.reuse
+        ? await suggestions(instruction+' '+(proposal.kind==='clarify'?proposal.message:proposal.summary[0])) : undefined;
+      if (proposal.kind === 'clarify') return { ...proposal, inference, inferences, matches };
       if (reply.raw.destroyed && !reply.raw.writableFinished) throw new WebError(499, 'Запрос к ИИ отменён.');
-      return { ...pending.remember(owner, project.id, proposal.baseRevisionId, proposal.projection, proposal.summary), inference, inferences };
+      return { ...pending.remember(owner, project.id, proposal.baseRevisionId, proposal.projection, proposal.summary), inference, inferences, matches };
     },
   );
 

@@ -13,6 +13,7 @@ export type ProductSession = {
   spec?: WebSpec;
   parameters?: Record<string,Parameter>;
   rules?: Relation[];
+  sources?: {card:string; source:string; pattern:string; group:string; size:number[]}[];
 };
 export type ProductReference = { png:Buffer; page:number; labels:string[] };
 const resultSchema=z.discriminatedUnion('kind',[
@@ -104,7 +105,7 @@ export async function designProduct(input:{
       const spec=reply.kind==='edit'?editExisting(previous.spec!,{operations:reply.operations}).spec:reply.spec;
       const {scene,...resolved}=resolveProduct({spec,instruction,labels,rules:reply.rules??previous.rules??[],
         previous:previous.parameters});
-      const product:ProductSession={...resolved,turns:[...previous.turns,{request:instruction,reply:reply.message}]};
+      const product:ProductSession={...resolved,sources:previous.sources,turns:[...previous.turns,{request:instruction,reply:reply.message}]};
       return {kind:'designed' as const,product,scene,summary:[reply.message,...resolved.spec.assumptions]};
     } catch (error) {
       signal.throwIfAborted();

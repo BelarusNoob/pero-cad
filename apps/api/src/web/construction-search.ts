@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { constructionTerms } from '../../../../packages/web-model/src/construction-library.js';
 import { searchConstructions, type ConstructionCard } from '../../../../packages/web-model/src/construction-search.js';
 import { WebError } from './types.js';
+import { panelLayout } from '../../../../packages/web-model/src/construction-reuse.js';
+import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
 
 const key=z.string().regex(/^[0-9a-f]{20}$/);
 const term=z.string().refine(value=>constructionTerms.has(value));
@@ -11,7 +13,7 @@ const mm=z.number().finite().nonnegative();
 const count=z.number().int().nonnegative();
 const cardSchema=z.object({
   id:key,source:key,kind:z.enum(['skp','b3d']),scope:z.enum(['component','model','assembly']),
-  family:term,completed:z.boolean(),coverage:z.enum(['partial','panels']),
+  family:term,completed:z.boolean(),materialized:z.boolean().optional(),coverage:z.enum(['partial','panels']),
   width:mm,height:mm,depth:mm,examples:count.positive(),pattern:key,
   materials:z.array(term),tags:z.array(term),boxes:z.array(z.object({
     min:z.array(mm).length(3),max:z.array(mm).length(3),thickness:mm,role:term,stock:term,
@@ -35,11 +37,39 @@ export async function constructionIndex():Promise<ConstructionCard[]> {
   }catch{throw new WebError(503,'Не удалось проверить индекс конструкций.');}
 }
 
+const usable=new WeakMap<ConstructionCard,boolean>();
+export function canReuse(card:ConstructionCard) {
+  if(!usable.has(card)){
+    try { panelLayout(card,card); usable.set(card,true); }
+    catch { usable.set(card,false); }
+  }
+  return usable.get(card)!;
+}
+
+export async function suggestions(text:string) {
+  if(!process.env.PERO_CONSTRUCTION_INDEX)return [];
+  let list:ConstructionCard[];
+  try { list=await constructionIndex(); } catch { return []; }
+  const words=text.toLowerCase().match(/[а-яё]+/giu)??[];
+  const terms=[...constructionTerms].filter(word=>word.length>=4&&words.some(w=>w.startsWith(word.toLowerCase().slice(0,4))));
+  const sizes=userEnvelope(text);
+  if(!terms.length&&!Object.keys(sizes).length)return [];
+  const options=list.filter(c=>canReuse(c) && (!terms.length || terms.some(t=>c.family===t || c.tags.includes(t))));
+  const seen=new Set<string>();
+  return searchConstructions(options,sizes).filter(c=>{
+    if(seen.has(c.pattern))return false;
+    seen.add(c.pattern);return true;
+  }).slice(0,3).map(({id,family,width,height,depth,boxes})=>({
+    id,label:family+' · '+[width,height,depth].join(' × ')+' мм',
+    reason:'Из завершённого изделия, проверены стыки. Панелей в узле '+boxes.length+'.',
+  }));
+}
+
 const positive=z.coerce.number().positive().finite().optional();
 const filters=z.object({
   q:z.string().trim().max(200).optional(),scope:z.enum(['component','model','assembly']).optional(),
   width:positive,height:positive,depth:positive,thickness:positive,
-  completed:z.literal('1').optional(),offset:z.coerce.number().int().nonnegative().default(0),
+  completed:z.literal('1').optional(),reusable:z.literal('1').optional(),offset:z.coerce.number().int().nonnegative().default(0),
 }).strict();
 
 export function registerConstructionSearch(app:FastifyInstance,requireOwner:(request:FastifyRequest)=>Promise<string>) {
@@ -49,9 +79,9 @@ export function registerConstructionSearch(app:FastifyInstance,requireOwner:(req
     reply.header('Cache-Control','private, no-store');
     const query=filters.safeParse(request.query);
     if(!query.success)throw new WebError(422,'Проверьте параметры поиска.');
-    const {q,scope,offset,completed,...dimensions}=query.data;
+    const {q,scope,offset,completed,reusable,...dimensions}=query.data;
     const list=searchConstructions((await constructionIndex()).filter(item=>
-      (!scope||scope===item.scope)&&(!completed||item.completed)),{...dimensions,query:q});
+      (!scope||scope===item.scope)&&(!completed||item.completed)&&(!reusable||canReuse(item))),{...dimensions,query:q});
     const items=list.slice(offset,offset+20).map(({boxes,...item})=>({...item,parts:boxes.length}));
     return {items,total:list.length};
   });
@@ -60,6 +90,6 @@ export function registerConstructionSearch(app:FastifyInstance,requireOwner:(req
     reply.header('Cache-Control','private, no-store');
     const card=(await constructionIndex()).find(item=>item.id===request.params.id);
     if(!card)throw new WebError(404,'Карточка не найдена.');
-    return {card};
+    return {card,canReuse:canReuse(card)};
   });
 }

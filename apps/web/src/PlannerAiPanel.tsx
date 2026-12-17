@@ -27,8 +27,10 @@ export interface PlannerAiPanelProps {
   previewReady?: boolean;
   attachmentSlot?: ReactNode;
   historySlot?: ReactNode;
+  renderMatches?: (items: NonNullable<PlannerAiProposal['matches']>)=>ReactNode;
   product?: boolean;
   hasSources?: boolean;
+  onInstruction?: (text:string)=>void;
 }
 
 const previewExpired = 'Срок предложения истёк. Запросите новое.';
@@ -64,6 +66,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
     if (data && data.context === props.contextKey && data.question?.baseRevisionId === baseRevisionId) return data;
   });
   const [instruction, setInstruction] = useState(saved?.instruction ?? '');
+  useEffect(()=>{ props.onInstruction?.(instruction); },[instruction,props.onInstruction]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [clarification, setClarification] = useState<Clarification | undefined>(saved?.question);
@@ -286,6 +289,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
         onAnswer={answers => void ask(continueInstruction(instruction, answers))} />
     </Stack>}
     {error && <Alert color="red" role="alert">{error}</Alert>}
+    {props.renderMatches?.(active?.matches??clarification?.matches??[])}
     {active && <Stack component="section" className="planner-ai-panel-proposal" aria-labelledby={summaryId} gap="xs">
       <Text component="h3" id={summaryId} size="sm" fw={650}>Предлагаемые изменения</Text>
       <List size="sm" spacing={5} aria-labelledby={summaryId}>

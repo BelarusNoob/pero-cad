@@ -1,11 +1,11 @@
-import { ActionIcon, Alert, Button, Group, Loader, Paper, Text } from '@mantine/core';
+import { ActionIcon, Alert, Button, Checkbox, Group, Loader, Paper, Text } from '@mantine/core';
 import { Box, Download, Paperclip, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { type PlannerAiProposal } from '../../../packages/web-model/src/planner-ai-types';
 import { ApiError, errorText } from './api';
 import { plannerApi, type PlannerProject } from './planner-api';
 import { PlannerAiPanel } from './PlannerAiPanel';
-import { ConstructionLibrary } from './ConstructionLibrary';
+import { ConstructionLibrary, type ReuseDimensions } from './ConstructionLibrary';
 import { readQuestionDraft, saveQuestionDraft } from './question-draft';
 import { useCadMutation } from './use-cad-mutation';
 import type { SessionExpired } from './use-cad-read';
@@ -25,6 +25,10 @@ export function ProductStudio({initial,navigation,onExpired,renderModel}:Props) 
   const product=revision.snapshot.product!;
   const [files,setFiles]=useState<Page[]>(()=>readQuestionDraft<Page[]>('product:'+initial.revision.id)??[]);
   const [preview,setPreview]=useState<PlannerAiProposal>();
+  const [useExamples,setUseExamples]=useState(true);
+  const [reusing,setReusing]=useState(false);
+  const reuse=useRef<AbortController>(undefined);
+  const brief=useRef('');
   const [pane,setPane]=useState<'model'|'chat'>(product.spec ? 'model' : 'chat');
   const pending=useRef<PlannerAiProposal>(undefined);
   const [ready,setReady]=useState<string>();
@@ -35,6 +39,7 @@ export function ProductStudio({initial,navigation,onExpired,renderModel}:Props) 
   const mutation=useCadMutation(onExpired);
   useEffect(()=>()=> {
     upload.current?.abort();
+    reuse.current?.abort();
     if (pending.current) void plannerApi.discardProposal(id,pending.current.id).catch(()=>undefined);
   },[id]);
   useEffect(()=>{saveQuestionDraft('product:'+revision.id,files.length ? files:undefined)},[files,revision.id]);
@@ -72,6 +77,17 @@ export function ProductStudio({initial,navigation,onExpired,renderModel}:Props) 
     setReady(undefined);
     setPreview(next);
   }
+  async function showConstruction(input:ReuseDimensions) {
+    if(reuse.current)return;
+    const pendingRequest=new AbortController();
+    reuse.current=pendingRequest;setReusing(true);
+    try {
+      const result=await plannerApi.commandProposal(id,{baseRevisionId:revision.id,instruction:brief.current.trim()||'Пример конструкции',
+        renditions:files.map(item=>item.id),reuse:input,useExamples:true},pendingRequest.signal);
+      if(result.kind!=='proposal')throw new Error(result.message);
+      if(!pendingRequest.signal.aborted)show(result);
+    } finally { reuse.current=undefined;setReusing(false); }
+  }
   async function apply(proposal:PlannerAiProposal) {
     if(proposal.id!==preview?.id || ready!==proposal.id)return false;
     const updated=await mutation.save({id,proposal:proposal.id},(key,signal)=>plannerApi.applyProposal(id,proposal.id,key,signal));
@@ -90,7 +106,7 @@ export function ProductStudio({initial,navigation,onExpired,renderModel}:Props) 
     <Group className="product-top" justify="space-between" gap="xs">
       {navigation}
       <Text fw={650} truncate>{product.spec?.name ?? project.name}</Text>
-      <ConstructionLibrary onExpired={onExpired} />
+      {useExamples&&<ConstructionLibrary onExpired={onExpired} onUse={showConstruction} disabled={uploading||reusing||mutation.busy}/>}
       {product.spec && !preview && <Button component="a" variant="default" size="compact-sm" download
         href={plannerApi.b3d(id,revision.id)} leftSection={<Download size={15} />}>Скачать B3D</Button>}
       {preview && <Text size="sm" c="dimmed">Предпросмотр</Text>}
@@ -109,13 +125,21 @@ export function ProductStudio({initial,navigation,onExpired,renderModel}:Props) 
           <p>Прикрепите изображения или опишите изделие в чате. План помещения не требуется.</p></div>}
       </section>
       <PlannerAiPanel key={revision.id} product baseRevisionId={revision.id} contextKey={context}
+        onInstruction={text=>{brief.current=text;}}
         proposal={preview} applying={mutation.busy} previewReady={!!preview&&ready===preview.id}
-        hasSources={!!files.length} blockedReason={uploading?'Готовим изображения и страницы…':undefined}
+        hasSources={!!files.length} blockedReason={uploading?'Готовим изображения и страницы…':reusing?'Пересчитываем узел…':undefined}
         onExpired={onExpired} onStale={()=>setError('Редакция изменилась. Обновите страницу.')} onClose={()=>undefined}
         onPreview={show} onApply={apply}
         request={(instruction,signal,profile)=>plannerApi.commandProposal(id,{
-          baseRevisionId:revision.id,instruction,profile,renditions:files.map(item=>item.id),
+          baseRevisionId:revision.id,instruction,profile,renditions:files.map(item=>item.id),useExamples,
         },signal)}
+        renderMatches={items=>useExamples&&items.length>0&&<details>
+          <summary>Похожие узлы · {items.length}</summary>
+          {items.map(item=><div key={item.id}>
+            <ConstructionLibrary onExpired={onExpired} initialId={item.id} label={item.label} onUse={showConstruction} disabled={mutation.busy||reusing}/>
+            <Text size="xs" c="dimmed">{item.reason}</Text>
+          </div>)}
+        </details>}
         historySlot={<>
           {!!product.turns.length && <div ref={thread} className="product-history scrollable" role="log" aria-label="История изделия">
             {product.turns.map((turn,i)=><div key={i}>
@@ -139,6 +163,8 @@ export function ProductStudio({initial,navigation,onExpired,renderModel}:Props) 
           {error && <Alert color="red" role="alert">{error}</Alert>}
         </>}
         attachmentSlot={<>
+          <Checkbox size="xs" label="Искать аналоги в базе PERO" checked={useExamples} disabled={!!preview}
+            onChange={e=>setUseExamples(e.currentTarget.checked)}/>
           <input ref={input} hidden type="file" multiple accept="image/png,image/jpeg,application/pdf"
             aria-label="Фото и чертежи изделия" onChange={event=>{
               const selected=Array.from(event.currentTarget.files??[]);event.currentTarget.value='';void attach(selected);

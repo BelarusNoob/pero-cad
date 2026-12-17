@@ -83,7 +83,10 @@ function b3dCards(source:string, doc:B3d, completed:boolean) {
     const tags=panels.some(p=>p.shape.bend)?['Гиб']:[];
     if (scope==='model') tags.push(...doc.groups.flatMap(g=>from(families,g.name)??[]));
     const partial=doc.coverage!=='panels'||panels.some(p=>p.warning);
-    cards.push(makeCard(source,'b3d',scope,path,family,completed,boxes,partial,tags));
+    const card=makeCard(source,'b3d',scope,path,family,completed,boxes,partial,tags);
+    card.materialized=scope==='assembly' && !doc.truncated && !doc.oversized &&
+      !doc.skipped.some(part=>part.path.startsWith(path+'.')) && panels.every(p=>!p.warning && !p.unsupportedEdges && !p.unsupportedCuts);
+    cards.push(card);
   };
   add('model',doc.panels,'model',doc.groups.find(g=>!g.group)?.name);
   for(const [path,panels] of children) {
