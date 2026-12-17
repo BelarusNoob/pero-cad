@@ -13,7 +13,7 @@ export type B3dImportProfile = '10.13' | '23.15' | '25.17';
 type NativePreviewModel = { model: NativeNode; profile: B3dImportProfile; furnitureList?: NativeNode; camera?: NativeNode };
 type SectionBytes = { length: number; subarray(start: number, end: number): Buffer };
 type NodeBudget = { remaining: number };
-type SectionMode = 'full' | 'header' | 'camera';
+type SectionMode = 'full' | 'header' | 'camera' | 'inventory';
 
 const prefix = Buffer.from([0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0]);
 const marker = Buffer.from([1, 0, 0, 255, 1]);
@@ -43,6 +43,7 @@ function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlo
   const headerOnly = mode === 'header', cameraOnly = mode === 'camera';
   let offset = start;
   let largestBlob = 0;
+  let oversized = 0;
   let modelChildren: number | undefined;
   function take(length: number, load = true) {
     if (length < 0 || length > bytes.length - offset) badNative('усечённая запись.');
@@ -81,11 +82,14 @@ function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlo
       case 3: value = take(1, keep)[0]; break;
       case 4: { const word = take(4, keep); if (keep) value = word.readInt32LE(); break; }
       case 5: case 9: { const word = take(8, keep); if (keep) value = word.readDoubleLE(); break; }
-      case 6: value = take(uint() * 2, mode === 'full').toString('utf16le'); break;
+      case 6: value = take(uint() * 2, mode === 'full' || mode === 'inventory').toString('utf16le'); break;
       case 7: {
         const length = uint();
-        if (length > maxBlobBytes) badNative('бинарное свойство превышает 4 МиБ.');
-        value = take(length, mode === 'full');
+        if (length > maxBlobBytes) {
+          if (mode !== 'inventory') badNative('бинарное свойство превышает 4 МиБ.');
+          oversized++;
+          take(length, false);
+        } else value = take(length, mode === 'full' || mode === 'inventory');
         largestBlob = Math.max(largestBlob, length);
         break;
       }
@@ -99,7 +103,7 @@ function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlo
     if (children) return { name, value, children };
   }
   const root = readNode(0)!;
-  return { root, offset, largestBlob, modelChildren };
+  return { root, offset, largestBlob, modelChildren, oversized };
 }
 
 function readHeader(bytes: SectionBytes, budget: NodeBudget | undefined, preview: boolean) {
@@ -237,6 +241,18 @@ async function readFileDocument<T>(path: string, scratchFile: string,
 }
 
 /** Серверный просмотр в отдельном процессе импортёра. */
+/** Только для локального индекса. Пропущенные массивы исключают полное подтверждение сцены. */
+export function readNativeInventoryFile(path: string, scratchFile: string): Promise<NativePreviewModel & { oversized: number }> {
+  return readFileDocument(path, scratchFile, (descriptor, size, profile) => {
+    const document = section(fileWindowBytes(descriptor, size), 0, { remaining: 1_000_000 }, modernPreviewBlobBytes, 'inventory');
+    verifyDocument(document, size, profile);
+    const model = nativeChild(document.root, 'Model');
+    if (!model?.children.length) return badNative('в файле нет модели.');
+    const lists = document.root.children.filter(item => item.name === 'FurnList');
+    return { model, profile: profile.name, oversized: document.oversized, furnitureList: lists.length === 1 ? lists[0] : undefined };
+  });
+}
+
 export function readNativePreviewFile(path: string, scratchFile: string): Promise<NativePreviewModel> {
   return readFileDocument(path, scratchFile, (descriptor, size, profile, budget) =>
     readDocument(readFileSpan(descriptor, 0, size), profile, budget));
