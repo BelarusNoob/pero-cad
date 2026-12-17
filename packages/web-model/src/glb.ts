@@ -1,5 +1,6 @@
 import { ShapeUtils, Vector2 } from 'three';
-import { getTextureAsset } from './texture-library.js';
+import { getTextureAsset,woodTextureMean,woodTint } from './texture-library.js';
+import {modelError} from './spec.js';
 import { milledTriangles, type LocalTriangle } from './machining-mesh.js';
 import { axes, flatPoint, rectangle, sample, sampleAtSag } from './contours.js';
 import type { B3dViewMesh } from './b3d-view-mesh.js';
@@ -775,9 +776,14 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
     attachPart(p, { name: p.name, mesh, translation, rotation, extras: { ...extras, peroNativeEdges } });
   }
   const imageKeys = [...new Set(scene.materials.map(finishImage).filter((x): x is string => !!x))];
+  const woodMeans = new Map<string,readonly number[]>();
   const images = imageKeys.map((key) => {
     const asset = archivedImages ? archivedImages.get(key) : getTextureAsset(key);
     if (!asset) throw Error('В каталоге отсутствует текстура ' + key);
+    if(scene.materials.some(m=>m.texture?.image===key&&(m.appearanceEstimate||m.baseMaterialId))){
+      const mean=woodTextureMean(key,asset.bytes);
+      if(mean)woodMeans.set(key,mean);
+    }
     const data = asset.bytes,
       index = views.push({ buffer: 0, byteOffset: bytes, byteLength: data.length }) - 1;
     const aligned = Math.ceil(data.length / 4) * 4;
@@ -811,6 +817,12 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
           m.baseMaterialId &&
           baseIndex !== undefined &&
           m.color.toLowerCase() !== scene.materials[baseIndex].color.toLowerCase();
+        const calibrate=tex&&woodTint(m,baseIndex!==undefined?scene.materials[baseIndex]:undefined);
+        const wood=calibrate&&tex?woodMeans.get(tex):undefined;
+        if(calibrate&&!wood)throw modelError('MODEL_INVALID','Не удалось измерить фактический цвет текстуры «'+m.name+'».');
+        const factors=wood?.map((mean,i)=>linear(m.color.slice(i*2+1,i*2+3))/mean);
+        if(factors?.some(factor=>factor>1))throw modelError('MODEL_INVALID',
+          'Для цвета '+m.color+' выберите более светлую текстуру или однотонную отделку. Тонировкой GLB этот образец можно только затемнить.');
         const metal = m.kind === 'metal' || baseId === 'metal-brass';
         const mirror = baseId === 'front-mirror-silver-4';
         const opacity = baseId === 'front-glass-bronze-6' ? .37 : baseId === 'front-glass-graphite-6' ? 0.38 : baseId === 'front-glass-clear-6' ? 0.17 : 1;
@@ -827,6 +839,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
           pbrMetallicRoughness: {
             ...(tex ? { baseColorTexture: { index: imageKeys.indexOf(tex) } } : {}),
             baseColorFactor:
+              factors ? [...factors,opacity] :
               tex && !tint
                 ? baseId === 'tone-oak-smoked'
                   ? [0.48, 0.39, 0.31, opacity]

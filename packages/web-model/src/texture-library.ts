@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultDecorCatalog } from './decor-catalog.js';
+import {materialOptions,type Material} from './spec.js';
 
 export interface TextureAssetInfo {
   id: string;
@@ -29,6 +30,41 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_DIMENSION = 4096;
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const require = createRequire(import.meta.url);
+const woodMeans = new Map<string,readonly number[]>();
+export function woodTint(material:Material,base:Material|undefined){
+  const image=material.texture?.image;
+  if(image!=='oak-veneer'&&image!=='pale-oak-grain')return false;
+  // При повторном импорте в сцене могут остаться только производные материалы.
+  const catalog=material.baseMaterialId?materialOptions():[];
+  const origin=catalog.find(m=>m.id===material.baseMaterialId)??
+    catalog.find(m=>m.id===material.sourceMaterialId)??base;
+  const explicit=origin&&origin.color.toLowerCase()!==material.color.toLowerCase();
+  return image==='oak-veneer'&&!!material.appearanceEstimate||
+    !!explicit;
+}
+/** Средний линейный RGB образца шпона. Считаем по тем же байтам, которые встраиваются в GLB. */
+export function woodTextureMean(id:string,bytes:Buffer):readonly number[]|undefined {
+  if((id!=='oak-veneer'&&id!=='pale-oak-grain')||!bytes.length||bytes.length>MAX_BYTES)return;
+  const hash=sha256(bytes);
+  const saved=woodMeans.get(hash);
+  if(saved)return saved;
+  const job=spawnSync(process.execPath,['-e',`
+    const sharp=require(process.argv[1]);
+    sharp(require('node:fs').readFileSync(0),{limitInputPixels:4096*4096,failOn:'warning'})
+      .removeAlpha().toColourspace('srgb').raw().toBuffer().then(data=>{
+        const sums=[0,0,0];
+        const linear=Array.from({length:256},(_,i)=>i/255<=.04045?i/255/12.92:((i/255+.055)/1.055)**2.4);
+        for(let i=0;i<data.length;i++)sums[i%3]+=linear[data[i]];
+        process.stdout.write(JSON.stringify(sums.map(x=>3*x/data.length)));
+      }).catch(()=>{process.exitCode=1;});
+  `,require.resolve('sharp')],{input:bytes,encoding:'utf8',timeout:5000,maxBuffer:1024,windowsHide:true,stdio:['pipe','pipe','ignore']});
+  if(job.status!==0)return;
+  const values:unknown=JSON.parse(job.stdout);
+  if(!Array.isArray(values)||values.length!==3||values.some(v=>!Number.isFinite(v)||v<=0||v>1))return;
+  if(woodMeans.size>=32)woodMeans.clear();
+  woodMeans.set(hash,values);
+  return values;
+}
 const builtinFiles = [
   { id: 'oak-veneer', name: 'Дубовый шпон' },
   { id: 'cast-concrete', name: 'Литой бетон' },
