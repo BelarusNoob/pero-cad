@@ -8,7 +8,7 @@ pub const INPUT_LIMIT: usize = 250 * 1024 * 1024;
 const DECODED_LIMIT: usize = 512 * 1024 * 1024;
 const ZIP_ENTRY_LIMIT: usize = 256 * 1024 * 1024;
 
-pub fn decode(bytes: &[u8]) -> Result<Model> {
+pub fn read_bounded(bytes: &[u8]) -> Result<Model> {
     if bytes.len() > INPUT_LIMIT {
         return Err("Размер исходного файла превышает 250 МиБ.");
     }
@@ -19,6 +19,13 @@ pub fn decode(bytes: &[u8]) -> Result<Model> {
         Container::Stream => {}
     }
     let model = Model::parse(bytes).map_err(|_| "Не удалось прочитать документ SKP.")?;
+    check_object_budget(&model)?;
+    Ok(model)
+}
+
+pub fn decode(bytes: &[u8]) -> Result<Model> {
+    let model = read_bounded(bytes)?;
+    let container = detect_container(bytes);
     let major = model
         .version
         .trim_matches(['{', '}'])
@@ -68,6 +75,10 @@ pub fn decode(bytes: &[u8]) -> Result<Model> {
     }) {
         return Err("Структуру или материалы документа SKP не удалось прочитать полностью.");
     }
+    Ok(model)
+}
+
+fn check_object_budget(model: &Model) -> Result<()> {
     if model.geometry.len() > 8_192
         || model.instances.len()
             + model
@@ -92,7 +103,7 @@ pub fn decode(bytes: &[u8]) -> Result<Model> {
     {
         return Err("В документе SKP слишком много объектов для просмотра.");
     }
-    Ok(model)
+    Ok(())
 }
 
 // Проверяем объявленный объём до распаковки. Парсер Skpwright отдельно
