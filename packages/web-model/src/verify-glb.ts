@@ -86,7 +86,8 @@ export function verifyGlbParts(bytes: Buffer, scene: Scene, { legacyMaterialName
         const image=texture&&doc.images?.[texture.source];
         const view=image&&doc.bufferViews[image.bufferView];
         const offset=view?.byteOffset??0;
-        if(!image||image.name!==key||!view||view.buffer!==0||!Number.isSafeInteger(offset)||offset<0||
+        const derived=key+'-light-'+expectedStock.color.slice(1).toLowerCase();
+        if(!image||(image.name!==key&&image.name!==derived)||!view||view.buffer!==0||!Number.isSafeInteger(offset)||offset<0||
           !Number.isSafeInteger(view.byteLength)||view.byteLength<=0||offset+view.byteLength>doc.buffers[0].byteLength)
           return badGlb('Не подтверждена текстура материала «'+expectedStock.id+'».');
         wood=woodTextureMean(key,bytes.subarray(asset.start+offset,asset.start+offset+view.byteLength));
