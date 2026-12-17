@@ -132,8 +132,10 @@ function measuredDifferences(scene:Scene,instruction:string,observation?:Product
     defects.push('Не подтверждён наклонный элемент опоры, отмеченный при разборе исходника.');
   return defects;
 }
-export function repairAction(current:VisualReview,prior:VisualReview|undefined){
+export function repairAction(current:VisualReview,prior:VisualReview|undefined,finishScope?:'appearance'|'exact'){
   if(current.verdict==='match')return 'ready';
+  if(finishScope==='exact')return 'preserve';
+  if(finishScope==='appearance')return 'clarify';
   if(current.verdict==='different'&&(!prior||current.differences.length<prior.differences.length))return 'retry';
   return 'clarify';
 }

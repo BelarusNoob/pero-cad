@@ -165,6 +165,60 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     expect((await app.inject({url:url+'/revisions/'+rev.id+'/b3d',headers})).statusCode).toBe(200);
     expect(nativeExportCount()).toBe(preparedCount+1);
     const partId=model.panels.find((p:{role:string})=>p.role==='drawer-front').id;
+    const {continueInstruction}=await import('../../apps/web/src/ClarificationDialog.js');
+    const beforePaint=callPlannerModel.mock.calls.length;
+    const paint={kind:'edit',message:'Перекрашен фасад',operations:[
+      {action:'setAppearance',target:{kind:'part',id:partId},params:{color:'#673332'}},
+    ]};
+    const unrelated='Отличается цвет боковины';
+    for(const decision of [paint,{...matched,verdict:'different',differences:[unrelated]}])
+      callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(decision)});
+    const recolor=await app.inject({method:'POST',url:url+'/command-proposal',headers,payload:{
+      baseRevisionId:rev.id,instruction:'Поменяй только цвет '+partId+' на #673332.'}});
+    expect(recolor.statusCode,recolor.body).toBe(200);
+    expect(callPlannerModel.mock.calls.length-beforePaint).toBe(2);
+    expect(recolor.json().summary.join(' ')).toContain(unrelated);
+    expect(recolor.json().pendingQuestion).toBeUndefined();
+    const paintedUrl=url+'/proposals/'+recolor.json().id;
+    const painted=(await app.inject({url:paintedUrl+'/scene',headers})).json();
+    const others=(p:{id:string})=>p.id!==partId;
+    expect(painted.panels.filter(others)).toEqual(model.panels.filter(others));
+    expect((await app.inject({method:'DELETE',url:paintedUrl,headers})).statusCode).toBe(204);
+    const paintRequest=(instruction:string,continuePreview?:string)=>app.inject({method:'POST',
+      url:url+'/command-proposal',headers,payload:{baseRevisionId:rev.id,instruction,continuePreview}});
+    const neighbor=model.panels.find((p:{id:string})=>p.id!==partId).id;
+    const disputed={...matched,verdict:'different',differences:[unrelated]};
+    const unexpected={...paint,operations:[{...paint.operations[0],target:{kind:'part',id:neighbor}}]};
+    for(const decision of [paint,disputed,unexpected,paint,disputed])
+      callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(decision)});
+    const shade=await paintRequest('Поменяй только цвет '+partId+' на тёмно-красный.');
+    expect(shade.json().pendingQuestion).toBeDefined();
+    const clarified=await paintRequest('Оставь прежний оттенок красного.',shade.json().id);
+    expect(clarified.statusCode,clarified.body).toBe(200);
+    expect(clarified.json().pendingQuestion).toBeDefined();
+    expect(callPlannerModel.mock.calls.length-beforePaint).toBe(7);
+    const ambiguous='Поменяй только цвет '+partId+' и '+neighbor+' не меняй.';
+    for(const decision of [paint,paint,matched])
+      callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(decision)});
+    const questionAboutParts=await paintRequest(ambiguous);
+    expect(questionAboutParts.json().kind).toBe('clarify');
+    const confirmed=await paintRequest(continueInstruction(ambiguous,[{question:questionAboutParts.json().message,answer:'Только '+partId}]));
+    expect(confirmed.json().kind).toBe('proposal');
+    expect(confirmed.json().pendingQuestion).toBeUndefined();
+    const both={...paint,operations:[...paint.operations,...unexpected.operations]};
+    for(const decision of [both,matched])
+      callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(decision)});
+    const pair=await paintRequest(continueInstruction(ambiguous,[{question:questionAboutParts.json().message,answer:partId+'\n'+neighbor}]));
+    expect(pair.json().kind).toBe('proposal');
+    const pairUrl=url+'/proposals/'+pair.json().id;
+    const two=(await app.inject({url:pairUrl+'/scene',headers})).json();
+    expect(two.panels.filter((p:{id:string,materialId:string},i:number)=>p.materialId!==model.panels[i].materialId)).toHaveLength(2);
+    expect((await app.inject({method:'DELETE',url:pairUrl,headers})).statusCode).toBe(204);
+    for(const preview of [shade,clarified,confirmed]){
+      const address=url+'/proposals/'+preview.json().id;
+      expect((await app.inject({url:address+'/scene',headers})).json().panels.filter(others)).toEqual(model.panels.filter(others));
+      expect((await app.inject({method:'DELETE',url:address,headers})).statusCode).toBe(204);
+    }
     const decorId=defaultDecorCatalog().page({limit:1}).items[0].id;
     const styled=await app.inject({method:'POST',url:url+'/appearance', headers:{...headers,'idempotency-key':randomUUID()},
       payload:{baseRevisionId:rev.id,changes:[{partId,decorId}]}});
