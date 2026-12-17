@@ -9,6 +9,7 @@ export type ProductChecks = {
   productionReadiness:'incomplete'|'review';
   panelCount:number;
   motionCount:number;
+  separation?:{groups:number;minGapMm:number;parts:[string,string]};
   clearances:{first:string;second:string;gapMm:number}[];
   blocking:string[];
   review:string[];
@@ -27,6 +28,43 @@ function flatContact(a:ScenePanel,b:ScenePanel) {
   if(!plain(a)||!plain(b))return false;
   const spans=a.min.map((x,i)=>Math.min(a.max[i],b.max[i])-Math.max(x,b.min[i])).sort((x,y)=>x-y);
   return Math.abs(spans[0])<1e-6 && spans[1]>1e-6;
+}
+
+// Ищем разрывы даже при самом благоприятном контакте габаритов. Смежность рамок
+// не доказывает прочность, поэтому результат используется только как повод для сверки.
+function fixedGroups(scene:Scene):ProductChecks['separation']{
+  const moving=new Set(scene.motions?.flatMap(m=>m.tracks.flatMap(t=>t.partIds)));
+  const parts=[...scene.panels,...scene.solids??[]].filter(part=>!moving.has(part.id)&&
+    !['front','drawer-front','drawer','handle','hardware_proxy','appliance-envelope'].includes(part.role??''));
+  const parent=parts.map((_,i)=>i);
+  const root=(i:number)=>{
+    while(i!==parent[i]){parent[i]=parent[parent[i]];i=parent[i];}
+    return i;
+  };
+  let groups=parts.length;
+  for(let i=0;i<parts.length;i++)for(let j=0;j<i;j++){
+    const u=root(i),v=root(j);
+    if(u===v)continue;
+    const a=parts[i],b=parts[j];
+    let positive=0,axis=0;
+    for(;axis<3;axis++){
+      const overlap=Math.min(a.max[axis],b.max[axis])-Math.max(a.min[axis],b.min[axis]);
+      if(overlap< -1e-6)break;
+      if(overlap>1e-6)positive++;
+    }
+    if(axis===3&&positive>=2){parent[u]=v;groups--;}
+  }
+  if(groups<2)return;
+  let squared=Infinity;
+  let nearest:[string,string]|undefined;
+  for(let i=0;i<parts.length;i++)for(let j=0;j<i;j++){
+    if(root(i)===root(j))continue;
+    const a=parts[i],b=parts[j];
+    let distance=0;
+    for(let k=0;k<3;k++)distance+=Math.max(0,a.min[k]-b.max[k],b.min[k]-a.max[k])**2;
+    if(distance<squared){squared=distance;nearest=[a.id,b.id];}
+  }
+  if(nearest)return {groups,minGapMm:mm(Math.sqrt(squared)),parts:nearest};
 }
 
 // Исключаем только чистый повтор проверенного габарита. Пояснения о деталях, материалах,
@@ -51,6 +89,13 @@ export function checkProduct(spec:WebSpec,scene:Scene,glb=makeGlb(scene),paramet
   const clearances:ProductChecks['clearances']=[];
   const machining=calculateProductionSheet(scene);
   const checks=calculateProductionChecks(scene,glb);
+  const separation=fixedGroups(scene);
+  if(separation){
+    const closest=separation.minGapMm>0?'Минимальный зазор между габаритами '+separation.minGapMm+' мм.':
+      'Даже у ближайших деталей не подтверждена площадка контакта.';
+    review.add('Неподвижные детали разделены на '+separation.groups+' групп. '+closest+' '+
+      separation.parts.join(' и ')+'. Проверьте соединение или подтвердите раздельное размещение.');
+  }
   const panels=new Map(scene.panels.map(p=>[p.id,p]));
   for(const finding of checks.findings) {
     const ids=finding.partIds.join(' и ');
@@ -118,6 +163,6 @@ export function checkProduct(spec:WebSpec,scene:Scene,glb=makeGlb(scene),paramet
   }
   return {modelStatus:blocking.size?'blocked':review.size?'review':'checked',
     productionReadiness:production.size||review.size||blocking.size?'incomplete':'review',
-    panelCount:scene.panels.length,motionCount:scene.motions?.length??0,clearances,
+    panelCount:scene.panels.length,motionCount:scene.motions?.length??0,clearances,...(separation&&{separation}),
     blocking:[...blocking],review:[...review],productionNotes:[...production]};
 }
