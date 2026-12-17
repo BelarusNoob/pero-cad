@@ -8,6 +8,8 @@ import type { SessionExpired } from './use-cad-read';
 import './construction-library.css';
 
 type Row = Omit<ConstructionCard,'boxes'> & {parts:number};
+export type ReuseDimensions={card:string;width:number;height:number;depth:number};
+type Options={onExpired:SessionExpired;onUse?:(input:ReuseDimensions)=>Promise<void>;initialId?:string;label?:string;disabled?:boolean};
 const path='/cad/planner/knowledge';
 const sizes=(c:Row|ConstructionCard)=>[c.width,c.height,c.depth].join(' × ')+' мм';
 
@@ -36,21 +38,23 @@ export function ConstructionView({card,angle}:{card:ConstructionCard;angle:numbe
   </svg>;
 }
 
-export function ConstructionLibrary({onExpired}:{onExpired:SessionExpired}) {
+export function ConstructionLibrary({onExpired,onUse,initialId,label,disabled}:Options) {
   const [opened,setOpened]=useState(false);
   return <>
-    <Button size="compact-sm" variant="default" leftSection={<Library size={15}/>} onClick={()=>setOpened(true)}>База конструкций</Button>
+    <Button size="compact-sm" variant="default" disabled={disabled} leftSection={<Library size={15}/>} onClick={()=>setOpened(true)}>{label??'База конструкций'}</Button>
     {opened && <Dialog wide title="База конструкций" onClose={()=>setOpened(false)}>
-      <LibraryBrowser onExpired={onExpired}/>
+      <LibraryBrowser initialId={initialId} onExpired={onExpired} onUse={onUse && (async input=>{await onUse(input);setOpened(false)})}/>
     </Dialog>}
   </>;
 }
 
-function LibraryBrowser({onExpired}:{onExpired:SessionExpired}) {
-  const [filters,setFilters]=useState({q:'',scope:'',width:'',height:'',depth:'',thickness:'',completed:''});
+function LibraryBrowser({onExpired,onUse,initialId}:Options) {
+  const [filters,setFilters]=useState({q:'',scope:'',width:'',height:'',depth:'',thickness:'',completed:'',reusable:''});
   const [offset,setOffset]=useState(0);
   const [result,setResult]=useState<{total:number;items:Row[]}>();
-  const [id,setId]=useState('');
+  const [id,setId]=useState(initialId??'');
+  const [dims,setDims]=useState<ReuseDimensions>();
+  const [busy,setBusy]=useState(false);
   const [detail,setDetail]=useState<ConstructionCard>();
   const [error,setError]=useState('');
   const [angle,setAngle]=useState(0);
@@ -66,8 +70,11 @@ function LibraryBrowser({onExpired}:{onExpired:SessionExpired}) {
     const timer=setTimeout(async()=>{
       try{
         if(id) {
-          const {card}=await request<{card:ConstructionCard}>(path+'/'+id,{signal});
-          if(!signal.aborted)setDetail(card);
+          const {card,canReuse}=await request<{card:ConstructionCard;canReuse:boolean}>(path+'/'+id,{signal});
+          if(!signal.aborted) {
+            setDetail(card);
+            setDims(canReuse?{card:id,width:card.width,height:card.height,depth:card.depth}:undefined);
+          }
         }else{
           const data=await request<{total:number;items:Row[]}>(path+'?'+params,{signal});
           if(!signal.aborted)setResult(data);
@@ -95,6 +102,7 @@ function LibraryBrowser({onExpired}:{onExpired:SessionExpired}) {
             onChange={e=>set(k,e.currentTarget.value)}/>)}
       </div>
       <Checkbox label="Только завершённые изделия" checked={!!filters.completed} onChange={e=>set('completed',e.currentTarget.checked?'1':'')}/>
+      <Checkbox label="Подходит для пересчёта" checked={!!filters.reusable} onChange={e=>set('reusable',e.currentTarget.checked?'1':'')}/>
     </>}
     {error?<Alert color="red" role="alert">{error}</Alert>:!result&&!detail&&<Text role="status">Ищем конструкции…</Text>}
     {result&&<>
@@ -115,6 +123,19 @@ function LibraryBrowser({onExpired}:{onExpired:SessionExpired}) {
       <Group justify="center" gap="xs">{['Объём','Спереди','Сбоку','Сверху'].map((name,i)=>
         <Button key={i} variant={i===angle?'filled':'default'} size="compact-sm" onClick={()=>setAngle(i)}>{name}</Button>)}</Group>
       <Text size="sm">Источник {detail.kind.toUpperCase()} · {detail.source} · Совпадающих раскладок {detail.examples}</Text>
+      {dims&&onUse&&<Stack gap="xs">
+        <div className="library-dims">
+          {([['width','Ширина'],['height','Высота'],['depth','Глубина']] as const).map(([k,label])=>
+            <TextInput key={k} label={label+', мм'} type="number" step={.1} min={.1} value={dims[k]||''}
+              onChange={e=>setDims({...dims,[k]:Number(e.currentTarget.value)})}/>)}
+        </div>
+        <Button loading={busy} onClick={async()=>{
+          if(busy)return;
+          setBusy(true);setError('');
+          try{await onUse(dims)}catch(e){setError(errorText(e))}finally{setBusy(false)}
+        }}>Предпросмотр узла</Button>
+        <Text size="xs" c="dimmed">Узел будет добавлен справа от имеющейся мебели после подтверждения. Переносятся только панели.</Text>
+      </Stack>}
       <Alert color="yellow">{detail.kind==='skp'?'Габарит в локальных осях SketchUp до установки.':
         'Схема по габаритам распознанных панелей. Вырезы, фурнитуру и присадку нужно сверить отдельно.'}</Alert>
       <div className="construction-results scrollable">{detail.boxes.map((item,i)=><div key={i}>

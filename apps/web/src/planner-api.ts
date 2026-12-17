@@ -22,7 +22,8 @@ type ReviewAppearanceChange = { baseRevisionId: string; reviewId: string; appear
 type PlannerInstruction = { baseRevisionId: string; instruction: string;
   profile?: import('../../../packages/web-model/src/cad-profile').CadProfile };
 export type PlannerDraft = { room: PlannerRoom; blocks?: PlannerBlockInstance[]; catalogItems?: PlannerInteriorItem[] };
-type CommandInstruction = PlannerInstruction & { draft?: PlannerDraft; selection?: PlannerAiSelection; renditions?: string[] };
+type CommandInstruction = PlannerInstruction & { draft?: PlannerDraft; selection?: PlannerAiSelection; renditions?: string[];
+  reuse?: {card:string;width:number;height:number;depth:number};useExamples?:boolean };
 
 const projects = '/cad/planner/projects';
 const projectPath = (id: string) => `${projects}/${encodeURIComponent(id)}`;

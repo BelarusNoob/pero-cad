@@ -9,12 +9,14 @@ export interface PlannerAiInference {
   operation: string;
   durationMs?: number;
 }
+export type ConstructionMatch = {id:string;label:string;reason:string};
 
 export interface PlannerAiProposal {
   kind: 'proposal';
   id: string;
   baseRevisionId: string;
   summary: string[];
+  matches?: ConstructionMatch[];
   expiresAt: string;
   inference?: PlannerAiInference;
   inferences?: PlannerAiInference[];
@@ -22,6 +24,7 @@ export interface PlannerAiProposal {
 
 export type PlannerAiReply = PlannerAiProposal | (import('./clarification.js').PlannerClarification & {
   baseRevisionId: string;
+  matches?: ConstructionMatch[];
   inference?: PlannerAiInference;
   inferences?: PlannerAiInference[];
 });

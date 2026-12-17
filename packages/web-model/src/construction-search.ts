@@ -15,6 +15,7 @@ export type ConstructionCard = {
   family:string;
   scope:'assembly'|'component'|'model';
   completed:boolean;
+  materialized?:boolean;
   coverage:'panels'|'partial';
   width:number;
   height:number;
