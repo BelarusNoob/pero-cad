@@ -27,6 +27,10 @@ const roles: [RegExp,string][] = [
 const stocks: [RegExp,string][] = [[/лдсп/iu,'ЛДСП'],[/мдф|mdf/iu,'МДФ'],[/хдф|hdf/iu,'ХДФ'],[/дсп/iu,'ДСП'],
   [/стекло/iu,'Стекло'],[/зеркал/iu,'Зеркало'],[/фанер/iu,'Фанера'],[/шпон/iu,'Шпон'],[/массив/iu,'Массив']];
 const from = (terms:[RegExp,string][], name?:string|null) => terms.find(([re])=>re.test(name??''))?.[1];
+export const constructionTerms = new Set([
+  ...[...families,...roles,...stocks].map(([,word])=>word),
+  'Корпус','Панель','Компонент','Другой материал','Не подтверждён','Локальные оси','Гиб','Обработка','Кромка',
+]);
 
 function describePanel(p:Panel): LibraryBox {
   const shape=p.shape, frame=shape.frame;

@@ -12,6 +12,7 @@ node_runtime="$(bash "$source_dir/install-node-runtime.sh" "$root")"
 install -d -m 700 "$root/deploy" "$root/migration-tools"
 install -d -m 750 -o root -g 1000 "$root/verification"
 install -d -m 750 -o root -g 1000 "$root/brand-fonts"
+install -d -m 750 -o root -g 1000 "$root/knowledge"
 for file in staging-watch.mjs watch-contract.mjs watch-runtime.mjs watch-acceptance.mjs check-provider.mjs; do
   install -m 700 "$source_dir/$file" "$root/deploy/$file"
 done

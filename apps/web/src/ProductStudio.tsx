@@ -5,6 +5,7 @@ import { type PlannerAiProposal } from '../../../packages/web-model/src/planner-
 import { ApiError, errorText } from './api';
 import { plannerApi, type PlannerProject } from './planner-api';
 import { PlannerAiPanel } from './PlannerAiPanel';
+import { ConstructionLibrary } from './ConstructionLibrary';
 import { readQuestionDraft, saveQuestionDraft } from './question-draft';
 import { useCadMutation } from './use-cad-mutation';
 import type { SessionExpired } from './use-cad-read';
@@ -89,6 +90,7 @@ export function ProductStudio({initial,navigation,onExpired,renderModel}:Props) 
     <Group className="product-top" justify="space-between" gap="xs">
       {navigation}
       <Text fw={650} truncate>{product.spec?.name ?? project.name}</Text>
+      <ConstructionLibrary onExpired={onExpired} />
       {product.spec && !preview && <Button component="a" variant="default" size="compact-sm" download
         href={plannerApi.b3d(id,revision.id)} leftSection={<Download size={15} />}>Скачать B3D</Button>}
       {preview && <Text size="sm" c="dimmed">Предпросмотр</Text>}
