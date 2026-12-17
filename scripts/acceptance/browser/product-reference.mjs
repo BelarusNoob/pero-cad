@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {join,resolve,relative,isAbsolute} from 'node:path'; import {createHash} from 'node:crypto';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {inspectDeployment} from '../product-deployment.mjs';
-import { productSteps, classifyTrial, verifyRequest,expectedAt,verifyDeployment,withinQuota } from '../product-scenario.mjs';
+import { productSteps, classifyTrial, verifyRequest,expectedAt,verifyDeployment,withinQuota,proposalDecision } from '../product-scenario.mjs';
 import {fileURLToPath} from 'node:url';
 const [base,input,output,revision,subset,model='kimi-k3.1-pro',effort='low']=process.argv.slice(2);
 const url=new URL(base);
@@ -85,12 +85,19 @@ try{
     const res=await request.response();
     assert.ok(res,'Command interrupted');
     const body=await res.json(),sent=request.postDataJSON();
-    row.turns.push({instructionHash:hash(instruction),durationMs:Date.now()-t,status:res.status(),kind:body.kind,error:body.error,
-       inferences:body.inferences??[body.inference],questions:body.questions,message:body.message});
+    const decision=proposalDecision(body);
+    row.turns.push({instructionHash:hash(instruction),durationMs:Date.now()-t,status:res.status(),kind:decision.kind,error:body.error,
+       inferences:body.inferences??[body.inference],questions:decision.questions,message:decision.message,
+       ...(body.pendingQuestion&&{preview:body.id})});
     await save();
     if(!res.ok()){row.outcome='error-'+res.status();throw Error('response');}
     verifyRequest(sent,body,instruction,{model,effort});
-    return body;
+    if(body.pendingQuestion){
+      await page.getByRole('dialog').waitFor();
+      assert.equal(await btn('Применить предложение').count(),0);
+      await page.locator('[data-model-phase="ready"][data-model-revision="'+body.id+'"]').waitFor({timeout:60000});
+    }
+    return decision;
    }
    async function apply(body,tag,expected,files){
     phase='preview';
