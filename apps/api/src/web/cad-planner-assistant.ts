@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { defaultDecorCatalog } from '../../../../packages/web-model/src/decor-catalog.js';
 import { callModel } from '../../../../packages/web-model/src/go.js';
+import { plannerClarification } from '../../../../packages/web-model/src/clarification.js';
 import { designProduct, type ProductReference } from '../../../../packages/web-model/src/product-design.js';
 import { reviewProduct } from '../../../../packages/web-model/src/product-review.js';
 import { reuseConstruction, reuseRequest } from '../../../../packages/web-model/src/construction-reuse.js';
@@ -22,7 +23,7 @@ import { CadPlannerProposals } from './cad-planner-proposals.js';
 import type { CadPlannerSources } from './cad-planner-sources.js';
 import { composePlannerVision } from './cad-planner-vision-compose.js';
 import type { CadPlannerStore, PlannerProject } from './cad-planner-store.js';
-import { WebError } from './types.js';
+import { WebError,type WebRuntime } from './types.js';
 import { id, requestKey, stringValue } from './web-input.js';
 
 type ProposalInput = { baseRevisionId?: unknown; instruction?: unknown; profile?: unknown };
@@ -115,6 +116,7 @@ export function registerCadPlannerAssistant(
   store: CadPlannerStore,
   requireOwner: (request: FastifyRequest) => Promise<string>,
   sources: CadPlannerSources,
+  exportB3d:WebRuntime['exportB3d'],
   provider: typeof callModel = callModel,
 ) {
   const activeOwners = new Set<string>();
@@ -210,6 +212,8 @@ export function registerCadPlannerAssistant(
       const { proposal, inference, inferences } = await propose(owner, reply, project, async signal => {
         const base = project.revision.snapshot;
         if (base.product) {
+          const prepared=async<T extends {projection:Awaited<ReturnType<typeof projectPlannerScene>>}>(result:T)=>
+            ({...result,projection:await pending.prepareProduct(result.projection,exportB3d,signal)});
           if (draft.data) throw new WebError(422, 'К изделию нельзя подставить черновик помещения.');
           const current=request.body.continuePreview===undefined?undefined:
             pending.get(owner,project.id,id(stringValue(request.body.continuePreview,'предпросмотр',36),'Предпросмотр не найден.'));
@@ -256,12 +260,12 @@ export function registerCadPlannerAssistant(
                 const message='Автоматическое исправление отклонено. Показана последняя допустимая конструкция. '+error.message;
                 held.projection.snapshot.product?.checks?.review.push(message);
                 held.summary.unshift(message);
-                return held;
+                return prepared(held);
               }
               if(candidate.kind==='clarify'){
                 if(!held)return candidate;
                 held.summary.unshift('Перед применением нужно уточнение. '+candidate.message);
-                return {...held,pendingQuestion:candidate};
+                return prepared({...held,pendingQuestion:candidate});
               }
               const product=candidate.product;
               const projection=await projectPlannerScene(project.name,{...base,product,sourceInputs},archived,candidate.scene);
@@ -286,12 +290,12 @@ export function registerCadPlannerAssistant(
                 differences=review.differences;
                 continue;
               }
-              return reviewed;
+              return prepared(reviewed);
             }
           }
           const archived = base.appearance?.length ? await store.revisionProjection(owner,project.id,project.revision.id) : undefined;
           const projection = await projectPlannerScene(project.name,{...base,product:answer.product,sourceInputs},archived,answer.scene);
-          return {kind:'prepared' as const,projection,summary:answer.summary};
+          return prepared({kind:'prepared' as const,projection,summary:answer.summary});
         }
         if (renditions.data.length > 3) throw new WebError(422,'Выберите по одному плану помещения, схеме мебели и референсу.');
         const archived = await store.revisionProjection(owner, project.id, project.revision.id);
@@ -324,7 +328,7 @@ export function registerCadPlannerAssistant(
       if (proposal.kind === 'clarify') return { ...proposal, inference, inferences, matches };
       if (reply.raw.destroyed && !reply.raw.writableFinished) throw new WebError(499, 'Запрос к ИИ отменён.');
       return { ...pending.remember(owner, project.id, proposal.baseRevisionId, proposal.projection, proposal.summary,
-        'pendingQuestion' in proposal?proposal.pendingQuestion:undefined), inference, inferences, matches };
+        'pendingQuestion' in proposal?plannerClarification.parse(proposal.pendingQuestion):undefined), inference, inferences, matches };
     },
   );
 

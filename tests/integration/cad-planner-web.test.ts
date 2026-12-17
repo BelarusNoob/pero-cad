@@ -133,9 +133,11 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify({kind:'edit',message:'Исправлен корпус',
       operations:[{action:'setParameters',target:{kind:'module',id:'base'},params:{plinth:50}}]})});
     callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(matched)});
+    const preparedCount=nativeExportCount();
     const candidate=await ask('Ширина 600 мм, высота 720 мм, глубина 420 мм, два ящика.');
     expect(candidate.statusCode,candidate.body).toBe(200);
     expect(candidate.json().kind).toBe('proposal');
+    expect(nativeExportCount()).toBe(preparedCount+1);
     expect((await app.inject({url,headers})).json().project.revision.id).toBe(project.revision.id);
     const applied=await app.inject({method:'POST',url:url+'/proposals/'+candidate.json().id+'/apply',
       headers:{...headers,'idempotency-key':randomUUID()}});
@@ -150,6 +152,7 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     expect(model.panels.filter((p:{role:string})=>p.role==='drawer-front')).toHaveLength(2);
     expect(model.panels.some((p:{moduleId:string})=>p.moduleId==='room-context')).toBe(false);
     expect((await app.inject({url:url+'/revisions/'+rev.id+'/b3d',headers})).statusCode).toBe(200);
+    expect(nativeExportCount()).toBe(preparedCount+1);
     const partId=model.panels.find((p:{role:string})=>p.role==='drawer-front').id;
     const decorId=defaultDecorCatalog().page({limit:1}).items[0].id;
     const styled=await app.inject({method:'POST',url:url+'/appearance', headers:{...headers,'idempotency-key':randomUUID()},
