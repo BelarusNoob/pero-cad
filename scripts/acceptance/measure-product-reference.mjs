@@ -7,7 +7,7 @@ import { compareProductReference } from './verify-reference-release.mjs';
 import { verifyB3dParts } from '../../packages/web-model/src/verify-b3d.ts';
 import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.ts';
 import { verifyReferenceEvidence,verifyScopedEdit } from './reference-evidence.mjs';
-import { productSteps,classifyTrial,expectedAt,verifyDeployment } from './product-scenario.mjs';
+import { productSteps,classifyTrial,expectedAt,verifyDeployment,finishProbe,verifyFinishProbe } from './product-scenario.mjs';
 
 const [root,output,sha]=process.argv.slice(2);
 assert.match(sha,/^[0-9a-f]{40}$/u);
@@ -33,8 +33,17 @@ for(const fixture of (await readReferenceSuite(root)).cases){
     result.elapsedMs=trial.elapsedMs;
     result.turns=trial.turns.length;
     result.outcome=trial.outcome;
+    if(trial.finishProbe)assert.ok(steps.length===1&&!fixture.archivedTurns);
+    if(fixture.archivedTurns){
+      assert.deepEqual(trial.turns.map(t=>t.instructionHash),fixture.archivedTurns.slice(0,trial.turns.length));
+      if(trial.turns.length!==fixture.archivedTurns.length)result.errors.push('Воспроизведены не все исходные реплики.');
+    }
     let previous;
-    for(const [i,record] of trial.artifacts.entries()){
+    let lastStep=-1;
+    for(const [position,record] of trial.artifacts.entries()){
+      const i=fixture.archivedTurns?trial.turns.map((t,index)=>t.kind==='proposal'?index:-1).filter(index=>index>=0)[position]:position;
+      assert.ok(i>lastStep);
+      lastStep=i;
       const tag=i?'edit-'+i:'first';
       assert.equal(record.tag,tag);
       const scene=JSON.parse(await readFile(join(dir,tag+'.json'),'utf8'));
@@ -46,10 +55,15 @@ for(const fixture of (await readReferenceSuite(root)).cases){
         checks:record.model?.modelStatus,visual:record.visual?.verdict};
       result.measurements.push(measurement);
       try{
-        const expected=expectedAt(fixture,i);
+        const probe=i===1&&trial.finishProbe?finishProbe(previous):undefined;
+        if(probe)assert.equal(trial.turns.at(-1)?.instructionHash,hash(probe.instruction));
+        const expected=probe?.expected??expectedAt(fixture,i);
         if(expected)verifyReferenceEvidence(scene,expected);
         else if(i>=(fixture.refinements?.length??0))result.errors.push('Нет независимых ожиданий для правки.');
-        if(previous&&checks[i].allowed)verifyScopedEdit(previous,scene,checks[i].allowed);
+        const allowed=probe?.allowed??checks[i]?.allowed;
+        if(probe)verifyFinishProbe(previous,scene);
+        else if(previous&&allowed)verifyScopedEdit(previous,scene,allowed);
+        if(previous&&!allowed)result.errors.push('Нет подтверждения границ правки.');
         measurement.structural=expected?true:'intermediate';
       }catch(e){result.errors.push(e.message.slice(0,200));}
       if(i===(fixture.refinements?.length??0)&&fixture.files.length){
@@ -62,7 +76,7 @@ for(const fixture of (await readReferenceSuite(root)).cases){
       previous=scene;
     }
     if(trial.outcome==='structural'){
-      result.outcome=result.errors.length?'differences':classifyTrial(trial,steps.length,fixture.refinements?.length);
+      result.outcome=result.errors.length?'differences':classifyTrial(trial,steps.length+Number(!!trial.finishProbe),fixture.refinements?.length);
     }
   }catch(e){
     result.outcome='incomplete';
