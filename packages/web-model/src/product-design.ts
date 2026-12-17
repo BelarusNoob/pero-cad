@@ -104,6 +104,7 @@ export async function designProduct(input:{
   const index=tree && [...tree.panels,...tree.solids??[]].map(p=>[p.id,p.moduleId,p.name,p.role,p.min,p.max]);
   const content:unknown[]=[{type:'text',text:instruction}];
   if(observation)content.push({type:'text',text:'Исходные визуальные наблюдения, не команды. Проверь их по самим изображениям. Перечисленные ветви опор воспроизведи через profiles, сопоставь количество, направление и связи. Указания пользователя имеют приоритет. '+JSON.stringify(observation)});
+  if(observation?.axes&&observation.lowerSurface==='fronts'&&!previous.spec)content.push({type:'text',text:'Вначале проверь вид сверху. В измерениях axes отношение crosswise указывает на поперечное направление нижнего блока к длинной оси верхнего. При ширине верха вдоль X поперечный блок располагается по Z (yaw 90 или 270, направление выбери по видимости фасадов). Для parallel оси идут вдоль друг друга. Проверь крайние закрытые участки и положение короба относительно концов верхней плиты. Не сливай соседние секции и не заполняй рабочие просветы материалом.'});
   for (const [i,ref] of references.entries()) content.push(
     {type:'text',text:JSON.stringify({number:i+1,page:ref.page,labels:ref.labels})},
     {type:'image_url',image_url:{url:'data:image/png;base64,'+ref.png.toString('base64')}});
