@@ -235,19 +235,25 @@ export function registerCadPlannerAssistant(
           } else {
             let previous=base.product;
             let differences:string[]|undefined;
+            let held: {kind:'prepared';projection:Awaited<ReturnType<typeof projectPlannerScene>>;summary:string[]}|undefined;
             const archived=base.appearance?.length?await store.revisionProjection(owner,project.id,project.revision.id):undefined;
             for(let corrections=0;;corrections++){
-              const candidate=await designProduct({instruction,previous,references,signal,differences},invoke);
+              let candidate;
+              try {
+                candidate=await designProduct({instruction,previous,references,signal,differences},invoke);
+              } catch(error) {
+                signal.throwIfAborted();
+                if(!held || !(error instanceof Error && 'code' in error && error.code==='MODEL_INVALID'))throw error;
+                const message='Автоматическое исправление отклонено. Показана последняя допустимая конструкция. '+error.message;
+                held.projection.snapshot.product?.checks?.review.push(message);
+                held.summary.unshift(message);
+                return held;
+              }
               if(candidate.kind==='clarify')return candidate;
               const product=candidate.product;
               const projection=await projectPlannerScene(project.name,{...base,product,sourceInputs},archived,candidate.scene);
               const brief=[...base.product.turns.map(turn=>turn.request),instruction].join('\n');
               const review=await reviewProduct({instruction:brief,scene:projection.scene,glb:projection.glb,references,signal},invoke);
-              if(review.verdict==='different'&&corrections<2&&JSON.stringify(review.differences)!==JSON.stringify(differences)){
-                previous={...product,turns:base.product.turns};
-                differences=review.differences;
-                continue;
-              }
               product.visual={...review,corrections};
               const summary=[...candidate.summary];
               if(review.verdict!=='match'){
@@ -259,7 +265,14 @@ export function registerCadPlannerAssistant(
                 }
                 summary.push(...pending,...review.observations);
               } else summary.push('Визуальная сверка выполнена. Исправлений по контрольным видам '+corrections+'.');
-              return {kind:'prepared' as const,projection:{...projection,snapshot:{...projection.snapshot,product}},summary};
+              const reviewed={kind:'prepared' as const,projection:{...projection,snapshot:{...projection.snapshot,product}},summary};
+              if(review.verdict==='different'&&corrections<2&&JSON.stringify(review.differences)!==JSON.stringify(differences)){
+                held=reviewed;
+                previous={...product,turns:base.product.turns};
+                differences=review.differences;
+                continue;
+              }
+              return reviewed;
             }
           }
           const archived = base.appearance?.length ? await store.revisionProjection(owner,project.id,project.revision.id) : undefined;

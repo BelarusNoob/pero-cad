@@ -19,6 +19,7 @@ export const productEditSchema=editObjectsSchema.extend({kind:z.literal('edit'),
 
 export const productToolInstructions=[
   'Для правки готового изделия верни {"kind":"edit","message":"Что изменилось","operations":[{"action":"setParameters","target":{"kind":"module","id":"base"},"params":{"width":800}}]}. Укажи только изменяемые поля, не возвращай всю модель. Используй действительные идентификаторы.',
+  'У translate только params.delta=[dx,dy,dz]. У setAppearance задавай params.color в формате #RRGGBB. У setMaterial — params.materialId. У setParameters в params передавай только изменяемые поля соответствующего источника без вложенной обёртки.',
   'Объекты исходника module, panel, group, solid поддерживают setParameters, addSource, removeSource. Готовая деталь part имеет свой id из дерева сцены.',
   'Действия над деталями: translate, rotate, moveTo, align, setMaterial, setEdge, resizePanel, treatCorners, replaceContours, addHole, addMilling, replaceMilling, replaceHoles, relocateMount, setAppearance. Параметры каждого действия внутри params.',
   'Для запроса схемы инструмента или материала можно вместо результата вернуть {"kind":"operations","query":{"action":"setEdge"}} или {"kind":"operations","query":{"resource":"materials","search":"дуб"}}.',

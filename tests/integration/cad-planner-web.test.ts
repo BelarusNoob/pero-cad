@@ -167,6 +167,21 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
       headers:{...headers,'idempotency-key':randomUUID()}});
     expect(saved.json().project.revision.snapshot.appearance).toEqual([{partId,decorId}]);
     expect(saved.json().project.revision.snapshot.product.turns).toHaveLength(2);
+    const revision=saved.json().project.revision;
+    const edit={kind:'edit',message:'Высота 750 мм',operations:[
+      {action:'setParameters',target:{kind:'module',id:'base'},params:{height:750}},
+    ]};
+    const duplicate={...edit,operations:[{action:'addSource',target:{kind:'module',id:'base'},params:{width:640}}]};
+    for (const decision of [edit,{...matched,verdict:'different',differences:['Уточнить обрамление']},duplicate,duplicate])
+      callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(decision)});
+    const held=await app.inject({method:'POST',url:url+'/command-proposal',headers,payload:{
+      baseRevisionId:revision.id,instruction:'Увеличь высоту до 750 мм.'}});
+    expect(held.statusCode,held.body).toBe(200);
+    expect(held.json().summary.join(' ')).toContain('Уточнить обрамление');
+    expect(held.json().summary.join(' ')).toContain('исправление отклонено');
+    expect((await app.inject({url,headers})).json().project.revision.id).toBe(revision.id);
+    const projected=(await app.inject({url:url+'/proposals/'+held.json().id+'/scene',headers})).json();
+    expect(projected.bounds.max[1]).toBe(750);
   });
 
   it('хранит пустую сцену, открытый контур и закрытое помещение с косой стеной', async () => {

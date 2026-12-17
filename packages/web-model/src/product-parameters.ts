@@ -109,7 +109,8 @@ export function resolveProduct(input:{
     if(exact!==undefined) {
       parameters[key]={source:'confirmed',value,basis:stated[axis]!==undefined?'Сообщение пользователя':locked!==undefined?previous!.basis:'Подпись на чертеже'};
       if(solo && spec.modules[0][axis]===value)parameters[spec.modules[0].id+'.'+axis]=parameters[key];
-    }else parameters[key]={source:'calculated',value,basis:'По габаритам сцены'};
+    }else if(previous?.source==='assumed' && previous.value===value)parameters[key]=previous;
+    else parameters[key]={source:'calculated',value,basis:'По габаритам сцены'};
   }
   return {spec:checked.data,parameters,rules:input.rules,scene};
 }
