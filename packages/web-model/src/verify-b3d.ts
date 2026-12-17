@@ -196,6 +196,7 @@ function checkSolid(solid: Solid, native: NativePart) {
 function checkMaterial(id: string, native: NativePart, expected: Material | undefined) {
   const props = native.properties;
   if (!expected || props.get('PERO_MATERIAL_ID') !== expected.id || props.get('PERO_MATERIAL_COLOR') !== expected.color ||
+        expected.sourceMaterialId && props.get('PERO_MATERIAL_ORIGIN_ID') !== expected.sourceMaterialId ||
       nativeValue(native.node, 'Mat') !== (expected.baseMaterialId ? expected.name + ' [' + expected.id + ']' : expected.name) ||
       expected.product && props.get('PERO_MATERIAL_ARTICLE') !== expected.product.article)
     partError(id, 'изменился материал.');
@@ -214,6 +215,10 @@ export function verifyB3dParts(bytes: Buffer, scene: Scene): void {
   for (const part of [...scene.panels, ...(scene.solids ?? [])]) {
     const native = parts.get(part.id);
     if (!native) return partError(part.id, 'деталь отсутствует в файле.');
+    if(part.sourcePartNumber!==undefined&&nativeValue(native.node,'ArtPos')!==part.sourcePartNumber)
+      partError(part.id,'изменился исходный номер детали.');
+    if(part.sourcePartId!==undefined&&native.properties.get('PERO_ORIGIN_PART_ID')!==part.sourcePartId)
+      partError(part.id,'изменился исходный идентификатор детали.');
     checkMaterial(part.id, native, materials.get(part.materialId));
     if ('geometry' in part) checkSolid(part, native);
     else checkPanel(part, native, materials);

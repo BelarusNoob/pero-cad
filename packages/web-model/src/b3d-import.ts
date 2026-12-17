@@ -577,10 +577,15 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
   }
   function materialFor(node: NativeNode, fallback: Material['kind'], thickness: number, properties = nativeProperties(node),
     name = label(nativeValue(node, 'Mat'), 'Материал не задан'), doubleSided = false) {
+    const baseMaterialId = readMaterialId(properties.get('PERO_MATERIAL_BASE_ID'));
+    const exportedId = readMaterialId(properties.get('PERO_MATERIAL_ID'));
+    const baseName=properties.get('PERO_MATERIAL_BASE_NAME');
+    // Снимаем только проверенный служебный суффикс собственной выгрузки.
+    if(baseMaterialId&&exportedId&&baseName&&nativeValue(node,'Mat')===baseName+' ['+exportedId+']')
+      name=label(baseName,name);
     const known = Object.hasOwn(knownMaterials, name) ? knownMaterials[name] : undefined;
     const kind = fallback === 'edge' ? fallback : known?.kind ?? fallback;
-    const sourceMaterialId = readMaterialId(properties.get('PERO_MATERIAL_ID'));
-    const baseMaterialId = readMaterialId(properties.get('PERO_MATERIAL_BASE_ID'));
+    const sourceMaterialId = readMaterialId(properties.get('PERO_MATERIAL_ORIGIN_ID')) ?? exportedId;
     const nativeColor = properties.get('PERO_MATERIAL_COLOR');
     const sourceColor = nativeColor && /^#[a-f0-9]{6}$/iu.test(nativeColor) ? nativeColor.toLowerCase() : undefined;
     const color = sourceColor ?? known?.color;
@@ -633,7 +638,15 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
     const name = label(nativeValue(node, 'Name'), type === 4001 ? 'Группа' : 'Деталь');
     const groupId = parent && objectId(parent);
     if (type === 4001) {
-      groups.push({ id, name, moduleId, parentId: groupId });
+      // Переносим только идентификаторы и роли, необходимые для повторной проверки хода.
+      const tags:Record<string,string>={};
+      const module=readMaterialId(properties.get('PERO_MODULE_ID'));
+      const group=readMaterialId(properties.get('PERO_ORIGIN_GROUP_ID'))??readMaterialId(properties.get('PERO_GROUP_ID'));
+      if(module)tags.PERO_MODULE_ID=module;
+      if(group)tags.PERO_ORIGIN_GROUP_ID=group;
+      if(group&&properties.get('BAZIS_AUTO_ROLE')==='drawer')tags.BAZIS_AUTO_ROLE='drawer';
+      if(group&&properties.get('BAZIS_AUTO_REPRESENTATION')==='parametric_proxy')tags.BAZIS_AUTO_REPRESENTATION='parametric_proxy';
+      groups.push({ id, name, moduleId, parentId: groupId,...(Object.keys(tags).length&&{properties:tags}) });
       continue;
     }
     const auxiliary = type === 2002 || type === 8100;
@@ -699,6 +712,9 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
     }
     const sourcePartNumber = readSourcePartNumber(node);
     if (sourcePartNumber !== undefined) part.sourcePartNumber = sourcePartNumber;
+    const sourcePartId=readMaterialId(properties.get('PERO_ORIGIN_PART_ID'))??
+      readMaterialId(properties.get('PERO_PANEL_ID')??properties.get('PERO_SOLID_ID'));
+    if(sourcePartId)part.sourcePartId=sourcePartId;
     extendBounds(part.min, part.max);
   }
   if (!panels.length && !solids.length && !previewParts.length) badNative('в модели нет деталей для просмотра.');

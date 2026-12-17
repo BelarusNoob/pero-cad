@@ -16,6 +16,42 @@ fn run(path: &Path, json: &[u8]) -> Output {
 }
 
 #[test]
+fn accepts_source_metadata_but_keeps_strict_validation() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut scene: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../fixtures/panel.json")).unwrap();
+    scene["materials"][0]["sourceMaterialId"] = "wood:base-16".into();
+    scene["panels"][0]["sourcePartNumber"] = "Б-014".into();
+    let write = |name: &str, data: &serde_json::Value| {
+        run(
+            &folder.path().join(name),
+            &serde_json::to_vec(data).unwrap(),
+        )
+    };
+    let result = write("restored.b3d", &scene);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for (field, invalid) in [
+        ("sourcePartNumber", ""),
+        ("sourcePartNumber", "bad\nnumber"),
+        ("sourcePartNumber", "Б-\u{200B}014"),
+        ("sourcePartNumber", "A\u{2028}7"),
+        ("sourcePartNumber", "A\u{E0020}7"),
+        ("unknown", "not a known field"),
+    ] {
+        let mut bad = scene.clone();
+        bad["panels"][0][field] = invalid.into();
+        assert!(!write("invalid.b3d", &bad).status.success());
+        assert!(!folder.path().join("invalid.b3d").exists());
+    }
+    scene["materials"][0]["sourceMaterialId"] = "id with spaces".into();
+    assert!(!write("invalid.b3d", &scene).status.success());
+}
+
+#[test]
 fn writes_a_new_revision_and_rejects_invalid_input_without_a_file() {
     let folder = tempfile::tempdir().unwrap();
     let invalid = folder.path().join("invalid.b3d");

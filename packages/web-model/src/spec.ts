@@ -364,6 +364,7 @@ export type ExtrusionGeometry = Extract<FreeSolid['geometry'], { kind: 'extrusio
 };
 export type Solid = {
   id: string;
+  sourcePartId?: string;
   moduleId: string;
   groupId?: string;
   name: string;
@@ -379,6 +380,7 @@ export type Solid = {
 };
 export type ScenePanel = {
   id: string;
+  sourcePartId?: string;
   moduleId: string;
   name: string;
   sourcePartNumber?: string;

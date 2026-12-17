@@ -75,6 +75,8 @@ pub struct Material {
     pub _stock_width: Option<f64>,
     #[serde(rename = "baseMaterialId")]
     pub base_material_id: Option<String>,
+    #[serde(rename = "sourceMaterialId")]
+    pub source_material_id: Option<String>,
     #[serde(rename = "appearanceEstimate")]
     pub appearance_estimate: Option<bool>,
     #[serde(rename = "thicknessEstimate")]
@@ -135,6 +137,8 @@ pub enum MaterialStockForm {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Panel {
     pub id: String,
+    pub source_part_number: Option<String>,
+    pub source_part_id: Option<String>,
     pub module_id: String,
     pub group_id: Option<String>,
     pub name: String,
@@ -187,6 +191,8 @@ pub struct PanelFrame {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Solid {
     pub id: String,
+    pub source_part_number: Option<String>,
+    pub source_part_id: Option<String>,
     pub module_id: String,
     pub group_id: Option<String>,
     pub name: String,

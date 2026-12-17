@@ -103,7 +103,8 @@ export function inferB3dDrawerMotions(scene: Scene, objects: readonly SourceObje
       : object.parentId && scopes.get(object.parentId);
     if (!scope) continue;
     scopes.set(object.id, scope);
-    const alias = object.properties.get('PERO_GROUP_ID') ?? object.properties.get('PERO_PANEL_ID') ?? object.properties.get('PERO_SOLID_ID');
+    const alias = group?.properties?.PERO_ORIGIN_GROUP_ID ?? object.properties.get('PERO_ORIGIN_PART_ID') ??
+      object.properties.get('PERO_GROUP_ID') ?? object.properties.get('PERO_PANEL_ID') ?? object.properties.get('PERO_SOLID_ID');
     if (!alias?.startsWith(scope.moduleAlias + '/')) continue;
     scope.byAlias.set(alias, scope.byAlias.has(alias) ? null : object);
     if (group && object.properties.get('BAZIS_AUTO_ROLE') === 'drawer' && /^drawer-\d+$/u.test(alias.slice(scope.moduleAlias.length + 1)))
