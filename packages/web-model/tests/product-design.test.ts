@@ -11,6 +11,54 @@ const cabinet={kind:'design',message:'Тумба',spec:{version:1,name:'Тумб
 ]}};
 const response=(obj:unknown)=>({role:'assistant' as const,content:JSON.stringify(obj)});
 
+it('при создании отделяет описание изделия от правки и даёт схемы фурнитуры и сетки до первого вызова',async()=>{
+  const ask=vi.fn<typeof callModel>().mockResolvedValue(response(cabinet));
+  await designProduct(source,ask);
+  const system=String((ask.mock.calls[0][0].messages[0] as {content:string}).content);
+  expect(system).not.toContain('"kind":"inspect"');
+  for(const field of ['frontHandle','doorPullPositions','frontMilling','shelfGrid','insetDoors','barDiameter','boardMaterial'])
+    expect(system).toContain(field);
+});
+
+it('возвращает точный контракт неверной операции и сохраняет старую сцену до ответа',async()=>{
+  const previous={turns:[],spec:webSpecSchema.parse(cabinet.spec)};
+  const op=(action:string,params:object)=>response({kind:'edit',message:'Ширина',operations:[{
+    action,target:{kind:'module',id:'base'},params,
+  }]});
+  const ask=vi.fn<typeof callModel>().mockResolvedValueOnce(op('addSource',{width:640}))
+    .mockResolvedValueOnce(op('translate',{dx:1,dy:0,dz:0})).mockResolvedValueOnce(op('setParameters',{width:640}));
+  const answer=await designProduct({...source,previous,instruction:'Ширина 640 мм'},ask);
+  expect(answer.kind).toBe('designed');
+  expect(ask).toHaveBeenCalledTimes(3);
+  expect(JSON.stringify(ask.mock.calls[2][0].messages)).toContain('delta');
+  expect(previous.spec.modules[0].width).toBe(600);
+});
+
+it('не выдаёт разрешённую оценку по фото за подтверждённые размеры',async()=>{
+  const ask=vi.fn<typeof callModel>().mockResolvedValue(response(cabinet));
+  const result=await designProduct({...source,instruction:'Размеров нет. Оцени габариты по фото.',
+    references:[{page:1,labels:[],png:Buffer.of(1)}]},ask);
+  expect(result.kind).toBe('designed');
+  if(result.kind==='designed'){
+    expect(result.product.checks?.modelStatus).toBe('review');
+    expect(result.product.parameters?.['overall.width'].source).toBe('assumed');
+    expect(result.summary.join(' ')).toMatch(/оценк/iu);
+    ask.mockResolvedValueOnce(response({kind:'edit',message:'Добавил вторую полку',
+      operations:[{action:'setParameters',target:{kind:'module',id:'base'},params:{shelves:2}}]}));
+    const updated=await designProduct({...source,previous:result.product,instruction:'Добавь полку.'},ask);
+    if(updated.kind!=='designed')throw Error('Не выполнена правка');
+    expect(updated.product.parameters?.['overall.width']).toEqual(result.product.parameters?.['overall.width']);
+  }
+});
+
+it.each(['Определи размеры по подписям на чертеже','Оценку не разрешаю. Определи габариты по фото.',
+  'Не оценивай размеры по фото.','Не нужно прикидывать размеры. Если данных нет, задай вопрос.'])(
+  'без явного согласия спрашивает замеры для «%s»',async instruction=>{
+    const ask=vi.fn<typeof callModel>().mockResolvedValue(response(cabinet));
+    const result=await designProduct({...source,instruction,references:[{page:1,labels:[],png:Buffer.of(1)}]},ask);
+    expect(result.kind).toBe('clarify');
+  });
+
 it('исправляет ошибку параметра операции без потери исходной конструкции',async()=>{
   const spec=webSpecSchema.parse(cabinet.spec);
   const edit=(width:number)=>response({kind:'edit',message:'Ширина',operations:[
