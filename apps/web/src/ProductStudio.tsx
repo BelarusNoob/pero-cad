@@ -166,9 +166,11 @@ export function ProductStudio({initial,navigation,onExpired,renderModel}:Props) 
           </div>}
           {product.parameters && <details>
             <summary>Размеры и основания</summary>
-            {Object.entries(product.parameters).filter(([key,value])=>typeof value.value==='number' && (key.startsWith('overall.')||value.source==='calculated'))
+            {Object.entries(product.parameters).filter(([key,value])=>typeof value.value==='number' && (key.startsWith('overall.')||value.source==='calculated'||value.scope))
               .map(([key,value])=><Text key={key} size="sm">
-                {({'overall.width':'Ширина','overall.height':'Высота','overall.depth':'Глубина'} as Record<string,string>)[key]??key}
+                {value.scope==='module'&&<>{product.spec?.modules.find(m=>m.id===key.split('.')[0])?.name} · </>}
+                {value.scope==='block'&&<>{value.drawing?.label} · </>}
+                {({'width':'Ширина','height':'Высота','depth':'Глубина'} as Record<string,string>)[value.scope||key.startsWith('overall.')?key.split('.')[1]:key]??key}
                 {' · '}{value.value} мм · {value.basis}
               </Text>)}
           </details>}
