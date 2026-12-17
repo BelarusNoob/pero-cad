@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import { readFile,writeFile } from 'node:fs/promises';
+import { chromium } from 'playwright';
+import sharp from 'sharp';
+
+const base = new URL(process.argv[2]);
+assert.ok(base.origin==='https://cad-staging.peromebel.by' ||
+  base.protocol==='http:' && ['localhost','127.0.0.1'].includes(base.hostname));
+const url=base.origin;
+const invite=(process.env.PERO_ACCEPTANCE_INVITE ?? '').trim();
+assert.ok(invite);
+const browser=await chromium.launch({executablePath:process.env.PERO_ACCEPTANCE_CHROME, args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+const page=await browser.newPage({viewport:{width:1366,height:840},acceptDownloads:true});
+const errors=[];
+page.on('pageerror',e=>errors.push(e.name));
+page.setDefaultTimeout(25000);
+const button=name=>page.getByRole('button',{name,exact:true});
+const snapshot=async name=>{ if(process.env.PERO_QUESTION_PREVIEW)await page.screenshot({path:process.env.PERO_QUESTION_PREVIEW+'/'+name+'.png'}) };
+try {
+  assert.equal((await page.request.post(url+'/api/web/session',{data:{token:invite},maxRedirects:0})).status(),200);
+  await page.goto(url);
+  await button('Создать проект').click();
+  await button('Открыть чат конструктора').click();
+  const send=button('Отправить задание');
+  await send.waitFor();
+  const png = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="630"><rect width="100%" height="100%" fill="white"/><g stroke="#252525" stroke-width="5" fill="#c6ab88"><rect x="110" y="100" width="420" height="490"/><rect x="118" y="108" width="404" height="474" fill="#f3e7d6"/><rect x="118" y="337" width="404" height="16"/></g></svg>')).png().toBuffer();
+  const input=page.getByLabel('Фото и чертежи изделия');
+  await input.setInputFiles([{name:'Модуль.png',mimeType:'image/png',buffer:png}]);
+  await page.getByText('Модуль.png',{exact:true}).waitFor();
+  await snapshot('product-ready');
+  async function ask() {
+    const waiting=page.waitForResponse(r=>r.url().endsWith('/command-proposal') && r.request().method()==='POST',{timeout:0});
+    await send.click();
+    const res=await waiting;
+    const body=await res.json();
+    assert.equal(res.status(),200,body.error);
+    assert.ok(body.inference?.modelId);
+    console.log(body.kind,body.inference.modelId,body.inference.durationMs,body.questions?.length??0);
+    return body;
+  }
+  const first=await ask();
+  assert.equal(first.kind,'clarify');
+  await page.getByRole('dialog').waitFor();
+  await snapshot('product-questions');
+  await button('Позже').click();
+  await page.getByRole('dialog').waitFor({state:'hidden'});
+  await page.getByLabel('Команда для ИИ').fill('Собери по этому эскизу один открытый стеллаж. Ширина 600 мм, высота 700 мм, глубина 350 мм с накладной задней стенкой. Одна горизонтальная полка посередине, без дверей и цоколя. Корпус ЛДСП дуб 18 мм, задняя стенка ХДФ 3 мм. Прочие стандартные решения разрешаю.');
+  const result=await ask();
+  assert.equal(result.kind,'proposal');
+  await page.locator('[data-model-phase="ready"]').waitFor({timeout:60000});
+  await snapshot('product-preview');
+  const released = page.waitForResponse(r=>r.request().method()==='DELETE' && r.url().endsWith('/proposals/'+result.id));
+  await button('Применить предложение').click();
+  assert.equal((await released).status(),204);
+  const download=page.getByRole('link',{name:'Скачать B3D'});
+  await download.waitFor();
+  const path=await download.getAttribute('href');
+  const scene=await (await page.request.get(url+path.replace(/\/b3d$/,'/scene'))).json();
+  assert.equal(scene.panels.filter(p=>p.role==='shelf').length,1);
+  assert.equal(scene.panels.filter(p=>p.role==='front').length,0);
+  assert.equal(scene.panels.length,6);
+  assert.ok(scene.bounds.max.every((v,i)=>Math.abs(v-scene.bounds.min[i]-[600,700,350][i])<.1));
+  const file=page.waitForEvent('download');
+  await download.click();
+  const bytes=await readFile(await (await file).path());
+  assert.equal(bytes.subarray(0,4).toString(),'BZ85');
+  if (process.env.PERO_QUESTION_PREVIEW)await writeFile(process.env.PERO_QUESTION_PREVIEW+'/product-export.b3d',bytes);
+  await page.reload();
+  await download.waitFor();
+  await page.locator('[data-model-phase="ready"]').waitFor();
+  await snapshot('product-applied');
+  await page.setViewportSize({width:390,height:844});
+  await snapshot('product-mobile');
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  assert.deepEqual(errors,[]);
+  console.log('PASS',scene.panels.length,bytes.length);
+} finally { await snapshot('product-last'); await browser.close(); }

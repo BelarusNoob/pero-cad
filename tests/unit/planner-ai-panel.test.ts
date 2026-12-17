@@ -16,6 +16,19 @@ const html = (override: Partial<PlannerAiPanelProps> = {}) => renderToStaticMark
   createElement(PlannerAiPanel, { ...props, ...override })));
 
 describe('Правая панель ИИ в 3D-конструкторе', () => {
+  it('показывает отдельные поля, если модель запросила сразу три размера одним вопросом', async () => {
+    const { separateMeasurements } = await import('../../apps/web/src/ClarificationDialog.js');
+    expect(separateMeasurements([{question:'Укажите ширину, высоту и глубину в миллиметрах.',unit:'mm'}])
+      .map(q=>q.question)).toEqual(['Ширина','Высота','Глубина']);
+    expect(separateMeasurements([{question:'На сколько изменить ширину?',unit:'mm'}])[0].question)
+      .toBe('На сколько изменить ширину?');
+  });
+  it('в режиме изделия запускает расчёт с одного вложения без комнаты и без текста', () => {
+    const markup=html({product:true, hasSources:true});
+    expect(markup).toContain('Чат конструктора');
+    expect(markup).toMatch(/<button[^>]+type="submit"(?![^>]*disabled)[^>]*aria-label="Отправить задание"/u);
+    expect(html({product:true})).toMatch(/<button[^>]+type="submit"[^>]+disabled/u);
+  });
   it('восстанавливает выбор блока для отложенного уточнения только из прежней редакции', async () => {
     const { restoreSelection } = await import('../../apps/web/src/question-draft.js');
     const selected = {blockId:'sideboard',partId:'sideboard/front'};

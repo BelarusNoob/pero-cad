@@ -5,7 +5,7 @@ import type { MouseEvent } from 'react';
 type Mode = 'cad' | 'planner';
 const modes = [
   { id: 'cad', title: 'Загрузить модель', detail: 'Откройте B3D или SKP для просмотра и согласования в 3D.', icon: Upload },
-  { id: 'planner', title: 'Создать проект', detail: 'Задайте помещение и соберите мебель вручную или с ИИ.', icon: Ruler },
+  { id: 'planner', title: 'Создать проект', detail: 'Спроектируйте мебель по фото или описанию либо соберите помещение.', icon: Ruler },
 ] as const;
 
 export function CadHome({ onMode, onHelp, plannerDisabled }: { onMode: (mode: Mode) => void; onHelp: () => void; plannerDisabled: boolean }) {

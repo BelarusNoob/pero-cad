@@ -26,6 +26,9 @@ export interface PlannerAiPanelProps {
   applying?: boolean;
   previewReady?: boolean;
   attachmentSlot?: ReactNode;
+  historySlot?: ReactNode;
+  product?: boolean;
+  hasSources?: boolean;
 }
 
 const previewExpired = 'Срок предложения истёк. Запросите новое.';
@@ -156,7 +159,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
       setError('Задание с ответами превышает 8 000 символов. Сократите текст команды и повторите запрос.');
       return;
     }
-    if (!text || pending.current || committing.current || blockedReason || applying) return;
+    if ((!text && !props.hasSources) || pending.current || committing.current || blockedReason || applying) return;
     const flight = { controller: new AbortController(), baseRevisionId };
     pending.current = flight;
     setLoading(true);
@@ -169,7 +172,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
       if (!reply || typeof reply !== 'object') throw new Error('ИИ вернул неполное предложение.');
       if (reply.baseRevisionId !== baseRevisionId) throw new ApiError(409, 'Предложение относится к другой редакции.');
       if (reply.kind === 'clarify' && typeof reply.message === 'string' && reply.message.trim()) {
-        setInstruction(text);
+        setInstruction(text || 'Спроектируй изделие по приложенным материалам.');
         setClarification(reply);
       }
       else if (reply.kind === 'proposal' && wellFormedProposal(reply)) {
@@ -227,21 +230,22 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
     onClose();
   }
 
-  return <Paper component="aside" className="planner-floating planner-ai-panel scrollable" p="sm" aria-labelledby={titleId}
+  return <Paper component="aside" className={props.product ? 'product-chat planner-ai-panel scrollable' : 'planner-floating planner-ai-panel scrollable'} p="sm" aria-labelledby={titleId}
     data-ai-state={busy ? 'applying' : loading ? 'loading' : active ? 'preview' : clarification ? 'clarify' : 'idle'}
     onKeyDown={event => {
-      if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.currentTarget.contains(event.target as Node)) {
+      if (!props.product && event.key === 'Escape' && !event.nativeEvent.isComposing && event.currentTarget.contains(event.target as Node)) {
         event.preventDefault();
         event.stopPropagation();
         close();
       }
     }}>
     <Group component="header" className="planner-ai-panel-heading" justify="space-between" wrap="nowrap" gap="xs">
-      <Text component="h2" id={titleId} size="md" fw={650}><Sparkles size={17} aria-hidden="true" />ИИ‑помощник</Text>
-      <ActionIcon type="button" variant="subtle" aria-label="Закрыть ИИ‑помощник" disabled={busy} onClick={close}>
+      <Text component="h2" id={titleId} size="md" fw={650}><Sparkles size={17} aria-hidden="true" />{props.product ? 'Чат конструктора' : 'ИИ‑помощник'}</Text>
+      {!props.product && <ActionIcon type="button" variant="subtle" aria-label="Закрыть ИИ‑помощник" disabled={busy} onClick={close}>
         <X size={19} aria-hidden="true" />
-      </ActionIcon>
+      </ActionIcon>}
     </Group>
+    {props.historySlot}
     {selectedLabel && <Text size="sm" c="dimmed" className="planner-ai-note">Выбрано {selectedLabel}</Text>}
     {blockedReason && <Text size="sm" c="dimmed" className="planner-ai-note" role="status">{blockedReason}</Text>}
     <Stack gap="xs" renderRoot={props => <form {...props} method="post" onSubmit={event => {
@@ -249,7 +253,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
       void ask(instruction.trim());
     }} />}>
       <Textarea id={instructionId} label="Команда для ИИ" rows={3} maxLength={maxInstructionLength} value={instruction} disabled={loading || busy}
-        placeholder="Например, размести шкаф вдоль задней стены"
+        placeholder={props.product ? 'Опишите изделие или прикрепите фото, эскиз, PDF…' : 'Например, размести шкаф вдоль задней стены'}
         onChange={event => { setInstruction(event.currentTarget.value); setError(''); setClarification(undefined); }}
         onKeyDown={event => {
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
@@ -257,7 +261,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
             event.currentTarget.form?.requestSubmit();
           }
         }} />
-      {attachmentSlot}
+      {props.product ? <fieldset className="product-files" disabled={loading || busy}>{attachmentSlot}</fieldset> : attachmentSlot}
       <div className="planner-model-controls">
         <NativeSelect label="Модель" size="xs" value={profile.model} disabled={loading || busy}
           data={Object.entries(cadModels).map(([value,label])=>({value,label}))}
@@ -267,9 +271,9 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
           onChange={event=>choose({effort:event.currentTarget.value})} />
       </div>
       <Group className="planner-ai-panel-actions" gap={6}>
-        <Button type="submit" variant="default" aria-label="Получить предложение" loading={loading}
-          disabled={!instruction.trim() || loading || busy || !!blockedReason} leftSection={<Sparkles size={16} aria-hidden="true" />}>
-          Получить предложение
+        <Button type="submit" variant={props.product ? 'filled' : 'default'} aria-label={props.product ? 'Отправить задание' : 'Получить предложение'} loading={loading}
+          disabled={(!instruction.trim() && !props.hasSources) || loading || busy || !!blockedReason} leftSection={<Sparkles size={16} aria-hidden="true" />}>
+          {props.product ? 'Отправить задание' : 'Получить предложение'}
         </Button>
         {loading && <Button ref={cancelButton} type="button" variant="subtle" onClick={cancelRequest}>Отменить запрос</Button>}
       </Group>

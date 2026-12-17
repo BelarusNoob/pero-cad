@@ -1,0 +1,27 @@
+.product-studio { min-height: 0; min-width: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); flex: 1; }
+.product-top { padding: 8px 16px; border-block-end: 1px solid var(--line); background: var(--surface); }
+.product-top > p { min-width: 0; }
+.product-grid { display: grid; grid-template-columns: minmax(0,1fr) clamp(340px,31vw,460px); min-height: 0; }
+.product-grid .product-chat { width: auto; max-height: none; min-height: 0; overflow: auto; padding: 16px; border-radius: 0; border-left: 1px solid var(--line); background: var(--surface); }
+.product-stage { position: relative; min-width: 0; min-height: 0; }
+.product-empty { position: absolute; inset: 0; display: grid; justify-items: center; align-content: center; padding: 18px; text-align: center; gap: 12px; color: var(--muted); }
+.product-empty h2 { font-size: 20px; color: var(--text); }
+.product-empty p { max-width: 360px; font-size: 14px; }
+.product-history { max-height: 32vh; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-line; }
+.product-history > div { background: var(--raised); border-radius: 10px; padding: 12px; margin-bottom: 6px; }
+.product-files { margin: 0; padding: 0; min-width: 0; border: 0; display: grid; gap: 6px; }
+.product-files .product-source { display: grid; align-items: center; gap: 8px; grid-template-columns: auto minmax(0,1fr) auto; }
+.product-source img { border-radius: 4px; object-fit: cover; }
+.product-mobile-nav { display: none; }
+@media (max-width: 760px) {
+  .product-studio { grid-template-rows: auto auto minmax(0,1fr); }
+  .product-mobile-nav { display: flex; padding: 6px; gap: 6px; }
+  .product-grid { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+  .product-grid[data-pane="chat"] .product-stage,
+  .product-grid[data-pane="model"] .product-chat { display: none; }
+  .product-grid .product-chat { border-left: 0; border-top: 1px solid var(--line); }
+  .product-empty h2 { font-size: 16px; }
+  .product-empty p { font-size: 13px; }
+  .product-top { padding: 6px; }
+  .product-top .planner-project-navigation { flex: 1; }
+}

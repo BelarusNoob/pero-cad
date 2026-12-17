@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { defaultDecorCatalog } from '../../../../packages/web-model/src/decor-catalog.js';
 import { callModel } from '../../../../packages/web-model/src/go.js';
+import { designProduct, type ProductReference } from '../../../../packages/web-model/src/product-design.js';
 import { cadInvoker, parseCadProfile } from '../../../../packages/web-model/src/cad-profile.js';
 import { inferenceCancelled } from '../../../../packages/web-model/src/inference-watchdog.js';
 import { applyPlannerCommands } from '../../../../packages/web-model/src/planner-ai-commands.js';
@@ -27,7 +28,7 @@ type CommandInput = ProposalInput & { selection?: unknown; draft?: unknown; rend
 const selectionSchema = z.object({ blockId: z.string().min(1).max(64).optional(),
   openingId: z.string().min(1).max(128).optional(), partId: z.string().min(1).max(768).optional() }).strict();
 const draftSchema = z.object({ room: z.unknown(), blocks: z.unknown().optional(), catalogItems: z.unknown().optional() }).strict();
-const renditionsSchema = z.array(z.string().uuid()).max(3).refine(values => new Set(values).size === values.length);
+const renditionsSchema = z.array(z.string().uuid()).refine(values => new Set(values).size === values.length);
 const inferenceTimeoutMessage = 'ИИ не ответил вовремя. Повторите запрос.';
 const activity = new WeakMap<AbortSignal, () => void>();
 
@@ -116,12 +117,15 @@ export function registerCadPlannerAssistant(
   const activeOwners = new Set<string>();
   const pending = new CadPlannerProposals();
 
-  async function savedInput(owner: string, rawProjectId: string, input: ProposalInput | undefined, max = 1000) {
+  async function savedInput(owner: string, rawProjectId: string, input: CommandInput | undefined, max = 1000) {
     const projectId = id(rawProjectId, 'Проект не найден.');
     const baseRevisionId = id(stringValue(input?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
-    const instruction = stringValue(input?.instruction, 'команду для ИИ', max);
     const project = await store.project(owner, projectId);
     assertHead(project, baseRevisionId);
+    const imageOnly = project.revision.snapshot.product && (input?.instruction == null || input.instruction === '') &&
+      Array.isArray(input?.renditions) && input.renditions.length > 0;
+    const instruction = imageOnly ? 'Спроектируй изделие по приложенным материалам.' :
+      stringValue(input?.instruction, 'команду для ИИ', max);
     try { return { project, instruction, invoke: cadInvoker(call => {
       const onModelActivity = call.signal && activity.get(call.signal);
       onModelActivity?.();
@@ -165,6 +169,7 @@ export function registerCadPlannerAssistant(
       const { project, instruction, invoke } = await savedInput(owner, request.params.projectId, request.body);
       const blockId = stringValue(request.body?.blockId, 'выбранный блок', 128);
       const snapshot = project.revision.snapshot;
+      if (snapshot.product) throw new WebError(422,'Изделие редактируется через чат конструктора.');
       if (!snapshot.blocks?.some(block => block.id === blockId)) {
         throw new WebError(404, 'Выбранный блок не найден в этой редакции.');
       }
@@ -180,6 +185,7 @@ export function registerCadPlannerAssistant(
       const owner = await requireOwner(request);
       const { project, instruction, invoke } = await savedInput(owner, request.params.projectId, request.body);
       const snapshot = project.revision.snapshot;
+      if (snapshot.product) throw new WebError(422,'Изделие редактируется через чат конструктора.');
       return propose(owner, reply, project, async signal => {
         const answer = await inferPlannerKitchen({ room: snapshot.room, instruction, signal }, invoke);
         if (answer.kind === 'clarify') return answer;
@@ -200,6 +206,27 @@ export function registerCadPlannerAssistant(
         throw new WebError(422, 'Проверьте выбранный объект, план помещения и черновик планировки.');
       const { proposal, inference, inferences } = await propose(owner, reply, project, async signal => {
         const base = project.revision.snapshot;
+        if (base.product) {
+          if (draft.data) throw new WebError(422, 'К изделию нельзя подставить черновик помещения.');
+          const ids = new Set([...(base.sourceInputs ?? []).map(item=>item.renditionId), ...renditions.data]);
+          const sourceInputs = [];
+          const references: ProductReference[] = [];
+          let bytes = 0;
+          for (const id of ids) {
+            signal.throwIfAborted();
+            const page = await sources.rendered(owner, project.id, id);
+            bytes += page.png.length;
+            if (bytes > 32*1024*1024) throw new WebError(413,'После кодирования фото превысят размер запроса модели. Выберите ключевые страницы.');
+            references.push({png:page.png,page:page.receipt.page,labels:page.labels.map(label=>label.text)});
+            sourceInputs.push(page.receipt);
+          }
+          const answer = await designProduct({ instruction, previous:base.product, references, signal }, invoke);
+          if (answer.kind === 'clarify') return answer;
+          const archived = base.appearance?.length ? await store.revisionProjection(owner,project.id,project.revision.id) : undefined;
+          const projection = await projectPlannerScene(project.name,{...base,product:answer.product,sourceInputs},archived,answer.scene);
+          return {kind:'prepared' as const,projection,summary:answer.summary};
+        }
+        if (renditions.data.length > 3) throw new WebError(422,'Выберите по одному плану помещения, схеме мебели и референсу.');
         const archived = await store.revisionProjection(owner, project.id, project.revision.id);
         const snapshot = draft.data ? await readPlannerSnapshot(draft.data.room,
           draft.data.blocks ?? base.blocks, draft.data.catalogItems, base) : base;

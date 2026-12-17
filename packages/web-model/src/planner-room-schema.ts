@@ -35,6 +35,7 @@ export type PlannerRoom = z.infer<typeof roomShape>;
 export type PlannerAppearanceChoice = { partId: string; decorId: string };
 export type PlannerSnapshot = {
   schemaVersion: 1;
+  product?: import('./product-design.js').ProductSession;
   room: PlannerRoom;
   blocks?: PlannerBlockInstance[];
   catalogItems?: PlannerInteriorItem[];

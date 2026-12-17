@@ -34,11 +34,15 @@ export function registerCadPlannerRoutes(
   registerCadPlannerAssistant(app, path, store, requireOwner, sources, callPlannerModel);
   app.get(path, async request => ({ projects: await store.list(await requireOwner(request)) }));
 
-  app.post<{ Body: { name?: unknown; room?: unknown; blocks?: unknown; catalogItems?: unknown } }>(path, { bodyLimit: plannerBodyLimit }, async (request, reply) => {
+  app.post<{ Body: { name?: unknown; mode?: unknown; room?: unknown; blocks?: unknown; catalogItems?: unknown } }>(path, { bodyLimit: plannerBodyLimit }, async (request, reply) => {
     const owner = await requireOwner(request);
     const name = stringValue(request.body?.name, 'название проекта', 160);
     const key = requestKey(request);
-    const projection = await preparePlannerRevision(name, request.body?.room, request.body?.blocks, request.body?.catalogItems);
+    const standalone = request.body?.mode === 'product';
+    const projection = standalone ? await preparePlannerRevision(name, {
+      widthMm: 4000, depthMm: 3000, heightMm: 2700, wallThicknessMm: 100, openings: [], wallGraph: {vertices:[],walls:[]},
+    }, undefined, undefined) : await preparePlannerRevision(name, request.body?.room, request.body?.blocks, request.body?.catalogItems);
+    if (standalone) projection.snapshot.product = { turns: [] };
     const project = await store.create(owner, { name, ...projection, requestKey: key });
     return reply.code(201).send({ project });
   });
@@ -76,6 +80,7 @@ export function registerCadPlannerRoutes(
       const key = requestKey(request);
       const current = await store.project(owner, projectId);
       const base = await store.revisionSnapshot(owner, projectId, baseRevisionId);
+      if (base.product) throw new WebError(422,'Изделие редактируется через чат конструктора.');
       const archived = base.appearance?.length ? await store.revisionProjection(owner, projectId, baseRevisionId) : undefined;
       const selected = request.body?.blocks === undefined ? base.blocks : request.body.blocks;
       const project = await store.revise(owner, projectId, {
