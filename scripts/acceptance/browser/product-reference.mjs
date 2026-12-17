@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {join,resolve,relative,isAbsolute} from 'node:path'; import {createHash} from 'node:crypto';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {inspectDeployment} from '../product-deployment.mjs';
-import { productSteps, classifyTrial, verifyRequest,expectedAt,verifyDeployment } from '../product-scenario.mjs';
+import { productSteps, classifyTrial, verifyRequest,expectedAt,verifyDeployment,withinQuota } from '../product-scenario.mjs';
 import {fileURLToPath} from 'node:url';
 const [base,input,output,revision,subset,model='kimi-k3.1-pro',effort='low']=process.argv.slice(2);
 const url=new URL(base);
@@ -31,7 +31,12 @@ await mkdir(dir,{recursive:true});
 const browser=await chromium.launch({executablePath:process.env.PERO_ACCEPTANCE_CHROME,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
 const ctx=await browser.newContext({viewport:{width:1440,height:940}});
 ctx.setDefaultTimeout(45000);
-const quota=async()=>{const r=await fetch('https://opencode.ai/inference/go/v1/usage',{headers:{authorization:'Bearer '+process.env.OPENCODE_GO_API_KEY},redirect:'error'});if(!r.ok||!Object.values((await r.json()).usage).every(x=>Number.isFinite(x.percent)&&x.percent<80))throw Error('QUOTA')};
+const quota=async()=>{
+  const r=await fetch('https://opencode.ai/inference/go/v1/usage',{
+    headers:{authorization:'Bearer '+process.env.OPENCODE_GO_API_KEY},redirect:'error'});
+  const limit=Number(process.env.PERO_ACCEPTANCE_QUOTA_LIMIT??80);
+  if(!r.ok||!withinQuota((await r.json()).usage,limit))throw Error('QUOTA');
+};
 try{
  const login=await ctx.request.post(base+'/api/web/session',{data:{token:process.env.PERO_ACCEPTANCE_INVITE.trim()},maxRedirects:0});
  assert.equal(login.status(),200);

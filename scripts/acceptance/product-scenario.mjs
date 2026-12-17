@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import {basename} from 'node:path';
 
+export function withinQuota(usage,limit=80){
+  if(!usage||!Number.isInteger(limit)||limit<1||limit>95)return false;
+  return ['rolling','weekly','monthly'].every(key=>Object.hasOwn(usage,key))&&
+    Object.values(usage).every(item=>Number.isFinite(item?.percent)&&item.percent>=0&&item.percent<limit);
+}
+
 function message(text) {
   assert.ok(typeof text==='string' && text.trim(), 'There is no original user message');
   return text.replace(/\r\n/gu,'\n').trim();

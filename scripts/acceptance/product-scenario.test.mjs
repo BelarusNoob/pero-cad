@@ -71,3 +71,13 @@ test('Для staging обязательны совпадающие измере�
     assert.throws(()=>checks.verifyDeployment({...trial,...patch}));
   }
 });
+
+test('Бюджет повторного прогона не допускает неизвестной квоты и не отменяет резерв подписки',()=>{
+  const usage={rolling:{percent:81},weekly:{percent:24},monthly:{percent:31}};
+  assert.equal(checks.withinQuota(usage),false);
+  assert.equal(checks.withinQuota(usage,90),true);
+  assert.equal(checks.withinQuota(usage,100),false);
+  assert.equal(checks.withinQuota({...usage,monthly:{percent:90}},90),false);
+  assert.equal(checks.withinQuota({rolling:{percent:8}},90),false);
+  assert.equal(checks.withinQuota(undefined),false);
+});
