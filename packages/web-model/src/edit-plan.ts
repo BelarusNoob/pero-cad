@@ -580,7 +580,10 @@ function editSource(
     );
   }
   const patch = schema.partial().strict().parse(params);
-  const updated = schema.parse({ ...original, ...patch });
+  const merged = { ...original, ...patch };
+  if(at.kind==='module' && params.back===false && !Object.hasOwn(params,'backThickness') && 'backThickness' in merged)
+    delete merged.backThickness;
+  const updated = schema.parse(merged);
   return webSpecSchema.parse({
     ...spec,
     [field]: items.map((i) => (i.id === at.id ? updated : i)),

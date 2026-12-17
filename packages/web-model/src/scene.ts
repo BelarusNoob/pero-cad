@@ -28,6 +28,7 @@ import {
   materialOptions,
   modelError,
   resolveEdgeMaterial,
+  resolveBackMaterial,
   webSpecSchema,
   type Edge,
   type Group,
@@ -86,11 +87,14 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   const overhang = m.countertop ? 15 : 0;
   const coversFronts = m.topStyle === 'cover-fronts';
   const inset = m.doors ? m.insetDoors : undefined;
+  if(!m.back && m.backThickness!==undefined)
+    fail(m.name+' — задана толщина отсутствующей задней стенки.');
+  const rear=resolveBackMaterial(m.backMaterial,m.backThickness);
   const w = m.width,
     d = m.depth - overhang,
     grid = m.shelfGrid,
     t = grid?.sideFraction ? Math.min(150,Math.max(3,Math.round(grid.sideFraction*w))) : thickness(m.boardMaterial),
-    b = m.back ? thickness(m.backMaterial) : 0;
+    b = m.back ? rear.thickness : 0;
   const f = m.doors || m.drawers ? thickness(m.frontMaterial) : m.frontClearance ?? 0,
     top = m.countertop ? m.worktopThickness ?? thickness(m.topMaterial) : 0;
   const leftWall = m.sharedSides?.left || m.openCabinetShell?.left ? 0 : t;
@@ -100,6 +104,9 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   const h = m.height - m.plinth - top,
     insideH = h - t - ownTop,
     carcassD = d - f - b;
+  const shelfInset = m.shelfFrontInset ?? (grid ? 0 : 3);
+  if((m.shelves || (grid && grid.rows.length>1)) && shelfInset>=carcassD)
+    fail(m.name+' — отступ полок должен быть меньше глубины корпуса без фасадов и задней стенки.');
   if (
     material(m.boardMaterial).kind !== 'board' ||
     material(m.frontMaterial).kind !== 'front' ||
@@ -137,7 +144,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
       mode: m.back ? 'overlay' : 'none',
       recessMm: 0,
       thicknessMm: b,
-      materialId: m.backMaterial,
+      materialId: rear.id,
     },
     facade: {
       mode: inset ? 'inset' : m.doors || m.drawers ? 'overlay' : 'none',
@@ -248,7 +255,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
       const center = high-clearHeight*row.bottom;
       const below = last ? low : center+shelfT/2;
       if(!last)add('cross-shelf-'+(r+1),'Горизонтальная полка '+(r+1),'shelf',m.boardMaterial,'xz',
-        [leftWall,center-shelfT/2,0],[w-rightWall,below,d-b],[0]);
+        [leftWall,center-shelfT/2,shelfInset],[w-rightWall,below,d-b],[0]);
       if(above-below<12)fail(m.name+' — между полками недостаточно места.');
       for(const [i,fraction] of row.dividers.entries()){
         const x=leftWall+clearWidth*fraction;
@@ -296,7 +303,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
         'shelf',
         m.boardMaterial,
         'xz',
-        [x, y, f + 3],
+        [x, y, f + shelfInset],
         [bayRightAt(bay), y + t, d - b],
         [0],
       );
@@ -926,6 +933,7 @@ export function compileScene(input: WebSpec): Scene {
       .map((m) => [m.id, m]),
   );
   const additions = (spec.assemblies ?? []).map(libraryInstance);
+  for(const id of used)if(!materialMap.has(id))materialMap.set(id,material(id));
   const curatedMotions: Motion[] = [];
   for (const a of additions) {
     panels.push(...a.panels);
