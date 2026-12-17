@@ -6,11 +6,13 @@ import { parseProviderJson } from './provider-json.js';
 import { materialOptions, modelError, webSpecSchema, type WebSpec } from './spec.js';
 import { relationSchema, resolveProduct, requestedMeasurements, type Parameter, type Relation } from './product-parameters.js';
 import { editExisting } from './edit-plan.js';
+import { checkProduct, type ProductChecks } from './product-checks.js';
 import { inspectProduct, productEditSchema, productToolInstructions, querySchema } from './product-tools.js';
 
 export type ProductSession = {
   turns: { request: string; reply: string }[];
   spec?: WebSpec;
+  checks?: ProductChecks;
   parameters?: Record<string,Parameter>;
   rules?: Relation[];
   sources?: {card:string; source:string; pattern:string; group:string; size:number[]}[];
@@ -105,8 +107,10 @@ export async function designProduct(input:{
       const spec=reply.kind==='edit'?editExisting(previous.spec!,{operations:reply.operations}).spec:reply.spec;
       const {scene,...resolved}=resolveProduct({spec,instruction,labels,rules:reply.rules??previous.rules??[],
         previous:previous.parameters});
-      const product:ProductSession={...resolved,sources:previous.sources,turns:[...previous.turns,{request:instruction,reply:reply.message}]};
-      return {kind:'designed' as const,product,scene,summary:[reply.message,...resolved.spec.assumptions]};
+      const checks=checkProduct(resolved.spec,scene);
+      if(checks.blocking.length)throw modelError('MODEL_INVALID',checks.blocking.join(' '));
+      const product:ProductSession={...resolved,checks,sources:previous.sources,turns:[...previous.turns,{request:instruction,reply:reply.message}]};
+      return {kind:'designed' as const,product,scene,summary:[reply.message,...checks.review,...checks.productionNotes]};
     } catch (error) {
       signal.throwIfAborted();
       const failure=problem??error;

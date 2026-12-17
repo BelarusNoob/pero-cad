@@ -3,6 +3,7 @@ import {axes} from './contours.js';
 import {modelError,webSpecSchema,type FreePanel,type Plane} from './spec.js';
 import {mm,resolveProduct} from './product-parameters.js';
 import {compileScene} from './scene.js';
+import {checkProduct} from './product-checks.js';
 import type {ConstructionCard,LibraryBox} from './construction-search.js';
 import type {ProductSession} from './product-design.js';
 
@@ -86,7 +87,9 @@ export function reuseConstruction(previous:ProductSession,card:ConstructionCard,
   const request='Применить раскладку '+card.family+' '+size.join(' × ')+' мм';
   const reply=card.family+' · '+panels.length+' панелей. Пересчитаны пролёты, сохранены толщина и стыки.';
   const warning='Перенесена геометрия корпуса. Декор подобран по толщине. Кромки, присадка, открывание и фурнитура требуют проверки.';
-  const product:ProductSession={...resolved,turns:[...previous.turns,{request,reply:reply+' '+warning}],
+  const checks=checkProduct(spec,scene);
+  if(checks.blocking.length)reject(checks.blocking.join(' '));
+  const product:ProductSession={...resolved,checks,turns:[...previous.turns,{request,reply:reply+' '+warning}],
     sources:[...previous.sources??[],{card:card.id,source:card.source,pattern:card.pattern,group,size}]};
   return {product,scene,summary:[reply,'Источник B3D · '+card.source,warning]};
 }

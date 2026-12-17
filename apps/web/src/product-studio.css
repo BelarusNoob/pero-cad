@@ -9,6 +9,8 @@
 .product-empty p { max-width: 360px; font-size: 14px; }
 .product-history { max-height: 32vh; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-line; }
 .product-history > div { background: var(--raised); border-radius: 10px; padding: 12px; margin-bottom: 6px; }
+.product-checks { border: 1px solid var(--line); padding: 10px; border-radius: 10px; overflow-wrap: anywhere; }
+.product-checks details { font-size: 13px; color: var(--muted); margin-top: 6px; cursor: pointer; }
 .product-files { margin: 0; padding: 0; min-width: 0; border: 0; display: grid; gap: 6px; }
 .product-files .product-source { display: grid; align-items: center; gap: 8px; grid-template-columns: auto minmax(0,1fr) auto; }
 .product-source img { border-radius: 4px; object-fit: cover; }

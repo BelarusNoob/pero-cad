@@ -1,0 +1,101 @@
+import type { Scene, ScenePanel, WebSpec } from './spec.js';
+import { makeGlb } from './glb.js';
+import { calculateProductionChecks } from './production-checks.js';
+import { calculateProductionSheet } from './production-sheet.js';
+import { mm } from './product-parameters.js';
+
+export type ProductChecks = {
+  modelStatus:'checked'|'review'|'blocked';
+  productionReadiness:'incomplete'|'review';
+  panelCount:number;
+  motionCount:number;
+  clearances:{first:string;second:string;gapMm:number}[];
+  blocking:string[];
+  review:string[];
+  productionNotes:string[];
+};
+
+function spans(a:ScenePanel,b:ScenePanel) {
+  return a.min.map((x,i)=>mm(Math.min(a.max[i],b.max[i])-Math.max(x,b.min[i])));
+}
+
+function plain(part:ScenePanel) {
+  return !part.frame && !part.bend && !part.contours?.length && !part.holes.length && !part.milling?.length;
+}
+
+function flatContact(a:ScenePanel,b:ScenePanel) {
+  if(!plain(a)||!plain(b))return false;
+  const spans=a.min.map((x,i)=>Math.min(a.max[i],b.max[i])-Math.max(x,b.min[i])).sort((x,y)=>x-y);
+  return Math.abs(spans[0])<1e-6 && spans[1]>1e-6;
+}
+
+export function checkProduct(spec:WebSpec,scene:Scene,glb=makeGlb(scene)):ProductChecks {
+  const blocking=new Set<string>(), review=new Set<string>(), production=new Set<string>();
+  const clearances:ProductChecks['clearances']=[];
+  const machining=calculateProductionSheet(scene);
+  const checks=calculateProductionChecks(scene,glb);
+  const panels=new Map(scene.panels.map(p=>[p.id,p]));
+  for(const finding of checks.findings) {
+    const ids=finding.partIds.join(' и ');
+    if(finding.kind==='edge')production.add('Проверьте облицовку открытых торцов.');
+    else if((finding.kind==='overlap'||finding.kind==='duplicate')&&finding.partIds.every(id=>panels.has(id)))
+      blocking.add((finding.kind==='duplicate'?'Совпадение панелей ':'Пересечение панелей ')+ids+'.');
+    else if(finding.severity==='warning')review.add(finding.message+' '+ids);
+  }
+  for(const check of checks.checks){
+    if(check.coverage!=='checked' && (check.kind==='overlap'||check.kind==='duplicate'))
+      review.add('Не все объёмы удалось проверить на пересечения.');
+    if(check.coverage==='partial' && check.kind!=='overlap' && check.kind!=='duplicate')
+      production.add(check.note??'Часть технологических проверок недоступна.');
+  }
+  for(const warning of scene.motionWarnings??[])review.add(warning.message);
+  for (const note of spec.assumptions) review.add(note);
+  if(machining.status!=='ready')production.add('Неполная ведомость деталировки.');
+  if(scene.materials.some(m=>m.thicknessEstimate||m.appearanceEstimate))production.add('Нужно подтвердить материал или толщину.');
+  if(scene.panels.length>1&&!spec.modules.length)production.add('Для отдельных панелей требуется проверка соединений и присадки.');
+  for(const module of spec.modules){
+    const members=scene.panels.filter(p=>p.moduleId===module.id);
+    const count=(role:string)=>members.filter(p=>p.role===role).length;
+    if(!module.shelfGrid){
+      const expected=(module.partitions+1)*module.shelves;
+      if(count('shelf')!==expected)blocking.add(module.name+' — проверьте число полок. По заданию '+expected+', в сцене '+count('shelf')+'.');
+      const shelves=members.filter(p=>p.role==='shelf');
+      const axis=module.yaw%180===0?0:2;
+      const dividers=members.filter(p=>p.role==='partition');
+      const bins=Array<number>(module.partitions+1).fill(0);
+      for(const shelf of shelves){
+        const centre=(shelf.min[axis]+shelf.max[axis])/2;
+        const bay=dividers.filter(divider=>divider.max[axis]<=centre).length;
+        bins[bay]++;
+      }
+      if(dividers.length!==module.partitions||bins.some(n=>n!==module.shelves))
+        blocking.add(module.name+' — проверьте распределение полок по секциям.');
+    }
+    if(count('front')!==module.doors || count('drawer-front')!==module.drawers)
+      blocking.add(module.name+' — число фасадов расходится со спецификацией.');
+    if(module.doors && !module.fittingsSchedule?.hinges)production.add('Нет подтверждённой ведомости петель.');
+    if(module.drawers && (!module.fittingsSchedule?.runners||!module.drawerBox?.runner?.article))
+      production.add('Нужно проверить артикул направляющих и присадку ящиков.');
+    if(!module.fittingsSchedule?.joinery)production.add('Не подтверждены крепёж и присадка корпуса.');
+    const fronts=members.filter(p=>['front','drawer-front'].includes(p.role));
+    for (const [i,a] of fronts.entries()) for(const b of fronts.slice(i+1)){
+      const distances=spans(a,b);
+      const gaps=distances.filter(n=>n<=0);
+      if(gaps.length===1){
+        const gapMm=Math.abs(gaps[0]);
+        clearances.push({first:a.id,second:b.id,gapMm});
+        if(gapMm===0)review.add('Нет зазора между фасадами '+a.id+' и '+b.id+'.');
+      }
+    }
+  }
+  // Для простых панелей отделяем подозрение на отсутствие контакта от доказанного столкновения.
+  for(const part of scene.panels){
+    if(!['shelf','partition'].includes(part.role)||scene.panels.length<2)continue;
+    const contact=scene.panels.some(other=>other.id!==part.id && flatContact(part,other));
+    if(!contact)review.add(part.name+' — не подтверждён контакт с другими панелями. Проверьте опоры.');
+  }
+  return {modelStatus:blocking.size?'blocked':review.size?'review':'checked',
+    productionReadiness:production.size||review.size||blocking.size?'incomplete':'review',
+    panelCount:scene.panels.length,motionCount:scene.motions?.length??0,clearances,
+    blocking:[...blocking],review:[...review],productionNotes:[...production]};
+}
