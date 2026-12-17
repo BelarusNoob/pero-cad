@@ -289,7 +289,13 @@ export function registerCadPlannerAssistant(
               } else summary.push('Визуальная сверка выполнена. Исправлений по контрольным видам '+corrections+'.');
               const reviewed={kind:'prepared' as const,projection:{...projection,snapshot:{...projection.snapshot,product}},summary};
               if(candidate.pendingRepair)return prepared({...reviewed,pendingQuestion:candidate.pendingRepair});
-              const action=repairAction(review,priorReview);
+              // Замечания к остальному изделию видны, но не разрешают менять его при правке отделки.
+              const scope=base.product.spec&&corrections===0?candidate.finishScope:undefined;
+              const action=repairAction(review,priorReview,scope);
+              if(action==='preserve'){
+                summary.unshift('Применяется только заданный цвет выбранных деталей. Прочие замечания сохранены для отдельной проверки.');
+                return prepared(reviewed);
+              }
               if(action==='retry'){
                 held=reviewed;
                 priorReview=review;
@@ -297,7 +303,10 @@ export function registerCadPlannerAssistant(
                 differences=review.differences;
                 continue;
               }
-              if(action==='clarify')return prepared({...reviewed,pendingQuestion:reviewQuestion(review)});
+              if(action==='clarify'){
+                if(scope&&candidate.finishIds?.length)product.pendingFinishIds=candidate.finishIds;
+                return prepared({...reviewed,pendingQuestion:reviewQuestion(review)});
+              }
               return prepared(reviewed);
             }
           }
