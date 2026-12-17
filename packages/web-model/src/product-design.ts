@@ -4,16 +4,19 @@ import { questionInstructions, plannerClarification } from './clarification.js';
 import type { callModel, ProviderMessage } from './go.js';
 import { parseProviderJson } from './provider-json.js';
 import { materialOptions, modelError, webSpecSchema, type WebSpec } from './spec.js';
-import { compileScene } from './scene.js';
+import { relationSchema, resolveProduct, requestedMeasurements, type Parameter, type Relation } from './product-parameters.js';
 
 export type ProductSession = {
   turns: { request: string; reply: string }[];
   spec?: WebSpec;
+  parameters?: Record<string,Parameter>;
+  rules?: Relation[];
 };
 export type ProductReference = { png:Buffer; page:number; labels:string[] };
 const resultSchema=z.discriminatedUnion('kind',[
   plannerClarification,
-  z.object({kind:z.literal('design'),message:z.string().trim().min(1).max(2000),spec:webSpecSchema}).strict(),
+  z.object({kind:z.literal('design'),message:z.string().trim().min(1).max(2000),spec:webSpecSchema,
+    rules:z.array(relationSchema).optional()}).strict(),
 ]);
 
 const instructions = [
@@ -28,6 +31,7 @@ const instructions = [
   'boardMaterial,frontMaterial,backMaterial,edgeMaterial — id материалов. Каждый корпус самостоятельно рассчитывает панели и механизмы. Не дублируй их через panels.',
   'Для нестандартных деталей используй panels: id,name,x,y,z,plane (xy,xz,yz),uSize,vSize,thickness,materialId,role (side,shelf,front,drawer-front,partition,back,countertop,loose). Для скругления outline="rounded",radius. band — boolean.',
   'Оси X вправо, Y вверх, Z от фасада в глубину. Размеры в мм. Допущения укажи явно. При последующей правке сохраняй id, данные и форму всех остальных деталей.',
+  'Поля габаритов и положения можно связать. Передай rules рядом со spec. Пример для соседних корпусов: [{"target":"right.x","terms":[{"source":"left.x"},{"source":"left.width","factor":1}],"offsetMm":0}]. Адрес равен id и имени числового параметра через точку. Укажи только реальные зависимости, без циклов.',
   'Материалы [id,тип,толщина,название]: '+JSON.stringify(materialOptions().map(m=>[m.id,m.kind,m.thickness,m.name])),
 ].join('\n');
 
@@ -57,7 +61,7 @@ export async function designProduct(input:{
   const messages:unknown[]=[
     {role:'system',content:instructions},
     ...previous.turns.flatMap(turn=>[{role:'user',content:turn.request},{role:'assistant',content:turn.reply}]),
-    ...(previous.spec?[{role:'user',content:'Текущая спецификация изделия\n'+JSON.stringify(previous.spec)}]:[]),
+    ...(previous.spec?[{role:'user',content:'Текущая спецификация изделия\n'+JSON.stringify({spec:previous.spec,rules:previous.rules})}]:[]),
     {role:'user',content},
   ];
   const session=randomUUID();
@@ -75,9 +79,15 @@ export async function designProduct(input:{
       candidate=response;
       const reply=decode(response);
       if(reply.kind==='clarify')return reply;
-      const scene=compileScene(reply.spec);
-      const product:ProductSession={spec:reply.spec,turns:[...previous.turns,{request:instruction,reply:reply.message}]};
-      return {kind:'designed' as const,product,scene,summary:[reply.message,...reply.spec.assumptions]};
+      const labels=references.flatMap(r=>r.labels);
+      if (!previous.spec && references.length) {
+        const questions=requestedMeasurements(instruction,labels);
+        if(questions.length)return {kind:'clarify' as const,message:'Нужны габариты изделия в миллиметрах.',questions};
+      }
+      const {scene,...resolved}=resolveProduct({spec:reply.spec,instruction,labels,rules:reply.rules??previous.rules??[],
+        previous:previous.parameters});
+      const product:ProductSession={...resolved,turns:[...previous.turns,{request:instruction,reply:reply.message}]};
+      return {kind:'designed' as const,product,scene,summary:[reply.message,...resolved.spec.assumptions]};
     } catch (error) {
       signal.throwIfAborted();
       const cause=problem??error;

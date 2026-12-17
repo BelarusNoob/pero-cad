@@ -121,6 +121,14 @@ export function ProductStudio({initial,navigation,onExpired,renderModel}:Props) 
               <Text fw={600} size="xs" mt="xs">Конструктор</Text><Text size="sm">{turn.reply}</Text>
             </div>)}
           </div>}
+          {product.parameters && <details>
+            <summary>Размеры и основания</summary>
+            {Object.entries(product.parameters).filter(([key,value])=>typeof value.value==='number' && (key.startsWith('overall.')||value.source==='calculated'))
+              .map(([key,value])=><Text key={key} size="sm">
+                {({'overall.width':'Ширина','overall.height':'Высота','overall.depth':'Глубина'} as Record<string,string>)[key]??key}
+                {' · '}{value.value} мм · {value.basis}
+              </Text>)}
+          </details>}
           {!!revision.snapshot.sourceInputs?.length && <details><summary>Исходные материалы · {revision.snapshot.sourceInputs.length}</summary>
             {revision.snapshot.sourceInputs.map((ref,i)=><p key={ref.renditionId}><a download
               href={'/api/web/cad/planner/projects/'+encodeURIComponent(id)+'/sources/'+encodeURIComponent(ref.sourceId)+'/original'}>
