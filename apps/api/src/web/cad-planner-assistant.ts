@@ -284,6 +284,7 @@ export function registerCadPlannerAssistant(
                 summary.push(...pending,...review.observations);
               } else summary.push('Визуальная сверка выполнена. Исправлений по контрольным видам '+corrections+'.');
               const reviewed={kind:'prepared' as const,projection:{...projection,snapshot:{...projection.snapshot,product}},summary};
+              if(candidate.pendingRepair)return prepared({...reviewed,pendingQuestion:candidate.pendingRepair});
               if(review.verdict==='different'&&corrections<2&&JSON.stringify(review.differences)!==JSON.stringify(differences)){
                 held=reviewed;
                 previous={...product,turns:base.product.turns};

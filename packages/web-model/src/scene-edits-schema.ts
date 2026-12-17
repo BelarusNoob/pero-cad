@@ -9,6 +9,7 @@ const mountingTarget = z.object({ kind: z.enum(['part', 'group']), id: stableId 
 const anchor = z.enum(['min', 'center', 'max']);
 const coordinateVector = z.tuple([coordinate, coordinate, coordinate]);
 const namedHole = hole.extend({ name: title.optional() });
+const edgeAddress=z.tuple([z.number().int().nonnegative(),z.number().int().nonnegative()]);
 export const sceneEditTextureSchema = z.object({
   image: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
   rotationDeg: scalar.optional(),
@@ -62,7 +63,8 @@ export const sceneEditSchema = z.discriminatedUnion('action', [
     corners: z.array(z.enum(['bottom-left', 'bottom-right', 'top-left', 'top-right'])).min(1).max(4),
     treatment: z.enum(['round', 'chamfer']), size,
   }),
-  panelEdit('replaceContours', { contours: z.array(z.array(segment).min(1)).min(1) }),
+  panelEdit('replaceContours', { contours: z.array(z.array(segment).min(1)).min(1),
+    edgeMap:z.array(z.object({from:edgeAddress,to:z.array(edgeAddress).min(1)}).strict()).optional() }),
   panelEdit('addHole', { hole: namedHole }),
   panelEdit('replaceHoles', { holes: z.array(namedHole) }),
   panelEdit('addMilling', { operation: millingSchema }),
