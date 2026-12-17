@@ -80,7 +80,9 @@ describe('точечная правка сохранённой мебели',()=
     const after=snapshot(built(result));
     const bars=grips(after).filter(part=>part.id.endsWith('/bar'));
     expect(bars).toHaveLength(2);
-    expect(bars.every(part=>part.geometry.kind==='revolution'&&part.geometry.height===220)).toBe(true);
+    expect(bars.every(({geometry:g})=>g.kind==='extrusion'&&g.height===220&&
+      g.contours[0].filter(s=>s.type==='arc'&&s.center[0]===0&&s.center[1]===0).length===4&&
+      g.contours[0].filter(s=>s.type==='line').length===1)).toBe(true);
     expect(after.panels).toEqual(initial.panels);
     expect(after.motions).toEqual(initial.motions);
     expect(result.text).toContain('Длина ручек — 220 мм.');
