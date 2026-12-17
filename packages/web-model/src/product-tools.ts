@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { catalogQuerySchema, editInspectQuerySchema, editObjectsSchema, editOperationInfo, inspectForEdit } from './edit-plan.js';
+import { catalogQuerySchema, editInspectQuerySchema, revisionEditsSchema, editOperationInfo, inspectForEdit,revisionOperationLimit } from './edit-plan.js';
+import {expandSelectionEdits} from './edit-selection.js';
 import { relationSchema, mm } from './product-parameters.js';
 import { makeReviewImage } from './reference-preview.js';
 import { compileScene } from './scene.js';
@@ -14,10 +15,22 @@ export const querySchema=z.discriminatedUnion('kind',[
   z.object({kind:z.literal('measure'),a:partId,b:partId}).strict(),
   z.object({kind:z.literal('view'),direction}).strict(),
 ]);
-export const productEditSchema=editObjectsSchema.extend({kind:z.literal('edit'),message:z.string().trim().min(1).max(2000),
+const operation=revisionEditsSchema.shape.operations.element;
+const target=operation.shape.target;
+const multiple=target.omit({id:true}).extend({ids:z.array(target.shape.id).min(1).max(revisionOperationLimit)}).strict();
+export const productEditSchema=revisionEditsSchema.extend({kind:z.literal('edit'),message:z.string().trim().min(1).max(2000),
+  operations:z.array(operation.extend({target:z.union([target,multiple])})).min(1).max(revisionOperationLimit),
   rules:z.array(relationSchema).optional()}).strict();
 
+export function productOperations(edit:z.infer<typeof productEditSchema>){
+  if(edit.operations.every(o=>'id' in o.target))return revisionEditsSchema.parse({operations:edit.operations});
+  const changes=edit.operations.map(({target,...operation})=>({...operation,kind:target.kind,
+    ids:'id' in target?[target.id]:target.ids}));
+  return expandSelectionEdits({changes},'revision');
+}
+
 export const productToolInstructions=[
+  'Если нужно одинаково изменить много элементов, передай одну операцию с target:{kind:"panel",ids:["id1","id2"]} вместо отдельных операций. Перечисляй только реальные id без масок и повторов. Все изменения применяются вместе. Для переноса крепления нужна индивидуальная присадка. Вместимость журнала одной редакции — '+revisionOperationLimit+' операций после раскрытия списка.',
   'Для правки готового изделия верни {"kind":"edit","message":"Что изменилось","operations":[{"action":"setParameters","target":{"kind":"module","id":"base"},"params":{"width":800}}]}. Укажи только изменяемые поля, не возвращай всю модель. Используй действительные идентификаторы.',
   'У translate только params.delta=[dx,dy,dz]. У setAppearance задавай params.color в формате #RRGGBB. У setMaterial — params.materialId. У setParameters в params передавай только изменяемые поля соответствующего источника без вложенной обёртки.',
   'Объекты исходника module, panel, group, solid поддерживают setParameters, addSource, removeSource. Готовая деталь part имеет свой id из дерева сцены.',
