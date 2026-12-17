@@ -13,6 +13,7 @@ import {
   moduleSchema,
   freePanelSchema,
   freeSolidSchema,
+  profileSchema,
   freeGroupSchema,
   materialOptions,
   finishOptions,
@@ -32,12 +33,13 @@ const sources = {
   module: { field: 'modules', schema: moduleSchema },
   panel: { field: 'panels', schema: freePanelSchema },
   solid: { field: 'solids', schema: freeSolidSchema },
+  profile: { field: 'profiles', schema: profileSchema },
   group: { field: 'groups', schema: freeGroupSchema },
 } as const;
 type SourceKind = keyof typeof sources;
 const target = z
   .object({
-    kind: z.enum(['assembly', 'module', 'panel', 'solid', 'group', 'part']),
+    kind: z.enum(['assembly', 'module', 'panel', 'solid', 'profile', 'group', 'part']),
     id: z.string().min(1).max(256),
   })
   .strict();
@@ -76,7 +78,7 @@ export const revisionEditsSchema=editObjectsSchema.extend({
 // The model must see the nested parameter contract, especially when it combines several operations.
 // Generate it from the same schemas used by the compiler so a new operation appears automatically.
 const sourceTarget = target.extend({
-  kind: z.enum(['assembly', 'module', 'panel', 'solid', 'group']),
+  kind: z.enum(['assembly', 'module', 'panel', 'solid', 'profile', 'group']),
 });
 const sourceContracts = sourceActions.map((action) =>
   z
@@ -180,7 +182,7 @@ export function editObjectsToolSchema(scene?: Scene) {
 export const catalogQuerySchema = z
   .object({
     action: z.enum(names).optional(),
-    sourceKind: z.enum(['assembly', 'module', 'panel', 'solid', 'group']).optional(),
+    sourceKind: z.enum(['assembly', 'module', 'panel', 'solid', 'profile', 'group']).optional(),
     parameter: z.string().max(70).optional(),
     toolset: z.literal('construction').optional(),
     resource: z.enum(['materials', 'textures']).optional(),
@@ -351,8 +353,8 @@ export function editSources(spec: WebSpec) {
       kind,
       id: i.id,
       name: i.name,
-      ...(kind === 'panel' || kind === 'solid'
-        ? { geometryTarget: { kind: 'part', id: i.id + '/' + kind } }
+        ...(kind === 'panel' || kind === 'solid'||kind==='profile'
+          ? { geometryTarget: { kind: 'part', id: i.id + '/' + (kind==='profile'?'solid':kind) } }
         : {}),
       ...('template' in i
         ? {
@@ -368,6 +370,8 @@ export function editSources(spec: WebSpec) {
 /** A free panel/solid produces exactly one physical part; both stable addresses identify it.
  * Modules and groups may contain many parts and must be inspected explicitly. */
 export function geometryTarget(spec: WebSpec, address: z.infer<typeof target>): z.infer<typeof target> {
+  if((address.kind==='profile'||address.kind==='part')&&spec.profiles?.some(p=>p.id===address.id))
+    return {kind:'part',id:address.id+'/solid'};
   if (address.kind !== 'part' && address.kind !== 'panel' && address.kind !== 'solid')
     return address;
   if (address.kind !== 'solid' && spec.panels.some((p) => p.id === address.id))
@@ -702,7 +706,7 @@ export function handleAxisRequest(text: string, spec: WebSpec | null): boolean {
     spec.assemblies[0].template !== 'round-drawer-430' ||
     spec.modules.length ||
     spec.panels.length ||
-    spec.solids?.length
+    spec.solids?.length||spec.profiles?.length
   )
     return false;
   const t = text.toLocaleLowerCase('ru').replace(/ё/g, 'е');

@@ -6,7 +6,7 @@ import { modelError, webSpecSchema, type WebSpec } from './spec.js';
 
 const axes=['width','height','depth'] as const;
 const captions={width:'Ширина',height:'Высота',depth:'Глубина'};
-const address=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.(?:width|height|depth|x|y|z|uSize|vSize|thickness|plinth|worktopThickness|backThickness|shelfFrontInset|radius)$/);
+const address=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.(?:width|height|depth|x|y|z|uSize|vSize|thickness|plinth|worktopThickness|backThickness|shelfFrontInset|radius|endWidth|(?:from|to)\.[012])$/);
 export const relationSchema=z.object({
   target:address,
   terms:z.array(z.object({source:address,factor:z.number().finite().default(1)}).strict()).min(1),
@@ -66,7 +66,7 @@ export function resolveProduct(input:{
   spec:WebSpec;rules:Relation[];instruction:string;previous?:Parameters;labels?:string[];
 }){
   const spec=structuredClone(input.spec);
-  const solo=spec.modules.length===1 && !spec.panels.length && !spec.assemblies?.length && !spec.solids?.length;
+  const solo=spec.modules.length===1 && !spec.panels.length && !spec.assemblies?.length && !spec.solids?.length&&!spec.profiles?.length;
   const confirmed:Parameters={};
   const values=solo?depthStatements(input.instruction):undefined;
   for (const unit of spec.modules){
@@ -84,15 +84,22 @@ export function resolveProduct(input:{
       }
     }
   }
-  const nodes=[...spec.modules,...spec.panels,...spec.solids??[],...spec.groups??[]];
-  const references = new Map<string,{node:Record<string,unknown>;field:string}>();
+  const nodes=[...spec.modules,...spec.panels,...spec.solids??[],...spec.profiles??[],...spec.groups??[]];
+  const references = new Map<string,{read:()=>number;write:(value:number)=>void}>();
+  for(const member of spec.profiles??[])for(const field of ['from','to'] as const){
+    for(let i=0;i<3;i++){
+      const key=member.id+'.'+field+'.'+i;
+      member[field][i]=mm(member[field][i]);
+      references.set(key,{read:()=>member[field][i],write:value=>{member[field][i]=value;}});
+    }
+  }
   for (const node of nodes) for (const [field,value] of Object.entries(node)) {
     const key=node.id+'.'+field;
     if (typeof value !== 'number'||!address.safeParse(key).success) continue;
     if (references.has(key))invalid('Повтор идентификатора размера '+key);
     const record:Record<string,unknown>=node;
     record[field]=mm(value);
-    references.set(key,{node:record,field});
+    references.set(key,{read:()=>record[field] as number,write:value=>{record[field]=value;}});
   }
   const rules=new Map<string,Relation>();
   for (const rule of input.rules) {
@@ -103,12 +110,12 @@ export function resolveProduct(input:{
   function calculate(key:string):number {
     const ref=references.get(key)??invalid('Нет параметра '+key);
     const rule=rules.get(key);
-    if(!rule||resolved.has(key))return ref.node[ref.field] as number;
+    if(!rule||resolved.has(key))return ref.read();
     if(visiting.has(key))return invalid('Циклическая зависимость '+key);
     visiting.add(key);
     const value=mm(rule.terms.reduce((sum,t)=>sum+calculate(t.source)*t.factor,rule.offsetMm));
     if(!Number.isFinite(value))invalid('Ошибка вычисления '+key);
-    ref.node[ref.field]=value;
+    ref.write(value);
     resolved.add(key);visiting.delete(key);return value;
   }
   for(const key of rules.keys())calculate(key);
