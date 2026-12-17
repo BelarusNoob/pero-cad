@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { defaultDecorCatalog } from '../../../../packages/web-model/src/decor-catalog.js';
 import { callModel } from '../../../../packages/web-model/src/go.js';
+import { cadInvoker, parseCadProfile } from '../../../../packages/web-model/src/cad-profile.js';
 import { inferenceCancelled } from '../../../../packages/web-model/src/inference-watchdog.js';
 import { applyPlannerCommands } from '../../../../packages/web-model/src/planner-ai-commands.js';
 import { inferPlannerCommands } from '../../../../packages/web-model/src/planner-ai-inference.js';
@@ -20,16 +21,15 @@ import type { CadPlannerStore, PlannerProject } from './cad-planner-store.js';
 import { WebError } from './types.js';
 import { id, requestKey, stringValue } from './web-input.js';
 
-type ProposalInput = { baseRevisionId?: unknown; instruction?: unknown };
+type ProposalInput = { baseRevisionId?: unknown; instruction?: unknown; profile?: unknown };
 type ResizeInput = ProposalInput & { blockId?: unknown };
 type CommandInput = ProposalInput & { selection?: unknown; draft?: unknown; renditions?: unknown };
 const selectionSchema = z.object({ blockId: z.string().min(1).max(64).optional(),
   openingId: z.string().min(1).max(128).optional(), partId: z.string().min(1).max(768).optional() }).strict();
 const draftSchema = z.object({ room: z.unknown(), blocks: z.unknown().optional(), catalogItems: z.unknown().optional() }).strict();
 const renditionsSchema = z.array(z.string().uuid()).max(3).refine(values => new Set(values).size === values.length);
-// Две фазы распознавания по 125 секунд и запас на чтение и построение сцены.
-const proposalDeadlineMs = 280_000;
 const inferenceTimeoutMessage = 'ИИ не ответил вовремя. Повторите запрос.';
+const activity = new WeakMap<AbortSignal, () => void>();
 
 function decorCandidates(instruction: string) {
   const catalog = defaultDecorCatalog();
@@ -63,12 +63,15 @@ async function whileConnected<T>(reply: FastifyReply, work: (signal: AbortSignal
   const close = () => {
     if (!reply.raw.writableFinished) interrupt(inferenceCancelled());
   };
-  const timer = setTimeout(() => interrupt(new WebError(504, inferenceTimeoutMessage)), proposalDeadlineMs).unref();
+  // Считаем только периоды без данных, без общего предела на построение.
+  const timer = setTimeout(() => interrupt(new WebError(504, inferenceTimeoutMessage)), 280_000).unref();
+  activity.set(controller.signal, () => { timer.refresh(); });
   reply.raw.once('close', close);
   try {
     if (reply.raw.destroyed && !reply.raw.writableFinished) throw inferenceCancelled();
     return await Promise.race([interrupted, work(controller.signal)]);
   } finally {
+    activity.delete(controller.signal);
     clearTimeout(timer);
     reply.raw.off('close', close);
   }
@@ -108,7 +111,7 @@ export function registerCadPlannerAssistant(
   store: CadPlannerStore,
   requireOwner: (request: FastifyRequest) => Promise<string>,
   sources: CadPlannerSources,
-  invoke: typeof callModel = callModel,
+  provider: typeof callModel = callModel,
 ) {
   const activeOwners = new Set<string>();
   const pending = new CadPlannerProposals();
@@ -119,7 +122,12 @@ export function registerCadPlannerAssistant(
     const instruction = stringValue(input?.instruction, 'команду для ИИ', max);
     const project = await store.project(owner, projectId);
     assertHead(project, baseRevisionId);
-    return { project, instruction };
+    try { return { project, instruction, invoke: cadInvoker(call => {
+      const onModelActivity = call.signal && activity.get(call.signal);
+      onModelActivity?.();
+      return provider({ ...call, onModelActivity });
+    }, parseCadProfile(input?.profile)) }; }
+    catch { throw new WebError(422, 'Выберите модель и глубину рассуждения из списка конструктора.'); }
   }
 
   async function propose<T extends object>(
@@ -154,7 +162,7 @@ export function registerCadPlannerAssistant(
   app.post<{ Params: { projectId: string }; Body: ResizeInput }>(
     path + '/:projectId/resize-proposal', { bodyLimit: 8192 }, async (request, reply) => {
       const owner = await requireOwner(request);
-      const { project, instruction } = await savedInput(owner, request.params.projectId, request.body);
+      const { project, instruction, invoke } = await savedInput(owner, request.params.projectId, request.body);
       const blockId = stringValue(request.body?.blockId, 'выбранный блок', 128);
       const snapshot = project.revision.snapshot;
       if (!snapshot.blocks?.some(block => block.id === blockId)) {
@@ -170,7 +178,7 @@ export function registerCadPlannerAssistant(
   app.post<{ Params: { projectId: string }; Body: ProposalInput }>(
     path + '/:projectId/kitchen-proposal', { bodyLimit: 8192 }, async (request, reply) => {
       const owner = await requireOwner(request);
-      const { project, instruction } = await savedInput(owner, request.params.projectId, request.body);
+      const { project, instruction, invoke } = await savedInput(owner, request.params.projectId, request.body);
       const snapshot = project.revision.snapshot;
       return propose(owner, reply, project, async signal => {
         const answer = await inferPlannerKitchen({ room: snapshot.room, instruction, signal }, invoke);
@@ -184,7 +192,7 @@ export function registerCadPlannerAssistant(
   app.post<{ Params: { projectId: string }; Body: CommandInput }>(
     path + '/:projectId/command-proposal', { bodyLimit: plannerBodyLimit }, async (request, reply): Promise<PlannerAiReply> => {
       const owner = await requireOwner(request);
-      const { project, instruction } = await savedInput(owner, request.params.projectId, request.body, 8000);
+      const { project, instruction, invoke } = await savedInput(owner, request.params.projectId, request.body, 8000);
       const selection = selectionSchema.safeParse(request.body?.selection ?? {});
       const draft = draftSchema.optional().safeParse(request.body?.draft);
       const renditions = renditionsSchema.safeParse(request.body?.renditions ?? []);

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { modelError } from './spec.js';
-import { DEFAULT_WEB_MODEL, goModelLimits } from './model-catalog.js';
+import { DEFAULT_WEB_MODEL, goModelLimits, cadModelLimits } from './model-catalog.js';
+import type { CadProfile } from './cad-profile.js';
 import { withEngineeringInstructions } from './furniture-engineering.js';
 import { createInferenceWatchdog, inferenceCancelled } from './inference-watchdog.js';
 import { goContextRejection } from './go-context.js';
@@ -47,6 +48,8 @@ export interface ModelCall {
   deadline: number;
   signal?: AbortSignal;
   modelId?: string;
+  goProfile?: CadProfile;
+  onModelActivity?: () => void;
   stage?: WebStage;
   forceTool?: string;
   /** Validate a plain assistant JSON result as an identified operation before writing its receipt. */
@@ -58,7 +61,7 @@ export interface ModelCall {
   jsonObject?: boolean;
   /** A caller that can retry with a smaller representation handles this disconnect itself. */
   retryConnection?: boolean;
-  /** Optional variant for the native OpenCode route. Direct Go always uses max. */
+  /** Повторный вызов для свободных моделей. В конструкторе действует выбранный профиль. */
   recovery?: { reasoningEffort: 'high' | 'low' };
   /** Observation stage metadata for measured evidence and targeted re-reads. */
   visualRead?: 'measured' | 'review';
@@ -98,7 +101,8 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
     throw modelError('MODEL_INVALID', 'Некорректная глубина для повторного вызова.');
   const names = tools.map(toolName).filter((name): name is string => typeof name === 'string');
   const progress = input.live ? new PublicModelProgress(input.live, new Set(names)) : undefined;
-  const messages = id === DEFAULT_WEB_MODEL ? withEngineeringInstructions(input) : input.messages;
+  const direct = !!input.goProfile || id === DEFAULT_WEB_MODEL;
+  const messages = direct ? withEngineeringInstructions(input) : input.messages;
   const call: ModelCall = {
     ...input,
     stage: input.stage ?? input.live?.stage,
@@ -165,7 +169,7 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
     return { message, validation: validated ? 'command-validated' : 'response-completed',
       ...(validated && commands.length === 1 && { operation: commands[0].function.name }) };
   };
-  return id === DEFAULT_WEB_MODEL ? callGo(call, names, receive, progress) : callFreeModel(call, id, progress, receive);
+  return direct ? callGo(call, names, receive, progress) : callFreeModel(call, id, progress, receive);
 }
 function explicitlyUnsupportedFormat(rejection: unknown): boolean {
   if (!rejection || typeof rejection !== 'object' && typeof rejection !== 'string') return false;
@@ -187,17 +191,19 @@ async function callGo(
 ): Promise<ProviderMessage> {
   const { messages, tools, session, deadline, forceTool, stage, jsonObject }=request;
   const key = apiKey();
-  const effort = 'max';
-  const capacity = goModelLimits();
+  const effort = request.goProfile?.effort ?? 'max';
+  const capacity = request.goProfile ? await cadModelLimits(request.goProfile.model) : goModelLimits();
+  if (!capacity) throw modelError('PROVIDER_UNAVAILABLE','Для этой модели нет подтверждённых лимитов в каталоге OpenCode Go.');
+  if (request.signal?.aborted) throw inferenceCancelled();
   const watch = createInferenceWatchdog(deadline, request.signal);
   let outputTokens = capacity.output;
   let replyFormat = jsonObject && !tools.length ? request.responseFormat ?? { type: 'json_object' as const } : undefined;
   let attempt: ProviderReceiptAttempt | undefined;
   let usage: ProviderUsage | undefined;
   const saveUsage = (next: ProviderUsage) => { usage = { ...usage, ...next }; };
-  const modelId = 'glm-5.3-flash';
+  const modelId = request.goProfile?.model ?? 'glm-5.3-flash';
   const checkModel = (reported: unknown) => {
-    if (reported != null && reported !== modelId && reported !== DEFAULT_WEB_MODEL)
+    if (reported != null && reported !== modelId && reported !== 'opencode-go/' + modelId)
       throw modelError('PROVIDER_MODEL_MISMATCH', 'OpenCode Go указал другую модель в ответе.');
   };
   const takeAttempt = () => {
@@ -291,7 +297,10 @@ async function callGo(
       };
       if (res.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
         if (!res.body) throw modelError('PROVIDER_ERROR', 'OpenCode Go вернул пустой поток.');
-        return await accept(await readGoStream(res.body, progress, limit, watch.touch, checkModel, saveUsage, attempt?.transportEnded));
+        return await accept(await readGoStream(res.body, progress, limit, () => {
+          watch.touch();
+          request.onModelActivity?.();
+        }, checkModel, saveUsage, attempt?.transportEnded));
       }
       const json = await res.text();
       attempt?.transportEnded();

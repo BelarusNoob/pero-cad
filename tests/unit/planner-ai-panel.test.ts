@@ -38,6 +38,8 @@ describe('Правая панель ИИ в 3D-конструкторе', () => 
     expect(markup).toContain('Команда для ИИ');
     expect(markup).toContain('Шкаф в прихожей');
     expect(markup).toContain('Получить предложение');
+    expect(markup).toContain('DeepSeek V4.1 Flash');
+    expect(markup).toContain('Глубина рассуждения');
     expect(markup).toMatch(/<textarea\b[^>]*class="[^"]*\bmantine-Textarea-input\b/u);
     expect(markup).toMatch(/maxlength="8000"/i);
     expect(markup).not.toContain('type="file"');
