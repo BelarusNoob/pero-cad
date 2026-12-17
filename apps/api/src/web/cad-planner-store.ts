@@ -40,6 +40,7 @@ export interface PlannerProjection {
   snapshot: PlannerSnapshot;
   scene: Scene;
   glb: Buffer;
+  nativeB3d?:Buffer;
 }
 
 export interface PlannerCreateRequest extends PlannerProjection {
@@ -319,9 +320,9 @@ export class CadPlannerStore {
 
   private async appendRevision(client: PoolClient, projectId: string, number: number, input: PlannerProjection) {
     await client.query(`
-      INSERT INTO cad_revisions (project_id, kind, number, planner_snapshot, scene, glb)
-      VALUES ($1,'planner',$2,$3,$4,$5)
-    `, [projectId, number, JSON.stringify(input.snapshot), JSON.stringify(input.scene), input.glb]);
+      INSERT INTO cad_revisions (project_id, kind, number, planner_snapshot, scene, glb, planner_b3d)
+      VALUES ($1,'planner',$2,$3,$4,$5,$6)
+    `, [projectId, number, JSON.stringify(input.snapshot), JSON.stringify(input.scene), input.glb,input.nativeB3d??null]);
     await client.query('UPDATE cad_projects SET updated_at=clock_timestamp() WHERE id=$1', [projectId]);
   }
 

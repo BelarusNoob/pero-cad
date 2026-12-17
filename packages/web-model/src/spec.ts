@@ -179,7 +179,7 @@ export const freePanelSchema = z
       .object({
         outerRadius: size,
         startDegrees: z.number().finite().min(-360).max(360),
-        arcDegrees: z.number().finite().positive().max(360),
+        arcDegrees: z.number().finite().positive().lt(360,'Гиб панели требует дуги меньше 360° и раздельных торцов. Уточните место стыка или задайте отдельные сегменты.'),
       })
       .strict()
       .optional(),

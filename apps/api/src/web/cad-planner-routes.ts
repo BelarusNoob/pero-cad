@@ -33,7 +33,7 @@ export function registerCadPlannerRoutes(
   registerConstructionSearch(app, requireOwner);
   registerInteriorCatalog(app, requireOwner);
   registerPlannerSourceRoutes(app, sources, requireOwner);
-  registerCadPlannerAssistant(app, path, store, requireOwner, sources, callPlannerModel);
+  registerCadPlannerAssistant(app, path, store, requireOwner, sources, exportB3d,callPlannerModel);
   app.get(path, async request => ({ projects: await store.list(await requireOwner(request)) }));
 
   app.post<{ Body: { name?: unknown; mode?: unknown; room?: unknown; blocks?: unknown; catalogItems?: unknown } }>(path, { bodyLimit: plannerBodyLimit }, async (request, reply) => {
