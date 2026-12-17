@@ -78,8 +78,9 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     const styled=await app.inject({method:'POST',url:url+'/appearance', headers:{...headers,'idempotency-key':randomUUID()},
       payload:{baseRevisionId:rev.id,changes:[{partId,decorId}]}});
     expect(styled.statusCode,styled.body).toBe(201);
-    const resized=structuredClone(product);
-    resized.spec.modules[0].width=640;
+    const resized={kind:'edit',message:'Ширина 640 мм',operations:[
+      {action:'setParameters',target:{kind:'module',id:'base'},params:{width:640}},
+    ]};
     callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(resized)});
     const update=await app.inject({method:'POST',url:url+'/command-proposal',headers,payload:{
       baseRevisionId:styled.json().project.revision.id,instruction:'Увеличь ширину до 640 мм.'}});

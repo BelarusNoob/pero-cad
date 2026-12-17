@@ -23,6 +23,8 @@ try {
   await button('Открыть чат конструктора').click();
   const send=button('Отправить задание');
   await send.waitFor();
+  const requestedModel=process.env.PERO_ACCEPTANCE_CAD_MODEL;
+  if(requestedModel)await page.getByLabel('Модель',{exact:true}).selectOption(requestedModel);
   const png = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="630"><rect width="100%" height="100%" fill="white"/><g stroke="#252525" stroke-width="5" fill="#c6ab88"><rect x="110" y="100" width="420" height="490"/><rect x="118" y="108" width="404" height="474" fill="#f3e7d6"/><rect x="118" y="337" width="404" height="16"/></g></svg>')).png().toBuffer();
   const input=page.getByLabel('Фото и чертежи изделия');
   await input.setInputFiles([{name:'Модуль.png',mimeType:'image/png',buffer:png}]);
@@ -35,6 +37,7 @@ try {
     const body=await res.json();
     assert.equal(res.status(),200,body.error);
     assert.ok(body.inference?.modelId);
+    if(requestedModel)assert.equal(body.inference.modelId,requestedModel);
     console.log(body.kind,body.inference.modelId,body.inference.durationMs,body.questions?.length??0);
     return body;
   }
@@ -69,6 +72,22 @@ try {
   await download.waitFor();
   await page.locator('[data-model-phase="ready"]').waitFor();
   await snapshot('product-applied');
+  await page.getByLabel('Команда для ИИ').fill('Добавь вторую полку. Остальные параметры корпуса, материала и габариты оставь прежними.');
+  const edited=await ask();
+  assert.equal(edited.kind,'proposal');
+  const candidate=await (await page.request.get(url+path.split('/revisions/')[0]+'/proposals/'+edited.id+'/scene')).json();
+  assert.equal(candidate.panels.filter(p=>p.role==='shelf').length,2);
+  for(const part of scene.panels.filter(p=>p.role!=='shelf')) {
+    const same=candidate.panels.find(p=>p.id===part.id);
+    assert.deepEqual(same?.min,part.min);
+    assert.deepEqual(same?.max,part.max);
+    assert.equal(same?.materialId,part.materialId);
+  }
+  await button('Применить предложение').click();
+  await download.waitFor();
+  assert.notEqual(await download.getAttribute('href'),path);
+  assert.ok((await (await page.request.get(url+path)).body()).equals(bytes));
+  await page.locator('[data-model-phase="ready"]').waitFor();
   await page.setViewportSize({width:390,height:844});
   await snapshot('product-mobile');
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));

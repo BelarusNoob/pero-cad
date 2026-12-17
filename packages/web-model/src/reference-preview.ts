@@ -45,7 +45,7 @@ export async function makeReviewImage(scene: Scene, glb = makeGlb(scene), option
   const light = normalize([-0.48, 0.78, -0.4]);
   function view(from: Vec3, y0: number, vh: number) {
     const v = normalize(from),
-      right = normalize([-v[2], 0, v[0]]),
+      right: Vec3 = Math.hypot(v[0], v[2]) < 1e-8 ? [1, 0, 0] : normalize([-v[2], 0, v[0]]),
       up = cross(right, v);
     const zBuffer = new Float32Array(w * vh).fill(-Infinity);
     const partAt = new Int32Array(w * vh).fill(-1);

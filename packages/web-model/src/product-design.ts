@@ -5,6 +5,8 @@ import type { callModel, ProviderMessage } from './go.js';
 import { parseProviderJson } from './provider-json.js';
 import { materialOptions, modelError, webSpecSchema, type WebSpec } from './spec.js';
 import { relationSchema, resolveProduct, requestedMeasurements, type Parameter, type Relation } from './product-parameters.js';
+import { editExisting } from './edit-plan.js';
+import { inspectProduct, productEditSchema, productToolInstructions, querySchema } from './product-tools.js';
 
 export type ProductSession = {
   turns: { request: string; reply: string }[];
@@ -15,6 +17,8 @@ export type ProductSession = {
 export type ProductReference = { png:Buffer; page:number; labels:string[] };
 const resultSchema=z.discriminatedUnion('kind',[
   plannerClarification,
+  productEditSchema,
+  ...querySchema.options,
   z.object({kind:z.literal('design'),message:z.string().trim().min(1).max(2000),spec:webSpecSchema,
     rules:z.array(relationSchema).optional()}).strict(),
 ]);
@@ -26,6 +30,7 @@ const instructions = [
   'Сохраняй подтверждённые решения. Ширину, высоту и глубину проверяй по подписям и ответам. Никогда не принимай пиксели за миллиметры.',
   'Если не хватает масштаба, габарита или существенного решения, верни {"kind":"clarify","message":"Краткий вопрос","questions":[...]}. Не спрашивай уже известное.',
   questionInstructions,
+  productToolInstructions,
   'Когда всё необходимое известно, верни {"kind":"design","message":"Коротко о результате","spec":{"version":1,"name":"Название","modules":[],"panels":[],"assumptions":[]}}. Только JSON без Markdown.',
   'Для обычных корпусов используй modules. Поля id (латиница, цифры, дефис), name, width, height, depth (включая фасады), x,y,z (начало корпуса), shelves, partitions, doors, drawers — количества. plinth — высота цоколя, back — boolean.',
   'boardMaterial,frontMaterial,backMaterial,edgeMaterial — id материалов. Каждый корпус самостоятельно рассчитывает панели и механизмы. Не дублируй их через panels.',
@@ -65,7 +70,9 @@ export async function designProduct(input:{
     {role:'user',content},
   ];
   const session=randomUUID();
-  for(let attempt=0;;attempt++) {
+  const reads=new Set<string>();
+  let corrections=0;
+  for(;;) {
     let problem:unknown;
     let candidate:ProviderMessage|undefined;
     try {
@@ -79,20 +86,35 @@ export async function designProduct(input:{
       candidate=response;
       const reply=decode(response);
       if(reply.kind==='clarify')return reply;
+      if(reply.kind!=='design'&&reply.kind!=='edit'){
+        const key=JSON.stringify(reply);
+        if(reads.has(key)||reads.size>=16) throw modelError('MODEL_INVALID','Данные уже получены или исчерпан бюджет чтения. Заверши расчёт или задай конкретный вопрос.');
+        reads.add(key);
+        const details=await inspectProduct(reply,previous.spec);
+        messages.push({role:'assistant',content:key},{role:'user',content:[{type:'text',text:'Результат CAD'},...details]});
+        continue;
+      }
+      if(previous.spec && reply.kind!=='edit') throw modelError('MODEL_INVALID','Для изменения верни edit с операциями над существующими id.');
+      if(!previous.spec && reply.kind==='edit') throw modelError('MODEL_INVALID','Для нового изделия верни design.');
       const labels=references.flatMap(r=>r.labels);
       if (!previous.spec && references.length) {
         const questions=requestedMeasurements(instruction,labels);
         if(questions.length)return {kind:'clarify' as const,message:'Нужны габариты изделия в миллиметрах.',questions};
       }
-      const {scene,...resolved}=resolveProduct({spec:reply.spec,instruction,labels,rules:reply.rules??previous.rules??[],
+      const spec=reply.kind==='edit'?editExisting(previous.spec!,{operations:reply.operations}).spec:reply.spec;
+      const {scene,...resolved}=resolveProduct({spec,instruction,labels,rules:reply.rules??previous.rules??[],
         previous:previous.parameters});
       const product:ProductSession={...resolved,turns:[...previous.turns,{request:instruction,reply:reply.message}]};
       return {kind:'designed' as const,product,scene,summary:[reply.message,...resolved.spec.assumptions]};
     } catch (error) {
       signal.throwIfAborted();
-      const cause=problem??error;
+      const failure=problem??error;
+      const cause=failure instanceof z.ZodError
+        ? modelError('MODEL_INVALID','Проверка операции: '+failure.issues.slice(0,6)
+            .map(i=>i.path.join('.')+' '+i.message.slice(0,140)).join(', '))
+        : failure;
       if(!(cause instanceof Error) || !('code' in cause) || cause.code!=='MODEL_INVALID')throw cause;
-      if(attempt>=1)throw cause;
+      if(corrections++>=1)throw cause;
       if(candidate?.content)messages.push({role:'assistant',content:candidate.content});
       messages.push({role:'user',content:'Проверка CAD отклонила результат. Исправь указанную ошибку, сохрани все требования и верни полный JSON. '+cause.message});
     }
