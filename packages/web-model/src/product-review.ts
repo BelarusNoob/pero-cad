@@ -46,17 +46,33 @@ export async function reviewProduct(input:{scene:Scene;glb:Buffer;references:Pro
   const stats={bounds:scene.bounds,panels:scene.panels.map(p=>[p.id,p.role,p.min,p.max,p.materialId]),
     materials:scene.materials.map(m=>[m.id,m.name]),motions:scene.motions?.map(m=>m.kind)};
   content.push({type:'text',text:'Контрольный вид построенной модели. Сверху изометрия, снизу вид спереди. Сведения CAD в мм: '+JSON.stringify(stats)},photo(view));
-  const incomplete:VisualReview={verdict:'uncertain',compared:[],observations:['Не подтверждена проверка всех исходников.'],differences:[]};
-  try {
-    signal.throwIfAborted();
-    const response=await invoke({session:randomUUID(),stage:'review',visualRead:'review',signal,deadline:Infinity,
-      tools:[],jsonObject:true,outputValidator:{operation:'product_review',validate:message=>!!read(message,references.length)},
-      messages:[{role:'system',content:reviewInstructions},{role:'user',content}]});
-    signal.throwIfAborted();
-    return read(response,references.length)??incomplete;
-  }catch(e){
-    signal.throwIfAborted();
-    if(e instanceof Error && 'code' in e && e.code==='MODEL_INVALID')return incomplete;
-    throw e;
+  const reason=references.length?'Не подтверждена проверка всех исходников.':
+    'Не удалось достоверно сверить контрольное изображение с текстом задания.';
+  const incomplete:VisualReview={verdict:'uncertain',compared:[],observations:[reason],differences:[]};
+  const scope=references.length?
+    'В задании исходных изображений: '+references.length+'. Включи только номера действительно сверенных исходников. Не включай контрольный вид в compared.':
+    'Это текстовое задание без фотографий и чертежей. Единственная картинка — контрольный вид CAD, его нужно сопоставить с текстом. Обязательно compared=[], поскольку исходных изображений нет.';
+  // При ошибочной нумерации нельзя просто стереть номер: требуется новая независимая сверка.
+  for(let attempt=0;;attempt++){
+    let numberedRender=false;
+    const validate=(message:ProviderMessage)=>{
+      const result=read(message,references.length);
+      if(!result&&!references.length&&read(message,1))numberedRender=true;
+      return result;
+    };
+    try {
+      signal.throwIfAborted();
+      const instruction=reviewInstructions+'\n'+scope+(attempt?'\nПовтори сверку с нуля. Контрольный вид не является исходником №1.':'');
+      const response=await invoke({session:randomUUID(),stage:'review',visualRead:'review',signal,deadline:Infinity,
+        tools:[],jsonObject:true,outputValidator:{operation:'product_review',validate:message=>!!validate(message)},
+        messages:[{role:'system',content:instruction},{role:'user',content}]});
+      signal.throwIfAborted();
+      const result=validate(response);
+      if(result)return result;
+    }catch(e){
+      signal.throwIfAborted();
+      if(!(e instanceof Error && 'code' in e && e.code==='MODEL_INVALID'))throw e;
+    }
+    if(attempt||!numberedRender)return incomplete;
   }
 }

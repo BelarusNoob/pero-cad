@@ -100,8 +100,13 @@ export function checkProduct(spec:WebSpec,scene:Scene,glb=makeGlb(scene),paramet
   for(const finding of checks.findings) {
     const ids=finding.partIds.join(' и ');
     if(finding.kind==='edge')production.add('Проверьте облицовку открытых торцов.');
-    else if((finding.kind==='overlap'||finding.kind==='duplicate')&&finding.partIds.every(id=>panels.has(id)))
-      blocking.add((finding.kind==='duplicate'?'Совпадение панелей ':'Пересечение панелей ')+ids+'.');
+    else if((finding.kind==='overlap'||finding.kind==='duplicate')&&finding.partIds.length===2&&finding.partIds.every(id=>panels.has(id))){
+      const [a,b]=finding.partIds.map(id=>panels.get(id)!);
+      const bounds=(p:ScenePanel)=>p.id+' ['+p.min.map(mm).join(',')+']–['+p.max.map(mm).join(',')+']';
+      const volume=finding.volumeMm3===undefined?'':' Объём пересечения '+finding.volumeMm3+' мм³.';
+      blocking.add((finding.kind==='duplicate'?'Совпадение панелей ':'Пересечение панелей ')+bounds(a)+' и '+bounds(b)+
+        '. Перекрытие габаритов по X, Y, Z '+spans(a,b).map(n=>Math.max(0,n)).join(' × ')+' мм.'+volume);
+    }
     else if(finding.severity==='warning')review.add(finding.message+' '+ids);
   }
   for(const check of checks.checks){
