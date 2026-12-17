@@ -132,6 +132,7 @@ export function ProductStudio({initial,navigation,onExpired,renderModel}:Props) 
         onPreview={show} onApply={apply}
         request={(instruction,signal,profile)=>plannerApi.commandProposal(id,{
           baseRevisionId:revision.id,instruction,profile,renditions:files.map(item=>item.id),useExamples,
+          continuePreview:pending.current?.pendingQuestion?pending.current.id:undefined,
         },signal)}
         renderMatches={items=>useExamples&&items.length>0&&<details>
           <summary>Похожие узлы · {items.length}</summary>
