@@ -133,7 +133,7 @@ async function askPlanner(page, context, projectPath, before, instruction, selec
   if (selectedBlockId) assert.equal(answer.request().postDataJSON().selection.blockId, selectedBlockId);
   const proposal = await answer.json();
   const { inference } = proposal;
-  assert.equal(inference?.modelId, 'kimi-k3.1-pro', 'Стенд вызвал живую модель');
+  assert.equal(inference?.modelId, 'deepseek-v4.1-flash', 'Стенд вызвал живую модель');
   assert.equal(inference?.operation, operation);
   assert.equal(proposal.baseRevisionId, before.id);
   assert.equal(proposal.kind, 'proposal', proposal.message);

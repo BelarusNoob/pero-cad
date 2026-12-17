@@ -90,7 +90,7 @@ try {
   const all = [room, furniture, reference];
   assert.deepEqual(proposed.request().postDataJSON().renditions, all.map(item => item.rendition.id));
   assert.deepEqual(candidate.inferences?.map(item => item.operation), ['planner_room_plan', 'planner_furniture_plan']);
-  assert.ok(candidate.inferences.every(item => item.modelId === 'kimi-k3.1-pro'));
+  assert.ok(candidate.inferences.every(item => item.modelId === 'deepseek-v4.1-flash'));
   await stage.locator(`${ready}[data-model-revision="${candidate.id}"]`).waitFor({ timeout: 45_000 });
   assert.equal(await stage.locator('.viewport-host').count(), 1);
   assert.deepEqual((await project()).revision, initial);

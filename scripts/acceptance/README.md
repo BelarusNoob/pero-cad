@@ -212,7 +212,7 @@ node --import tsx scripts/acceptance/benchmark-product.mjs "$OUTPUT"
 Запускайте из корня на проверенной ревизии локального стенда или CT116. Сверьте полный SHA с состоянием развёртывания до и после прогона. Для авторизации задайте в окружении `PERO_ACCEPTANCE_INVITE`, `OPENCODE_GO_API_KEY` для проверок квоты и при необходимости `PERO_ACCEPTANCE_CHROME`. Папки с заданиями и отчётами должны находиться вне репозитория. В сценарий допускаются только обезличенные тестовые задания, разрешённые для отправки провайдеру. Сырые проекты из CRM в него не включайте.
 
 ```powershell
-node --import tsx scripts/acceptance/browser/product-reference.mjs https://cad-staging.peromebel.by $sources $output $sha all kimi-k3.1-pro low
+node --import tsx scripts/acceptance/browser/product-reference.mjs https://cad-staging.peromebel.by $sources $output $sha all deepseek-v4.1-flash low
 node --import tsx scripts/acceptance/measure-product-reference.mjs $sources $output $sha
 ```
 
