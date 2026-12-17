@@ -1,4 +1,4 @@
-import { ActionIcon, Alert, Button, Drawer, Fieldset, Loader, NativeSelect, Paper, Stack, Text, TextInput, Title } from '@mantine/core';
+import { ActionIcon, Alert, Button, Checkbox, Drawer, Fieldset, Loader, NativeSelect, Paper, Stack, Text, TextInput, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { ArrowLeft, Box, BrickWall, DoorClosed, FolderOpen, History, Layers3, LoaderCircle, Save, Sparkles, SquareDashed, Trash2, Undo2, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -103,6 +103,10 @@ function PlannerLoading({ children }: { children: string }) {
 function PlannerLibrary({ onProject, onExpired, compact }: { onProject: (id: string) => void; onExpired: SessionExpired; compact: boolean }) {
   const projects = useCadRead(plannerApi.list, noPoll, onExpired);
   const [name, setName] = useState('');
+  const [productName,setProductName]=useState('');
+  const [onlyBuilt,setOnlyBuilt]=useState(false);
+  const built=projects.data?.filter(p=>p.productInfo&&p.productInfo.status!=='empty')??[];
+  const visible=onlyBuilt?built:projects.data??[];
   const [error, setError] = useState('');
   const mutation = useCadMutation(onExpired);
 
@@ -111,7 +115,7 @@ function PlannerLibrary({ onProject, onExpired, compact }: { onProject: (id: str
     if (!product && !name.trim()) return;
     setError('');
     try {
-      const payload = product ? {name:name.trim() || 'Новое изделие',mode:'product' as const} :
+      const payload = product ? {name:productName.trim() || 'Новое изделие',mode:'product' as const} :
         { name: name.trim(), room: { ...defaultRoom, wallGraph: emptyWallGraph } };
       const project = await mutation.save(payload, (key, signal) => plannerApi.create(payload, key, signal));
       if (project) onProject(project.id);
@@ -124,6 +128,8 @@ function PlannerLibrary({ onProject, onExpired, compact }: { onProject: (id: str
     creation={<Stack component="section" aria-labelledby="create-planner-title" gap="md">
       <Title order={1} size="h3" id="create-planner-title">Новое изделие</Title>
       <Text size="sm" c="dimmed">Начните с фото, чертежа или описания. Конструктор уточнит недостающие размеры.</Text>
+      <TextInput label="Название изделия" value={productName} maxLength={120} disabled={mutation.busy}
+        placeholder="Можно оставить пустым" onChange={event=>setProductName(event.currentTarget.value)} />
       <Button type="button" loading={mutation.busy} leftSection={<Sparkles size={16} />} onClick={event => void create(event, true)}>
         Открыть чат конструктора
       </Button>
@@ -137,11 +143,16 @@ function PlannerLibrary({ onProject, onExpired, compact }: { onProject: (id: str
     </Stack>}
     content={<Stack component="section" aria-labelledby="planner-library-title" gap="md">
       <Title order={2} size="h3" id="planner-library-title">Сохранённые проекты</Title>
-      {!projects.data && !projects.error && <Text role="status" c="dimmed" size="sm">Загружаем помещения…</Text>}
+      {!!projects.data?.length&&<Checkbox label={'Только изделия с 3D-моделью · '+built.length} checked={onlyBuilt}
+        onChange={event=>setOnlyBuilt(event.currentTarget.checked)} />}
+      {!projects.data && !projects.error && <Text role="status" c="dimmed" size="sm">Загружаем проекты…</Text>}
       {projects.error && <PlannerLoadError error={projects.error} onRetry={() => projects.refresh()} />}
-      {projects.data?.length === 0 && <Text c="dimmed" size="sm">Здесь появятся сохранённые помещения.</Text>}
-      {!!projects.data?.length && <CadCollectionRows compact={compact} icon={<Box size={18} aria-hidden="true" />}
-        rows={projects.data.map(project => ({ id: project.id, name: project.name, updated: dateLabel(project.updatedAt) ?? '' }))}
+      {projects.data&&visible.length===0&&<Text c="dimmed" size="sm">{onlyBuilt?'Изделий с сохранённой моделью пока нет.':'Здесь появятся сохранённые проекты.'}</Text>}
+      {!!visible.length && <CadCollectionRows compact={compact} icon={<Box size={18} aria-hidden="true" />}
+        rows={visible.map(({id,name,updatedAt,productInfo:info})=>({id,name,updated:dateLabel(updatedAt)??'',
+          detail:!info?'Помещение':info.status==='empty'?'Пока без модели':
+            ['3D',info.panels===undefined?undefined:'Панелей '+info.panels,
+              info.status==='checked'?'Конструкция проверена':'Нужна проверка'].filter(Boolean).join(' · ')}))}
         onOpen={onProject} />}
     </Stack>} />;
 }

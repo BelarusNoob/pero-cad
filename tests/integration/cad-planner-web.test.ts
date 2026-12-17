@@ -153,6 +153,9 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     expect(rev.snapshot.product.spec.modules[0].plinth).toBe(50);
     expect(rev.snapshot.product.visual).toMatchObject({verdict:'match',corrections:1});
     expect(rev.snapshot.product.observation).toEqual(observed);
+    const listed=(await app.inject({url:root,headers})).json().projects.find((item:{id:string})=>item.id===project.id);
+    expect(listed).toMatchObject({name:'Тумба из фото',productInfo:{status:rev.snapshot.product.checks.modelStatus,
+      panels:rev.snapshot.product.checks.panelCount}});
     expect(rev.snapshot.product.turns).toHaveLength(1);
     expect(rev.snapshot.sourceInputs.map((r:{renditionId:string})=>r.renditionId)).toEqual(files);
     const model=(await app.inject({url:url+'/revisions/'+rev.id+'/scene',headers})).json();

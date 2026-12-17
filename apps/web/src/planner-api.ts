@@ -7,7 +7,8 @@ import type { PlannerRoom, PlannerSnapshot } from '../../../packages/web-model/s
 import type { PlannerInteriorItem } from '../../../packages/web-model/src/interior-catalog-types';
 import type { Scene } from './types';
 
-export type PlannerProjectSummary = { id: string; kind: 'planner'; name: string; updatedAt: string };
+export type PlannerProjectSummary = { id: string; kind: 'planner'; name: string; updatedAt: string;
+  productInfo?:{status:'empty'|'review'|'checked';panels?:number} };
 export type PlannerRevisionInfo = { id: string; number: number; createdAt: string };
 export type PlannerRevision = PlannerRevisionInfo & { snapshot: PlannerSnapshot };
 export type PlannerProject = PlannerProjectSummary & { revision: PlannerRevision };
