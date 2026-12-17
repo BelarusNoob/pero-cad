@@ -12,7 +12,11 @@ it('даёт всем этапам один профиль, с отменой и
   const ask=vi.fn<typeof callModel>().mockResolvedValue({role:'assistant',content:'{}'});
   await cadInvoker(ask,parseCadProfile(undefined))({...input, signal:controller.signal});
   expect(ask.mock.calls[0][0]).toMatchObject({deadline:Infinity,signal:controller.signal,
-    goProfile:{model:'deepseek-v4.1-flash',effort:'low'}});
+    goProfile:{model:'deepseek-v4.1-flash',effort:'max'}});
+  const manual=parseCadProfile({model:'deepseek-v4.1-flash',effort:'low'});
+  expect(manual.effort).toBe('low');
+  await cadInvoker(ask,parseCadProfile(undefined))({...input,stage:'review',signal:controller.signal});
+  expect(ask.mock.calls[1][0].goProfile).toEqual({model:'deepseek-v4.1-flash',effort:'max'});
   for(const value of [{model:'other',effort:'low'},{model:'glm-5.4',effort:'ultra'},{model:'glm-5.4',effort:'max',url:'outside'}])
     expect(()=>parseCadProfile(value)).toThrow();
 });
