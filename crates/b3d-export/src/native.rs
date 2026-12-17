@@ -299,6 +299,9 @@ fn index_materials(materials: &[Material]) -> Result<HashMap<&str, &Material>, S
         if let Some(id) = &material.base_material_id {
             text_value(id, "base material ID")?;
         }
+        if let Some(id) = &material.source_material_id {
+            checked_source_id(id)?;
+        }
         if let Some(texture) = &material.texture {
             let mut image = texture.image.bytes();
             let valid_image = texture.image.len() <= 64
@@ -385,13 +388,21 @@ fn panel_node(
         let (lo, hi) = extrusion_bounds(&profile.segments, thickness, origin, rotation);
         check_world_bounds(panel.min, panel.max, lo, hi)?;
     }
+    let position = match &panel.source_part_number {
+        Some(value) => checked_position(value)?.to_owned(),
+        None => position.to_string(),
+    };
+    let mut origin_props = Vec::new();
+    if let Some(source) = &panel.source_part_id {
+        origin_props.push(("PERO_ORIGIN_PART_ID", checked_source_id(source)?));
+    }
     let mut properties = vec![
         number("Type", NATIVE_PANEL),
         string("Name", &panel.name),
-        string("ArtPos", &position.to_string()),
+        string("ArtPos", &position),
         number("ID", id),
         trans(relative(origin, offset), rotation),
-        material_params(("PERO_PANEL_ID", &panel.id), material, &[]),
+        material_params(("PERO_PANEL_ID", &panel.id), material, &origin_props),
         string("Mat", &cad_material_name(material)),
         real("Thick", thickness),
     ];
@@ -543,6 +554,9 @@ fn solid_node(
     };
     check_world_bounds(solid.min, solid.max, lo, hi)?;
     let mut metadata = Vec::new();
+    if let Some(source) = &solid.source_part_id {
+        metadata.push(("PERO_ORIGIN_PART_ID", checked_source_id(source)?));
+    }
     if let Some(sku) = &solid.sku {
         text_value(sku, "SKU")?;
         metadata.push(("PERO_CATALOG_SKU", sku.as_str()));
@@ -555,6 +569,9 @@ fn solid_node(
         material_params(("PERO_SOLID_ID", &solid.id), material, &metadata),
         string("Mat", &cad_material_name(material)),
     ];
+    if let Some(value) = &solid.source_part_number {
+        fields.push(string("ArtPos", checked_position(value)?));
+    }
     fields.extend(shape);
     Ok(obj("Obj", fields))
 }
@@ -975,6 +992,9 @@ fn material_params(identity: (&str, &str), material: &Material, extra: &[(&str, 
         ("PERO_MATERIAL_COLOR", material.color.as_str()),
     ];
     values.extend_from_slice(extra);
+    if let Some(source) = &material.source_material_id {
+        values.push(("PERO_MATERIAL_ORIGIN_ID", source));
+    }
     if let Some(product) = &material.product {
         values.push(("PERO_MATERIAL_MANUFACTURER", &product.manufacturer));
         values.push(("PERO_MATERIAL_ARTICLE", &product.article));
@@ -1071,6 +1091,36 @@ fn real(name: &str, value: f64) -> Node {
 
 fn flag(name: &str, value: bool) -> Node {
     leaf(name, if value { Value::True } else { Value::False })
+}
+
+fn checked_source_id(value: &str) -> Result<&str, String> {
+    if value.is_empty()
+        || value.len() > 200
+        || !value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._~:/-".contains(&c))
+    {
+        return Err("invalid source ID".into());
+    }
+    Ok(value)
+}
+
+fn checked_position(value: &str) -> Result<&str, String> {
+    text_value(value, "source part number")?;
+    // Как в readSourcePartNumber: форматирующие символы Unicode и разделители строк
+    // не входят в позицию. Управляющие символы уже проверены в text_value.
+    let formatting = |c: char| {
+        matches!(c as u32,
+        0xad | 0x600..=0x605 | 0x61c | 0x6dd | 0x70f | 0x890..=0x891 | 0x8e2 | 0x180e |
+        0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x2064 | 0x2066..=0x206f | 0xfeff |
+        0xfff9..=0xfffb | 0x110bd | 0x110cd | 0x13430..=0x1343f | 0x1bca0..=0x1bca3 |
+        0x1d173..=0x1d17a | 0xe0001 | 0xe0020..=0xe007f)
+    };
+    if value.encode_utf16().count() > 120 || value.trim() != value || value.chars().any(formatting)
+    {
+        return Err("invalid source part number".into());
+    }
+    Ok(value)
 }
 
 fn text_value(value: &str, field: &str) -> Result<(), String> {
