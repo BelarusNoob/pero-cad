@@ -68,6 +68,11 @@ export const editObjectsSchema = z
   })
   .strict();
 export type EditObjectsPatch = z.infer<typeof editObjectsSchema>;
+// Чат конструктора может обработать в единой транзакции весь журнал одной редакции.
+export const revisionOperationLimit=1000;
+export const revisionEditsSchema=editObjectsSchema.extend({
+  operations:editObjectsSchema.shape.operations.max(revisionOperationLimit),
+});
 // The model must see the nested parameter contract, especially when it combines several operations.
 // Generate it from the same schemas used by the compiler so a new operation appears automatically.
 const sourceTarget = target.extend({
@@ -604,8 +609,9 @@ export function survivingFeatures(spec: WebSpec, features: SceneEdit[]): SceneEd
 export function editExisting(
   input: WebSpec,
   raw: unknown,
+  mode:'individual'|'revision'='individual',
 ): { spec: WebSpec; scene: Scene; changed: boolean; actions: string[] } {
-  const { operations } = editObjectsSchema.parse(raw);
+  const { operations } = (mode==='revision'?revisionEditsSchema:editObjectsSchema).parse(raw);
   let next = webSpecSchema.parse(input);
   const previousFeatures: (SceneEdit | null)[] = [...(next.objectEdits ?? [])],
     newEdits: SceneEdit[] = [];
@@ -670,7 +676,7 @@ export function editExisting(
   if (featuresChanged || newEdits.length || (sourcesChanged && previousFeatures.length)) {
     const kept = previousFeatures.filter((f): f is SceneEdit => f !== null);
     const ledger = [...(sourcesChanged ? survivingFeatures(next, kept) : kept), ...newEdits];
-    if (ledger.length > 1000)
+    if (ledger.length > revisionOperationLimit)
       throw modelError(
         'MODEL_INVALID',
         'Редакция превышает лимит в 1000 записанных преобразований.',

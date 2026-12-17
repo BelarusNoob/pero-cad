@@ -8,7 +8,7 @@ import { relationSchema, resolveProduct, requestedMeasurements, type Parameter, 
 import { editExisting, editOperationInfo } from './edit-plan.js';
 import { compileScene } from './scene.js';
 import { checkProduct, type ProductChecks } from './product-checks.js';
-import { inspectProduct, productEditSchema, productToolInstructions, querySchema } from './product-tools.js';
+import { inspectProduct, productEditSchema, productOperations, productToolInstructions, querySchema } from './product-tools.js';
 
 export type ProductSession = {
   turns: { request: string; reply: string }[];
@@ -132,7 +132,7 @@ export async function designProduct(input:{
         const questions=requestedMeasurements(instruction,labels);
         if(questions.length)return {kind:'clarify' as const,message:'Нужны габариты изделия в миллиметрах.',questions};
       }
-      const spec=reply.kind==='edit'?editExisting(previous.spec!,{operations:reply.operations}).spec:reply.spec;
+      const spec=reply.kind==='edit'?editExisting(previous.spec!,productOperations(reply),'revision').spec:reply.spec;
       const {scene,...resolved}=resolveProduct({spec,instruction,labels,rules:reply.rules??previous.rules??[],
         previous:previous.parameters});
       if(approximate && references.length){
