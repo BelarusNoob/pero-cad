@@ -81,3 +81,11 @@ test('Бюджет повторного прогона не допускает �
   assert.equal(checks.withinQuota({rolling:{percent:8}},90),false);
   assert.equal(checks.withinQuota(undefined),false);
 });
+
+test('Предложение с нерешённым вопросом проверяется как уточнение без применения',()=>{
+  const pendingQuestion={kind:'clarify',message:'Выберите конструкцию.'};
+  const body={kind:'proposal',id:'p'};
+  assert.equal(checks.proposalDecision({...body,pendingQuestion}),pendingQuestion);
+  assert.equal(checks.proposalDecision(body),body);
+  assert.throws(()=>checks.proposalDecision({...body,pendingQuestion:body}));
+});

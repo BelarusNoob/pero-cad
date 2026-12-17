@@ -35,7 +35,16 @@ function Fixture() {
     location.search === '?chat' ?
     h(Chat, { project, readOnly:false, accountBusy:false, onSend: async s => record(s.text) }) :
     h(PlannerAiPanel, { baseRevisionId:'r', proposal, onPreview:preview, onApply:idle, onClose:idle,
-      request: async instruction => {
+      request: async (instruction,signal) => {
+        if(location.search==='?pending'){
+          const item={kind:'proposal',baseRevisionId:'r',expiresAt:new Date(Date.now()+60000).toISOString()};
+          record(instruction);
+          if(!calls.length)return {...item,id:'waiting',summary:['Черновик изделия'],
+            pendingQuestion:{kind:'clarify',message:'Уточните размер',questions:[questions[1]]}};
+          signal.addEventListener('abort',()=>{document.body.dataset.cancelled='yes'});
+          await new Promise(resolve=>{window.finishProposal=resolve});
+          return {...item,id:'late',summary:['Просроченный ответ']};
+        }
         if (calls.length && !sessionStorage.getItem('test-retry')) {
           sessionStorage.setItem('test-retry', '1');
           throw new Error('Сеть недоступна');
@@ -56,6 +65,27 @@ const server = await createServer({ root, configFile: false, logLevel: 'error',
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.PERO_ACCEPTANCE_CHROME });
 try {
+  const pending=await browser.newPage({viewport:{width:1280,height:800}});
+  pending.setDefaultTimeout(7500);
+  await pending.goto(server.resolvedUrls.local[0]+'?pending');
+  const button=name=>pending.getByRole('button',{name,exact:true});
+  await pending.getByLabel('Команда для ИИ').fill('Изменить полку');
+  await button('Получить предложение').click();
+  await pending.getByRole('dialog').getByRole('textbox').fill('44');
+  assert.equal(await button('Применить предложение').count(),0);
+  await button('Ответить').click();
+  await pending.waitForFunction(()=>!!window.finishProposal);
+  await button('Отменить предложение').click();
+  const aborted=await pending.evaluate(()=>{window.finishProposal();return document.body.dataset.cancelled});
+  assert.equal(aborted,'yes');
+  await pending.locator('[data-ai-state="idle"]').waitFor();
+  assert.equal(await button('Применить предложение').count(),0);
+  await pending.reload();
+  await pending.getByLabel('Команда для ИИ').waitFor();
+  assert.equal(await button('Ответить на вопросы').count(),0);
+  assert.equal(await pending.getByRole('dialog').count(),0);
+  await pending.close();
+  console.log('PASS cancel pending preview');
   for (const [width, height, theme, chat] of [[1280,800,'light',false], [320,568,'dark',false], [390,844,'light',true]]) {
     const page = await browser.newPage({ viewport: {width,height} });
     page.setDefaultTimeout(10000);

@@ -40,6 +40,13 @@ export function verifyRequest(sent,body,instruction,profile) {
   assert.ok(calls.length>0&&calls.every(call=>call?.modelId===profile.model));
 }
 
+export function proposalDecision(body){
+  if(!body.pendingQuestion)return body;
+  assert.equal(body.kind,'proposal');
+  assert.equal(body.pendingQuestion.kind,'clarify');
+  return body.pendingQuestion;
+}
+
 export function expectedAt(fixture,index){
   const stages=fixture.refinements??[];
   if(index===stages.length)return fixture.expected;

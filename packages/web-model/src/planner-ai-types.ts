@@ -13,6 +13,7 @@ export type ConstructionMatch = {id:string;label:string;reason:string};
 
 export interface PlannerAiProposal {
   kind: 'proposal';
+  pendingQuestion?:import('./clarification.js').PlannerClarification;
   id: string;
   baseRevisionId: string;
   summary: string[];

@@ -182,6 +182,34 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     expect((await app.inject({url,headers})).json().project.revision.id).toBe(revision.id);
     const projected=(await app.inject({url:url+'/proposals/'+held.json().id+'/scene',headers})).json();
     expect(projected.bounds.max[1]).toBe(750);
+    const pendingShelf={kind:'clarify',message:'Уточните положение полки',questions:[{question:'Высота полки?',unit:'mm'}]};
+    for (const decision of [edit,{...matched,verdict:'different',differences:['Измените полки']},pendingShelf])
+      callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(decision)});
+    const waiting=await app.inject({method:'POST',url:url+'/command-proposal',headers,payload:{
+      baseRevisionId:revision.id,instruction:'Увеличь высоту до 750 мм.'}});
+    expect(waiting.statusCode,waiting.body).toBe(200);
+    expect(waiting.json()).toMatchObject({kind:'proposal',pendingQuestion:pendingShelf});
+    const draftId=waiting.json().id;
+    const draftUrl=url+'/proposals/'+draftId;
+    expect((await app.inject({url:draftUrl+'/scene',headers})).json().bounds.max[1]).toBe(750);
+    expect((await app.inject({method:'POST',url:draftUrl+'/apply',headers:{...headers,'idempotency-key':randomUUID()}})).statusCode).toBe(422);
+    const continueTask=(continuePreview:string)=>app.inject({method:'POST',url:url+'/command-proposal',headers,payload:{
+      baseRevisionId:revision.id,instruction:'Высота 750 мм. Добавь вторую полку.',continuePreview}});
+    expect((await continueTask(held.json().id)).statusCode).toBe(422);
+    const shelves={kind:'edit',message:'Вторая полка',operations:[
+      {action:'setParameters',target:{kind:'module',id:'base'},params:{shelves:2}},
+    ]};
+    for(const decision of [shelves,matched])
+      callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(decision)});
+    const resumed=await continueTask(draftId);
+    expect(resumed.statusCode,resumed.body).toBe(200);
+    expect(resumed.json().pendingQuestion).toBeUndefined();
+    const continued=(await app.inject({url:url+'/proposals/'+resumed.json().id+'/scene',headers})).json();
+    expect(continued.bounds.max[1]).toBe(750);
+    expect(continued.panels.filter((p:{role:string})=>p.role==='shelf')).toHaveLength(2);
+    expect((await app.inject({url,headers})).json().project.revision.id).toBe(revision.id);
+    for(const id of [held.json().id,draftId,resumed.json().id])
+      expect((await app.inject({method:'DELETE',url:url+'/proposals/'+id,headers})).statusCode).toBe(204);
   });
 
   it('хранит пустую сцену, открытый контур и закрытое помещение с косой стеной', async () => {

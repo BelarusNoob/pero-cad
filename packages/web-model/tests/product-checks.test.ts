@@ -5,6 +5,38 @@ import {designProduct} from '../src/product-design.js';
 
 const spec=webSpecSchema.parse({name:'Шкаф',version:1,modules:[
   {id:'m',name:'Шкаф',width:600,height:720,depth:400,shelves:1,doors:2}]});
+
+it('не требует повторно подтвердить габариты, проверенные по заданию и фактической модели',async()=>{
+  const assumptions=['Габариты 600 × 720 × 400 мм приняты по размерам заказчика как внешние размеры корпуса.',
+    'Ширина изделия 600 мм.'];
+  const plan={...spec,assumptions};
+  const result=await designProduct({instruction:'Размеры корпуса 600 × 720 × 400 мм без учёта ручек.',previous:{turns:[]},
+    references:[],signal:new AbortController().signal},
+    async()=>({role:'assistant',content:JSON.stringify({kind:'design',message:'Готово',spec:plan})}));
+  if(result.kind!=='designed')throw Error('Нет изделия');
+  expect(result.product.checks?.modelStatus).toBe('checked');
+  expect(result.product.checks?.review).toEqual([]);
+  expect(result.product.spec?.assumptions).toEqual(assumptions);
+  expect(result.product.parameters?.['overall.height'].source).toBe('confirmed');
+  expect(result.product.checks?.productionReadiness).toBe('incomplete');
+  const generic=await designProduct({instruction:'Размеры 600 × 720 × 400 мм.',previous:{turns:[]},
+    references:[],signal:new AbortController().signal},
+    async()=>({role:'assistant',content:JSON.stringify({kind:'design',message:'Готово',spec:plan})}));
+  if(generic.kind!=='designed')throw Error('Нет изделия');
+  expect(generic.product.checks?.review).toEqual([assumptions[0]]);
+  expect(generic.product.checks?.modelStatus).toBe('review');
+});
+
+it('сохраняет на проверке расхождения, допущения по фото, составные фразы и неизвестные размеры',async()=>{
+  const unconfirmed=['Габариты 600 × 725 × 400 мм.', 'Ширина изделия 600 мм, вылет ручек 25 мм.',
+    'Глубина изделия 400 мм.', 'Ширина изделия 600 мм по фото.', 'По ширине принято стандартное решение.'];
+  const result=await designProduct({instruction:'Ширина изделия 600 мм, высота изделия 720 мм.',previous:{turns:[]},
+    references:[],signal:new AbortController().signal},async()=>({role:'assistant',content:JSON.stringify({
+      kind:'design',message:'Готово',spec:{...spec,assumptions:['Ширина изделия 600 мм.',...unconfirmed]}})}));
+  if(result.kind!=='designed')throw Error('Нет изделия');
+  expect(result.product.checks?.review).toEqual(unconfirmed);
+  expect(result.product.checks?.modelStatus).toBe('review');
+});
 it('проверяет обе секции и фактическую раскладку по ширине',async()=>{
   const {checkProduct}=await import('../src/product-checks.js');
   const divided=structuredClone(spec);
