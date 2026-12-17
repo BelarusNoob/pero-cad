@@ -190,6 +190,15 @@ export const freePanelSchema = z
     milling: z.array(millingSchema).max(24).optional(),
   })
   .strict();
+const profileEnd=z.enum(['square','x','y','z']).default('square');
+const profilePoint=z.tuple([coordinate,coordinate,coordinate]);
+export const profileSchema=z.object({
+  id,name:title,groupId:id.optional(),materialId:id,
+  from:profilePoint,to:profilePoint,width:size,depth:size,endWidth:size.optional(),
+  fromCut:profileEnd,toCut:profileEnd,normal:vec3.optional(),
+  role:z.string().trim().min(1).max(60).default('brace'),
+}).strict();
+export type MemberProfile=z.infer<typeof profileSchema>;
 export const freeSolidSchema = z.object({
   ...common,
   materialId: id,
@@ -236,6 +245,7 @@ export const webSpecSchema = z
     modules: z.array(moduleSchema).max(80).default([]),
     panels: z.array(freePanelSchema).max(200).default([]),
     solids: z.array(freeSolidSchema).max(200).optional(),
+    profiles:z.array(profileSchema).optional(),
     groups: z.array(freeGroupSchema).max(80).optional(),
     motions: z.array(motionSchema).max(100).optional(),
     assemblies: z.array(assemblySchema).max(8).optional(),

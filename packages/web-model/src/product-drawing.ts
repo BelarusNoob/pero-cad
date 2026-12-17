@@ -44,7 +44,7 @@ export async function inspectDrawing(rows:z.infer<typeof drawingSchema>,spec:Web
   const facts:Record<string,Parameter>={};
   const query=(name:string)=>({kind:'clarify' as const,message:'Не удалось однозначно сверить подписанные размеры. Уточните только спорный блок.',
     questions:['Ширина','Высота','Глубина'].map(axis=>({question:axis+' блока «'+name.slice(0,120)+'»',unit:'mm' as const}))});
-  const pending=new Map([...spec.modules,...spec.panels,...spec.solids??[]].map(unit=>[unit.id,unit]));
+  const pending=new Map([...spec.modules,...spec.panels,...spec.solids??[],...spec.profiles??[]].map(unit=>[unit.id,unit]));
   for(const {target,label,source,quote} of rows){
     const members=Array.isArray(target)?target:undefined;
     const unit=spec.modules.find(m=>m.id===target);

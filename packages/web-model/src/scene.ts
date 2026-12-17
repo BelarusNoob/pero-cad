@@ -1,5 +1,6 @@
 import { buildCabinet, rotateY, yawMatrix } from '@bazis/geometry';
 import { libraryInstance } from './library.js';
+import { profileSolid } from './product-profile.js';
 import { applySceneEdits, sceneBounds } from './scene-edits.js';
 import { tintTonalPulls } from './facade-tonal-profile.js';
 import type { FurnitureModule } from '@bazis/domain';
@@ -713,6 +714,10 @@ function customGroups(spec: WebSpec, knownModules: Set<string>): Group[] {
 
 export function compileScene(input: WebSpec): Scene {
   const spec = webSpecSchema.parse(input);
+  if(spec.profiles?.length){
+    if(spec.profiles.length+(spec.solids?.length??0)>5000)fail('В одной редакции поддерживается до 5000 геометрических деталей.');
+    spec.solids=[...spec.solids??[],...spec.profiles.map(profileSolid)];
+  }
   const ids = new Set<string>(),
     panels: ScenePanel[] = [];
   for (const x of [

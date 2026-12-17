@@ -16,7 +16,7 @@ export type ScopedEditIntent = {
 type ScopeRequest = EditRequest | ScopedEditIntent;
 type Part = Scene['panels'][number] | NonNullable<Scene['solids']>[number];
 type Members = { parts: Set<string>; groups: Set<string>; modules: Set<string> };
-const sourceFields = { module:'modules', assembly:'assemblies', panel:'panels', solid:'solids', group:'groups' } as const;
+const sourceFields = { module:'modules', assembly:'assemblies', panel:'panels', solid:'solids', profile:'profiles',group:'groups' } as const;
 const sourceRow = (spec:WebSpec, address:Address) => address.kind==='part'?undefined:
   spec[sourceFields[address.kind]]?.find(item=>item.id===address.id);
 // An archive is JSON, so absent optional fields and in-memory undefined fields
@@ -136,7 +136,7 @@ function explicitAddresses(text:string, before:Scene, spec:WebSpec) {
   for(const [kind,field] of Object.entries(sourceFields) as [keyof typeof sourceFields,typeof sourceFields[keyof typeof sourceFields]][])
     for(const row of spec[field]??[]) if(words.has(row.id)) addresses.push({kind,id:row.id});
   for(const part of [...before.panels,...before.solids??[]])
-    if(words.has(part.id)&&!addresses.some(address=>(address.kind==='panel'||address.kind==='solid')&&geometryTarget(spec,address).id===part.id))
+    if(words.has(part.id)&&!addresses.some(address=>(address.kind==='panel'||address.kind==='solid'||address.kind==='profile')&&geometryTarget(spec,address).id===part.id))
       addresses.push({kind:'part',id:part.id});
   for(const item of before.groups??[]) if(words.has(item.id)&&!addresses.some(address=>address.id===item.id)) addresses.push({kind:'group',id:item.id});
   for(const name of names){
