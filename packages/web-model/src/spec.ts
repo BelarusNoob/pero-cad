@@ -78,6 +78,8 @@ export const moduleSchema = z
       .union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)])
       .default(0),
     shelves: z.number().int().min(0).max(40).default(0),
+    shelfFrontInset: z.number().finite().nonnegative().optional()
+      .describe('Отступ полок от передней грани корпуса в мм. Ноль означает полную глубину.'),
     doors: z.number().int().min(0).max(12).default(0),
     drawers: z.number().int().min(0).max(12).default(0),
     drawerLayout: z.enum(['stacked', 'side-by-side']).optional(),
@@ -112,6 +114,8 @@ export const moduleSchema = z
     hanging: hangingSchema.optional(),
     plinth: z.number().finite().min(0).max(300).default(0),
     back: z.boolean().default(true),
+    backThickness: z.number().finite().positive().optional()
+      .describe('Толщина накладной задней стенки в мм. Не меняет толщину дна ящика.'),
     countertop: z.boolean().default(false),
     worktopThickness: size.max(150).optional(),
     worktopOpenings: z
@@ -827,9 +831,29 @@ export function resolveEdgeMaterial(
   };
 }
 
+const backVariant=/^(back-(?:hdf|white))-custom-(\d+(?:p\d)?)$/u;
+
+export function resolveBackMaterial(id:string,thicknessMm?:number):Material {
+  const family=backVariant.exec(id)?.[1]??id;
+  const base=materials.find(m=>m.id===family);
+  if(base?.kind!=='back')throw modelError('MODEL_INVALID','Проверьте материал задней стенки.');
+  if(thicknessMm===undefined)return material(id);
+  const thickness=Math.round(thicknessMm*10)/10;
+  if(!Number.isFinite(thickness)||thickness<=0)
+    throw modelError('MODEL_INVALID','Укажите положительную толщину задней стенки с точностью 0,1 мм.');
+  if(thickness===base.thickness)return base;
+  const name=base.name.replace(/\s+[\d.,]+ мм$/u,'')+' '+String(thickness).replace('.',',')+' мм';
+  return {...base,id:family+'-custom-'+String(thickness).replace('.','p'),name,thickness};
+}
+
 export function material(id: string): Material {
   const found = materials.find((m) => m.id === id);
   if (found) return found;
+  const back=backVariant.exec(id);
+  if(back){
+    const resolved=resolveBackMaterial(back[1],Number(back[2].replace('p','.')));
+    if(resolved.id===id)return resolved;
+  }
   const custom = customEdgeId.exec(id);
   if (custom) {
     const resolved = resolveEdgeMaterial(custom[1], Number(custom[2].replace('p', '.')));
