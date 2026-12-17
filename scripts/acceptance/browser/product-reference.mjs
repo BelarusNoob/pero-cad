@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {join,resolve,relative,isAbsolute} from 'node:path'; import {createHash} from 'node:crypto';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {inspectDeployment} from '../product-deployment.mjs';
-import { productSteps, classifyTrial, verifyRequest,expectedAt,verifyDeployment,withinQuota,proposalDecision } from '../product-scenario.mjs';
+import { productSteps, classifyTrial, verifyRequest,expectedAt,verifyDeployment,withinQuota,proposalDecision,finishProbe,verifyFinishProbe } from '../product-scenario.mjs';
 import {fileURLToPath} from 'node:url';
 const [base,input,output,revision,subset,model='kimi-k3.1-pro',effort='low']=process.argv.slice(2);
 const url=new URL(base);
@@ -148,7 +148,17 @@ try{
        instruction+='\n'+answer;
        response=await ask(instruction);
      }
-     if(response.kind==='clarify'){row.outcome='clarify';break;}
+     if(response.kind==='clarify'){
+       if(first&&c.archivedTurns&&i+1<steps.length){
+         await page.getByRole('dialog').waitFor();
+         await page.screenshot({path:join(target,'question-'+i+'.png')});
+         await btn('Позже').click();
+         await page.getByRole('dialog').waitFor({state:'hidden'});
+         row.errors.push('archived-clarification-needs-review');
+         continue;
+       }
+       row.outcome='clarify';break;
+     }
      const check=requirements[i];
      const current=await apply(response,i?'edit-'+i:'first',expectedAt(c,i),step.files);
      if(!first)first=current;
@@ -159,8 +169,21 @@ try{
      }
      previous=current;
    }
+   if(first&&steps.length===1&&!c.archivedTurns){
+     const probe=finishProbe(first.scene);
+     if(probe){
+       const next=await ask(probe.instruction);
+       if(next.kind==='clarify')row.outcome='clarify';
+       else{
+         const edit=await apply(next,'edit-1',probe.expected,[]);
+         try{edit.report.changes=verifyFinishProbe(first.scene,edit.scene);}
+         catch(e){row.errors.push('changed-outside-scope');edit.report.editError=e.message.slice(0,280);}
+       }
+       row.finishProbe=true;
+     }
+   }
    if(first)row.originalPreserved=hash(await(await page.request.get(first.source+'/b3d')).body())===first.report.b3d;
-   if(row.outcome==='open')row.outcome=classifyTrial(row,steps.length,c.refinements?.length);
+   if(row.outcome==='open')row.outcome=classifyTrial(row,steps.length+Number(!!row.finishProbe),c.refinements?.length);
   }catch(e){if(e.message==='QUOTA')throw e;row.phase=phase;if(row.outcome==='open')row.outcome='error';row.diagnostic=String(e.message).slice(0,380)}
   finally{
     row.elapsedMs=Date.now()-elapsed;

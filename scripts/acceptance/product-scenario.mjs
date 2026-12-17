@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {basename} from 'node:path';
+import {createHash} from 'node:crypto';
+import {verifyScopedEdit} from './reference-evidence.mjs';
 
 export function withinQuota(usage,limit=80){
   if(!usage||!Number.isInteger(limit)||limit<1||limit>95)return false;
@@ -16,6 +18,10 @@ function message(text) {
 export function productSteps(fixture) {
   const steps=[{text:fixture.prompt,files:fixture.files,replies:fixture.replies},
     ...fixture.refinements??[], ...fixture.edits??[]];
+  if(fixture.archivedTurns!==undefined){
+    assert.ok(steps.every(s=>!s.replies?.length),'Archived turns cannot have injected answers');
+    assert.deepEqual(steps.map(s=>createHash('sha256').update(message(s.text)).digest('hex')),fixture.archivedTurns);
+  }
   return steps.map(step=>({
     instruction:message(step.text),
     files:(step.files??[]).map(({path,type,sha256})=>{
@@ -27,6 +33,42 @@ export function productSteps(fixture) {
     }),
     answers:(step.replies??[]).map(answer=>message(answer.text)),
   }));
+}
+
+// Одинаковая проверка после построения. Выбираем только открытую в редакторе деталь.
+export function finishProbe(scene){
+  const panel=scene.panels.find(p=>typeof p.id==='string'&&/^[a-zA-Z0-9_./:-]{1,256}$/u.test(p.id));
+  if(!panel)return;
+  const material=scene.materials.find(m=>m.id===panel.materialId);
+  if(!material)return;
+  const color=material.color?.toLowerCase()==='#536b62'?'#946c4f':'#536b62';
+  const id='^'+panel.id.replaceAll('.','\\.')+'$';
+  return {
+    partId:panel.id,
+    instruction:'Измени только цвет детали с идентификатором '+panel.id+' на '+color+'. Остальное сохрани.',
+    allowed:[{id,fields:['materialId']}],
+    expected:{rules:[{id,label:'Контрольная правка цвета',count:1,color}]},
+  };
+}
+
+export function verifyFinishProbe(before,after){
+  const probe=finishProbe(before);
+  assert.ok(probe);
+  const changes=verifyScopedEdit(before,after,probe.allowed);
+  const materials=scene=>new Map(scene.materials.map(m=>[m.id,m]));
+  const prior=materials(before),next=materials(after);
+  assert.equal(prior.size,before.materials.length);
+  assert.equal(next.size,after.materials.length);
+  const retained=new Set();
+  for(const p of [...before.panels,...before.solids??[]]){
+    if(p.id!==probe.partId)retained.add(p.materialId);
+    for(const edge of p.edges??[])retained.add(edge.materialId);
+  }
+  for(const id of retained){
+    assert.ok(prior.has(id));
+    assert.deepEqual(next.get(id),prior.get(id),'Изменён материал соседней детали или кромки.');
+  }
+  return changes;
 }
 
 export function verifyRequest(sent,body,instruction,profile) {

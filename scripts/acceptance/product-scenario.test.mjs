@@ -89,3 +89,40 @@ test('Предложение с нерешённым вопросом прове
   assert.equal(checks.proposalDecision(body),body);
   assert.throws(()=>checks.proposalDecision({...body,pendingQuestion:body}));
 });
+
+test('Для контрольной правки без архивного продолжения цель выбирается только из готовой сцены',()=>{
+  const scene={panels:[{id:'piece-a.1/panel',materialId:'oak'},{id:'other',materialId:'oak'}],
+    materials:[{id:'oak',color:'#ffffff'}]};
+  const probe=checks.finishProbe(scene);
+  assert.ok(probe.instruction.includes('piece-a.1/panel'));
+  assert.equal(new RegExp(probe.allowed[0].id).test('piece-aX1/panel'),false);
+  assert.equal(new RegExp(probe.allowed[0].id).test('piece-a.1/panel'),true);
+  assert.deepEqual(probe.allowed[0].fields,['materialId']);
+  assert.equal(probe.expected.rules[0].count,1);
+  assert.notEqual(probe.expected.rules[0].color,scene.materials[0].color);
+  assert.equal(checks.finishProbe({panels:[]}),undefined);
+  assert.equal(checks.finishProbe({panels:[{id:'bad\nname'}]}),undefined);
+});
+
+test('При уточнениях продолжает только полностью зафиксированный исходный диалог',async()=>{
+  const {createHash}=await import('node:crypto');
+  const seal=x=>createHash('sha256').update(x).digest('hex');
+  const item={prompt:'Шкаф',files:[],edits:[{text:'Добавить полку'}],archivedTurns:[seal('Шкаф'),seal('Добавить полку')]};
+  assert.equal(productSteps(item).length,2);
+  assert.throws(()=>productSteps({...item,prompt:'Другой шкаф'}));
+  assert.throws(()=>productSteps({...item,edits:[]}));
+  assert.throws(()=>productSteps({...item,edits:[{text:'Подтверждаю'}]}));
+  assert.throws(()=>productSteps({...item,replies:[{text:'Уточнение'}]}));
+});
+
+test('Контрольная перекраска не скрывает изменение общего материала за прежним id соседа',()=>{
+  const oak={id:'oak',color:'#ffffff',thickness:18};
+  const before={panels:[{id:'p',materialId:'oak'},{id:'q',materialId:'oak'}],materials:[oak]};
+  const after={panels:[{id:'p',materialId:'new'},{id:'q',materialId:'oak'}],
+    materials:[{...oak,id:'new',color:'#536b62'},oak]};
+  assert.equal(checks.verifyFinishProbe(before,after).preserved,1);
+  for(const patch of [{color:'#222222'},{thickness:22},{texture:{image:'new'}}]){
+    const changed={...after,materials:[after.materials[0],{...oak,...patch}]};
+    assert.throws(()=>checks.verifyFinishProbe(before,changed));
+  }
+});
