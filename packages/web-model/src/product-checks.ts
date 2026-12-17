@@ -2,7 +2,7 @@ import type { Scene, ScenePanel, WebSpec } from './spec.js';
 import { makeGlb } from './glb.js';
 import { calculateProductionChecks } from './production-checks.js';
 import { calculateProductionSheet } from './production-sheet.js';
-import { mm } from './product-parameters.js';
+import { mm, type Parameter } from './product-parameters.js';
 
 export type ProductChecks = {
   modelStatus:'checked'|'review'|'blocked';
@@ -29,7 +29,24 @@ function flatContact(a:ScenePanel,b:ScenePanel) {
   return Math.abs(spans[0])<1e-6 && spans[1]>1e-6;
 }
 
-export function checkProduct(spec:WebSpec,scene:Scene,glb=makeGlb(scene)):ProductChecks {
+// Исключаем только чистый повтор проверенного габарита. Пояснения о деталях, материалах,
+// допусках и оценках по фото требуют проверки даже при совпадении самих чисел.
+function repeatsConfirmedSize(note:string,parameters:Record<string,Parameter>) {
+  const text=note.toLowerCase().trim().replace(/\s+/gu,' ').replace(/\.$/u,'');
+  const matches=(axis:string,value:string)=>{
+    const actual=parameters['overall.'+axis];
+    return actual?.source==='confirmed'&&actual.value===Number(value.replace(',','.'));
+  };
+  const named=text.match(/^(ширина|высота|глубина)(?: изделия)?[ :—-]+(\d+(?:[.,]\d+)?) мм$/u);
+  if(named)return matches(named[1]==='ширина'?'width':named[1]==='высота'?'height':'depth',named[2]);
+  const triple=text.match(/^(?:габариты|размеры)(?: изделия)?[ :—-]+(\d+(?:[.,]\d+)?) *[×xх] *(\d+(?:[.,]\d+)?) *[×xх] *(\d+(?:[.,]\d+)?) мм(?: приняты по (?:размерам|замерам|данным) (?:заказчика|пользователя))?(?: как внешние размеры корпуса)?$/u);
+  if(!triple)return false;
+  const datum=parameters['overall.depthDatum'];
+  if(text.endsWith('корпуса')&&(datum?.source!=='confirmed'||datum.value!=='closed-panels'))return false;
+  return matches('width',triple[1])&&matches('height',triple[2])&&matches('depth',triple[3]);
+}
+
+export function checkProduct(spec:WebSpec,scene:Scene,glb=makeGlb(scene),parameters:Record<string,Parameter>={}):ProductChecks {
   const blocking=new Set<string>(), review=new Set<string>(), production=new Set<string>();
   const clearances:ProductChecks['clearances']=[];
   const machining=calculateProductionSheet(scene);
@@ -54,7 +71,7 @@ export function checkProduct(spec:WebSpec,scene:Scene,glb=makeGlb(scene)):Produc
       production.add(check.note??'Часть технологических проверок недоступна.');
   }
   for(const warning of scene.motionWarnings??[])review.add(warning.message);
-  for (const note of spec.assumptions) review.add(note);
+  for (const note of spec.assumptions)if(!repeatsConfirmedSize(note,parameters))review.add(note);
   if(machining.status!=='ready')production.add('Неполная ведомость деталировки.');
   if(scene.materials.some(m=>m.thicknessEstimate||m.appearanceEstimate))production.add('Нужно подтвердить материал или толщину.');
   if(scene.panels.length>1&&!spec.modules.length)production.add('Для отдельных панелей требуется проверка соединений и присадки.');

@@ -27,7 +27,7 @@ import { id, requestKey, stringValue } from './web-input.js';
 
 type ProposalInput = { baseRevisionId?: unknown; instruction?: unknown; profile?: unknown };
 type ResizeInput = ProposalInput & { blockId?: unknown };
-type CommandInput = ProposalInput & { selection?: unknown; draft?: unknown; renditions?: unknown; reuse?: unknown; useExamples?: unknown };
+type CommandInput = ProposalInput & { selection?: unknown; draft?: unknown; renditions?: unknown; reuse?: unknown; useExamples?: unknown; continuePreview?:unknown };
 const selectionSchema = z.object({ blockId: z.string().min(1).max(64).optional(),
   openingId: z.string().min(1).max(128).optional(), partId: z.string().min(1).max(768).optional() }).strict();
 const draftSchema = z.object({ room: z.unknown(), blocks: z.unknown().optional(), catalogItems: z.unknown().optional() }).strict();
@@ -211,7 +211,15 @@ export function registerCadPlannerAssistant(
         const base = project.revision.snapshot;
         if (base.product) {
           if (draft.data) throw new WebError(422, 'К изделию нельзя подставить черновик помещения.');
+          const current=request.body.continuePreview===undefined?undefined:
+            pending.get(owner,project.id,id(stringValue(request.body.continuePreview,'предпросмотр',36),'Предпросмотр не найден.'));
+          if(current&&(!current.proposal.pendingQuestion||!current.projection.snapshot.product||request.body.reuse!==undefined))
+            throw new WebError(422,'Продолжить можно только предпросмотр с нерешённым вопросом.');
+          if(current&&current.proposal.baseRevisionId!==project.revision.id)
+            throw new WebError(409,'Предпросмотр относится к другой редакции изделия.');
           const ids = new Set([...(base.sourceInputs ?? []).map(item=>item.renditionId), ...renditions.data]);
+          if(current?.projection.snapshot.sourceInputs?.some(page=>!ids.has(page.renditionId)))
+            throw new WebError(422,'Состав исходных файлов изменился. Отмените старый предпросмотр и отправьте задание заново.');
           const sourceInputs = [];
           const references: ProductReference[] = [];
           let bytes = 0;
@@ -233,7 +241,8 @@ export function registerCadPlannerAssistant(
             const turn=answer.product.turns.at(-1)!;
             turn.request=instruction+'\n'+turn.request;
           } else {
-            let previous=base.product;
+            let previous=current?.projection.snapshot.product?
+              {...current.projection.snapshot.product,turns:base.product.turns}:base.product;
             let differences:string[]|undefined;
             let held: {kind:'prepared';projection:Awaited<ReturnType<typeof projectPlannerScene>>;summary:string[]}|undefined;
             const archived=base.appearance?.length?await store.revisionProjection(owner,project.id,project.revision.id):undefined;
@@ -249,7 +258,11 @@ export function registerCadPlannerAssistant(
                 held.summary.unshift(message);
                 return held;
               }
-              if(candidate.kind==='clarify')return candidate;
+              if(candidate.kind==='clarify'){
+                if(!held)return candidate;
+                held.summary.unshift('Перед применением нужно уточнение. '+candidate.message);
+                return {...held,pendingQuestion:candidate};
+              }
               const product=candidate.product;
               const projection=await projectPlannerScene(project.name,{...base,product,sourceInputs},archived,candidate.scene);
               const brief=[...base.product.turns.map(turn=>turn.request),instruction].join('\n');
@@ -309,7 +322,8 @@ export function registerCadPlannerAssistant(
         ? await suggestions(instruction+' '+(proposal.kind==='clarify'?proposal.message:proposal.summary[0])) : undefined;
       if (proposal.kind === 'clarify') return { ...proposal, inference, inferences, matches };
       if (reply.raw.destroyed && !reply.raw.writableFinished) throw new WebError(499, 'Запрос к ИИ отменён.');
-      return { ...pending.remember(owner, project.id, proposal.baseRevisionId, proposal.projection, proposal.summary), inference, inferences, matches };
+      return { ...pending.remember(owner, project.id, proposal.baseRevisionId, proposal.projection, proposal.summary,
+        'pendingQuestion' in proposal?proposal.pendingQuestion:undefined), inference, inferences, matches };
     },
   );
 
