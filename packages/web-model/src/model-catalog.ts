@@ -67,11 +67,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function advertisedGoLimits(payload: unknown): GoModelLimits | undefined {
+function advertisedGoLimits(payload: unknown, id = goModelId): GoModelLimits | undefined {
   if (!isRecord(payload) || !Array.isArray(payload.data)) return;
   const data: unknown[] = payload.data;
   const models = data.filter(
-    (entry): entry is Record<string, unknown> => isRecord(entry) && entry.id === goModelId,
+    (entry): entry is Record<string, unknown> => isRecord(entry) && entry.id === id,
   );
   const limit = models.length === 1 ? models[0].limit : undefined;
   if (!isRecord(limit)) return;
@@ -86,6 +86,21 @@ function advertisedGoLimits(payload: unknown): GoModelLimits | undefined {
   )
     return;
   return Object.freeze({ context, output });
+}
+
+let profileLimits: {payload:unknown; expires:number} | undefined;
+let profileLoad: Promise<unknown> | undefined;
+
+export async function cadModelLimits(id:string) {
+  if (!profileLimits || profileLimits.expires <= Date.now()) {
+    profileLoad ??= json<unknown>('https://opencode.ai/inference/go/v1/models')
+      .then(payload => {
+        profileLimits = {payload, expires:Date.now()+300_000};
+        return payload;
+      }).finally(() => { profileLoad = undefined; });
+    try { await profileLoad; } catch { /* Используем только прежний подтверждённый каталог. */ }
+  }
+  return advertisedGoLimits(profileLimits?.payload,id);
 }
 
 const freeLimits = new Map<string, number>();

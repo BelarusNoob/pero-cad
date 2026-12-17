@@ -174,6 +174,7 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     callPlannerModel.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify(furnitureInput) });
     const projectPath = `${root}/${project.id}`;
     const proposal = await app.inject({ method: 'POST', url: projectPath + '/command-proposal', headers, payload: {
+      profile: { model: 'deepseek-v4.1-flash-fast', effort: 'low' },
       baseRevisionId: project.revision.id, renditions: selected.map(item => item.id),
       instruction: 'Длина задней стены 4200 мм и глубина комнаты 3000 мм. Мебель вдоль задней стены, отступ слева 1500 мм. ' +
         'Ширина тумбы с ящиками 600 мм. Высота модулей 900 мм и глубина модулей 620 мм. Подбери фасады по референсу.',
@@ -182,6 +183,13 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     expect(proposal.json().kind, proposal.body).toBe('proposal');
     const previewPath = `${projectPath}/proposals/${proposal.json().id}`;
     expect(callPlannerModel.mock.calls.map(([call]) => call.outputValidator?.operation)).toEqual(['planner_room_plan', 'planner_furniture_plan']);
+    for (const [call] of callPlannerModel.mock.calls)
+      expect(call).toMatchObject({goProfile:{model:'deepseek-v4.1-flash-fast',effort:'low'},deadline:Infinity});
+    const invalidProfile = await app.inject({method:'POST',url:projectPath+'/command-proposal',headers,payload:{
+      baseRevisionId:project.revision.id,instruction:'Комната',profile:{model:'arbitrary', effort:'max'},
+    }});
+    expect(invalidProfile.statusCode).toBe(422);
+    expect(callPlannerModel).toHaveBeenCalledTimes(2);
     expect((await app.inject({ url: projectPath, headers })).json().project.revision).toEqual(project.revision);
     const applied = await app.inject({ method: 'POST', url: previewPath + '/apply',
       headers: { ...headers, 'idempotency-key': 'planner-source-all-roles' }, payload: {} });
@@ -267,6 +275,9 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
       expect((await app.inject(request)).statusCode).toBe(429);
       await vi.advanceTimersByTimeAsync(279_999);
       expect(answered).toBe(false);
+      expect(signal?.aborted).toBe(false);
+      callPlannerModel.mock.calls.at(-1)?.[0].onModelActivity?.();
+      await vi.advanceTimersByTimeAsync(279_999);
       expect(signal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       const expired = await Promise.race([pending, pause(1_000, undefined, { ref: false })]);

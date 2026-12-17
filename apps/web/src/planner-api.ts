@@ -19,7 +19,8 @@ export type PlannerReviewSelection = {
   overrides: { partId: string; decorId: string; decorName?: string; decorCode?: string }[];
 };
 type ReviewAppearanceChange = { baseRevisionId: string; reviewId: string; appearanceVersion: number };
-type PlannerInstruction = { baseRevisionId: string; instruction: string };
+type PlannerInstruction = { baseRevisionId: string; instruction: string;
+  profile?: import('../../../packages/web-model/src/cad-profile').CadProfile };
 export type PlannerDraft = { room: PlannerRoom; blocks?: PlannerBlockInstance[]; catalogItems?: PlannerInteriorItem[] };
 type CommandInstruction = PlannerInstruction & { draft?: PlannerDraft; selection?: PlannerAiSelection; renditions?: string[] };
 

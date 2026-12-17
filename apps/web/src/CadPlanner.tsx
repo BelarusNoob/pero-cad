@@ -411,12 +411,12 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
     if (previewRef.current) showAiPreview(undefined);
   }
 
-  async function requestAi(instruction: string, signal: AbortSignal) {
+  async function requestAi(instruction: string, signal: AbortSignal, profile: import('../../../packages/web-model/src/cad-profile').CadProfile) {
     if (!canAsk || !parsed.success || needsPage) throw new ApiError(422, 'Исправьте черновик или подготовьте вложения.');
     const identity = aiContext.current;
     const content: PlannerDraft | undefined = changed ? { room: parsed.data, blocks: validBlocks,
       catalogItems: interiors.length || project.revision.snapshot.catalogItems !== undefined ? interiors : undefined } : undefined;
-    const result = await plannerApi.commandProposal(project.id, { baseRevisionId: project.revision.id, instruction, draft: content,
+    const result = await plannerApi.commandProposal(project.id, { baseRevisionId: project.revision.id, instruction, profile, draft: content,
       selection: { blockId: selectedBlock, openingId: selected, partId: selectedPart },
       renditions: selectedRenditions.length ? selectedRenditions : undefined }, signal);
     if (identity !== aiContext.current || signal.aborted) {

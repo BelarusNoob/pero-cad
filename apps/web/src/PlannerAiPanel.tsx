@@ -1,4 +1,5 @@
-import { ActionIcon, Alert, Button, Group, List, Paper, Stack, Text, Textarea } from '@mantine/core';
+import { ActionIcon, Alert, Button, Group, List, NativeSelect, Paper, Stack, Text, Textarea } from '@mantine/core';
+import { cadModels, cadEfforts, defaultCadProfile, parseCadProfile, type CadProfile } from '../../../packages/web-model/src/cad-profile';
 import { Sparkles, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -14,7 +15,7 @@ export interface PlannerAiPanelProps {
   baseRevisionId: string;
   contextKey?: string;
   selection?: PlannerAiSelection;
-  request(instruction: string, signal: AbortSignal): Promise<PlannerAiReply>;
+  request(instruction: string, signal: AbortSignal, profile: CadProfile): Promise<PlannerAiReply>;
   onPreview(proposal: PlannerAiProposal | undefined): void;
   onApply(proposal: PlannerAiProposal): Promise<boolean | void>;
   onClose(): void;
@@ -46,6 +47,15 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
     previewReady = true, attachmentSlot } = props;
   const titleId = useId(), instructionId = useId(), summaryId = useId();
   const draftId = 'planner:' + baseRevisionId;
+  const [profile, setProfile] = useState<CadProfile>(() => {
+    try { return parseCadProfile(readQuestionDraft('model')); }
+    catch { return defaultCadProfile; }
+  });
+  function choose(values: Partial<Record<keyof CadProfile, string>>) {
+    const next = parseCadProfile({ ...profile, ...values });
+    saveQuestionDraft('model',next);
+    setProfile(next);
+  }
   const [saved] = useState(() => {
     const data = readQuestionDraft<{context?: string; instruction: string; question: Clarification}>(draftId);
     if (data && data.context === props.contextKey && data.question?.baseRevisionId === baseRevisionId) return data;
@@ -153,7 +163,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
     setError('');
     onPreview(undefined);
     try {
-      const reply = await request(text, flight.controller.signal);
+      const reply = await request(text, flight.controller.signal, profile);
       if (pending.current !== flight || flight.controller.signal.aborted || latest.current.baseRevisionId !== baseRevisionId ||
           latest.current.blockedReason || latest.current.applying) return;
       if (!reply || typeof reply !== 'object') throw new Error('ИИ вернул неполное предложение.');
@@ -248,6 +258,14 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
           }
         }} />
       {attachmentSlot}
+      <div className="planner-model-controls">
+        <NativeSelect label="Модель" size="xs" value={profile.model} disabled={loading || busy}
+          data={Object.entries(cadModels).map(([value,label])=>({value,label}))}
+          onChange={event=>choose({model:event.currentTarget.value})} />
+        <NativeSelect label="Глубина рассуждения" size="xs" value={profile.effort} disabled={loading || busy}
+          data={Object.entries(cadEfforts).map(([value,label])=>({value,label}))}
+          onChange={event=>choose({effort:event.currentTarget.value})} />
+      </div>
       <Group className="planner-ai-panel-actions" gap={6}>
         <Button type="submit" variant="default" aria-label="Получить предложение" loading={loading}
           disabled={!instruction.trim() || loading || busy || !!blockedReason} leftSection={<Sparkles size={16} aria-hidden="true" />}>

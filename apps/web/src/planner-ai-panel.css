@@ -16,6 +16,9 @@
   padding-block: 4px;
   background: var(--surface);
 }
+.planner-model-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(153px, 1fr)); gap: 8px; }
+.planner-model-controls > * { min-width: 0; }
+.planner-model-controls select { text-overflow: ellipsis; }
 
 .planner-ai-panel h2 { display: flex; align-items: center; gap: 7px; }
 .planner-ai-panel h2 svg { flex: 0 0 auto; color: var(--accent-ink); }
