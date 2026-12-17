@@ -14,6 +14,7 @@ export interface PlannerSummary {
   kind: 'planner';
   name: string;
   updatedAt: string;
+  productInfo?:{status:'empty'|'review'|'checked';panels?:number};
 }
 
 export interface PlannerRevision {
@@ -67,7 +68,8 @@ export interface PlannerReviewAppearanceRequest {
   requestKey: string;
 }
 
-type SummaryRow = { id: string; name: string; updated_at: Date };
+type SummaryRow = { id: string; name: string; updated_at: Date;
+  is_product?:boolean;model_name?:string|null;panel_count?:string|null;model_status?:string|null };
 type ProjectRow = SummaryRow & {
   revision_id: string;
   number: number;
@@ -82,7 +84,15 @@ type RevisionData = {
 };
 
 function summary(row: SummaryRow): PlannerSummary {
-  return { id: row.id, kind: 'planner', name: row.name, updatedAt: row.updated_at.toISOString() };
+  const result:PlannerSummary={id:row.id,kind:'planner',name:row.name,updatedAt:row.updated_at.toISOString()};
+  if(row.is_product){
+    const name=row.model_name?.trim();
+    if(name&&row.name==='Новое изделие')result.name=name;
+    const panels=Number(row.panel_count);
+    result.productInfo={status:!name?'empty':row.model_status==='checked'?'checked':'review',
+      ...(row.panel_count!=null&&Number.isInteger(panels)&&panels>=0&&{panels})};
+  }
+  return result;
 }
 
 export class CadPlannerStore {
@@ -90,8 +100,17 @@ export class CadPlannerStore {
 
   async list(owner: string): Promise<PlannerSummary[]> {
     const { rows } = await this.pool.query<SummaryRow>(`
-      SELECT id, name, updated_at FROM cad_projects
-      WHERE owner_key=$1 AND kind='planner' ORDER BY updated_at DESC, id
+        SELECT p.id,p.name,p.updated_at,
+          (r.planner_snapshot -> 'product') IS NOT NULL AS is_product,
+          r.planner_snapshot #>> '{product,spec,name}' AS model_name,
+          r.planner_snapshot #>> '{product,checks,panelCount}' AS panel_count,
+          r.planner_snapshot #>> '{product,checks,modelStatus}' AS model_status
+        FROM cad_projects p
+        LEFT JOIN LATERAL (
+          SELECT planner_snapshot FROM cad_revisions
+          WHERE project_id=p.id AND kind='planner' ORDER BY number DESC LIMIT 1
+        ) r ON true
+        WHERE p.owner_key=$1 AND p.kind='planner' ORDER BY p.updated_at DESC,p.id
     `, [owner]);
     return rows.map(summary);
   }
