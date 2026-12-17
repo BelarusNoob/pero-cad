@@ -4,7 +4,7 @@ import { defaultDecorCatalog } from '../../../../packages/web-model/src/decor-ca
 import { callModel } from '../../../../packages/web-model/src/go.js';
 import { plannerClarification } from '../../../../packages/web-model/src/clarification.js';
 import { designProduct, type ProductReference } from '../../../../packages/web-model/src/product-design.js';
-import { reviewProduct } from '../../../../packages/web-model/src/product-review.js';
+import {observeProduct,repairAction,reviewProduct,reviewQuestion,type VisualReview} from '../../../../packages/web-model/src/product-review.js';
 import { reuseConstruction, reuseRequest } from '../../../../packages/web-model/src/construction-reuse.js';
 import { constructionIndex, suggestions } from './construction-search.js';
 import { cadInvoker, parseCadProfile } from '../../../../packages/web-model/src/cad-profile.js';
@@ -247,20 +247,24 @@ export function registerCadPlannerAssistant(
           } else {
             let previous=current?.projection.snapshot.product?
               {...current.projection.snapshot.product,turns:base.product.turns}:base.product;
+            const observation=previous.spec&&references.length===(base.sourceInputs?.length??0)
+              ?previous.observation:await observeProduct({instruction,references,signal},invoke);
             let differences:string[]|undefined;
+            let priorReview:VisualReview|undefined;
             let held: {kind:'prepared';projection:Awaited<ReturnType<typeof projectPlannerScene>>;summary:string[]}|undefined;
             const archived=base.appearance?.length?await store.revisionProjection(owner,project.id,project.revision.id):undefined;
             for(let corrections=0;;corrections++){
               let candidate;
               try {
-                candidate=await designProduct({instruction,previous,references,signal,differences},invoke);
+                candidate=await designProduct({instruction,previous,references,signal,differences,observation},invoke);
               } catch(error) {
                 signal.throwIfAborted();
                 if(!held || !(error instanceof Error && 'code' in error && error.code==='MODEL_INVALID'))throw error;
                 const message='Автоматическое исправление отклонено. Показана последняя допустимая конструкция. '+error.message;
                 held.projection.snapshot.product?.checks?.review.push(message);
                 held.summary.unshift(message);
-                return prepared(held);
+                if(!priorReview)throw error;
+                return prepared({...held,pendingQuestion:reviewQuestion(priorReview)});
               }
               if(candidate.kind==='clarify'){
                 if(!held)return candidate;
@@ -271,7 +275,7 @@ export function registerCadPlannerAssistant(
               const projection=await projectPlannerScene(project.name,{...base,product,sourceInputs},archived,candidate.scene);
               const brief=[...base.product.turns.map(turn=>turn.request),instruction].join('\n');
               const review=await reviewProduct({instruction:brief,scene:projection.scene,glb:projection.glb,references,signal,
-                separation:product.checks?.separation},invoke);
+                separation:product.checks?.separation,observation},invoke);
               product.visual={...review,corrections};
               const summary=[...candidate.summary];
               if(review.verdict!=='match'){
@@ -285,12 +289,15 @@ export function registerCadPlannerAssistant(
               } else summary.push('Визуальная сверка выполнена. Исправлений по контрольным видам '+corrections+'.');
               const reviewed={kind:'prepared' as const,projection:{...projection,snapshot:{...projection.snapshot,product}},summary};
               if(candidate.pendingRepair)return prepared({...reviewed,pendingQuestion:candidate.pendingRepair});
-              if(review.verdict==='different'&&corrections<2&&JSON.stringify(review.differences)!==JSON.stringify(differences)){
+              const action=repairAction(review,priorReview);
+              if(action==='retry'){
                 held=reviewed;
+                priorReview=review;
                 previous={...product,turns:base.product.turns};
                 differences=review.differences;
                 continue;
               }
+              if(action==='clarify')return prepared({...reviewed,pendingQuestion:reviewQuestion(review)});
               return prepared(reviewed);
             }
           }

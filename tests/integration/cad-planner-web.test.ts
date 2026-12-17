@@ -69,6 +69,8 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
         payload:Buffer.from(await upload.arrayBuffer())});
       const rendition=uploaded.json().rendition.id;
       const brief='Открытый шкаф для книг';
+      callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify({sources:[1],layout:'Корпус',
+        parts:[{name:'Шкаф',shape:'Прямые панели',position:'Справа',finish:'Дерево'}],frame:[],joints:[],unknowns:[]})});
       callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify({kind:'clarify',message:'Какая ширина шкафа?'})});
       const question=await app.inject({method:'POST',url:address+'/command-proposal',headers,payload:{
         instruction:brief,baseRevisionId:project.revision.id,renditions:[rendition],
@@ -81,7 +83,7 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
       const proposed=await app.inject(request);
       expect(proposed.statusCode,proposed.body).toBe(200);
       expect(proposed.json().summary.join(' ')).toContain(card.source);
-      expect(callPlannerModel).toHaveBeenCalledTimes(1);
+      expect(callPlannerModel).toHaveBeenCalledTimes(2);
       expect((await app.inject({url:address,headers})).json().project.revision.id).toBe(project.revision.id);
       const applied=await app.inject({method:'POST',url:address+'/proposals/'+proposed.json().id+'/apply',
         headers:{...headers,'idempotency-key':randomUUID()}});
@@ -120,6 +122,9 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     const ask=(instruction:string)=>app.inject({method:'POST',url:url+'/command-proposal',headers,
       payload:{baseRevisionId:project.revision.id,instruction,renditions:files}});
     const clarify={kind:'clarify',message:'Уточните глубину',questions:[{question:'Глубина тумбы?',unit:'mm'}]};
+    const observed={sources:[1,2],layout:'Один блок',parts:[{name:'Тумба',shape:'Прямоугольник',position:'В центре',finish:'Светлая'}],
+      frame:[],joints:[],unknowns:[]};
+    callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(observed)});
     callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(clarify)});
     expect((await ask('')).json()).toMatchObject(clarify);
     const input=callPlannerModel.mock.calls[0][0];
@@ -127,6 +132,7 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     expect(input.goProfile?.model).toBe('deepseek-v4.1-flash');
     const product={kind:'design',message:'Тумба с двумя ящиками',spec:{version:1,name:'Тумба',modules:[
       {id:'base',name:'Корпус',width:600,height:720,depth:420,drawers:2}]}};
+    callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(observed)});
     callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(product)});
     const matched={verdict:'match',compared:[1,2],observations:['Два фасада'],differences:[]};
     callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify({...matched,verdict:'different',differences:['Отсутствует подписанный цоколь высотой 50 мм']})});
@@ -146,6 +152,7 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     expect(rev.snapshot.product.spec.modules[0].drawers).toBe(2);
     expect(rev.snapshot.product.spec.modules[0].plinth).toBe(50);
     expect(rev.snapshot.product.visual).toMatchObject({verdict:'match',corrections:1});
+    expect(rev.snapshot.product.observation).toEqual(observed);
     expect(rev.snapshot.product.turns).toHaveLength(1);
     expect(rev.snapshot.sourceInputs.map((r:{renditionId:string})=>r.renditionId)).toEqual(files);
     const model=(await app.inject({url:url+'/revisions/'+rev.id+'/scene',headers})).json();
@@ -182,6 +189,9 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     expect(held.statusCode,held.body).toBe(200);
     expect(held.json().summary.join(' ')).toContain('Уточнить обрамление');
     expect(held.json().summary.join(' ')).toContain('исправление отклонено');
+    expect(held.json().pendingQuestion.kind).toBe('clarify');
+    expect((await app.inject({method:'POST',url:url+'/proposals/'+held.json().id+'/apply',
+      headers:{...headers,'idempotency-key':randomUUID()}})).statusCode).toBe(422);
     expect((await app.inject({url,headers})).json().project.revision.id).toBe(revision.id);
     const projected=(await app.inject({url:url+'/proposals/'+held.json().id+'/scene',headers})).json();
     expect(projected.bounds.max[1]).toBe(750);
@@ -198,7 +208,7 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     expect((await app.inject({method:'POST',url:draftUrl+'/apply',headers:{...headers,'idempotency-key':randomUUID()}})).statusCode).toBe(422);
     const continueTask=(continuePreview:string)=>app.inject({method:'POST',url:url+'/command-proposal',headers,payload:{
       baseRevisionId:revision.id,instruction:'Высота 750 мм. Добавь вторую полку.',continuePreview}});
-    expect((await continueTask(held.json().id)).statusCode).toBe(422);
+    expect((await continueTask(update.json().id)).statusCode).toBe(422);
     const shelves={kind:'edit',message:'Вторая полка',operations:[
       {action:'setParameters',target:{kind:'module',id:'base'},params:{shelves:2}},
     ]};
