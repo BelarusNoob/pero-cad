@@ -164,6 +164,7 @@ function read(message:ProviderMessage,count:number):VisualReview|undefined{
 
 export async function reviewProduct(input:{scene:Scene;glb:Buffer;references:ProductReference[];
   separation?:ProductChecks['separation'];
+  profileConflicts?:ProductChecks['profileConflicts'];
   observation?:ProductObservation;
   instruction:string;signal:AbortSignal}, invoke:typeof callModel):Promise<VisualReview>{
   const {scene,glb,references,instruction,signal}=input;
@@ -171,7 +172,7 @@ export async function reviewProduct(input:{scene:Scene;glb:Buffer;references:Pro
   const view=await makeReviewImage(scene,glb);
   const photo=(bytes:Buffer)=>({type:'image_url',image_url:{url:'data:image/png;base64,'+bytes.toString('base64')}});
   const content:unknown[]=[{type:'text',text:instruction}];
-  const measured=measuredDifferences(scene,instruction,input.observation);
+  const measured=[...input.profileConflicts??[],...measuredDifferences(scene,instruction,input.observation)];
   const disputed=(!input.observation?.lowerSurface||input.observation.lowerSurface==='unknown')&&!changesDirection(instruction)
     ?photoAxisConflict(scene,input.observation?.axes):undefined;
   if(measured.length)content.push({type:'text',text:'Дополнительно проверьте расхождения с первичным наблюдением '+JSON.stringify(measured)});
