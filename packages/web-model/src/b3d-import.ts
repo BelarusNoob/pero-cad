@@ -591,7 +591,8 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
     const color = sourceColor ?? known?.color;
     const sourceTexture = materialTexture(properties);
     const texture = sourceTexture && hasTexture(sourceTexture.image) ? sourceTexture : undefined;
-    const appearanceEstimate = !sourceColor || Boolean(properties.get('PERO_TEXTURE_IMAGE') && !texture);
+    const appearanceEstimate = !sourceColor || properties.get('PERO_MATERIAL_APPEARANCE_ESTIMATED')==='true' ||
+      Boolean(properties.get('PERO_TEXTURE_IMAGE') && !texture);
     const key = JSON.stringify([name, kind, color, thickness, texture, appearanceEstimate, sourceMaterialId, baseMaterialId, doubleSided]);
     const cached = materials.get(key);
     if (cached) return cached;

@@ -2,6 +2,7 @@ import { Matrix4, Quaternion, Vector3 } from 'three';
 import { projectedRange } from './contours.js';
 import { accessorLayout, badGlb, glbParts, glbTriangles, readGlbArtifact } from './glb-artifact.js';
 import { verifyGlbMachining } from './verify-glb-machining.js';
+import {woodTint,woodTextureMean} from './texture-library.js';
 import type { PreviewPart, Scene, ScenePanel, Solid, Vec3 } from './spec.js';
 
 const linearChannel = (hex: string) => {
@@ -77,10 +78,27 @@ export function verifyGlbParts(bytes: Buffer, scene: Scene, { legacyMaterialName
       if (layers && (!(['core','front','back'] as const).every(key=>encoded.extras?.panelLayers?.[key]===layers[key]) ||
           expectedStock.texture && pbr?.baseColorTexture === undefined))
         badGlb('Изменилась основа или облицовка материала «' + expectedStock.id + '».');
-      if (!pbr?.baseColorTexture || tinted) {
+      let wood:readonly number[]|undefined;
+      const key=expectedStock.texture?.image;
+      if(!legacyMaterialNames&&key&&woodTint(expectedStock,base)){
+        const index=pbr?.baseColorTexture?.index;
+        const texture=index===undefined?undefined:doc.textures?.[index];
+        const image=texture&&doc.images?.[texture.source];
+        const view=image&&doc.bufferViews[image.bufferView];
+        const offset=view?.byteOffset??0;
+        if(!image||image.name!==key||!view||view.buffer!==0||!Number.isSafeInteger(offset)||offset<0||
+          !Number.isSafeInteger(view.byteLength)||view.byteLength<=0||offset+view.byteLength>doc.buffers[0].byteLength)
+          return badGlb('Не подтверждена текстура материала «'+expectedStock.id+'».');
+        wood=woodTextureMean(key,bytes.subarray(asset.start+offset,asset.start+offset+view.byteLength));
+        if(!wood)return badGlb('Недоступен цвет текстуры «'+expectedStock.id+'».');
+      }
+      if (!pbr?.baseColorTexture || tinted || wood) {
         const color = expectedStock.color;
-        if ([1, 3, 5].some((at, i) => Math.abs((pbr?.baseColorFactor?.[i] ?? Infinity) -
-          linearChannel(color.slice(at, at + 2))) > 1e-6)) badGlb('Изменилась фактическая окраска материала «' + expectedStock.id + '».');
+        if ([1, 3, 5].some((at, i) => {
+          const factor=pbr?.baseColorFactor?.[i]??Infinity;
+          return !Number.isFinite(factor)||factor<0||factor>1||
+            Math.abs(factor*(wood?.[i]??1)-linearChannel(color.slice(at,at+2)))>1e-6;
+        }))badGlb('Изменилась фактическая окраска материала «' + expectedStock.id + '».');
       }
       if (!legacyMaterialNames && expectedStock.roughness !== undefined &&
           Math.abs((pbr?.roughnessFactor ?? Infinity) - expectedStock.roughness) > 1e-6)

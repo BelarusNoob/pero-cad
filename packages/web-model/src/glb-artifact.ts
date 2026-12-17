@@ -12,6 +12,8 @@ type Wire = {
     panelLayers?: {core:string;front:string;back:string} };
     pbrMetallicRoughness?: { baseColorFactor?: number[]; baseColorTexture?: { index: number }; roughnessFactor?: number } }[];
   accessors: Accessor[]; bufferViews: BufferView[];
+  textures?:{source:number}[];
+  images?:{bufferView:number;mimeType:'image/png'|'image/jpeg';name?:string}[];
 };
 export type WorldTriangle = [Vec3, Vec3, Vec3];
 export type GlbPart = { id: string | undefined; materialId: string | undefined; world: Matrix4; primitives: GlbPrimitive[] };
