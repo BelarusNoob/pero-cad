@@ -295,19 +295,39 @@ function sameSegment(a: Segment, b: Segment): boolean {
   return distance(a.center, b.center) < EPS && (direct && a.clockwise === b.clockwise || reversed && a.clockwise !== b.clockwise);
 }
 
-function replaceContours(panel: ScenePanel, old: Segment[][], replacement: Segment[][]) {
+function replaceContours(panel: ScenePanel, old: Segment[][], edit:Extract<PanelEdit,{action:'replaceContours'}>) {
+  const replacement=edit.contours;
   if (panel.bend) fail(panel, 'замена контура доступна для плоских панелей. Для гнутой детали укажите параметры гиба.');
   validateContours(panel, replacement);
   const [[loU, hiU], [loV, hiV]] = range(replacement[0]);
   const u = hiU - loU, v = hiV - loV;
   if (!size.safeParse(u).success || !size.safeParse(v).success) fail(panel, 'проверьте габариты нового контура.');
-  const edges = panel.edges.map(edge => {
+  const mapped=new Map<string,[number,number][]>(),assigned=new Set<string>();
+  for(const entry of edit.edgeMap??[]){
+    const key=entry.from.join('/');
+    if(mapped.has(key)||!entry.to.length)fail(panel,'повтор или пустой список при переносе кромки.');
+    mapped.set(key,entry.to);
+  }
+  const edges = panel.edges.flatMap(edge => {
+    const key=(edge.contourIndex??0)+'/'+edge.segmentIndex;
+    const explicit=mapped.get(key);
+    mapped.delete(key);
     const source = old[edge.contourIndex ?? 0]?.[edge.segmentIndex];
-    const targets = source ? replacement.flatMap((loop, contourIndex) => loop.flatMap((segment, segmentIndex) =>
-      sameSegment(source, segment) ? [{ contourIndex, segmentIndex }] : [])) : [];
-    if (targets.length !== 1) fail(panel, `кромка участка ${edge.segmentIndex} контура ${edge.contourIndex ?? 0} не переносится однозначно. Снимите её перед заменой контура.`);
-    return { ...edge, ...targets[0] };
+    const targets = explicit?.map(([contourIndex,segmentIndex])=>({contourIndex,segmentIndex}))??
+      (source ? replacement.flatMap((loop, contourIndex) => loop.flatMap((segment, segmentIndex) =>
+        sameSegment(source, segment) ? [{ contourIndex, segmentIndex }] : [])) : []);
+    if (!explicit&&targets.length!==1)throw Object.assign(modelError('MODEL_INVALID',
+      '«'+panel.name+'» — кромка участка '+edge.segmentIndex+' контура '+(edge.contourIndex??0)+
+      ' не переносится однозначно. Укажите адреса торцов в edgeMap для переноса ленты.'),{edgeTarget:panel.id});
+    return targets.map(target=>{
+      const address=target.contourIndex+'/'+target.segmentIndex;
+      if(!replacement[target.contourIndex]?.[target.segmentIndex]||assigned.has(address))
+        fail(panel,'повтор или неизвестный участок назначения кромки '+address+'.');
+      assigned.add(address);
+      return {...edge,...target};
+    });
   });
+  if(mapped.size)fail(panel,'на указанном исходном участке нет кромки.');
   const contours = replacement.map(loop => transformPath(loop, ([x, y]) => [x - loU, y - loV]));
   return checkedPanel(panel, contours, [u, v, dimensions(panel)[2]], [loU, loV, 0], edges);
 }
@@ -319,7 +339,7 @@ export function applyPanelEdit(scene: Scene, panel: ScenePanel, edit: PanelEdit)
     case 'setEdge': return changeEdge(scene, panel, contours, edit);
     case 'resizePanel': return resize(panel, contours, edit);
     case 'treatCorners': return treat(panel, contours, edit);
-    case 'replaceContours': return replaceContours(panel, contours, edit.contours);
+    case 'replaceContours': return replaceContours(panel, contours, edit);
     case 'addHole':
     case 'replaceHoles': {
       const holes: Hole[] = edit.action === 'addHole' ? [...panel.holes, edit.hole] : edit.holes;

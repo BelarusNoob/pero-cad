@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {isDeepStrictEqual} from 'node:util';
+import {editExisting,geometryTarget} from './edit-plan.js';
+import {applyPanelEdit} from './scene-edits-panel.js';
+import {sceneEditSchema} from './scene-edits-schema.js';
 import { catalogQuerySchema, editInspectQuerySchema, revisionEditsSchema, editOperationInfo, inspectForEdit,revisionOperationLimit } from './edit-plan.js';
 import {expandSelectionEdits} from './edit-selection.js';
 import { relationSchema, mm } from './product-parameters.js';
@@ -6,7 +10,7 @@ import { makeReviewImage } from './reference-preview.js';
 import { compileScene } from './scene.js';
 import { makeGlb } from './glb.js';
 import { measureProductionPair } from './production-overlap.js';
-import { modelError, type WebSpec } from './spec.js';
+import { modelError, type WebSpec,type Scene,type Edge } from './spec.js';
 
 const partId=z.string().trim().min(1).max(256);
 const direction=z.tuple([z.number().finite(),z.number().finite(),z.number().finite()])
@@ -31,7 +35,58 @@ export function productOperations(edit:z.infer<typeof productEditSchema>){
   return expandSelectionEdits({changes},'revision');
 }
 
+export function guardAutomaticEdges(before:Scene,after:Scene,original?:WebSpec,edit?:z.infer<typeof productEditSchema>){
+  const panels=new Map(after.panels.map(p=>[p.id,p]));
+  const key=(e:Edge)=>JSON.stringify([e.contourIndex??0,e.segmentIndex,e.materialId,e.thickness,e.width]);
+  const operations=edit?productOperations(edit).operations:[];
+  for(const panel of before.panels){
+    if(!panel.edges.length)continue;
+    const updated=panels.get(panel.id);
+    if(isDeepStrictEqual(panel,updated))continue;
+    // Заново переносим именно исходные назначения. Снятие ленты перед заменой
+    // контура не должно скрываться за разбиением другой кромки на два участка.
+    let required=panel;
+    for(const op of operations){
+      if(!original||op.action!=='replaceContours')continue;
+      const target=geometryTarget(original,op.target);
+      if(target.id!==panel.id)continue;
+      const change=sceneEditSchema.parse({action:op.action,target,...op.params});
+      if(change.action==='replaceContours')required=applyPanelEdit(before,required,change);
+    }
+    const available=new Set(updated?.edges.map(key));
+    for(const edge of required.edges){
+      if(!available.delete(key(edge)))throw modelError('MODEL_INVALID','Автоматическая правка снимает или заменяет кромку детали «'+
+        panel.name+'». Сохраните материал и размеры ленты или запросите уточнение.');
+    }
+  }
+}
+
+// Отдельный черновик допустим только для автокоррекции. Задание сотрудника атомарно.
+export function editProductCandidate(original:WebSpec,edit:z.infer<typeof productEditSchema>,automatic:boolean){
+  const patch=productOperations(edit);
+  try{return {spec:editExisting(original,patch,'revision').spec};}
+  catch(error){
+    if(!automatic||edit.rules||!(error instanceof Error)||!('edgeTarget' in error)||typeof error.edgeTarget!=='string')throw error;
+    const target=error.edgeTarget;
+    const blocked=patch.operations.filter(op=>geometryTarget(original,op.target).id===target);
+    if(!blocked.some(op=>op.action==='replaceContours'))throw error;
+    const requests=new Set(blocked.flatMap(op=>op.request!==undefined?[op.request]:[]));
+    const remaining=patch.operations.filter(op=>!blocked.includes(op)&&(!op.request||!requests.has(op.request)));
+    if(!remaining.length)throw error;
+    const before=compileScene(original).panels.find(p=>p.id===target);
+    const independent=editExisting(original,{operations:remaining},'revision');
+    if(!independent.changed||!before||!isDeepStrictEqual(before,independent.scene.panels.find(p=>p.id===target)))throw error;
+    const message='Другая часть правки доступна в черновике. Для «'+before.name.slice(0,120)+'» нужно уточнить перенос кромки.';
+    return {spec:independent.spec,unchanged:before,pendingRepair:{kind:'clarify' as const,message,questions:[{
+      question:'Как поступить с кромкой при изменении контура детали «'+before.name.slice(0,120)+'»?',
+      options:[{label:'Перенести на новые торцы',description:'Сохранить материал и толщину ленты на соответствующих участках нового контура.'},
+        {label:'Сохранить исходный контур',description:'Оставить эту деталь без изменений и продолжить с остальными правками.'}],
+    }]}};
+  }
+}
+
 export const productToolInstructions=[
+  'Если из-за замены контура изменились торцы с кромкой, передай в params операции replaceContours массив edgeMap. Пример переноса с одного торца на два: [{from:[0,1],to:[[0,1],[0,2]]}]. Каждая пара содержит индексы контура и участка от нуля. Не меняй материал и не снимай ленту ради обхода ошибки. Неизменные участки сопоставляются автоматически.',
   'Если нужно одинаково изменить много элементов, передай одну операцию с target:{kind:"panel",ids:["id1","id2"]} вместо отдельных операций. Перечисляй только реальные id без масок и повторов. Все изменения применяются вместе. Для переноса крепления нужна индивидуальная присадка. Вместимость журнала одной редакции — '+revisionOperationLimit+' операций после раскрытия списка.',
   'Для правки готового изделия верни {"kind":"edit","message":"Что изменилось","operations":[{"action":"setParameters","target":{"kind":"module","id":"base"},"params":{"width":800}}]}. Укажи только изменяемые поля, не возвращай всю модель. Используй действительные идентификаторы.',
   'У translate только params.delta=[dx,dy,dz]. У setAppearance задавай params.color в формате #RRGGBB. У setMaterial — params.materialId. У setParameters в params передавай только изменяемые поля соответствующего источника без вложенной обёртки.',

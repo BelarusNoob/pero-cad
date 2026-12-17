@@ -5,10 +5,11 @@ import type { callModel, ProviderMessage } from './go.js';
 import { parseProviderJson } from './provider-json.js';
 import { materialOptions, modelError, webSpecSchema, type WebSpec } from './spec.js';
 import { relationSchema, resolveProduct, requestedMeasurements, userEnvelope, type Parameter, type Relation } from './product-parameters.js';
-import { editExisting, editOperationInfo } from './edit-plan.js';
+import { editOperationInfo } from './edit-plan.js';
+import {isDeepStrictEqual} from 'node:util';
 import { compileScene } from './scene.js';
 import { checkProduct, type ProductChecks } from './product-checks.js';
-import { inspectProduct, productEditSchema, productOperations, productToolInstructions, querySchema } from './product-tools.js';
+import { inspectProduct, productEditSchema, editProductCandidate, guardAutomaticEdges, productToolInstructions, querySchema } from './product-tools.js';
 import { addressedSizes, allowsPhotoScale, drawingSchema, inspectDrawing, matchDrawnBlocks } from './product-drawing.js';
 
 export type ProductSession = {
@@ -142,7 +143,8 @@ export async function designProduct(input:{
         const questions=requestedMeasurements(instruction,labels);
         if(questions.length)return {kind:'clarify' as const,message:'Нужны габариты изделия в миллиметрах.',questions};
       }
-      const spec=reply.kind==='edit'?editExisting(previous.spec!,productOperations(reply),'revision').spec:reply.spec;
+      const {spec,unchanged,pendingRepair}=reply.kind==='edit'?
+        editProductCandidate(previous.spec!,reply,!!input.differences?.length):{spec:reply.spec,unchanged:undefined,pendingRepair:undefined};
       const {whole,targets,removed}=addressedSizes(instruction,previous.spec,previous.parameters);
       const single=spec.modules.length===1&&!spec.panels.length&&!spec.solids?.length&&!spec.assemblies?.length&&!spec.profiles?.length;
       const changes=single?targets.get(spec.modules[0].id):undefined;
@@ -195,10 +197,17 @@ export async function designProduct(input:{
           if(!resolved.spec.assumptions.includes(note))resolved.spec.assumptions.push(note);
         }
       }
+      if(input.differences?.length&&tree&&reply.kind==='edit')guardAutomaticEdges(tree,scene,previous.spec,reply);
       const checks=checkProduct(resolved.spec,scene,undefined,resolved.parameters);
       if(checks.blocking.length)throw modelError('MODEL_INVALID',checks.blocking.join(' '));
-      const product:ProductSession={...resolved,checks,sources:previous.sources,turns:[...previous.turns,{request:instruction,reply:reply.message}]};
-      return {kind:'designed' as const,product,scene,summary:[reply.message,...checks.review,...checks.productionNotes]};
+      if(unchanged&&!isDeepStrictEqual(unchanged,scene.panels.find(p=>p.id===unchanged.id)))
+        throw modelError('MODEL_INVALID','Пересчёт затронул деталь с неподтверждённым переносом кромки.');
+      if(pendingRepair){
+        checks.modelStatus='review';checks.productionReadiness='incomplete';checks.review.push(pendingRepair.message);
+      }
+      const message=pendingRepair?.message??reply.message;
+      const product:ProductSession={...resolved,checks,sources:previous.sources,turns:[...previous.turns,{request:instruction,reply:message}]};
+      return {kind:'designed' as const,product,scene,pendingRepair,summary:[...new Set([message,...checks.review,...checks.productionNotes])]};
     } catch (error) {
       signal.throwIfAborted();
       const failure=problem??error;
