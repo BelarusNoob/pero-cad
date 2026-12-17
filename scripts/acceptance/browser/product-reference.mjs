@@ -9,7 +9,7 @@ import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {inspectDeployment} from '../product-deployment.mjs';
 import { productSteps, classifyTrial, verifyRequest,expectedAt,verifyDeployment,withinQuota,proposalDecision,finishProbe,verifyFinishProbe } from '../product-scenario.mjs';
 import {fileURLToPath} from 'node:url';
-const [base,input,output,revision,subset,model='kimi-k3.1-pro',effort='low']=process.argv.slice(2);
+const [base,input,output,revision,subset,model='deepseek-v4.1-flash',effort='low']=process.argv.slice(2);
 const url=new URL(base);
 assert.ok(url.origin===base && (base==='https://cad-staging.peromebel.by' ||
   url.protocol==='http:'&&['127.0.0.1','localhost'].includes(url.hostname)));
