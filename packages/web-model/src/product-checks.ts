@@ -3,12 +3,14 @@ import { makeGlb } from './glb.js';
 import { calculateProductionChecks } from './production-checks.js';
 import { calculateProductionSheet } from './production-sheet.js';
 import { mm, type Parameter } from './product-parameters.js';
+import {profilesSeparated} from './product-profile.js';
 
 export type ProductChecks = {
   modelStatus:'checked'|'review'|'blocked';
   productionReadiness:'incomplete'|'review';
   panelCount:number;
   motionCount:number;
+  profileConflicts?:string[];
   separation?:{groups:number;minGapMm:number;parts:[string,string]};
   clearances:{first:string;second:string;gapMm:number}[];
   blocking:string[];
@@ -97,8 +99,28 @@ export function checkProduct(spec:WebSpec,scene:Scene,glb=makeGlb(scene),paramet
       separation.parts.join(' и ')+'. Проверьте соединение или подтвердите раздельное размещение.');
   }
   const panels=new Map(scene.panels.map(p=>[p.id,p]));
+  const profileConflicts:string[]=[];
+  const profiles=new Set(spec.profiles?.map(p=>p.id+'/solid'));
+  const solids=new Map(scene.solids?.map(p=>[p.id,p]));
+  for(const member of spec.profiles??[]){
+    const id=member.id+'/solid',part=solids.get(id);
+    if(!part)blocking.add(member.name+' — нет рассчитанного профиля.');
+    else if(Math.min(member.from[1],member.to[1])===0&&Math.max(member.from[1],member.to[1])>0&&mm(part.min[1])<0)
+      profileConflicts.push(id+' — пята ниже плоскости пола на '+(-mm(part.min[1]))+' мм. Проверьте рез по Y.');
+  }
   for(const finding of checks.findings) {
     const ids=finding.partIds.join(' и ');
+    if((finding.kind==='overlap'||finding.kind==='duplicate')&&finding.partIds.some(id=>profiles.has(id))){
+      const [a,b]=finding.partIds.map(id=>solids.get(id));
+      if(a&&b&&finding.kind==='overlap'&&finding.partIds.every(id=>profiles.has(id))&&profilesSeparated(a,b)){
+        review.add('В CAD профили разделены плоскостью. В сетке обнаружено пересечение '+finding.volumeMm3+
+          ' мм³. Проверьте стык '+ids+'.');
+        continue;
+      }
+      const positions=finding.partIds.map(id=>solids.get(id)??panels.get(id)).map(p=>p&&p.id+
+        ' ['+p.min.map(mm).join(',')+']–['+p.max.map(mm).join(',')+']').join(' и ');
+      profileConflicts.push('Пересечение '+positions+'. Проверьте плоскости срезов и опирание.');
+    }
     if(finding.kind==='edge')production.add('Проверьте облицовку открытых торцов.');
     else if((finding.kind==='overlap'||finding.kind==='duplicate')&&finding.partIds.length===2&&finding.partIds.every(id=>panels.has(id))){
       const [a,b]=finding.partIds.map(id=>panels.get(id)!);
@@ -109,6 +131,7 @@ export function checkProduct(spec:WebSpec,scene:Scene,glb=makeGlb(scene),paramet
     }
     else if(finding.severity==='warning')review.add(finding.message+' '+ids);
   }
+  for(const issue of profileConflicts)review.add(issue);
   for(const check of checks.checks){
     if(check.coverage!=='checked' && (check.kind==='overlap'||check.kind==='duplicate'))
       review.add('Не все объёмы удалось проверить на пересечения.');
@@ -163,6 +186,6 @@ export function checkProduct(spec:WebSpec,scene:Scene,glb=makeGlb(scene),paramet
   }
   return {modelStatus:blocking.size?'blocked':review.size?'review':'checked',
     productionReadiness:production.size||review.size||blocking.size?'incomplete':'review',
-    panelCount:scene.panels.length,motionCount:scene.motions?.length??0,clearances,...(separation&&{separation}),
+    panelCount:scene.panels.length,motionCount:scene.motions?.length??0,clearances,profileConflicts,...(separation&&{separation}),
     blocking:[...blocking],review:[...review],productionNotes:[...production]};
 }

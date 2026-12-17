@@ -275,7 +275,7 @@ export function registerCadPlannerAssistant(
               const projection=await projectPlannerScene(project.name,{...base,product,sourceInputs},archived,candidate.scene);
               const brief=[...base.product.turns.map(turn=>turn.request),instruction].join('\n');
               const review=await reviewProduct({instruction:brief,scene:projection.scene,glb:projection.glb,references,signal,
-                separation:product.checks?.separation,observation},invoke);
+                separation:product.checks?.separation,profileConflicts:product.checks?.profileConflicts,observation},invoke);
               product.visual={...review,corrections};
               const summary=[...candidate.summary];
               if(review.verdict!=='match'){
