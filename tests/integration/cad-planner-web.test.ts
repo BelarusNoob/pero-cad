@@ -128,6 +128,11 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     const product={kind:'design',message:'Тумба с двумя ящиками',spec:{version:1,name:'Тумба',modules:[
       {id:'base',name:'Корпус',width:600,height:720,depth:420,drawers:2}]}};
     callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(product)});
+    const matched={verdict:'match',compared:[1,2],observations:['Два фасада'],differences:[]};
+    callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify({...matched,verdict:'different',differences:['Отсутствует подписанный цоколь высотой 50 мм']})});
+    callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify({kind:'edit',message:'Исправлен корпус',
+      operations:[{action:'setParameters',target:{kind:'module',id:'base'},params:{plinth:50}}]})});
+    callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(matched)});
     const candidate=await ask('Ширина 600 мм, высота 720 мм, глубина 420 мм, два ящика.');
     expect(candidate.statusCode,candidate.body).toBe(200);
     expect(candidate.json().kind).toBe('proposal');
@@ -137,6 +142,8 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     expect(applied.statusCode,applied.body).toBe(201);
     const rev=applied.json().project.revision;
     expect(rev.snapshot.product.spec.modules[0].drawers).toBe(2);
+    expect(rev.snapshot.product.spec.modules[0].plinth).toBe(50);
+    expect(rev.snapshot.product.visual).toMatchObject({verdict:'match',corrections:1});
     expect(rev.snapshot.product.turns).toHaveLength(1);
     expect(rev.snapshot.sourceInputs.map((r:{renditionId:string})=>r.renditionId)).toEqual(files);
     const model=(await app.inject({url:url+'/revisions/'+rev.id+'/scene',headers})).json();
@@ -152,6 +159,7 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
       {action:'setParameters',target:{kind:'module',id:'base'},params:{width:640}},
     ]};
     callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(resized)});
+    callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(matched)});
     const update=await app.inject({method:'POST',url:url+'/command-proposal',headers,payload:{
       baseRevisionId:styled.json().project.revision.id,instruction:'Увеличь ширину до 640 мм.'}});
     expect(update.statusCode,update.body).toBe(200);
