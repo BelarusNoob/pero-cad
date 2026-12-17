@@ -1,0 +1,13 @@
+.construction-library { min-width: 0; overflow-wrap: anywhere; }
+.construction-library .mantine-Group-root > * { min-width: 0; }
+.library-dims { display:grid; grid-template-columns: repeat(auto-fit,minmax(115px,1fr)); gap:8px; }
+.construction-results { display:grid; gap:6px; max-height:40dvh; overflow:auto; }
+.construction-results > * {
+  display:grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr));
+  gap:4px 10px; text-align:left; color:var(--text); background:var(--raised);
+  padding:12px; border-radius:9px; font-size:14px;
+}
+.construction-results button:hover { background:var(--hover); }
+.construction-results small { grid-column:1/-1; color:var(--muted); font-size:13px; }
+.construction-view { background:var(--raised); border-radius:12px; width:100%; height:min(34dvh,300px); }
+@media (max-width:480px) { .construction-library :is(input,select) { font-size:16px; } }

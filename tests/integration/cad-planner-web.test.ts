@@ -26,6 +26,33 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     ({ app, pool, httpOrigin, alice, bob } = fixture.resources());
   });
 
+  it('проверяет доступ до чтения каталога конструкций и запрещает неизвестные поля индекса',async()=>{
+    const {writeFile,rm}=await import('node:fs/promises');
+    const {join}=await import('node:path');
+    const file=join(fixture.resources().objectRoot,'test-'+randomUUID()+'.json');
+    const url=prefix+'/planner/knowledge';
+    const headers={cookie:alice};
+    vi.stubEnv('PERO_CONSTRUCTION_INDEX',file);
+    try {
+      expect((await app.inject({url})).statusCode).toBe(401);
+      expect((await app.inject({url,headers})).statusCode).toBe(503);
+      const card={id:'a'.repeat(20),source:'b'.repeat(20),kind:'b3d',family:'Шкаф',scope:'assembly',completed:true,
+        coverage:'partial',width:600,height:720,depth:400,boxes:[{min:[0,0,0],max:[600,18,400],thickness:18,
+          role:'Полка',stock:'ЛДСП',rectangular:true,edges:1,cuts:0}],materials:['ЛДСП'],tags:['Полка'],examples:1,pattern:'c'.repeat(20)};
+      await writeFile(file,JSON.stringify({version:1,cards:[{...card,project:'private'}]}));
+      const unsafe=await app.inject({url,headers});
+      expect(unsafe.statusCode).toBe(503);
+      expect(unsafe.body).not.toContain('private');
+      await writeFile(file,JSON.stringify({version:1,cards:[card]}));
+      const page=await app.inject({url:url+'?q='+encodeURIComponent('шкаф')+'&thickness=18',headers});
+      expect(page.statusCode,page.body).toBe(200);
+      expect(page.headers['cache-control']).toContain('no-store');
+      expect(page.json()).toMatchObject({total:1,items:[{family:'Шкаф'}]});
+      expect((await app.inject({url:url+'?thickness=16',headers})).json().total).toBe(0);
+      expect((await app.inject({url:url+'/'+card.id,headers})).json().card.boxes).toEqual(card.boxes);
+    } finally {vi.unstubAllEnvs();await rm(file,{force:true});}
+  });
+
   it('начинает отдельное изделие с двух фотографий, задаёт вопрос и сохраняет модель только по подтверждению', async () => {
     const root = prefix + '/planner/projects';
     const headers = { cookie: alice };

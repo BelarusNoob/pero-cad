@@ -10,6 +10,7 @@ import { plannerBodyLimit, preparePlannerRevision } from './cad-planner-projecti
 import { registerPlannerSourceRoutes } from './cad-planner-source-routes.js';
 import type { CadPlannerSources } from './cad-planner-sources.js';
 import { registerCadPlannerCatalog } from './cad-planner-catalog.js';
+import { registerConstructionSearch } from './construction-search.js';
 import { registerCadPlannerAssistant } from './cad-planner-assistant.js';
 import { registerInteriorCatalog } from './cad-interior-catalog.js';
 import { attachPlannerInterior, withoutPlannerCatalogPreview } from './cad-planner-interior.js';
@@ -29,6 +30,7 @@ export function registerCadPlannerRoutes(
 ) {
   const exportFlights = new Map<string, Promise<Buffer>>();
   registerCadPlannerCatalog(app, requireOwner);
+  registerConstructionSearch(app, requireOwner);
   registerInteriorCatalog(app, requireOwner);
   registerPlannerSourceRoutes(app, sources, requireOwner);
   registerCadPlannerAssistant(app, path, store, requireOwner, sources, callPlannerModel);

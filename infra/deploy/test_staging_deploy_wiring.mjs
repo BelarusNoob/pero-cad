@@ -22,6 +22,13 @@ test('Подключает фирменные шрифты из отдельно
   assert.match(compose, /^      - \.\/brand-fonts:\/run\/pero-brand-fonts:ro\s*$/mu);
 });
 
+test('Открывает для чтения только каталог обезличенного индекса на стенде CAD', () => {
+  const compose = readFileSync(new URL('staging.compose.yaml', deployment), 'utf8');
+  assert.ok(compose.includes('./knowledge:/run/pero-knowledge:ro'));
+  assert.ok(compose.includes('PERO_CONSTRUCTION_INDEX: /run/pero-knowledge/index.json'));
+  assert.ok(!readFileSync(new URL('compose.yaml', deployment), 'utf8').includes('pero-knowledge'));
+});
+
 test('Оба домена сжимают выдачу GLB и ZIP назначения в полных GET-ответах', () => {
   for (const name of ['edge.Caddyfile', 'staging-edge.Caddyfile']) {
     const config = readFileSync(new URL(name, deployment), 'utf8');
