@@ -124,7 +124,7 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     expect((await ask('')).json()).toMatchObject(clarify);
     const input=callPlannerModel.mock.calls[0][0];
     expect(JSON.stringify(input.messages).match(/data:image\//gu)).toHaveLength(2);
-    expect(input.goProfile?.model).toBe('deepseek-v4.1-flash');
+    expect(input.goProfile?.model).toBe('kimi-k3.1-pro');
     const product={kind:'design',message:'Тумба с двумя ящиками',spec:{version:1,name:'Тумба',modules:[
       {id:'base',name:'Корпус',width:600,height:720,depth:420,drawers:2}]}};
     callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(product)});

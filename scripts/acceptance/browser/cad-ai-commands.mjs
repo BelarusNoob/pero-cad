@@ -61,7 +61,7 @@ try {
     const proposal = await result.json();
     assert.equal(proposal.kind, 'proposal', proposal.message);
     assert.equal(proposal.baseRevisionId, revision.id);
-    assert.equal(proposal.inference?.modelId, 'deepseek-v4.1-flash');
+    assert.equal(proposal.inference?.modelId, 'kimi-k3.1-pro');
     assert.equal(proposal.inference?.operation, 'planner_commands');
     await stage.locator(`${ready}[data-model-revision="${proposal.id}"]`).waitFor({ timeout: 45_000 });
     assert.equal(await stage.locator('.viewport-host').count(), 1);
