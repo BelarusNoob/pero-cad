@@ -18,7 +18,8 @@ export class CadPlannerProposals {
     for (const [id, value] of this.pending) if (value.expires <= now) this.pending.delete(id);
   }
 
-  remember(owner: string, projectId: string, baseRevisionId: string, projection: PlannerProjection, summary: string[]): PlannerAiProposal {
+  remember(owner: string, projectId: string, baseRevisionId: string, projection: PlannerProjection, summary: string[],
+    pendingQuestion?:PlannerAiProposal['pendingQuestion']): PlannerAiProposal {
     const now = Date.now();
     this.removeExpired(now);
     const bytes = projection.glb.length + Buffer.byteLength(JSON.stringify(projection.scene));
@@ -27,7 +28,8 @@ export class CadPlannerProposals {
     if (live.length >= maxCount || live.reduce((total, entry) => total + entry.bytes, bytes) > maxBytes)
       throw new WebError(503, 'Сейчас открыто слишком много предложений. Отмените старое или повторите запрос позже.');
     const expires = now + lifetimeMs;
-    const proposal: PlannerAiProposal = { kind: 'proposal', id: randomUUID(), baseRevisionId, summary, expiresAt: new Date(expires).toISOString() };
+    const proposal: PlannerAiProposal = { kind: 'proposal', id: randomUUID(), baseRevisionId, summary, expiresAt: new Date(expires).toISOString(),
+      ...(pendingQuestion&&{pendingQuestion}) };
     this.pending.set(proposal.id, { owner, projectId, proposal, projection, expires, bytes });
     return proposal;
   }
@@ -47,6 +49,7 @@ export class CadPlannerProposals {
 
   apply(store: CadPlannerStore, owner: string, projectId: string, id: string, requestKey: string) {
     const { proposal, projection } = this.get(owner, projectId, id);
+    if(proposal.pendingQuestion)throw new WebError(422,'Сначала ответьте на вопрос по предпросмотру.');
     return store.revise(owner, projectId, { baseRevisionId: proposal.baseRevisionId, ...projection, requestKey });
   }
 }

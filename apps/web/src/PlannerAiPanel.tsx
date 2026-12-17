@@ -167,7 +167,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
     pending.current = flight;
     setLoading(true);
     setError('');
-    onPreview(undefined);
+    if(!active?.pendingQuestion)onPreview(undefined);
     try {
       const reply = await request(text, flight.controller.signal, profile);
       if (pending.current !== flight || flight.controller.signal.aborted || latest.current.baseRevisionId !== baseRevisionId ||
@@ -179,8 +179,8 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
         setClarification(reply);
       }
       else if (reply.kind === 'proposal' && wellFormedProposal(reply)) {
-        setInstruction(text);
-        setClarification(undefined);
+        setInstruction(text || (reply.pendingQuestion?'Спроектируй изделие по приложенным материалам.':''));
+        setClarification(reply.pendingQuestion?{...reply.pendingQuestion,baseRevisionId}:undefined);
         if (Date.parse(reply.expiresAt) <= Date.now()) setError(previewExpired);
         else latest.current.onPreview(reply);
       } else throw new Error('ИИ вернул неполное предложение.');
@@ -196,7 +196,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
   }
 
   async function apply() {
-    if (!active || !previewReady || pending.current || committing.current || applying || blockedReason) return;
+    if (!active || active.pendingQuestion || !previewReady || pending.current || committing.current || applying || blockedReason) return;
     if (Date.parse(active.expiresAt) <= Date.now()) {
       onPreview(undefined);
       setError(previewExpired);
@@ -222,6 +222,12 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
 
   function discard() {
     if (applying || committing.current) return;
+    if(proposal?.pendingQuestion){
+      cancelRequest();
+      setClarification(undefined);
+      saveQuestionDraft('answers:'+draftId);
+      saveQuestionDraft(draftId);
+    }
     onPreview(undefined);
     setError('');
   }
@@ -296,10 +302,10 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
         {active.summary.map((line, index) => <List.Item key={`${active.id}-${index}`}>{line}</List.Item>)}
       </List>
       <Group className="planner-ai-panel-actions" gap={6}>
-        <Button type="button" loading={busy} disabled={busy || loading || !!blockedReason || !previewReady}
+        {!active.pendingQuestion&&<Button type="button" loading={busy} disabled={busy || loading || !!blockedReason || !previewReady}
           title={!previewReady ? 'Дождитесь загрузки 3D' : undefined} onClick={() => void apply()}>
           Применить предложение
-        </Button>
+        </Button>}
         <Button type="button" variant="default" disabled={busy} onClick={discard}>Отменить предложение</Button>
       </Group>
     </Stack>}
