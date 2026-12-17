@@ -15,7 +15,8 @@ const profile = z.object({
   effort:z.enum(['low','high','max']),
 }).strict();
 export type CadProfile = z.infer<typeof profile>;
-export const defaultCadProfile: CadProfile = {model:'deepseek-v4.1-flash',effort:'high'};
+// Стартовый профиль по результатам одинаковых заданий. Выбор сотрудника приоритетнее.
+export const defaultCadProfile: CadProfile = {model:'kimi-k3.1-pro',effort:'low'};
 export function parseCadProfile(value:unknown): CadProfile {
   return value === undefined ? defaultCadProfile : profile.parse(value);
 }

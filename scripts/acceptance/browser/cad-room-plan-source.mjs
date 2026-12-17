@@ -98,7 +98,7 @@ try {
   const { answer, sent } = await request(text);
   assert.equal(answer.kind, 'proposal', answer.message);
   assert.deepEqual(sent.renditions, [rendition.id]);
-  assert.equal(answer.inference?.modelId, 'deepseek-v4.1-flash');
+  assert.equal(answer.inference?.modelId, 'kimi-k3.1-pro');
   assert.equal(answer.inference?.operation, 'planner_room_plan');
   await stage.locator(`${ready}[data-model-revision="${answer.id}"]`).waitFor({ timeout: 45_000 });
   assert.deepEqual((await project()).revision, initial);
