@@ -134,7 +134,9 @@ export function referenceMeasurementClauses(text: string) {
 const clauses = (text: string) => referenceMeasurementClauses(normalize(text));
 
 function describes(clause: string, label: string) {
-  const head = clause.replace(/(?:фото|кадр[ае]?|сним(?:ок|ке)|изображени[иея])\s*№?\s*\d+/gu,'').split(/\d/u, 1)[0];
+  const head = clause.replace(/(?:фото|кадр[ае]?|сним(?:ок|ке)|изображени[иея])\s*№?\s*\d+/gu,'').split(/\d/u, 1)[0]
+    // В начале фразы «на столе предмет …» место не является владельцем размера.
+    .replace(/^\s*(?:на|около|под|возле|перед|над)\s+\p{L}+\s+(?!(?:ширин|высот|глубин|размер|длин|толщин))(?=\p{L})/u,'');
   // In “чайник на тумбе 30 см” the first noun owns the measurement.
   return mentionsPhotoReference(head.split(/\s+(?:на|под|около|рядом с|возле|перед|над)\s+/u, 1)[0], label);
 }
