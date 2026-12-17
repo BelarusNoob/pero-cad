@@ -13,7 +13,8 @@ export const relationSchema=z.object({
   offsetMm:z.number().finite().default(0),
 }).strict();
 export type Relation = z.infer<typeof relationSchema>;
-export type Parameter = {source:'confirmed'|'calculated'|'standard'|'assumed';value:number|string|boolean;basis:string};
+export type Parameter = {source:'confirmed'|'calculated'|'standard'|'assumed';value:number|string|boolean;basis:string;
+  drawing?:{source?:number;label:string;members?:string[]};scope?:'module'|'block'};
 type Parameters = Record<string,Parameter>;
 type Scalar = Parameter['value'];
 
@@ -24,6 +25,10 @@ export function mm(value:number) {
 export function userEnvelope(instruction:string) {
   const values:Envelope = {};
   for(const line of instruction.split(/\n/u)) Object.assign(values,explicitEnvelope(line));
+  // В одной реплике могут быть и общий габарит комплекта, и размеры каждого изделия.
+  const entire=instruction.split(/[;!?\n]|[.,](?!\d)/u)
+    .filter(part=>/(?:общ\p{L}*|суммарн\p{L}*)\s+(?:габарит|размер)\p{L}*/iu.test(part));
+  if(entire.length===1)Object.assign(values,explicitEnvelope(entire[0]));
   const diameter=instruction.match(/(?:[øØ⌀]|диаметр(?:ом)?\s+)\s*(\d+(?:[.,]\d+)?)\s*мм/iu);
   if(diameter && /кругл|цилиндр/iu.test(instruction) && !/сверл|ручк|отверст|труб/iu.test(instruction)) {
     values.width??=Number(diameter[1].replace(',','.'));
