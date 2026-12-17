@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { defaultDecorCatalog } from '../../../../packages/web-model/src/decor-catalog.js';
 import { callModel } from '../../../../packages/web-model/src/go.js';
 import { designProduct, type ProductReference } from '../../../../packages/web-model/src/product-design.js';
+import { reviewProduct } from '../../../../packages/web-model/src/product-review.js';
 import { reuseConstruction, reuseRequest } from '../../../../packages/web-model/src/construction-reuse.js';
 import { constructionIndex, suggestions } from './construction-search.js';
 import { cadInvoker, parseCadProfile } from '../../../../packages/web-model/src/cad-profile.js';
@@ -232,8 +233,34 @@ export function registerCadPlannerAssistant(
             const turn=answer.product.turns.at(-1)!;
             turn.request=instruction+'\n'+turn.request;
           } else {
-            answer = await designProduct({ instruction, previous:base.product, references, signal }, invoke);
-            if (answer.kind === 'clarify') return answer;
+            let previous=base.product;
+            let differences:string[]|undefined;
+            const archived=base.appearance?.length?await store.revisionProjection(owner,project.id,project.revision.id):undefined;
+            for(let corrections=0;;corrections++){
+              const candidate=await designProduct({instruction,previous,references,signal,differences},invoke);
+              if(candidate.kind==='clarify')return candidate;
+              const product=candidate.product;
+              const projection=await projectPlannerScene(project.name,{...base,product,sourceInputs},archived,candidate.scene);
+              const brief=[...base.product.turns.map(turn=>turn.request),instruction].join('\n');
+              const review=await reviewProduct({instruction:brief,scene:projection.scene,glb:projection.glb,references,signal},invoke);
+              if(review.verdict==='different'&&corrections<2&&JSON.stringify(review.differences)!==JSON.stringify(differences)){
+                previous={...product,turns:base.product.turns};
+                differences=review.differences;
+                continue;
+              }
+              product.visual={...review,corrections};
+              const summary=[...candidate.summary];
+              if(review.verdict!=='match'){
+                const pending=['Сверьте спорные места с исходником перед применением.',...review.differences];
+                if(product.checks) {
+                  product.checks.modelStatus='review';
+                  product.checks.productionReadiness='incomplete';
+                  product.checks.review.push(...pending);
+                }
+                summary.push(...pending,...review.observations);
+              } else summary.push('Визуальная сверка выполнена. Исправлений по контрольным видам '+corrections+'.');
+              return {kind:'prepared' as const,projection:{...projection,snapshot:{...projection.snapshot,product}},summary};
+            }
           }
           const archived = base.appearance?.length ? await store.revisionProjection(owner,project.id,project.revision.id) : undefined;
           const projection = await projectPlannerScene(project.name,{...base,product:answer.product,sourceInputs},archived,answer.scene);

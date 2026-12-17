@@ -50,6 +50,7 @@ try {
   await page.getByLabel('Команда для ИИ').fill('Собери по этому эскизу один открытый стеллаж. Ширина 600 мм, высота 700 мм, глубина 350 мм с накладной задней стенкой. Одна горизонтальная полка посередине, без дверей и цоколя. Корпус ЛДСП дуб 18 мм, задняя стенка ХДФ 3 мм. Прочие стандартные решения разрешаю.');
   const result=await ask();
   assert.equal(result.kind,'proposal');
+  assert.ok(result.inferences?.some(step=>step.operation==='product_review'));
   await page.locator('[data-model-phase="ready"]').waitFor({timeout:60000});
   await snapshot('product-preview');
   const released = page.waitForResponse(r=>r.request().method()==='DELETE' && r.url().endsWith('/proposals/'+result.id));
@@ -58,6 +59,12 @@ try {
   const download=page.getByRole('link',{name:'Скачать B3D'});
   await download.waitFor();
   const path=await download.getAttribute('href');
+  const project=(await (await page.request.get(url+path.split('/revisions/')[0])).json()).project;
+  const verdict=project.revision.snapshot.product.visual;
+  assert.deepEqual(verdict.compared,[1]);
+  assert.ok(verdict.observations.length>0);
+  assert.ok(project.revision.snapshot.product.checks.productionReadiness);
+  if(verdict.verdict!=='match')assert.equal(project.revision.snapshot.product.checks.modelStatus,'review');
   const scene=await (await page.request.get(url+path.replace(/\/b3d$/,'/scene'))).json();
   assert.equal(scene.panels.filter(p=>p.role==='shelf').length,1);
   assert.equal(scene.panels.filter(p=>p.role==='front').length,0);

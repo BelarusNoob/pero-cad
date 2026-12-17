@@ -141,6 +141,11 @@ export function ProductStudio({initial,navigation,onExpired,renderModel}:Props) 
           </div>)}
         </details>}
         historySlot={<>
+          {product.visual&&<details className="product-checks">
+            <summary>{product.visual.verdict==='match'?'Сверено с заданием':'Сверьте с исходником'} · Исправления {product.visual.corrections}</summary>
+            {[...product.visual.observations,...product.visual.differences].map((note,i)=>
+              <Text key={i} size="sm" mt={4}>{note}</Text>)}
+          </details>}
           {product.checks && <div className="product-checks">
             <Text size="sm" fw={600}>{product.checks.modelStatus==='checked'?'Конструкция проверена':'Конструкция требует проверки'}</Text>
             <Text size="sm">Готовность к цеху · {product.checks.productionReadiness==='incomplete'?'неполные данные':'нужна приёмка технолога'}</Text>

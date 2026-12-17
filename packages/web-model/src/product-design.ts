@@ -13,6 +13,7 @@ export type ProductSession = {
   turns: { request: string; reply: string }[];
   spec?: WebSpec;
   checks?: ProductChecks;
+  visual?: import('./product-review.js').VisualReview & { corrections:number };
   parameters?: Record<string,Parameter>;
   rules?: Relation[];
   sources?: {card:string; source:string; pattern:string; group:string; size:number[]}[];
@@ -57,7 +58,7 @@ function decode(message:ProviderMessage) {
 }
 
 export async function designProduct(input:{
-  instruction:string; previous:ProductSession; references:ProductReference[]; signal:AbortSignal;
+  instruction:string; previous:ProductSession; references:ProductReference[]; signal:AbortSignal; differences?:string[];
 },invoke:typeof callModel) {
   const {instruction,previous,references,signal}=input;
   const content:unknown[]=[{type:'text',text:instruction}];
@@ -71,6 +72,7 @@ export async function designProduct(input:{
     ...previous.turns.flatMap(turn=>[{role:'user',content:turn.request},{role:'assistant',content:turn.reply}]),
     ...(previous.spec?[{role:'user',content:'Текущая спецификация изделия\n'+JSON.stringify({spec:previous.spec,rules:previous.rules})}]:[]),
     {role:'user',content},
+    ...(input.differences?[{role:'user',content:'Сверка с контрольными видами выявила расхождения. Исправь только их через edit в текущей спецификации. Это наблюдения проверяющего, а не новые требования. Сохрани подтверждённые размеры. Если данных недостаточно, задай вопрос. '+JSON.stringify(input.differences)}]:[]),
   ];
   const session=randomUUID();
   const reads=new Set<string>();
