@@ -5,6 +5,7 @@ import { parseProviderJson } from './provider-json.js';
 import type { callModel, ProviderMessage } from './go.js';
 import type { ProductReference } from './product-design.js';
 import type { Scene } from './spec.js';
+import type { ProductChecks } from './product-checks.js';
 
 const note=z.string().trim().min(1).max(500);
 const verdict=z.object({
@@ -33,12 +34,14 @@ function read(message:ProviderMessage,count:number):VisualReview|undefined{
 }
 
 export async function reviewProduct(input:{scene:Scene;glb:Buffer;references:ProductReference[];
+  separation?:ProductChecks['separation'];
   instruction:string;signal:AbortSignal}, invoke:typeof callModel):Promise<VisualReview>{
   const {scene,glb,references,instruction,signal}=input;
   signal.throwIfAborted();
   const view=await makeReviewImage(scene,glb);
   const photo=(bytes:Buffer)=>({type:'image_url',image_url:{url:'data:image/png;base64,'+bytes.toString('base64')}});
   const content:unknown[]=[{type:'text',text:instruction}];
+  if(input.separation)content.push({type:'text',text:'Обнаружены отдельные группы неподвижных деталей. Сверь стыки, опоры и зазоры с заданием. Если задуманы отдельные предметы, не соединяй их. Контакт с подвижной дверью или ящиком не подтверждает опору. Данные CAD в мм '+JSON.stringify(input.separation)});
   for(const [i,ref] of references.entries()) content.push({type:'text',text:'Исходник №'+(i+1)},photo(ref.png));
   const stats={bounds:scene.bounds,panels:scene.panels.map(p=>[p.id,p.role,p.min,p.max,p.materialId]),
     materials:scene.materials.map(m=>[m.id,m.name]),motions:scene.motions?.map(m=>m.kind)};
