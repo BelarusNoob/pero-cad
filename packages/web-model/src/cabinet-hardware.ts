@@ -1,7 +1,7 @@
 import { arc, line, rectangle, roundedRect } from './contours.js';
 import { geometryBounds, identity } from './frames.js';
 import {
-  material, modelError, type Frame, type Group, type Module, type ScenePanel, type Solid, type Vec3,
+  material, modelError, type Frame, type Group, type Module, type ScenePanel, type Solid, type Vec2, type Vec3,
 } from './spec.js';
 
 const HALF = Math.SQRT1_2;
@@ -81,6 +81,22 @@ function addKnobPull(hardware: Hardware, front: ScenePanel, spec: NonNullable<Mo
   front.holes.push({ face: 'max', center: [cx, cy], diameter: screwDiameter, depth: thickness });
 }
 
+// Круглый прокат с одной монтажной плоскостью на скрытой стороне скобы.
+function roundSection(radius:number,halfSeat:number,horizontal:boolean) {
+  const land=Math.sqrt(radius*radius-halfSeat*halfSeat);
+  const point=(u:number,v:number):Vec2=>horizontal?[u,v]:[-v,u];
+  const a=point(-land,-halfSeat),b=point(0,-radius),c=point(radius,0);
+  const d=point(0,radius),e=point(-land,halfSeat),center:Vec2=[0,0];
+  return {land,contour:[arc(a,b,center),arc(b,c,center),arc(c,d,center),arc(d,e,center),line(e,a)]};
+}
+
+export function isRoundPull(geometry:Geometry) {
+  if(geometry.kind!=='extrusion')return geometry.kind==='revolution';
+  const outline=geometry.contours[0];
+  return outline.length===5&&outline.filter(s=>s.type==='line').length===1&&
+    outline.filter(s=>s.type==='arc'&&s.center[0]===0&&s.center[1]===0).length===4;
+}
+
 export function addBarPull(
   hardware: Hardware, front: ScenePanel, spec: NonNullable<Module['frontHandle']>, parentId?: string,
 ) {
@@ -106,15 +122,22 @@ export function addBarPull(
   group.parentId = parentId;
   const role = spec.article ? 'hardware' : 'handle';
   const barCenterZ = z - projection + barDepth / 2;
+  // Вылет задан до наружной поверхности. Ножки оканчиваются на ближней к фасаду грани.
+  let postHeight = projection - barDepth;
   const barStart: Vec3 = horizontal ? [x + cx - length / 2, y + cy, barCenterZ] :
     [x + cx, y + cy - length / 2, barCenterZ];
-  let grip: Geometry = { kind: 'revolution', height: length, bottomRadius: barR, topRadius: barR };
+  let grip: Geometry;
   if (section === 'rectangular') {
     const [u, v] = horizontal ? [barDepth, barDiameter] : [barDiameter, barDepth];
     if (horizontal) barStart[1] -= barR;
     else barStart[0] -= barR;
     barStart[2] += barDepth / 2;
     grip = { kind: 'extrusion', height: length, contours: [roundedRect(u, v, Math.min(0.7, barDepth / 4, barR))] };
+  } else {
+    // В эскизном профиле площадка занимает до половины диаметра, не шире ножки.
+    const round=roundSection(barR,Math.min(footR,barR/2),horizontal);
+    grip={kind:'extrusion',height:length,contours:[round.contour]};
+    postHeight = projection - barR - round.land;
   }
   add(hardware, group, 'bar', 'Ручка · перекладина', role, materialId, {
     origin: barStart, rotation: horizontal ? [0, HALF, 0, HALF] : [-HALF, 0, 0, HALF],
@@ -124,7 +147,7 @@ export function addBarPull(
     const v = cy + (horizontal ? 0 : side * centers / 2);
     add(hardware, group, 'post-' + i, 'Ручка · ножка ' + (i + 1), role, materialId, {
       origin: [x + u, y + v, z], rotation: [1, 0, 0, 0],
-    }, { kind: 'revolution', height: projection - barDepth / 2, bottomRadius: footR, topRadius: footR });
+    }, { kind: 'revolution', height: postHeight, bottomRadius: footR, topRadius: footR });
     front.holes.push({ face: 'max', center: [u, v], diameter: screwDiameter, depth: thickness });
   }
 }

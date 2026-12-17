@@ -1,4 +1,5 @@
 import { requestedCabinetEdit } from './cabinet-edit.js';
+import { isRoundPull } from './cabinet-hardware.js';
 import { applyCurrentDrawerPose } from './current-motion-edit.js';
 import type { FixedDoorPair } from './fast-appearance-topology.js';
 import { applySurfaceColor } from './surface-color-edit.js';
@@ -185,7 +186,7 @@ function applyHandles(spec:WebSpec,before:Scene,target:Module,item:Extract<Item,
     const previous=handles.filter(part=>part.id.endsWith('/bar'));
     if(!previous.length||bars.length!==previous.length||bars.some(part=>part.geometry.kind==='turned'||
       item.lengthMm!==undefined&&!near(part.geometry.height,item.lengthMm)||
-      item.section&&(part.geometry.kind==='revolution')!==(item.section==='round')))
+      item.section&&isRoundPull(part.geometry)!==(item.section==='round')))
       return invalid('Длина или сечение не подтверждаются на всех выбранных ручках.');
   }
   const materials=new Map(next.scene.materials.map(material=>[material.id,material]));
