@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+export {measurePhotoAxes,photoAxisConflict} from './product-photo-axes.js';
 import { z } from 'zod';
 import { makeReviewImage } from './reference-preview.js';
 import { parseProviderJson } from './provider-json.js';
