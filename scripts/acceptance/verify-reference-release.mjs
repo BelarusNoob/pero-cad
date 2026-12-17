@@ -162,19 +162,7 @@ async function inspectCase(fixture, run, sources, output) {
         ({ revisionId, number, b3dSha256, glbSha256, sceneSha256 })), 'The archived bytes were not checked after a revision.');
     });
     if (turn === compoundTurn) {
-      capture.compound = await check(errors, 'independent compound construction', async () => {
-        const bytes = await signedFile(sources, fixture.compoundProof, fixture.compoundProofSha256);
-        const independent = parseCompoundFixture(bytes, [...sourcesByHash.keys()]);
-        return { ...await verifyCompoundReference({ scene, glb, native, sources: sourcesByHash, fixture: independent,
-          compoundConstruction: fixture.compoundConstruction }),
-          fixtureSha256: fixture.compoundProofSha256 };
-      });
-      if (capture.compound?.pass === false) {
-        for (const issue of capture.compound.physical.issues)
-          errors.push({ label: 'compound component ' + issue.id, message: issue.reason });
-        for (const check of capture.compound.constructionChecks.filter(item => !item.pass))
-          errors.push({ label: 'compound construction ' + check.id, message: 'The exported structure differs from the signed construction check.' });
-      }
+      await compareCompound({errors,capture,sources,fixture,sourcesByHash,scene,glb,native});
     }
     if (turn === base) {
       capture.measured = await check(errors, 'independent physical requirements', () => verifyReferenceEvidence(scene, fixture.expected));
@@ -194,49 +182,7 @@ async function inspectCase(fixture, run, sources, output) {
         assert.deepEqual(run.materialPackage,downloaded);
         return {...downloaded,modelSha256:sha(native),assignedParts:ids.length,textures:manifest.textures.length};
       });
-      if (fixture.frozenProjection) capture.photo = await check(errors, 'independent projection', async () => {
-        const calibration = readJson(await signedFile(sources, fixture.frozenProjection, fixture.frozenProjectionSha256));
-        const source = sourcesByHash.get(calibration.imageSha256);
-        assert(source, 'The projection does not refer to an original attachment.');
-        const projection = verifyPhotoProjection(glb, calibration, source, scene);
-        const finish = fixture.finishScan && await verifyElevationFinish({ source, glb, calibration, scan: fixture.finishScan });
-        const local = localProjectionChecks(projection);
-        return useConstructionGate({ ...projection, ...(finish && { finish, pass: projection.pass && finish.pass }),
-          construction: { ...local, pass: local.pass && (finish?.pass ?? true) },
-          sourceSha256: calibration.imageSha256, fixtureSha256: fixture.frozenProjectionSha256 });
-      });
-      if (fixture.visibleProof) capture.visible = await check(errors, 'independent visible features', async () => {
-        const independent = readJson(await signedFile(sources, fixture.visibleProof, fixture.visibleProofSha256));
-        verifyVisibleRegionDeclaration(independent, fixture.visibleProofRegions, fixture.files.map(file => file.sha256), fixture.expected.features);
-        const source = sourcesByHash.get(independent.sourceSha256);
-        assert(source, 'The independent geometry does not refer to an original attachment.');
-        return useConstructionGate({ ...await verifyVisibleFeatureProof({ scene, glb, native, source, sources: sourcesByHash, fixture: independent,
-          accepted: accepted ?? fixture.signedDimensions }),
-          fixtureSha256: fixture.visibleProofSha256 });
-      });
-      if (fixture.shelfProof) capture.shelf = await check(errors,'independent shelf faces',async()=>{
-        const frozen=readJson(await signedFile(sources,fixture.shelfProof,fixture.shelfProofSha256));
-        const source=sourcesByHash.get(frozen.sourceSha256);
-        assert(source,'The opening-level proof has no source image.');
-        return {...verifyOpenShelfFace({scene,glb,native,source,fixture:frozen}),fixtureSha256:fixture.shelfProofSha256};
-      });
-      if(fixture.stereoProof) capture.stereo=await check(errors,'independent multi-view geometry',async()=>{
-        const independent=readJson(await signedFile(sources,fixture.stereoProof,fixture.stereoProofSha256));
-        const body=independent.kind==='two-view-cabinet-body';
-        if(body)assert(fixture.legacyProjection===undefined&&fixture.legacyProjectionSha256===undefined,
-          'The cabinet body proof must not reference a legacy full-assembly projection.');
-        const legacy=body?undefined:await signedFile(sources,fixture.legacyProjection,independent.legacy?.projectionSha256);
-        const originals=new Map(independent.views.map(view=>[view.id,sourcesByHash.get(view.source.sha256)]));
-        return useConstructionGate({...await verifyCabinetStereo({scene,glb,native,fixture:independent,sources:originals,legacy}),
-          fixtureSha256:fixture.stereoProofSha256});
-      });
-      for (const [label, proof] of [['projection', capture.photo], ['visible features', capture.visible],
-        ['open shelf faces',capture.shelf],['multi-view geometry',capture.stereo]]) {
-        if (proof?.pass !== false) continue;
-        if (proof.kind === 'multi-region') errors.push(...proof.regions.filter(region => region.required && !region.construction.pass)
-          .map(region => ({ label: 'visible region ' + region.id, message: region.reason ?? 'A measured construction feature differs from the signed reference.' })));
-        else errors.push({ label, message: 'A measured construction feature differs from the signed reference.' });
-      }
+      await compareViews({errors,capture,sources,fixture,sourcesByHash,scene,glb,native,accepted});
       prior = scene;
     } else if (editTurns.has(turn)) {
       const edit = editTurns.get(turn);
@@ -254,6 +200,92 @@ async function inspectCase(fixture, run, sources, output) {
   if (turns.filter(turn => turn.revisionId).length !== captures.length)
     errors.push({ label: 'capture count', message: 'A published revision has no independent readback.' });
   return { key: fixture.key, pass: errors.length === 0, errors, captures };
+}
+
+async function compareCompound({errors,capture,sources,fixture,sourcesByHash,scene,glb,native}) {
+  capture.compound = await check(errors, 'independent compound construction', async () => {
+    const bytes = await signedFile(sources, fixture.compoundProof, fixture.compoundProofSha256);
+    const independent = parseCompoundFixture(bytes, [...sourcesByHash.keys()]);
+    return { ...await verifyCompoundReference({ scene, glb, native, sources: sourcesByHash, fixture: independent,
+      compoundConstruction: fixture.compoundConstruction }),
+      fixtureSha256: fixture.compoundProofSha256 };
+  });
+  if (capture.compound?.pass === false) {
+    for (const issue of capture.compound.physical.issues)
+      errors.push({ label: 'compound component ' + issue.id, message: issue.reason });
+    for (const check of capture.compound.constructionChecks.filter(item => !item.pass))
+      errors.push({ label: 'compound construction ' + check.id, message: 'The exported structure differs from the signed construction check.' });
+  }
+}
+
+async function compareViews({errors,capture,sources,fixture,sourcesByHash,scene,glb,native,accepted}) {
+  if (fixture.frozenProjection) capture.photo = await check(errors, 'independent projection', async () => {
+    const calibration = readJson(await signedFile(sources, fixture.frozenProjection, fixture.frozenProjectionSha256));
+    const source = sourcesByHash.get(calibration.imageSha256);
+    assert(source, 'The projection does not refer to an original attachment.');
+    const projection = verifyPhotoProjection(glb, calibration, source, scene);
+    const finish = fixture.finishScan && await verifyElevationFinish({ source, glb, calibration, scan: fixture.finishScan });
+    const local = localProjectionChecks(projection);
+    return useConstructionGate({ ...projection, ...(finish && { finish, pass: projection.pass && finish.pass }),
+      construction: { ...local, pass: local.pass && (finish?.pass ?? true) },
+      sourceSha256: calibration.imageSha256, fixtureSha256: fixture.frozenProjectionSha256 });
+  });
+  if (fixture.visibleProof) capture.visible = await check(errors, 'independent visible features', async () => {
+    const independent = readJson(await signedFile(sources, fixture.visibleProof, fixture.visibleProofSha256));
+    verifyVisibleRegionDeclaration(independent, fixture.visibleProofRegions, fixture.files.map(file => file.sha256), fixture.expected.features);
+    const source = sourcesByHash.get(independent.sourceSha256);
+    assert(source, 'The independent geometry does not refer to an original attachment.');
+    return useConstructionGate({ ...await verifyVisibleFeatureProof({ scene, glb, native, source, sources: sourcesByHash, fixture: independent,
+      accepted: accepted ?? fixture.signedDimensions }),
+      fixtureSha256: fixture.visibleProofSha256 });
+  });
+  if (fixture.shelfProof) capture.shelf = await check(errors,'independent shelf faces',async()=>{
+    const frozen=readJson(await signedFile(sources,fixture.shelfProof,fixture.shelfProofSha256));
+    const source=sourcesByHash.get(frozen.sourceSha256);
+    assert(source,'The opening-level proof has no source image.');
+    return {...verifyOpenShelfFace({scene,glb,native,source,fixture:frozen}),fixtureSha256:fixture.shelfProofSha256};
+  });
+  if(fixture.stereoProof) capture.stereo=await check(errors,'independent multi-view geometry',async()=>{
+    const independent=readJson(await signedFile(sources,fixture.stereoProof,fixture.stereoProofSha256));
+    const body=independent.kind==='two-view-cabinet-body';
+    if(body)assert(fixture.legacyProjection===undefined&&fixture.legacyProjectionSha256===undefined,
+      'The cabinet body proof must not reference a legacy full-assembly projection.');
+    const legacy=body?undefined:await signedFile(sources,fixture.legacyProjection,independent.legacy?.projectionSha256);
+    const originals=new Map(independent.views.map(view=>[view.id,sourcesByHash.get(view.source.sha256)]));
+    return useConstructionGate({...await verifyCabinetStereo({scene,glb,native,fixture:independent,sources:originals,legacy}),
+      fixtureSha256:fixture.stereoProofSha256});
+  });
+  for (const [label, proof] of [['projection', capture.photo], ['visible features', capture.visible],
+    ['open shelf faces',capture.shelf],['multi-view geometry',capture.stereo]]) {
+    if (proof?.pass !== false) continue;
+    if (proof.kind === 'multi-region') errors.push(...proof.regions.filter(region => region.required && !region.construction.pass)
+      .map(region => ({ label: 'visible region ' + region.id, message: region.reason ?? 'A measured construction feature differs from the signed reference.' })));
+    else errors.push({ label, message: 'A measured construction feature differs from the signed reference.' });
+  }
+}
+
+// Для новых проектов берём те же независимые измерения, что и в архиве приёмки.
+// Этот результат относится только к сравнению видов и узлов, не ко всей приёмке.
+export async function compareProductReference(sources,fixture,{scene,glb,native}){
+  const errors=[],capture={},sourcesByHash=new Map();
+  for(const file of [...fixture.files,...(fixture.refinements??[]).flatMap(step=>step.files)]) {
+    const bytes=await check(errors,'reference source',()=>signedFile(sources,file.path,file.sha256));
+    if(bytes)sourcesByHash.set(file.sha256,bytes);
+  }
+  if(fixture.dualVisibleProof && !fixture.stereoProof){
+    fixture={...fixture,stereoProof:fixture.dualVisibleProof,stereoProofSha256:fixture.dualVisibleProofSha256};
+    if(!fixture.legacyProjection){
+      try{
+        const stereo=readJson(await signedFile(sources,fixture.stereoProof,fixture.stereoProofSha256));
+        if(stereo.legacy?.projectionSha256)fixture.legacyProjection=stereo.legacy.projectionSha256+'.json';
+      }catch{ /* Сверка ниже фиксирует ошибку подписанного файла. */ }
+    }
+  }
+  const data={errors,capture,sources,fixture,sourcesByHash,scene,glb,native};
+  if(fixture.compoundProof)await compareCompound(data);
+  await compareViews(data);
+  const reports=Object.values(capture);
+  return {pass:errors.length===0&&reports.length>0&&reports.every(r=>r?.pass===true),errors,capture};
 }
 
 export async function verifyReferenceRelease(sources, output, browserInput) {

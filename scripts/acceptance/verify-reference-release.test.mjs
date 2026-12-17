@@ -22,6 +22,20 @@ const executable = process.env.BAZIS_B3D_EXPORTER ?? fileURLToPath(new URL(
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const identity = index => '00000000-0000-4000-8000-' + index.toString(16).padStart(12, '0');
 
+test('Сверка нового чата отклоняет подмену эталона и учитывает отсутствие исходных файлов',async()=>{
+  const {compareProductReference}=await import('./verify-reference-release.mjs');
+  const root=await mkdtemp(join(tmpdir(),'compare-signed-'));
+  try{
+    await writeFile(join(root,'fixture.json'),'{}');
+    const fixture={files:[{path:'missing.png',sha256:'f'.repeat(64)}],
+      dualVisibleProof:'fixture.json',dualVisibleProofSha256:'a'.repeat(64)};
+    const result=await compareProductReference(root,fixture,{});
+    assert.equal(result.pass,false);
+    assert.deepEqual(result.errors.map(e=>e.label),['reference source','independent multi-view geometry']);
+    assert.match(result.errors.at(-1).message,/changed/);
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
 test('an exported diagonal brace needs a narrow rising profile and connected ends',
   { skip: !process.env.BAZIS_B3D_EXPORTER && !existsSync(executable) }, async () => {
     const profile = [[0, 0], [0, 16], [330, 280], [330, 258]];
