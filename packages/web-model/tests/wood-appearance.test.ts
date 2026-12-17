@@ -1,4 +1,5 @@
 import {it,expect} from 'vitest';
+import {createHash} from 'node:crypto';
 import sharp from 'sharp';
 import {compileScene} from '../src/scene.js';
 import {webSpecSchema} from '../src/spec.js';
@@ -48,11 +49,46 @@ it('не засчитывает чистый белый цвет, недости
   expect(()=>makeGlb(white)).toThrow(/светлее|светлую|тонировк/iu);
 });
 
+it('высветляет шпон до заданной светлой тонировки, не меняя соседнюю плиту',async()=>{
+  const source=compileScene(webSpecSchema.parse({...spec,panels:[
+    {...spec.panels[0],materialId:'board-oak'},{...spec.panels[0],x:950,id:'second',materialId:'board-oak'}]}));
+  const next=applySceneEdits(source,[{action:'setAppearance',target:{kind:'part',id:'p/panel'},
+    color:'#eedddd',texture:{image:'oak-veneer',rotationDeg:45,scaleMm:300}}]);
+  const bytes=makeGlb(next),{doc,start}=readGlbArtifact(bytes);
+  verifyGlbParts(bytes,next);
+  expect(doc.images).toHaveLength(2);
+  const index=doc.materials.findIndex(m=>m.extras?.materialId===next.panels[0].materialId);
+  const material=doc.materials[index].pbrMetallicRoughness!;
+  const image=doc.images![doc.textures![material.baseColorTexture!.index].source];
+  const view=doc.bufferViews[image.bufferView],offset=start+(view.byteOffset??0);
+  const pixels=await sharp(bytes.subarray(offset,offset+view.byteLength)).removeAlpha().toColourspace('srgb').raw().toBuffer();
+  const totals=[0,0,0];pixels.forEach((v,i)=>{totals[i%3]+=linear(v/255)});
+  [238,221,221].forEach((value,i)=>expect(material.baseColorFactor![i]*totals[i]*3/pixels.length).toBeCloseTo(linear(value/255),5));
+  expect(doc.materials.find(m=>m.extras?.materialId==='board-oak')!.pbrMetallicRoughness!.baseColorFactor).toEqual([1,1,1,1]);
+});
+
 it('при повороте текстуры без изменения цвета сохраняет исходную яркость',()=>{
   const source=compileScene(webSpecSchema.parse({...spec,panels:[{...spec.panels[0],materialId:'board-oak-pale-18'}]}));
   const next=applySceneEdits(source,[{action:'setAppearance',target:{kind:'part',id:'p/panel'},
     texture:{image:'pale-oak-grain',rotationDeg:90,scaleMm:730}}]);
   expect(pbr(next).baseColorFactor).toEqual(pbr(source).baseColorFactor);
+});
+
+it('не меняет фактический рисунок светлой детали при тонировке соседней',()=>{
+  const raw=compileScene(webSpecSchema.parse({...spec,panels:[
+    {...spec.panels[0],materialId:'board-oak'},{...spec.panels[0],x:950,id:'second',materialId:'board-oak'}]}));
+  const tint=(source:typeof raw,id:string,color:string)=>applySceneEdits(source,[{action:'setAppearance',
+    target:{kind:'part',id:id+'/panel'},color,texture:{image:'oak-veneer',scaleMm:300}}]);
+  function appearance(s:typeof raw){
+    const bytes=makeGlb(s),{doc,start}=readGlbArtifact(bytes);
+    const m=doc.materials.find(entry=>entry.extras?.materialId===s.panels[0].materialId)!.pbrMetallicRoughness!;
+    const image=doc.images![doc.textures![m.baseColorTexture!.index].source];
+    const view=doc.bufferViews[image.bufferView],offset=start+(view.byteOffset??0);
+    return {factors:m.baseColorFactor,bytes:createHash('sha256').update(bytes.subarray(offset,offset+view.byteLength)).digest('hex')};
+  }
+  const first=tint(raw,'p','#d9cdbb');
+  const next=tint(first,'second','#faf4f5');
+  expect(appearance(next)).toEqual(appearance(first));
 });
 
 it.skipIf(!hasB3dExporter)('сохраняет явную тонировку светлого шпона даже без исходного материала в повторной сцене',async()=>{

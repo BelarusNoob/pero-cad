@@ -65,6 +65,29 @@ export function woodTextureMean(id:string,bytes:Buffer):readonly number[]|undefi
   woodMeans.set(hash,values);
   return values;
 }
+
+// Для светлой тонировки нужна более светлая основа. Исходный образец в GLB сохраняется.
+export function lightWoodTexture(bytes:Buffer,mean:readonly number[],target:readonly number[]){
+  if(!bytes.length||bytes.length>MAX_BYTES||target.every(channel=>channel===1))return;
+  const lift=target.map((goal,i)=>goal<=mean[i]?0:1-(1-goal)*.9/(1-mean[i]));
+  const job=spawnSync(process.execPath,['-e',`
+    const sharp=require(process.argv[1]);
+    const lifts=JSON.parse(process.argv[2]);
+    const table=lifts.map(lift=>Array.from({length:256},(_,i)=>{
+      const v=i/255;
+      const raw=v<=.04045?v/12.92:((v+.055)/1.055)**2.4;
+      const x=raw+(1-raw)*lift;
+      return Math.round(255*(x<=.0031308?12.92*x:1.055*x**(1/2.4)-.055));
+    }));
+    (async()=>{
+      const {data,info}=await sharp(require('node:fs').readFileSync(0),{limitInputPixels:4096*4096,failOn:'warning'})
+        .removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true});
+      for(let i=0;i<data.length;i++)data[i]=table[i%3][data[i]];
+      process.stdout.write(await sharp(data,{raw:info}).png().toBuffer());
+    })().catch(()=>{process.exitCode=1;});
+  `,require.resolve('sharp'),JSON.stringify(lift)],{input:bytes,timeout:5000,maxBuffer:MAX_BYTES,windowsHide:true,stdio:['pipe','pipe','ignore']});
+  return job.status===0&&job.stdout.length?job.stdout:undefined;
+}
 const builtinFiles = [
   { id: 'oak-veneer', name: 'Дубовый шпон' },
   { id: 'cast-concrete', name: 'Литой бетон' },
