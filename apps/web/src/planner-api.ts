@@ -43,7 +43,7 @@ export const plannerApi = {
   async project(id: string, signal: AbortSignal) {
     return (await request<{ project: PlannerProject }>(projectPath(id), { signal })).project;
   },
-  async create(payload: { name: string; room: PlannerRoom }, key: string, signal: AbortSignal) {
+  async create(payload: { name: string; room: PlannerRoom } | { name: string; mode: 'product' }, key: string, signal: AbortSignal) {
     return (await request<{ project: PlannerProject }>(projects, { ...json(payload, key), signal })).project;
   },
   async save(id: string, payload: PlannerDraft & { baseRevisionId: string }, key: string, signal: AbortSignal) {

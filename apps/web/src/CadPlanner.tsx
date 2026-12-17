@@ -18,6 +18,7 @@ import type { OwnerDecorActions } from './use-owner-decor';
 import { Dialog } from './Dialog';
 import { PlannerReviewAppearance } from './PlannerReviewAppearance';
 import { PlannerAiPanel } from './PlannerAiPanel';
+import { ProductStudio } from './ProductStudio';
 import { readQuestionDraft, restoreSelection, saveQuestionDraft } from './question-draft';
 import type { PlannerAiAttachmentState } from './PlannerAiAttachment';
 import { PlannerAiSources } from './PlannerAiSources';
@@ -105,12 +106,13 @@ function PlannerLibrary({ onProject, onExpired, compact }: { onProject: (id: str
   const [error, setError] = useState('');
   const mutation = useCadMutation(onExpired);
 
-  async function create(event: FormEvent) {
+  async function create(event: FormEvent, product = false) {
     event.preventDefault();
-    if (!name.trim()) return;
+    if (!product && !name.trim()) return;
     setError('');
     try {
-      const payload = { name: name.trim(), room: { ...defaultRoom, wallGraph: emptyWallGraph } };
+      const payload = product ? {name:name.trim() || 'Новое изделие',mode:'product' as const} :
+        { name: name.trim(), room: { ...defaultRoom, wallGraph: emptyWallGraph } };
       const project = await mutation.save(payload, (key, signal) => plannerApi.create(payload, key, signal));
       if (project) onProject(project.id);
     } catch (failure) {
@@ -120,7 +122,12 @@ function PlannerLibrary({ onProject, onExpired, compact }: { onProject: (id: str
 
   return <CadCollectionLayout
     creation={<Stack component="section" aria-labelledby="create-planner-title" gap="md">
-      <Title order={1} size="h3" id="create-planner-title">План помещения</Title>
+      <Title order={1} size="h3" id="create-planner-title">Новое изделие</Title>
+      <Text size="sm" c="dimmed">Начните с фото, чертежа или описания. Конструктор уточнит недостающие размеры.</Text>
+      <Button type="button" loading={mutation.busy} leftSection={<Sparkles size={16} />} onClick={event => void create(event, true)}>
+        Открыть чат конструктора
+      </Button>
+      <Title order={2} size="h4">План помещения</Title>
       <Stack component="form" gap="sm" onSubmit={create}>
         <TextInput label="Название помещения" value={name} onChange={event => setName(event.target.value)}
           maxLength={120} required withAsterisk={false} disabled={mutation.busy} />
@@ -129,7 +136,7 @@ function PlannerLibrary({ onProject, onExpired, compact }: { onProject: (id: str
       </Stack>
     </Stack>}
     content={<Stack component="section" aria-labelledby="planner-library-title" gap="md">
-      <Title order={2} size="h3" id="planner-library-title">Сохранённые помещения</Title>
+      <Title order={2} size="h3" id="planner-library-title">Сохранённые проекты</Title>
       {!projects.data && !projects.error && <Text role="status" c="dimmed" size="sm">Загружаем помещения…</Text>}
       {projects.error && <PlannerLoadError error={projects.error} onRetry={() => projects.refresh()} />}
       {projects.data?.length === 0 && <Text c="dimmed" size="sm">Здесь появятся сохранённые помещения.</Text>}
@@ -931,6 +938,10 @@ function PlannerProjectView({ id, dark, navigation, onExpired, trackReviewReques
     {project.error ? <PlannerLoadError error={project.error} onRetry={() => project.refresh()} /> :
       <PlannerLoading>Открываем помещение…</PlannerLoading>}
   </main>;
+  if (project.data.revision.snapshot.product) return <ProductStudio initial={project.data} navigation={navigation} onExpired={onExpired}
+    renderModel={(current, preview, ready, missing) => <PlannerRevisionModel key={preview?.id ?? current.revision.id}
+      projectId={current.id} revision={current.revision} preview={preview} dark={dark} showComments={false}
+      onExpired={onExpired} onReady={ready} onPreviewMissing={missing} />} />;
   return <PlannerEditor initial={project.data} dark={dark} navigation={navigation} onExpired={onExpired}
     trackReviewRequest={trackReviewRequest} />;
 }

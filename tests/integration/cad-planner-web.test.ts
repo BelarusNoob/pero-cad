@@ -26,6 +26,70 @@ describe.skipIf(!cadWebEnabled)('импорт и проекты CAD через �
     ({ app, pool, httpOrigin, alice, bob } = fixture.resources());
   });
 
+  it('начинает отдельное изделие с двух фотографий, задаёт вопрос и сохраняет модель только по подтверждению', async () => {
+    const root = prefix + '/planner/projects';
+    const headers = { cookie: alice };
+    const created = await app.inject({method:'POST',url:root,headers:{...headers,'idempotency-key':randomUUID()},
+      payload:{name:'Тумба из фото',mode:'product'}});
+    expect(created.statusCode,created.body).toBe(201);
+    const {project}=created.json();
+    expect(project.revision.snapshot.product.turns).toEqual([]);
+    const url=root+'/'+project.id;
+    const files:string[]=[];
+    for (const background of ['#ffcc11','#66ff55']) {
+      const bytes=await sharp({create:{channels:3,width:120,height:100,background}}).png().toBuffer();
+      const form=new FormData();
+      form.append('purpose','reference');
+      form.append('file',new Blob([bytes],{type:'image/png'}),'example.png');
+      const request=new Request('http://localhost',{method:'POST',body:form});
+      const added=await app.inject({method:'POST',url:url+'/sources',headers:{...headers,'content-type':request.headers.get('content-type')!},
+        payload:Buffer.from(await request.arrayBuffer())});
+      expect(added.statusCode,added.body).toBe(201);
+      files.push(added.json().rendition.id);
+    }
+    const ask=(instruction:string)=>app.inject({method:'POST',url:url+'/command-proposal',headers,
+      payload:{baseRevisionId:project.revision.id,instruction,renditions:files}});
+    const clarify={kind:'clarify',message:'Уточните глубину',questions:[{question:'Глубина тумбы?',unit:'mm'}]};
+    callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(clarify)});
+    expect((await ask('')).json()).toMatchObject(clarify);
+    const input=callPlannerModel.mock.calls[0][0];
+    expect(JSON.stringify(input.messages).match(/data:image\//gu)).toHaveLength(2);
+    expect(input.goProfile?.model).toBe('deepseek-v4.1-flash');
+    const product={kind:'design',message:'Тумба с двумя ящиками',spec:{version:1,name:'Тумба',modules:[
+      {id:'base',name:'Корпус',width:600,height:720,depth:420,drawers:2}]}};
+    callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(product)});
+    const candidate=await ask('Ширина 600 мм, высота 720 мм, глубина 420 мм, два ящика.');
+    expect(candidate.statusCode,candidate.body).toBe(200);
+    expect(candidate.json().kind).toBe('proposal');
+    expect((await app.inject({url,headers})).json().project.revision.id).toBe(project.revision.id);
+    const applied=await app.inject({method:'POST',url:url+'/proposals/'+candidate.json().id+'/apply',
+      headers:{...headers,'idempotency-key':randomUUID()}});
+    expect(applied.statusCode,applied.body).toBe(201);
+    const rev=applied.json().project.revision;
+    expect(rev.snapshot.product.spec.modules[0].drawers).toBe(2);
+    expect(rev.snapshot.product.turns).toHaveLength(1);
+    expect(rev.snapshot.sourceInputs.map((r:{renditionId:string})=>r.renditionId)).toEqual(files);
+    const model=(await app.inject({url:url+'/revisions/'+rev.id+'/scene',headers})).json();
+    expect(model.panels.filter((p:{role:string})=>p.role==='drawer-front')).toHaveLength(2);
+    expect(model.panels.some((p:{moduleId:string})=>p.moduleId==='room-context')).toBe(false);
+    expect((await app.inject({url:url+'/revisions/'+rev.id+'/b3d',headers})).statusCode).toBe(200);
+    const partId=model.panels.find((p:{role:string})=>p.role==='drawer-front').id;
+    const decorId=defaultDecorCatalog().page({limit:1}).items[0].id;
+    const styled=await app.inject({method:'POST',url:url+'/appearance', headers:{...headers,'idempotency-key':randomUUID()},
+      payload:{baseRevisionId:rev.id,changes:[{partId,decorId}]}});
+    expect(styled.statusCode,styled.body).toBe(201);
+    const resized=structuredClone(product);
+    resized.spec.modules[0].width=640;
+    callPlannerModel.mockResolvedValueOnce({role:'assistant',content:JSON.stringify(resized)});
+    const update=await app.inject({method:'POST',url:url+'/command-proposal',headers,payload:{
+      baseRevisionId:styled.json().project.revision.id,instruction:'Увеличь ширину до 640 мм.'}});
+    expect(update.statusCode,update.body).toBe(200);
+    const saved=await app.inject({method:'POST',url:url+'/proposals/'+update.json().id+'/apply',
+      headers:{...headers,'idempotency-key':randomUUID()}});
+    expect(saved.json().project.revision.snapshot.appearance).toEqual([{partId,decorId}]);
+    expect(saved.json().project.revision.snapshot.product.turns).toHaveLength(2);
+  });
+
   it('хранит пустую сцену, открытый контур и закрытое помещение с косой стеной', async () => {
     const route = `${prefix}/planner/projects`;
     const headers = { cookie: alice };

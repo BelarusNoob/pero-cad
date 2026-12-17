@@ -20,7 +20,17 @@ type Props = {
   onAnswer: (answers: QuestionAnswer[]) => void;
 };
 
-export function ClarificationDialog({ questions, draftId, disabled, onAnswer, startOpen = true }: Props) {
+export function separateMeasurements(questions: ClarificationQuestion[]) {
+  const axes: [RegExp,string][] = [[/ширин/iu,'Ширина'],[/высот/iu,'Высота'],[/глубин/iu,'Глубина']];
+  return questions.flatMap(item => {
+    if (item.unit !== 'mm' || item.options) return [item];
+    const fields = axes.filter(([pattern]) => pattern.test(item.question));
+    return fields.length < 2 ? [item] : fields.map(([,question]) => ({ question, unit:'mm' as const }));
+  });
+}
+
+export function ClarificationDialog({ questions: supplied, draftId, disabled, onAnswer, startOpen = true }: Props) {
+  const questions: ClarificationQuestion[] = separateMeasurements(supplied);
   const name = useId();
   const opener = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
