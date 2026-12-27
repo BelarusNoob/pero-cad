@@ -25,7 +25,6 @@ function draft(dialog, scene, labels) {
   const assumptions = [...(scene.assumptions ?? [])];
   const estimated = labels.filter(x => x.assumed).map(x => x.label.toLowerCase());
   if (estimated.length) assumptions.unshift('Оценка по изображению — ' + estimated.join(', ') + '.');
-  if (scene.parts.some(p => p.role === 'handle')) assumptions.push('Глубина указана без выступающих ручек.');
   for (const [heading, lines] of [['Что уточнить', scene.questions ?? []], ['Допущения', assumptions]]) {
     if (!lines.length) continue;
     const h = document.createElement('h3');
@@ -75,6 +74,11 @@ export function renderViewer(scene, element, { guest = false } = {}) {
   const labels = sizeLabels(scene);
   get('h1').textContent = scene.name;
   get('header p').textContent = [0, 2, 1].map(i => labels[i].value).join(' × ') + ' мм (Ш × Г × В)';
+  if (labels[2].note) {
+    const depth = document.createElement('p');
+    depth.textContent = labels[2].note;
+    get('header div').append(depth);
+  }
   const dialog = get('dialog');
   if (guest) {
     tool('draft').remove();
@@ -97,7 +101,7 @@ export function renderViewer(scene, element, { guest = false } = {}) {
     pressed('home', key === 'home');
     pressed('front', key === 'front');
   }
-  const stage = createStage(scene, get('canvas'), get('.p3d-lines'), toggle, () => selectView(null));
+  const stage = createStage(scene, labels, get('canvas'), get('.p3d-lines'), toggle, () => selectView(null));
   if (!stage) {
     get('.p3d-stage').textContent = 'Для просмотра модели откройте файл в браузере с поддержкой WebGL 2 и аппаратным ускорением.';
     get('.p3d-zoom').hidden = get('footer').hidden = true;

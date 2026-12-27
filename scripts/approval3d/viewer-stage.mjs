@@ -1,9 +1,9 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { lightStudio, partFactory } from './viewer-materials.mjs';
-import { drawDimensions, sizeLabels } from './viewer-dimensions.mjs';
+import { drawDimensions } from './viewer-dimensions.mjs';
 
-export function createStage(scene, canvas, svg, onToggle, onOrbit) {
+export function createStage(scene, labels, canvas, svg, onToggle, onOrbit) {
   const context = canvas.getContext('webgl2', { alpha: true, antialias: true });
   if (!context) return null;
   const renderer = new T.WebGLRenderer({ canvas, context, alpha: true, antialias: true });
@@ -35,7 +35,8 @@ export function createStage(scene, canvas, svg, onToggle, onOrbit) {
   controls.maxPolarAngle = Math.PI - 0.01;
   controls.zoomSpeed = 1.1;
   controls.rotateSpeed = 0.76;
-  const labels = sizeLabels(scene);
+  const measureStart = new T.Vector3(...labels.map(label => label.start));
+  const measureEnd = new T.Vector3(...labels.map(label => label.end));
   let width, height, measures = false, frame = 0, animation = 0;
 
   function redraw() {
@@ -43,7 +44,7 @@ export function createStage(scene, canvas, svg, onToggle, onOrbit) {
     frame = requestAnimationFrame(() => {
       frame = 0;
       renderer.render(world, camera);
-      if (measures) drawDimensions(svg, camera, scene.size, labels, width, height);
+      if (measures) drawDimensions(svg, camera, labels, width, height);
     });
   }
   controls.addEventListener('change', redraw);
@@ -66,9 +67,9 @@ export function createStage(scene, canvas, svg, onToggle, onOrbit) {
       const { min, max } = mesh.geometry.boundingBox;
       include(min, max, mesh.matrixWorld);
     }
-    if (measures) include(new T.Vector3(), new T.Vector3(...scene.size));
+    if (measures) include(measureStart, measureEnd);
     const extent = bounds.getSize(new T.Vector3());
-    const pad = measures ? (width < 600 ? 52 : 70) : 0;
+    const pad = measures ? (width < 600 ? 52 : 70) + (labels[2].note ? 6 : 0) : 0;
     const space = (n, factor) => Math.min(n * factor, Math.max(n * 0.36, n - 2 * pad));
     const zoom = Math.min(space(width, width < 600 ? 0.88 : 0.82) / extent.x, space(height, 0.91) / extent.y);
     controls.minZoom = zoom * 0.32;

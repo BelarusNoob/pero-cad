@@ -10,8 +10,9 @@ import { parseSpec, type ApprovalSpec } from '../../../../scripts/approval3d/geo
 import { sizeLabels } from '../../../../scripts/approval3d/viewer-dimensions.mjs';
 import { WebError } from './types.js';
 import { analogs } from './approval3d-ai-analogs.js';
-import { compactInstructions, compactSpec, checkFeatures } from './approval3d-ai-compact.js';
-import { compactDepths, frontPlane } from './approval3d-ai-depth.js';
+import { compactInstructions, compactSpec, checkFeatures, checkSupportedShape } from './approval3d-ai-compact.js';
+import { correctionFor, normalizeObservation } from './approval3d-ai-correction.js';
+import { compactDepths, frontPlane, measurementText } from './approval3d-ai-depth.js';
 import { changeMaterials, checkResizeMotions, exactTint, finishInstructions, finishTargets, recolorOnly } from './approval3d-ai-edit.js';
 import { checkImportLimits, checkSceneLimits, maxSpecBytes } from './approval3d-ai-limits.js';
 
@@ -92,6 +93,7 @@ const axes = ['width', 'height', 'depth'] as const;
 const captions = { width: 'ширина', height: 'высота', depth: 'глубина' };
 
 function measuredSizes(instruction: string, previous?: WebApprovalSpec, fast = false) {
+  if (fast) instruction = measurementText(instruction, previous?.name);
   const sizes = userEnvelope(instruction);
   const depths = fast ? compactDepths(instruction, sizes.depth) : {};
   const newDepth = Object.keys(depths).length > 0;
@@ -157,7 +159,17 @@ function unavailable(error: unknown) {
 // Диагностику с идентификаторами получает модель для исправления, пользователю показываем только безопасную причину.
 function invalidModel(reason: string, singleFront: boolean, compact: boolean) {
   if (singleFront) return 'Не удалось изменить отделку одного фасада. Уточните, какой фасад выбрать.';
-  if (compact && reason === 'features_mismatch') return 'Проверьте число и открывание ящиков и створок, наличие ручек и опор.';
+  if (reason === 'features_mismatch') return 'Проверьте число и открывание ящиков и створок, наличие ручек и опор.';
+  if (reason === 'worktop_mismatch') return 'Форма столешницы не соответствует заданию. Уточните положение возврата.';
+  if (reason === 'front_color_mismatch') return 'Не удалось назначить заданный цвет всем фасадам.';
+  if (compact && (reason === 'wood_invalid' || /Проверьте поле (?:wood|colors)/u.test(reason)))
+    return 'Не удалось определить отделку. Уточните, на каких деталях видна фактура дерева.';
+  if (compact && (reason === 'bevel_invalid' || /Проверьте поле desk\.(?:bevel|outerBevel)/u.test(reason)))
+    return 'Не удалось определить длину скоса столешницы. Уточните её в миллиметрах.';
+  if (compact && (reason === 'desk_conflict' || /поле desk|параметры стола/iu.test(reason)))
+    return 'Уточните, является ли корпус отдельным изделием или частью стола.';
+  if (compact && /Проверьте поле bands/u.test(reason))
+    return 'Не удалось определить расположение секций. Уточните число ящиков, дверей и открытых ниш.';
   if (compact && /глубин|фасад.*замер/iu.test(reason)) return 'Уточните глубину до фасадов и полную глубину с ручками. Замеры расходятся с моделью.';
   if (/движения исходной модели/iu.test(reason)) return 'При изменении габаритов не удалось сохранить открывание ящиков и створок.';
   if (/пересечен/iu.test(reason)) return 'В модели остались пересечения деталей. Проверьте размеры и расположение фасадов.';
@@ -216,6 +228,7 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
   const prior = current?.spec;
   const fast = process.env.PERO_APPROVAL3D_COMPACT === '1';
   const compact = fast && !current && images.length > 0;
+  if (compact || (fast && current)) checkSupportedShape(instruction);
   const measurements = measuredSizes(instruction, prior, fast);
   const { sizes, overallDepth, frontDepth, hasMeasurement } = measurements;
   const strictFinish = fast && !!current?.scene.parts.some(p => p.id.endsWith('.face') && !p.role);
@@ -225,12 +238,12 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
   const recolor = !!targets && recolorOnly(instruction, strictFinish);
   const finish = (source: ReturnType<typeof checkApproval>, patch: unknown) => {
     const changed = checkApproval(changeMaterials(source, patch, { targets, recolor, includeDecor: strictFinish }));
-    if (strictFinish && targets && recolor) {
+    if (strictFinish && targets) {
       const front = targets[0];
       const updated = changed.scene.parts.find(p => p.id === front.id)!;
       const color = changed.scene.materials[updated.material].color.toLowerCase();
       const hex = instruction.toLowerCase().match(/#[a-f0-9]{6}(?![\p{L}\d])/gu);
-      if (color === source.scene.materials[front.material].color.toLowerCase())
+      if (recolor && color === source.scene.materials[front.material].color.toLowerCase())
         throw new WebError(422, 'Цвет фасада остался прежним. Уточните новый оттенок.');
       if (hex?.length === 1 && hex[0] !== color)
         throw new WebError(422, 'Цвет фасада не соответствует заданному оттенку.');
@@ -267,7 +280,8 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
   if (examples) content.push({ type: 'text', text: 'Аналоги PERO для гипотез о скрытом наполнении. Не копируй их размеры, проверь видимые детали по фото.\n' + JSON.stringify(examples) });
   const system = targets ? finishInstructions : compact ? compactInstructions : instructions;
   const operation = targets ? 'approval3d_finish' : compact ? 'approval3d_perceive' : 'approval3d_design';
-  const messages: unknown[] = [{ role: 'system', content: system }, { role: 'user', content }];
+  let messages: unknown[] = [{ role: 'system', content: system }, { role: 'user', content }];
+  let correction: ReturnType<typeof correctionFor>;
   let failure = '';
   for (let attempt = 1; attempt <= 3; attempt++) {
     let response: ProviderMessage | undefined;
@@ -276,6 +290,7 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
     let result: ReturnType<typeof checkApproval> | undefined;
     const validate = (message: ProviderMessage) => {
       if (signal.aborted || Date.now() >= deadline) return false;
+      let observation: unknown;
       response = message;
       candidate = undefined;
       result = undefined;
@@ -284,7 +299,8 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
         if (Buffer.byteLength(message.content) > maxSpecBytes) throw new Error('Ответ превышает лимит 512 КиБ.');
         const value = parseProviderJson(message.content);
         if (compact) {
-          const next = checkApproval(annotate(compactSpec(value, sizes, overallDepth, frontDepth), measurements));
+          observation = attempt === 2 && correction ? correction.apply(value) : normalizeObservation(value);
+          const next = checkApproval(annotate(compactSpec(observation, instruction, sizes, overallDepth, frontDepth), measurements));
           checkFeatures(next.scene, instruction);
           result = next;
           return true;
@@ -297,10 +313,14 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
         } else if (current && hasMeasurement) throw new Error('Для проверки нового габарита нужен полный spec. Пересчитай все зависимые детали.');
         else if (current) result = finish(current, value);
         else throw new Error('Ожидается объект с единственным полем spec.');
+        if (fast && current && !targets) checkFeatures(result.scene, instruction, current.scene);
         return true;
       } catch (error) {
+        result = undefined;
         failure = error instanceof Error && !(error instanceof SyntaxError)
           ? error.message.slice(0, 500) : 'Ожидается один корректный объект JSON.';
+        if (compact && attempt === 1 && (message.content?.length ?? 0) < 16_000)
+          correction = correctionFor(observation, failure);
         return false;
       }
     };
@@ -316,6 +336,10 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
     }
     assertActive();
     if (result) return result;
+    if (compact && attempt === 1 && correction) {
+      messages = [{ role: 'system', content: correction.prompt }, { role: 'user', content }];
+      continue;
+    }
     if (compact || (fast && targets)) break;
     if (candidate) messages.push({ role: 'assistant', content: candidate });
     messages.push({ role: 'user', content: 'Проверка модели выявила ошибки. Исправь их, сохрани остальные детали и верни JSON.\n' + failure });

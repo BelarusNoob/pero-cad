@@ -7,16 +7,30 @@ type Depths = { frontDepth?: number; overallDepth?: number; bodyDepth?: number }
 const front = /до\s+(?:(?:(?:наружн\p{L}*|лицев\p{L}*)\s+)?плоскости\s+)?(?:закрыт\p{L}*\s+)?фасад(?:ов|а)(?!\p{L})/iu;
 const conflict = () => new WebError(422, 'Уточните глубину до фасадов, без ручек и по крайним точкам с ручками. Замеры расходятся.');
 
+// В описании стола тумба является отдельным узлом. Её замеры не задают габарит стола.
+export function measurementText(text: string, previousName = '') {
+  if (!/(?<!\p{L})стол(?:а|у|ом|е|ы)?(?!\p{L})/iu.test(text + ' ' + previousName)) return text;
+  // userEnvelope распознаёт одну тройку на строку. Числа, единицы и порядок осей оставляем общему парсеру.
+  return text.replace(/(?<!\p{L})стол(?=\s*[:—-]?\s*[швгwhd]?\s*\d+(?:[.,]\d+)?\s*[xх×])/giu, 'Габарит стола')
+    .replace(/(?<!\p{L})(?:столешниц|царг|тумб|опор|полк|ножк)\p{L}*(?=\s*[:—-]?\s*[швгwhd]?\s*\d+(?:[.,]\d+)?\s*[xх×])/giu, 'деталь')
+    .replace(/[.;,](?!\d)\s*(?=[^.;,\n]*\d\s*[xх×]\s*[швгwhd]?\s*\d)/giu, '\n')
+    .replace(/((?:ширин|высот|глубин|размер|габарит)\p{L}*\s+)(?:левой\s+|правой\s+)?тумбы(?!\p{L})/giu, '$1детали')
+    .replace(/((?:ширин|высот|глубин|размер|габарит)\p{L}*\s+)(?:письменного\s+|рабочего\s+|обеденного\s+)?стола(?!\p{L})/giu, '$1изделия');
+}
+
 // В перечислении замеров слово «глубина» часто указано лишь перед первым числом.
 export function compactDepths(text: string, fallback?: number) {
   const values: Depths = {};
-  const phrases = text.split(/[;!?\n]|[.,](?!\d)|\s+(?:и|а)\s+(?=(?:до|с|без|глубин|полн|общ))/iu);
+  const phrases = text.split(/[;!?\n]|[.,](?!\d)|\s+(?:и|а)\s+(?=(?:до|с|без|глубин|полн|общ|\d))/iu);
   for (const phrase of phrases) {
     const toFront = front.test(phrase);
     let normalized = phrase.trim().replace(front, 'без учёта ручек')
       .replace(/без\s+(?:выступающ\p{L}*\s+)?ручек/giu, 'без учёта ручек');
-    if ((toFront || /глубин/iu.test(text)) && /^(?:с|без|включая)\s+/iu.test(normalized))
-      normalized = 'Глубина ' + normalized;
+    if (toFront || /глубин/iu.test(text)) {
+      normalized = normalized.replace(/^(?:полная|общая)\s*(?=[:=—-]?\s*\d)/iu, 'Глубина ');
+      if (/^(?:с|без|включая)\s+|^\d+(?:[.,]\d+)?\s*(?:мм|см|м)?\s+(?:с|без|включая)\s+/iu.test(normalized))
+        normalized = 'Глубина ' + normalized;
+    }
     const depth = userEnvelope(normalized).depth;
     if (depth === undefined) continue;
     const key = toFront ? 'frontDepth' : statedCaseworkDepthDatum(normalized) === 'closed-panels' ? 'bodyDepth' : 'overallDepth';
