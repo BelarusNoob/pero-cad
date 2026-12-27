@@ -1,0 +1,287 @@
+// Синхронный снимок. Сериализацию и номер запроса предоставляет локальный исполнитель.
+(function (config) {
+    "use strict";
+    var result = {schema: 2, capture: config[2], request_id: batchRequest.request_id, units: "mm",
+        tree_complete: true, uid_complete: true, object_count: 0, panel_count: 0,
+        hole_owner_count: 0, hole_count: 0, butt_count: 0, cut_count: 0,
+        compound_fastener_count: 0, classes: {}, objects: [], issues: [],
+        evidence: {physical_removal_verified: false, target_panel_verified: false,
+            drill_mode: "native_code", paths: "snapshot_only", counts: "readable_records",
+            classes: "observed_capabilities", geometry_verified: false}};
+    var row = result, seen = {}, ancestors = [], contourStack = [];
+    function norm(s) { return s.replace(/\\/g, "/").toLowerCase(); }
+    function matches() {
+        var current = Action.ModelFilename;
+        return typeof current === "string" && current.length > 0 && norm(current) === norm(config[0]);
+    }
+    function issue(path, reason) {
+        row.issues.push([path, reason]);
+        return null;
+    }
+    function read(obj, key, path, mode) {
+        try {
+            var value = obj[key];
+            if (mode === "cast" && typeof value === "function") value = obj[key]();
+            if (value === null && mode === "cast") return null;
+            if (value === undefined || value === null) return issue(path, "unavailable");
+            return value;
+        } catch (e) { return issue(path, "read_error"); }
+    }
+    function check(v, path, kind) {
+        if (v === null) return null;
+        if (typeof v === "number" && !isFinite(v)) return issue(path, "non_finite");
+        if (kind === "uid") {
+            if (typeof v === "string" && v.length) return v;
+            if (typeof v === "number" && Math.abs(v) <= 9007199254740991 && v % 1 === 0) return v;
+        } else if (kind === "count") {
+            if (typeof v === "number" && v >= 0 && v <= 1000000 && v % 1 === 0) return v;
+        } else if (kind === "scalar") {
+            if (typeof v === "number" || typeof v === "string" || typeof v === "boolean") return v;
+        } else if (typeof v === kind) return v;
+        return issue(path, "invalid_" + kind);
+    }
+    function field(o, key, path, kind) {
+        return check(read(o, key, path + key), path + key, kind || "number");
+    }
+    function vector(v, path, dim) {
+        if (v === null) return null;
+        try {
+            var a = dim === 2 ? [v.x, v.y] : [v.x, v.y, v.z];
+            for (var i = 0; i < a.length; i++) {
+                if (typeof a[i] !== "number" || !isFinite(a[i])) return issue(path, "invalid_vector");
+            }
+            return a;
+        } catch (e) { return issue(path, "read_error"); }
+    }
+    function point(o, key, path, dim) {
+        return vector(read(o, key, path + key), path + key, dim);
+    }
+    function transform(o, input, normal, path) {
+        var method = normal ? "NToGlobal" : "ToGlobal";
+        try {
+            if (typeof o[method] !== "function") return issue(path + method, "unavailable");
+            var v = input instanceof Array ? NewVector(input[0], input[1], input[2]) : input;
+            return vector(o[method](v), path + method, 3);
+        } catch (e) { return issue(path + method, "read_error"); }
+    }
+    function frame(o) {
+        return {origin_global: transform(o, [0,0,0], false, "origin."),
+            x_global: transform(o, [1,0,0], true, "x."),
+            y_global: transform(o, [0,1,0], true, "y."),
+            z_global: transform(o, [0,0,1], true, "z.")};
+    }
+    function indexed(list, key, i, path) {
+        var item = null;
+        if (key) {
+            try { item = list[key][i]; } catch (e) { item = null; }
+            if (item) return item;
+        }
+        try { item = list[i]; } catch (e2) { return issue(path, "read_error"); }
+        return item || issue(path, "unavailable");
+    }
+    function collect(list, key, path, callback) {
+        if (!list) return null;
+        var n = field(list, "Count", path + ".", "count");
+        if (n === null) return null;
+        var values = [];
+        for (var i = 0; i < n; i++) {
+            var name = path + "[" + i + "]", v = indexed(list, key, i, name);
+            values.push(v ? callback(v, i, name + ".") : null);
+        }
+        return values;
+    }
+    function hole(o, h, i, path) {
+        var p = read(h, "Position", path + "Position"), d = read(h, "Direction", path + "Direction");
+        var lp = vector(p, path + "Position"), ld = vector(d, path + "Direction");
+        if (ld && ld[0] === 0 && ld[1] === 0 && ld[2] === 0) issue(path + "Direction", "zero_vector");
+        result.hole_count++;
+        return {index: i, owner_uid: row.uid, owner_path: row.path,
+            position_local: lp, direction_local: ld,
+            position_global: lp ? transform(o, p, false, path) : null,
+            direction_global: ld ? transform(o, d, true, path) : null,
+            diameter: field(h, "Diameter", path), depth: field(h, "Depth", path),
+            drill_mode_code: field(h, "DrillMode", path)};
+    }
+    function call(o, key, path) {
+        try {
+            if (typeof o[key] !== "function") return issue(path + key, "unavailable");
+            var v = o[key]();
+            if (v === undefined || v === null) return issue(path + key, "unavailable");
+            return v;
+        } catch (e) { return issue(path + key, "read_error"); }
+    }
+    function element(e, i, path) {
+        var part = {index: i, length: check(call(e, "ObjLength", path), path + "ObjLength", "number")};
+        var kinds = ["Line", "Arc", "Circle", "Ellipse", "List"];
+        for (var j = 0; j < kinds.length; j++) {
+            var k = kinds[j];
+            if (call(e, "Is" + k, path) !== true) continue;
+            part.kind = k.toLowerCase();
+            var v = call(e, "As" + k, path) || e;
+            if (k === "List") part.contour = contour(v, path + "AsList");
+            if (k === "Line" || k === "Arc") {
+                part.start = point(v, "Pos1", path, 2);
+                part.end = point(v, "Pos2", path, 2);
+            }
+            if (k === "Circle" || k === "Ellipse" || k === "Arc") {
+                part.center = point(v, "Center", path, 2);
+                part.dir = field(v, k === "Arc" ? "ArcDir" : "Dir", path, "boolean");
+            }
+            if (k === "Circle") part.radius = field(v, "CirRadius", path);
+            if (k === "Ellipse") {
+                part.major_radius = field(v, "MajorRadius", path);
+                part.minor_radius = field(v, "MinorRadius", path);
+                part.angle = field(v, "MajorAxisAngle", path);
+            }
+            return part;
+        }
+        part.kind = issue(path + "ElType", "unclassified");
+        part.type_code = field(e, "ElType", path, "scalar");
+        return part;
+    }
+    function contains(stack, obj) {
+        for (var j = 0; j < stack.length; j++) if (stack[j] === obj) return true;
+        return false;
+    }
+    function contour(c, path) {
+        if (!c) return null;
+        if (contourStack.length > 64 || contains(contourStack, c)) return issue(path, "cycle");
+        contourStack.push(c);
+        var parts = collect(c, "Objects", path, element);
+        var value = {elements: parts};
+        if (parts && parts.length) {
+            value.min = point(c, "Min", path + ".", 2);
+            value.max = point(c, "Max", path + ".", 2);
+            value.width = field(c, "Width", path + ".");
+            value.height = field(c, "Height", path + ".");
+        }
+        contourStack.pop();
+        return value;
+    }
+    function cut(c, i, path) {
+        result.cut_count++;
+        var owner = read(c, "Panel", path + "Panel");
+        var ownerUid = owner ? field(owner, "UID", path + "Panel.", "uid") : null;
+        if (ownerUid !== null && ownerUid !== row.uid) issue(path + "Panel.UID", "owner_mismatch");
+        return {index: i, panel_uid: ownerUid, name: field(c, "Name", path, "string"),
+            sign: field(c, "Sign", path, "scalar"), cut_type_code: field(c, "CutType", path),
+            cut_mode_code: field(c, "CutMode", path), thickness_parameter: field(c, "Thickness", path),
+            profile: contour(read(c, "Contour", path + "Contour"), path + "Contour"),
+            trajectory: contour(read(c, "Trajectory", path + "Trajectory"), path + "Trajectory")};
+    }
+    function butt(b, i, path) {
+        result.butt_count++;
+        var ix = field(b, "ElemIndex", path, "count");
+        var segments = row.contour && row.contour.elements;
+        if (ix !== null && (!segments || !segments[ix])) issue(path + "ElemIndex", "unresolved");
+        return {index: i, elem_index: ix, material: field(b, "Material", path, "string"),
+            thickness: field(b, "Thickness", path), width: field(b, "Width", path),
+            clip_panel: field(b, "ClipPanel", path, "boolean"), sign: field(b, "Sign", path, "scalar"),
+            allowance: field(b, "Allowance", path), overhung: field(b, "Overhung", path),
+            cut_index: field(b, "CutIndex", path)};
+    }
+    function panelData(p) {
+        result.panel_count++;
+        row.thickness = field(p, "Thickness", "");
+        row.bent = field(p, "Bent", "", "boolean");
+        row.contour = contour(read(p, "Contour", "Contour"), "Contour");
+        if (row.bent) {
+            row.bent_direction = field(p, "BentDirection", "");
+            row.bent_contour = contour(read(p, "BentContour", "BentContour"), "BentContour");
+        }
+        row.cuts = collect(read(p, "Cuts", "Cuts"), "Cuts", "Cuts", cut);
+        row.butts = collect(read(p, "Butts", "Butts"), "Butts", "Butts", butt);
+    }
+    function summarize(r) {
+        var group = result.classes[r.type];
+        if (!group) group = result.classes[r.type] = {count: 0, field_issues: {}};
+        group.count++;
+        for (var i = 0; i < r.issues.length; i++) {
+            var a = r.issues[i];
+            var key = a[0].replace(/\[[0-9]+\]/g, "[]") + "/" + a[1];
+            group.field_issues[key] = (group.field_issues[key] || 0) + 1;
+        }
+    }
+    function visit(o, parent, path) {
+        var saved = row;
+        row = {path: path, parent_path: parent === result ? null : parent.path,
+            parent_uid: parent === result ? null : parent.uid, issues: []};
+        row.uid = field(o, "UID", "", "uid");
+        if (row.uid === null) result.uid_complete = false;
+        else {
+            var uidKey = "$" + String(row.uid);
+            if (seen[uidKey]) {
+                result.uid_complete = false;
+                issue("UID", "duplicate");
+            }
+            seen[uidKey] = true;
+        }
+        if (parent !== result) {
+            var owner = read(o, "Owner", "Owner");
+            row.native_parent_uid = owner ? field(owner, "UID", "Owner.", "uid") : null;
+            if (row.native_parent_uid !== null && row.native_parent_uid !== parent.uid) {
+                result.uid_complete = false;
+                issue("Owner.UID", "owner_mismatch");
+            }
+        }
+        row.name = field(o, "Name", "", "string");
+        row.art_pos = field(o, "ArtPos", "", "scalar");
+        row.is_list = field(o, "List", "", "boolean");
+        var p = read(o, "AsPanel", "AsPanel", "cast");
+        if (row.is_list !== false) {
+            row.is_fastener = field(o, "IsFastener", "", "boolean");
+            if (row.is_fastener === true) result.compound_fastener_count++;
+        }
+        row.position = point(o, "Position", "", 3);
+        row.bounds = {min: point(o, "GabMin", "", 3), max: point(o, "GabMax", "", 3)};
+        row.frame = frame(o);
+        row.material = field(p || o, "MaterialName", "", "string");
+        row.holes = collect(read(o, "Holes", "Holes"), "Items", "Holes", function (v, i, name) {
+            return hole(o, v, i, name);
+        });
+        row.type = p ? "panel" : row.is_fastener === true ? "compound_fastener" :
+            row.is_list === true ? "list" : row.holes && row.holes.length ? "hole_owner" : "object";
+        if (row.holes && row.holes.length) result.hole_owner_count++;
+        if (p) panelData(p);
+        result.objects.push(row);
+        result.object_count++;
+        if (row.is_list !== false) {
+            var list = read(o, "AsList", "AsList", "cast");
+            if (list) walk(list, row);
+            else { issue("AsList", "unresolved"); result.tree_complete = false; }
+        }
+        summarize(row);
+        row = saved;
+    }
+    function walk(list, parent) {
+        if (ancestors.length > 64 || contains(ancestors, list)) { result.tree_complete = false; issue("AsList", "cycle"); return; }
+        var n = field(list, "Count", "", "count");
+        if (parent === result) result.root_count = n;
+        else parent.child_count = n;
+        if (n === null) { result.tree_complete = false; return; }
+        if (n === 0) return;
+        var objects = read(list, "Objects", "Objects");
+        if (!objects) { result.tree_complete = false; return; }
+        ancestors.push(list);
+        for (var i = 0; i < n; i++) {
+            if (result.object_count >= 10000) throw new Error("Object limit");
+            var obj = read(objects, i, "Objects[" + i + "]");
+            if (!obj) { result.tree_complete = false; continue; }
+            visit(obj, parent, parent === result ? String(i) : parent.path + "/" + i);
+        }
+        ancestors.pop();
+    }
+    function snapshot() {
+        if (!matches()) return {ok:false, error:"model_mismatch", request_id:batchRequest.request_id};
+        walk(Model, result);
+        if (!matches()) return {ok:false, error:"model_changed", request_id:batchRequest.request_id};
+        result.model_filename = config[0];
+        result.ok = result.tree_complete && result.uid_complete;
+        result.ok_scope = "tree_enumeration_and_uid_only";
+        result.field_coverage = "see_per_class_and_per_object_issues";
+        return result;
+    }
+    if (system.fileExists(config[1])) throw new Error("Output already exists");
+    var report = snapshot();
+    system.writeTextFile(config[1], batchStringify(report));
+}(__CONFIG__));
