@@ -1,0 +1,180 @@
+import * as T from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { lightStudio, partFactory } from './viewer-materials.mjs';
+import { drawDimensions, sizeLabels } from './viewer-dimensions.mjs';
+
+export function createStage(scene, canvas, svg, onToggle, onOrbit) {
+  const context = canvas.getContext('webgl2', { alpha: true, antialias: true });
+  if (!context) return null;
+  const renderer = new T.WebGLRenderer({ canvas, context, alpha: true, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const world = new T.Scene();
+  const model = new T.Group();
+  world.add(model);
+  const groups = new Map();
+  for (const motion of scene.motions) {
+    const group = new T.Group();
+    if (motion.kind === 'hinge') group.position.fromArray(motion.pivot);
+    model.add(group);
+    groups.set(motion.id, { motion, group, at: 0, target: 0 });
+  }
+  const makePart = partFactory(scene.materials);
+  const meshes = scene.parts.map(part => {
+    const mesh = makePart(part);
+    const parent = groups.get(part.motion)?.group ?? model;
+    mesh.position.sub(parent.position);
+    parent.add(mesh);
+    mesh.geometry.computeBoundingBox();
+    return mesh;
+  });
+  const cleanLights = lightStudio(renderer, world, model, scene.size);
+  const span = Math.max(...scene.size);
+  const camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, span * 30);
+  const controls = new OrbitControls(camera, canvas);
+  controls.minPolarAngle = 0.01;
+  controls.maxPolarAngle = Math.PI - 0.01;
+  controls.zoomSpeed = 1.1;
+  controls.rotateSpeed = 0.76;
+  const labels = sizeLabels(scene);
+  let width, height, measures = false, frame = 0, animation = 0;
+
+  function redraw() {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      renderer.render(world, camera);
+      if (measures) drawDimensions(svg, camera, scene.size, labels, width, height);
+    });
+  }
+  controls.addEventListener('change', redraw);
+
+  // Проецируем углы отдельных деталей, включая повёрнутые створки и выдвинутые короба.
+  // Единый охватывающий параллелепипед оставил бы много пустого места по краям.
+  function fit() {
+    const bounds = new T.Box3();
+    const inverse = camera.quaternion.clone().invert();
+    const point = new T.Vector3();
+    model.updateMatrixWorld(true);
+    function include(min, max, matrix) {
+      for (let i = 0; i < 8; i++) {
+        point.set(i & 1 ? min.x : max.x, i & 2 ? min.y : max.y, i & 4 ? min.z : max.z);
+        if (matrix) point.applyMatrix4(matrix);
+        bounds.expandByPoint(point.applyQuaternion(inverse));
+      }
+    }
+    for (const mesh of meshes) {
+      const { min, max } = mesh.geometry.boundingBox;
+      include(min, max, mesh.matrixWorld);
+    }
+    if (measures) include(new T.Vector3(), new T.Vector3(...scene.size));
+    const extent = bounds.getSize(new T.Vector3());
+    const pad = measures ? (width < 600 ? 52 : 70) : 0;
+    const space = (n, factor) => Math.min(n * factor, Math.max(n * 0.36, n - 2 * pad));
+    const zoom = Math.min(space(width, width < 600 ? 0.88 : 0.82) / extent.x, space(height, 0.91) / extent.y);
+    controls.minZoom = zoom * 0.32;
+    controls.maxZoom = zoom * 12;
+    camera.zoom = zoom;
+    camera.updateProjectionMatrix();
+    bounds.getCenter(controls.target).applyQuaternion(camera.quaternion);
+    camera.position.set(0, 0, span * 5).applyQuaternion(camera.quaternion).add(controls.target);
+    controls.update();
+    redraw();
+  }
+  function preset(front) {
+    const elevated = scene.view?.elevation ?? (scene.size[0] > scene.size[1] * 1.75 ? 0.39 : 0.29);
+    const azimuth = scene.view?.azimuth ?? 0.55;
+    camera.position.setFromSphericalCoords(span * 5, Math.PI / 2 - (front ? 0 : elevated), front ? 0 : azimuth);
+    camera.lookAt(0, 0, 0);
+    fit();
+  }
+  function resize() {
+    width = Math.max(1, canvas.clientWidth);
+    height = Math.max(1, canvas.clientHeight);
+    renderer.setSize(width, height, false);
+    Object.assign(camera, { left: -width / 2, right: width / 2, top: height / 2, bottom: -height / 2 });
+    fit();
+  }
+  resize();
+  preset(false);
+  const observer = new ResizeObserver(resize);
+  observer.observe(canvas);
+
+  function open(ids) {
+    cancelAnimationFrame(animation);
+    const start = performance.now();
+    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 490;
+    for (const state of groups.values()) {
+      state.from = state.at;
+      state.target = Number(ids.has(state.motion.id));
+    }
+    function step(now) {
+      const t = duration ? T.MathUtils.clamp((now - start) / duration, 0, 1) : 1;
+      for (const state of groups.values()) {
+        const { group, motion } = state;
+        state.at = T.MathUtils.lerp(state.from, state.target, t * t * (3 - 2 * t));
+        if (motion.kind === 'hinge') group.rotation.y = motion.angle * state.at;
+        else group.position.fromArray(motion.delta).multiplyScalar(state.at);
+      }
+      fit();
+      if (t < 1) animation = requestAnimationFrame(step);
+    }
+    step(start);
+  }
+
+  const ray = new T.Raycaster();
+  const pointer = new T.Vector2();
+  function pick(e) {
+    const rect = canvas.getBoundingClientRect();
+    pointer.set((e.clientX - rect.left) / rect.width * 2 - 1, 1 - (e.clientY - rect.top) / rect.height * 2);
+    ray.setFromCamera(pointer, camera);
+    return ray.intersectObjects(meshes, false)[0]?.object.userData.motion;
+  }
+  let down;
+  canvas.onpointerdown = e => {
+    down = e.isPrimary && e.button === 0 ? new T.Vector2(e.clientX, e.clientY) : null;
+  };
+  canvas.onpointercancel = () => { down = null; };
+  canvas.onpointermove = e => {
+    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) {
+      down = null;
+      onOrbit();
+    }
+    canvas.style.cursor = e.buttons ? 'grabbing' : pick(e) ? 'pointer' : 'grab';
+  };
+  canvas.onpointerup = e => {
+    const motion = down && pick(e);
+    down = null;
+    canvas.style.cursor = motion ? 'pointer' : 'grab';
+    if (motion) onToggle(motion);
+  };
+
+  return {
+    preset, fit, open,
+    measure(value) {
+      measures = value;
+      if (!measures) svg.replaceChildren();
+      fit();
+    },
+    zoom(factor) {
+      camera.zoom = T.MathUtils.clamp(camera.zoom * factor, controls.minZoom, controls.maxZoom);
+      camera.updateProjectionMatrix();
+      redraw();
+    },
+    dispose() {
+      cancelAnimationFrame(animation);
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      controls.dispose();
+      cleanLights();
+      const materials = new Set(), maps = new Set();
+      world.traverse(mesh => {
+        if (!mesh.isMesh) return;
+        mesh.geometry.dispose();
+        materials.add(mesh.material);
+        if (mesh.material.map) maps.add(mesh.material.map);
+      });
+      for (const asset of [...maps, ...materials]) asset.dispose();
+      renderer.dispose();
+    },
+  };
+}
