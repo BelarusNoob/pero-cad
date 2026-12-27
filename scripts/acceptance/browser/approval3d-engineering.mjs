@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { makeWorkshopB3dFixture } from '../fixtures/workshop-b3d.mjs';
 import { compile, inspect } from '../../approval3d/geometry.mjs';
+import { controlDimensions, verifyControls, verifyNoControls, verifyOffline } from './approval3d-controls.mjs';
 import { verifySketch } from './approval3d-sketch.mjs';
 
 const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, 'screenshots-dir': { type: 'string' } } });
@@ -36,6 +37,7 @@ function model(revision) {
     questions: [], assumptions: [],
   });
   if (!first) for (const part of scene.parts) part.radius ??= 0;
+  if (!first) scene.controlDimensions = controlDimensions(scene);
   return { ...revision, scene, actual: { ...measurements, width } };
 }
 
@@ -107,9 +109,12 @@ try {
     }
     if (!pathname.startsWith('/api/')) return route.continue();
     if (pathname === '/api/web/session') return route.fulfill({ json: { authenticated: true, demoAvailable: false } });
-    if (pathname === '/api/web/approval3d/guest') return route.fulfill({ json: {
-      name: project.name, number: 1, scene: model(revisions[0]).scene, comments: [],
-    } });
+    if (pathname === '/api/web/approval3d/guest') {
+      // Даже при ошибочной выдаче внутренних данных просмотр гостя не должен раскрывать замеры.
+      const { scene } = model(revisions[0]);
+      scene.controlDimensions = controlDimensions(scene);
+      return route.fulfill({ json: { name: project.name, number: 1, scene, comments: [] } });
+    }
     if (pathname === '/api/web/approval3d/guest/comments') return route.fulfill({ json: { comments: [] } });
     if (pathname === '/api/web/approval3d/projects') return route.fulfill({ json: { projects: [project] } });
     if (pathname === endpoint) {
@@ -186,11 +191,14 @@ try {
     await shot(name + '-' + width);
   }
 
+  await verifyControls(page, shot);
   const scenario = { page, dialog, endpoint: target.origin + endpoint, verifyLayout };
   await openDecision();
   await verifySketch({ ...scenario, revision: model(revisions[1]), close });
   await picker.selectOption(revisions[0].id);
   await page.getByText('Правка создаст новую редакцию на основе выбранной.').waitFor();
+  await verifyNoControls(page);
+  await shot('controls-legacy');
   const message = page.getByRole('textbox', { name: 'Сообщение' });
   await message.fill('Увеличь ширину до 1800 мм');
   await openDecision();
@@ -390,6 +398,9 @@ try {
 
   await picker.selectOption(revisions[1].id);
   await page.getByText('Правка создаст новую редакцию на основе выбранной.').waitFor({ state: 'hidden' });
+  const restored = button('Контрольные размеры');
+  await restored.waitFor();
+  assert.equal(await restored.getAttribute('aria-pressed'), 'false');
   await openDecision();
   assert.match(await dialog.innerText(), /Редакция 2/);
   assert.match(await dialog.innerText(), /1300 мм/);
@@ -544,7 +555,7 @@ try {
   await page.goto(target.origin + '/#approval3d=' + 'a'.repeat(43));
   await page.getByText('Редакция 1', { exact: true }).waitFor();
   await button('Отправить комментарий').waitFor();
-  await page.getByLabel('Трёхмерная модель').waitFor();
+  await verifyNoControls(page);
   await button('Размеры').click();
   await page.getByText('Ширина ≈1204 мм').waitFor();
   await button('Размеры').click();
@@ -558,7 +569,8 @@ try {
   for (const key of keys) assert.match(key, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
   assert.equal(jobs, 2);
   assert.deepEqual(errors, []);
-  console.log('Проверены редакции, эскизы B3D, доступ гостя, черновик, эталон, задание, локальный отчёт, отзыв и восстановление ввода после сбоя.');
+  await verifyOffline(browser, model(revisions[1]).scene, output);
+  console.log('Проверены редакции, контрольные размеры на сайте и в автономном HTML, эскизы B3D, доступ гостя, черновик, эталон, задание, локальный отчёт, отзыв и восстановление ввода после сбоя.');
 } finally {
   await browser.close();
 }

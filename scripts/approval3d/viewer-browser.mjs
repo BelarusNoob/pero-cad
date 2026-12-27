@@ -1,5 +1,6 @@
 import { createStage } from './viewer-stage.mjs';
 import { sizeLabels } from './viewer-dimensions.mjs';
+import { mountControlPanel } from './viewer-control-panel.mjs';
 import './viewer.css';
 
 const icons = {
@@ -7,6 +8,10 @@ const icons = {
   home: 'm12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10',
   front: 'M3 4h18v16H3z M12 4v16 M9 11v2 M15 11v2',
   measure: 'M2 5v14 M22 5v14 M2 12h20 M6 8l-4 4 4 4 M18 8l4 4-4 4',
+  control: 'M3 15 15 3l6 6L9 21z M7 11l3 3 M11 7l2 2',
+  previous: 'm15 6-6 6 6 6',
+  next: 'm9 6 6 6-6 6',
+  dismiss: 'M6 6l12 12 M18 6 6 18',
   open: 'M5 5h14v14H5z M12 5v14 M8 3 2 1v22l6-2 M16 3l6-2v22l-6-2',
   list: 'm6 15 6-6 6 6',
   plus: 'M5 12h14 M12 5v14',
@@ -15,10 +20,10 @@ const icons = {
   close: 'M6 6l12 12 M18 6 6 18',
 };
 
-function button(key, title, iconOnly = false) {
+function button(key, title, iconOnly = false, caption = title) {
   return `<button type="button" data-tool="${key}" aria-label="${title}" title="${title}">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[key]}"/></svg>
-    ${iconOnly ? '' : `<span>${title}</span>`}</button>`;
+    ${iconOnly ? '' : `<span>${caption}</span>`}</button>`;
 }
 
 function draft(dialog, scene, labels) {
@@ -120,12 +125,20 @@ export function renderViewer(scene, element, { guest = false } = {}) {
   tool('plus').onclick = () => stage.zoom(1.25);
   tool('minus').onclick = () => stage.zoom(0.8);
   tool('fit').onclick = stage.fit;
+  const panel = !guest && scene.controlDimensions !== undefined
+    ? mountControlPanel(scene, root, button, stage, () => {
+      showList(false);
+      opened.clear();
+      syncButtons();
+      pressed('measure', false);
+    }) : null;
   pressed('measure', false);
   function measure(value) {
     pressed('measure', value);
     stage.measure(value);
   }
   tool('measure').onclick = () => {
+    panel?.close();
     const active = tool('measure').getAttribute('aria-pressed') !== 'true';
     if (active && opened.size) {
       opened.clear();
@@ -134,13 +147,17 @@ export function renderViewer(scene, element, { guest = false } = {}) {
     measure(active);
   };
 
-  function update() {
-    if (opened.size) measure(false);
+  function syncButtons() {
     const title = opened.size ? 'Закрыть всё' : 'Открыть всё';
     tool('open').setAttribute('aria-label', title);
     tool('open').title = title;
     tool('open').querySelector('span').textContent = title;
     for (const [id, btn] of buttons) btn.setAttribute('aria-pressed', String(opened.has(id)));
+  }
+  function update() {
+    panel?.close();
+    if (opened.size) measure(false);
+    syncButtons();
     stage.open(opened);
   }
   function toggle(id) {
@@ -172,9 +189,12 @@ export function renderViewer(scene, element, { guest = false } = {}) {
   };
   root.onpointerdown = e => { if (!e.target.closest('.p3d-motions')) showList(false); };
   root.onkeydown = e => {
-    if (e.key === 'Escape' && !dialog.open && !list.hidden) {
+    if (e.key !== 'Escape' || dialog.open) return;
+    if (!list.hidden) {
       showList(false);
       tool('list').focus();
+    } else {
+      panel?.close(true);
     }
   };
   return () => {

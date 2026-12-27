@@ -2,6 +2,7 @@ import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { lightStudio, partFactory } from './viewer-materials.mjs';
 import { drawDimensions } from './viewer-dimensions.mjs';
+import { drawControlDimension } from './viewer-control-lines.mjs';
 
 // Смотрим сбоку только при едином направлении всех подвижных фасадов.
 // У ящика проверяем крайнюю панель по ходу выдвижения, у двери — саму створку.
@@ -63,13 +64,14 @@ export function createStage(scene, labels, canvas, svg, onToggle, onOrbit) {
   controls.rotateSpeed = 0.76;
   const measureStart = new T.Vector3(...labels.map(label => label.start));
   const measureEnd = new T.Vector3(...labels.map(label => label.end));
-  let width, height, measures = false, frame = 0, animation = 0;
+  let width, height, measures = false, dimension = null, frame = 0, animation = 0;
 
   function redraw() {
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
       renderer.render(world, camera);
+      if (dimension) drawControlDimension(svg, camera, dimension, width, height);
       if (measures) drawDimensions(svg, camera, labels, width, height);
     });
   }
@@ -96,7 +98,11 @@ export function createStage(scene, labels, canvas, svg, onToggle, onOrbit) {
     if (measures) include(measureStart, measureEnd);
     const extent = bounds.getSize(new T.Vector3());
     const pad = measures ? (width < 600 ? 52 : 70) + (labels[2].note ? 6 : 0) : 0;
-    const space = (n, factor) => Math.min(n * factor, Math.max(n * 0.36, n - 2 * pad));
+    // У одного замера выноски могут сменить сторону. На низком холсте
+    // оставляем под модель минимум 70% высоты, даже при длинной подписи.
+    const space = (n, factor) => Math.min(n * factor, dimension
+      ? Math.max(n * 0.7, n - 68)
+      : Math.max(n * 0.36, n - 2 * pad));
     const zoom = Math.min(space(width, width < 600 ? 0.88 : 0.82) / extent.x, space(height, 0.91) / extent.y);
     controls.minZoom = zoom * 0.32;
     controls.maxZoom = zoom * 12;
@@ -126,7 +132,33 @@ export function createStage(scene, labels, canvas, svg, onToggle, onOrbit) {
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
 
+  function setPosition(state, at) {
+    const { group, motion } = state;
+    state.at = at;
+    if (motion.kind === 'hinge') group.rotation.y = motion.angle * at;
+    else group.position.fromArray(motion.delta).multiplyScalar(at);
+  }
+  function clearControl() {
+    if (!dimension) return;
+    dimension = null;
+    svg.replaceChildren();
+    svg.removeAttribute('data-control-id');
+    svg.setAttribute('aria-label', 'Габариты');
+  }
+  function control(value) {
+    clearControl();
+    if (value) {
+      cancelAnimationFrame(animation);
+      for (const state of groups.values()) setPosition(state, 0);
+      measures = false;
+      svg.replaceChildren();
+      dimension = value;
+    }
+    fit();
+  }
+
   function open(ids) {
+    clearControl();
     cancelAnimationFrame(animation);
     const start = performance.now();
     const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 490;
@@ -137,10 +169,7 @@ export function createStage(scene, labels, canvas, svg, onToggle, onOrbit) {
     function step(now) {
       const t = duration ? T.MathUtils.clamp((now - start) / duration, 0, 1) : 1;
       for (const state of groups.values()) {
-        const { group, motion } = state;
-        state.at = T.MathUtils.lerp(state.from, state.target, t * t * (3 - 2 * t));
-        if (motion.kind === 'hinge') group.rotation.y = motion.angle * state.at;
-        else group.position.fromArray(motion.delta).multiplyScalar(state.at);
+        setPosition(state, T.MathUtils.lerp(state.from, state.target, t * t * (3 - 2 * t)));
       }
       fit();
       if (t < 1) animation = requestAnimationFrame(step);
@@ -176,8 +205,9 @@ export function createStage(scene, labels, canvas, svg, onToggle, onOrbit) {
   };
 
   return {
-    preset, fit, open,
+    preset, fit, open, control,
     measure(value) {
+      clearControl();
       measures = value;
       if (!measures) svg.replaceChildren();
       fit();
