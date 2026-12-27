@@ -4,6 +4,8 @@ import { ApiError, errorText } from './api';
 import { listModels, makeTurn, photoTypes, readModel, sendTurn } from './approval3d-api';
 import type { PhotoModel } from './approval3d-api';
 import { Dialog } from './Dialog';
+import { Approval3dShare } from './Approval3dShare';
+import { Approval3dViewer } from './Approval3dViewer';
 import { useCadRead } from './use-cad-read';
 import type { SessionExpired } from './use-cad-read';
 import { useCadMutation } from './use-cad-mutation';
@@ -24,27 +26,6 @@ function Projects({ onOpen, onClose, onExpired }: {
         <span>{item.name}<small>{new Date(item.updatedAt).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' })}</small></span>
       </button>)}
   </Dialog>;
-}
-
-function Model({ revision }: { revision: PhotoModel['revision'] }) {
-  const host = useRef<HTMLDivElement>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let dispose: (() => void) | undefined;
-    let active = true;
-    const element = host.current!;
-    setFailed(false);
-    void import('../../../scripts/approval3d/viewer-browser.mjs').then(({ renderViewer }) => {
-      if (active) dispose = renderViewer(revision.scene, element);
-    }).catch(() => {
-      if (active) setFailed(true);
-    });
-    return () => { active = false; dispose?.(); element.replaceChildren(); };
-  }, [revision]);
-  return <div className="photo-model">
-    {failed && <p role="alert">Не удалось открыть 3D-модель. Выберите редакцию заново.</p>}
-    <div className="photo-viewer" ref={host} />
-  </div>;
 }
 
 function Preview({ file, onRemove, disabled }: { file: File; onRemove: () => void; disabled: boolean }) {
@@ -168,12 +149,14 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     }}>
     <div className="photo-bar">
       <h1>Мебель по фото</h1>
-      <button type="button" disabled={pending} onClick={() => setHistory(true)}><History size={17} />Проекты</button>
+      <button type="button" className="photo-history" aria-label="Проекты" title="Проекты" disabled={pending}
+        onClick={() => setHistory(true)}><History size={17} /><span>Проекты</span></button>
       {project && <>
         <select aria-label="Редакция модели" disabled={pending} value={project.revision.id}
           onChange={event => void open(project.id, event.target.value)}>
           {project.revisions.map(item => <option key={item.id} value={item.id}>Редакция {item.number}</option>)}
         </select>
+        <Approval3dShare key={project.id} project={project} disabled={pending} onExpired={onExpired} />
         <button type="button" aria-label="Новое изделие" title="Новое изделие" disabled={pending} onClick={() => reset()}>
           <Plus size={18} /><span>Новое изделие</span>
         </button>
@@ -186,7 +169,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
       <button type="button" aria-label="Закрыть сообщение" onClick={() => setError('')}><X size={18} /></button>
     </div>}
     <div className="photo-body">
-      {revision ? <Model revision={revision} /> : <Start disabled={pending || !!spec} onAdd={() => picker.current?.click()} />}
+      {revision ? <Approval3dViewer scene={revision.scene} /> : <Start disabled={pending || !!spec} onAdd={() => picker.current?.click()} />}
       <aside className="photo-chat" aria-label="Чат по изделию">
         <h2><MessageSquare size={18} />{project ? 'Обсуждение' : 'Задание'}</h2>
         <div className="photo-log scrollable" ref={chat} role="log">
