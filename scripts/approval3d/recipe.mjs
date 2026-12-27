@@ -43,11 +43,12 @@ function frontStyle(input, col) {
   const diamond = col.type !== 'open' && (col.ornament ?? input.ornament) === 'diamond'
   const raised = framed ? relief : diamond ? 3 : 0
   const reach = {none: 0, bar: 30, knob: 28, edge: 18, inset: 3}[handle]
-  return {handle, framed, diamond, raised, reach, top: (col.handleAt ?? input.handleAt) === 'top'}
+  const handleAt = col.handleAt ?? input.handleAt ?? 'center'
+  return {handle, framed, diamond, raised, reach, handleAt}
 }
 
 function handleParts(spec, face, style, hinge) {
-  const {handle, reach, top, framed, raised} = style
+  const {handle, reach, handleAt, framed, raised} = style
   if (handle === 'none') return
   const [cx, cy, cz] = face.center
   const [w, h, d] = face.size
@@ -57,7 +58,10 @@ function handleParts(spec, face, style, hinge) {
   const offset = vertical ? length / 2 + 20 : trim / 2
   const dx = hinge ? (handle === 'knob' || vertical ? trim / 2 : length / 2 + trim) : w / 2
   const x = cx + (hinge ? (hinge.angle < 0 ? 1 : -1) * (w / 2 - dx) : 0)
-  const y = top || handle === 'edge' ? cy + h / 2 - offset : cy
+  const bottom = handleAt === 'bottom'
+  let y = cy
+  if (bottom) y = cy - h / 2 + offset
+  else if (handleAt === 'top' || handle === 'edge') y = cy + h / 2 - offset
   const z = cz + d / 2 + (framed && (dx < trim || h / 2 - Math.abs(y - cy) < trim) ? relief : 0)
   const depth = cz + d / 2 + raised + reach - z
   const prefix = face.motion + '.handle'
@@ -76,7 +80,7 @@ function handleParts(spec, face, style, hinge) {
     piece('', 'Ручка-кнопка', 0, 0, depth - 18, 24, 24, 18, {shape: 'sphere', radius: 0})
   } else if (handle === 'edge') {
     piece('', 'Профильная ручка', 0, 0, 0, length, 4, depth - 3)
-    piece('.lip', 'Кромка ручки', 0, -4, depth - 3, length, 12, 3)
+    piece('.lip', 'Кромка ручки', 0, bottom ? 4 : -4, depth - 3, length, 12, 3)
   } else {
     piece('', 'Накладка врезной ручки', 0, 0, 0, length, Math.min(22, trim - 1), depth, {radius: 1})
   }
@@ -98,7 +102,7 @@ function decorate(spec, input, face, col, motion) {
   }
   handleParts(spec, face, style, hinge)
   if (style.diamond) {
-    const shift = style.handle !== 'none' && style.handle !== 'edge' && !style.top && (!hinge || style.handle === 'inset')
+    const shift = style.handle !== 'none' && style.handle !== 'edge' && style.handleAt === 'center' && (!hinge || style.handle === 'inset')
     const a = (shift ? 0.13 : 0.23) * Math.min(w, h)
     const center = cy - (shift ? h * 0.18 : 0)
     add(spec, id + '.diamond', 'Ромб на фасаде', 'front', [cx - a / 2, center - a / 2, z],

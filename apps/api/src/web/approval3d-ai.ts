@@ -12,7 +12,7 @@ import { WebError } from './types.js';
 import { analogs } from './approval3d-ai-analogs.js';
 import { compactInstructions, compactSpec, checkFeatures, checkSupportedShape, requestedKind } from './approval3d-ai-compact.js';
 import { correctionFor, normalizeObservation } from './approval3d-ai-correction.js';
-import { compactDepths, frontPlane, measurementText } from './approval3d-ai-depth.js';
+import { applyDeskMeasurements, compactDepths, frontPlane, measurementText } from './approval3d-ai-depth.js';
 import { changeMaterials, checkResizeMotions, exactTint, finishInstructions, finishTargets, recolorOnly } from './approval3d-ai-edit.js';
 import { checkImportLimits, checkSceneLimits, maxSpecBytes } from './approval3d-ai-limits.js';
 
@@ -23,6 +23,7 @@ type Request = {
   signal: AbortSignal;
   invoke?: typeof callModel;
   profile?: CadProfile;
+  compact?: boolean;
 };
 
 // Размер сцены исключает ручки. Край крышки может выступать за плоскость фасадов.
@@ -209,7 +210,7 @@ export async function generateApproval(request: Request) {
   }
 }
 
-async function runApproval({ instruction, images, signal, invoke: provider = callModel, previous, profile }: Request, deadline: number) {
+async function runApproval({ instruction, images, signal, invoke: provider = callModel, previous, profile, compact: compactMode }: Request, deadline: number) {
   const assertActive = () => {
     if (signal.aborted || Date.now() >= deadline) throw cancellation(signal, deadline);
   };
@@ -228,7 +229,7 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
   };
   const current = previous == null ? undefined : checkApproval(previous);
   const prior = current?.spec;
-  const fast = process.env.PERO_APPROVAL3D_COMPACT === '1';
+  const fast = compactMode ?? (process.env.PERO_APPROVAL3D_COMPACT === '1');
   const compact = fast && !current && images.length > 0;
   if (compact || (fast && current)) checkSupportedShape(instruction);
   const measurements = measuredSizes(instruction, prior, fast);
@@ -302,7 +303,8 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
         const value = parseProviderJson(message.content);
         if (compact) {
           observation = attempt === 2 && correction ? correction.apply(value) : normalizeObservation(value);
-          const next = checkApproval(annotate(compactSpec(observation, instruction, sizes, overallDepth, frontDepth), measurements));
+          const measured = applyDeskMeasurements(observation, instruction);
+          const next = checkApproval(annotate(compactSpec(measured, instruction, sizes, overallDepth, frontDepth), measurements));
           checkFeatures(next.scene, instruction);
           result = next;
           return true;

@@ -9,7 +9,7 @@ import { digest } from './storage.js';
 import { WebError } from './types.js';
 import { id, requestKey, stringValue } from './web-input.js';
 
-type Turn = { instruction?: unknown; importSpec?: unknown; images?: unknown; projectId?: unknown; baseRevisionId?: unknown };
+const turnFields = new Set(['instruction', 'importSpec', 'images', 'projectId', 'baseRevisionId', 'quick']);
 const maxImages = 4;
 const maxImageBytes = 5 * 1024 * 1024;
 const invalidPhoto = () => new WebError(400, 'Прикрепите исправное статичное фото JPEG, PNG или WebP до 40 Мп.');
@@ -69,21 +69,26 @@ export function registerApproval3dRoutes(
       revisionId === undefined ? undefined : id(revisionId, 'Редакция не найдена.')) };
   });
 
-  app.post<{ Body: Turn }>('/approval3d/turn', { bodyLimit: 28 * 1024 * 1024 }, async request => {
+  app.post<{ Body: Record<string, unknown> }>('/approval3d/turn', { bodyLimit: 28 * 1024 * 1024 }, async request => {
     const owner = await requireOwner(request);
     const key = requestKey(request);
-    const { instruction, importSpec, projectId, baseRevisionId } = request.body ?? {};
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(field => !turnFields.has(field)))
+      throw new WebError(400, 'Проверьте поля задания для 3D-модели.');
+    const { instruction, importSpec, projectId, baseRevisionId, quick } = body;
+    if (quick !== undefined && typeof quick !== 'boolean') throw new WebError(400, 'Проверьте режим быстрого черновика.');
     const base = projectId === undefined && baseRevisionId === undefined ? undefined : {
       projectId: id(stringValue(projectId, 'проект', 36), 'Проект не найден.'),
       revisionId: id(stringValue(baseRevisionId, 'редакцию', 36), 'Редакция не найдена.'),
     };
-    const added = references(request.body?.images);
+    const added = references(body.images);
     if (importSpec !== undefined) checkImportLimits(importSpec);
     else if (!base && !added.length) throw new WebError(400, 'Для первого задания прикрепите фото или spec.json.');
     const fallback = importSpec !== undefined ? 'Импорт модели' : added.length ? 'Создать черновик по фото' : undefined;
     const note = instruction === '' && fallback ? fallback : stringValue(instruction, 'задание', 8_000);
     const hash = canonicalHash({
-      base, note, importSpec, images: added.map(({ name, mime, bytes }) => ({ name, mime, hash: digest(bytes) })),
+      base, note, importSpec, ...(quick !== undefined && { quick }),
+      images: added.map(({ name, mime, bytes }) => ({ name, mime, hash: digest(bytes) })),
     });
     const project = await store.turn(owner, key, hash, async () => {
       const source = base && await store.source(owner, base);
@@ -91,10 +96,12 @@ export function registerApproval3dRoutes(
       for (const image of added) images.push(await decodePhoto(image));
       const model = importSpec !== undefined ? checkApproval(importSpec) : await generateApproval({
         instruction: note, previous: source?.spec, signal: AbortSignal.timeout(300_000), invoke,
+        compact: quick,
+        profile: quick === true ? { model: 'glm-5.3-flash', effort: 'low' } : undefined,
         images: images.map(({ name, mime, bytes }) => ({ name, mime, data: bytes.toString('base64') })),
       });
       if (await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
-      return { note, model, images, base };
+      return { note, model, images, base, quick: quick === true && importSpec === undefined };
     });
     return { project };
   });

@@ -11,18 +11,36 @@ export const compactInstructions = [
   'Обязательны name на русском, kind (case корпус или desk стол), size [ширина,высота,полная глубина с ручками] всего изделия в мм, bands. Оцени неизвестные размеры. Не добавляй отсутствующие детали.',
   'Сравни расстояния между швами. bands — полосы сверху вниз с weight по высоте. В каждой columns слева направо с weight по ширине. Равные доли имеют weight 1. Разные высоты фасадов задай отдельными полосами.',
   'У каждой зоны type. Для drawers count равен числу ящиков один над другим. Для open count равен числу открытых проёмов, один пустой проём имеет count 1. left и right — дверь с петлями на указанной стороне, pair — две створки. Только у дверей count означает число полок за ними. panel — один неподвижный щит.',
-  'handle (none нет ручки, knob кнопка, bar скоба, edge захват за кромку, inset врезная). handleAt top у верхнего края фасада, center посередине высоты. frame и sideFrame равны true только при видимой наружной рамке на фасадах и боковинах соответственно. Простая кромка или шов рамкой не считаются.',
+  'handle (none нет ручки, knob кнопка, bar скоба, edge захват за кромку, inset врезная). handleAt top у верхнего края фасада, center на середине высоты, bottom у нижнего края. Для edge выбирай top или bottom. frame и sideFrame равны true только при видимой наружной рамке на фасадах и боковинах соответственно. Простая кромка или шов рамкой не считаются.',
   'Ромбы обозначь diamond, их отсутствие none. ornament на фасадах, sideOrnament на боковинах, cornerOrnament на угловых стойках. В зоне можно переопределить handle, handleAt, frame, ornament.',
   'base (none, plinth цоколь, feet ножки, tapered суженные ножки), baseHeight в мм, top (flush вровень, overhang свес, none).',
-  'Объект desk добавь только при kind="desk". У case пропусти его целиком. Внутри desk задай pedestal (тумба left, right, both, none), wing (возврат left, right, none), support (опора none, panel, legs, metal), rail (царга true или false). В bands только секции тумбы, без тумбы []. Свободное место для стула и ног не является полкой или ячейкой open. Все размеры стола кроме size, включая ширину тумбы pedestalWidth и толщину столешницы thickness в мм, пиши внутри desk.',
+  'Объект desk добавь только при kind="desk". У case пропусти его целиком. Внутри desk задай pedestal (тумба left, right, both, none), wing (возврат left, right, none), support (none без отдельной опоры, panel плита, legs ножки, metal металлическая рама), rail (царга true или false).',
+  'support описывает опору на стороне без тумбы. Боковина тумбы входит в её корпус. При двух тумбах (pedestal="both") всегда ставь support="none". При одной тумбе, если отдельная опора не видна и не указана в задании, ставь support="none".',
+  'В bands опиши секции одной тумбы, без тумбы []. Свободное место для стула и ног не является полкой или ячейкой open. Все размеры стола кроме size, включая ширину тумбы pedestalWidth и толщину столешницы thickness в мм, пиши внутри desk.',
   'Только при возврате задай его ширину wingWidth и глубину основной столешницы topDepth в мм. Внутренний скос bevel и внешний outerBevel — длины в мм, только числа. Без скоса 0, со скосом оцени длину. Не используй true или false.',
   'colors — объект с цветами #RRGGBB по ключам body, front, top, inside, handle, base. Сохрани контрасты. wood — массив ключей colors с древесной фактурой. Одна строка на один ключ, например ["inside","front"]. Без дерева []. Никогда не объединяй ключи в строку. Породу, цвет и направление волокон в wood не записывай.',
   'В view задай azimuth и elevation в радианах, плюс показывает правый бок и верх. Для сомнений о скрытом наполнении и спорных деталях используй assumptions и questions, короткие массивы русских строк.',
 ].join('\n');
 
 function frontColor(instruction: string) {
-  const found = instruction.match(/(?:все(?:х|м)?\s+)?фасад(?:ы|ов|ам)(?!\p{L})\s*(?:(?:сделай|покрась|перекрась|в|цвет|цвета|цветом)\s+)*[:=—-]?\s*(#[\da-f]{6})(?![\p{L}\d])/iu);
+  // Общая палитра не умеет передавать исключения и разные цвета отдельных фасадов.
+  if (/(?:кроме|за исключением|только)(?!\p{L})/iu.test(instruction)
+      || (instruction.match(/#[\da-f]{6}/giu) ?? []).length !== 1) return;
+  const found = instruction.match(/(?:^|[,.;!\n])\s*(?:(?:сделай|покрась|перекрась|цвет)\s+)*(?:все(?:х|м)?\s+)?фасад(?:ы|ов|ам)\s*(?:(?:сделай|покрась|перекрась|в|цвет|цвета|цветом)\s+)*[:=—-]?\s*(#[\da-f]{6})(?=\s*(?:$|[,.;!\n]))/iu);
   return found?.[1].toLowerCase();
+}
+
+function checkPedestal(text: string, pedestal: unknown) {
+  const none = /без\s+тумб(?:ы)?(?!\p{L})/u.test(text);
+  const both = /(?:две|двумя|2)\s+тумб/u.test(text);
+  const one = /(?:одной|одна|1)\s+тумб/u.test(text);
+  const left = /лев(?:ая|ой|ую)\s+тумб|тумб\p{L}*\s+слева/u.test(text);
+  const right = /прав(?:ая|ой|ую)\s+тумб|тумб\p{L}*\s+справа/u.test(text);
+  const present = /(?:с|и)\s+(?:(?:выкатной|встроенной)\s+)?тумбой/u.test(text);
+  if ((none && pedestal !== 'none') || (both && pedestal !== 'both')
+    || (one && pedestal !== 'left' && pedestal !== 'right')
+    || (left && pedestal !== 'left') || (right && pedestal !== 'right')
+    || (present && pedestal === 'none')) throw new Error('product_mismatch');
 }
 
 export function compactSpec(value: unknown, instruction: string, sizes: Envelope, overallDepth?: number, frontDepth?: number) {
@@ -36,8 +54,7 @@ export function compactSpec(value: unknown, instruction: string, sizes: Envelope
   if (expected && (!('kind' in value) || value.kind !== expected)) throw new Error('product_mismatch');
   if (expected === 'desk' && desk && typeof desk === 'object') {
     const text = requirements(instruction);
-    if (/(?:с|и)\s+(?:(?:левой|правой|выкатной|встроенной)\s+)?тумбой/u.test(text)
-        && (!('pedestal' in desk) || desk.pedestal === 'none')) throw new Error('product_mismatch');
+    checkPedestal(text, 'pedestal' in desk ? desk.pedestal : 'none');
     if (/опор\p{L}*\s+из\s+плиты/u.test(text) && (!('support' in desk) || desk.support !== 'panel'))
       throw new Error('product_mismatch');
   }
@@ -80,10 +97,12 @@ function statedCount(before: string, after: string) {
   const words = before.match(/[\p{L}\d]+/gu) ?? [];
   while (/^(?:одинаков|выдвижн|распашн|высок|низк|деревянн|металлическ|узк|широк)/u.test(words.at(-1) ?? '')) words.pop();
   const count = numeral(words.at(-1) ?? '');
-  if (count !== undefined) return count;
+  if (count !== undefined) return { count, perGroup: words.at(-2) === 'по' };
   const trailing = after.match(/^\p{L}*\s*(?:[:=—-]\s*)?([\p{L}\d]+)(?![\p{L}\d]|\s*(?:мм|см|м|[xх×])(?:\s|$))/u);
-  return trailing ? numeral(trailing[1]) : undefined;
+  return { count: trailing ? numeral(trailing[1]) : undefined, perGroup: false };
 }
+
+const oppositeSide: Record<string, string> = { сверху: 'снизу', снизу: 'сверху', слева: 'справа', справа: 'слева' };
 
 // Сверяем только явно названные узлы с готовой сценой. Стойки скобы не являются отдельными ручками.
 function featureCounts(scene: ApprovalScene) {
@@ -158,6 +177,10 @@ function checkWorktop(scene: ApprovalScene, text: string) {
 
 // Просьба «дверь без ручки» относится к створке, даже если на соседних ящиках стоят скобы.
 function checkAttachedHandles(scene: ApprovalScene, text: string) {
+  // В «убери ручки у ящиков» действие относится к ручкам. Проверяем его на каждом названном фасаде.
+  const command = /(?<!\p{L})(убери|убрать|удали|удалить|добавь|добавить)\s+(?:все\s+)?(ручки(?:[- ](?:скобы|кнопки))?)\s+(?:на|у|с)\s+(?:всех?\s+)?(ящики|ящиков|двери|дверей|дверцы|дверок|створки|створок)(?!\p{L})/gu;
+  text = text.replace(command, (_, action: string, handles: string, subject: string) =>
+    subject + (action.startsWith('добав') ? ' с ' : ' без ') + handles);
   const attached = /(ящик\p{L}*|двер\p{L}*|створ\p{L}*)\s+(с|без)\s+(руч(?:к|ек)\p{L}*(?:[- ](?:скоб|кноп)\p{L}*)?)/gu;
   return text.replace(attached, (_match, subject: string, relation: string, handle: string) => {
     const kind = subject.startsWith('ящик') ? 'slide' : 'hinge';
@@ -168,6 +191,17 @@ function checkAttachedHandles(scene: ApprovalScene, text: string) {
     }
     return subject;
   });
+}
+
+// Вторая глубина может быть записана без названия оси. Удаляем уточнение замера до поиска команд о ручках.
+function withoutDepthQualifiers(text: string) {
+  if (!/(?:глубин|габарит|размер)/u.test(text)) return text;
+  return text.replace(/(?<!\p{L})(?:с|без)\s+(?:учета\s+)?(?:выступающих\s+)?руч(?:ек|ками)(?!\p{L})/gu,
+    (match: string, index: number) => {
+      const before = text.slice(0, index);
+      const after = text.slice(index + match.length);
+      return /\d\s*(?:мм|см|м)?\s*$/u.test(before) || /^\s*[:=—-]?\s*\d/u.test(after) ? '' : match;
+    });
 }
 
 export function checkFeatures(scene: ApprovalScene, instruction: string, previous?: ApprovalScene) {
@@ -182,11 +216,10 @@ export function checkFeatures(scene: ApprovalScene, instruction: string, previou
   const counts = featureCounts(scene);
   const original = previous && featureCounts(previous);
   const incomplete = /за кадром|частично|(?:низ|верх|часть|бок)\s+(?:закрыт|скрыт|перекрыт|обрезан|не попал|не вид)/iu.test(instruction);
-  const phrases = checkAttachedHandles(scene, text)
+  const minimum = new Map<string, number>();
+  const phrases = checkAttachedHandles(scene, withoutDepthQualifiers(text))
     .replace(/замен(?:и|ить)\s+([^,.;!?\n]+?)\s+на\s+/gu, 'вместо $1, ')
-    .split(/[,;.!?\n]/u)
-    .map(text => /(?:глубин|габарит|размер)\p{L}*.*\d/u.test(text)
-      ? text.replace(/(?:с|без)\s+(?:учета\s+)?(?:выступающих\s+)?руч(?:ек|ками)/gu, '') : text)
+    .split(/[,;.!?\n]|\s+и\s+(?=[^,]{0,40}(?:сверху|снизу|слева|справа))/u)
     .flatMap(text => text.split(/\s+(?:с|со|на|но|а)\s+/u));
   for (const phrase of phrases) for (const [pattern, key] of features) {
     const index = phrase.search(pattern);
@@ -195,12 +228,32 @@ export function checkFeatures(scene: ApprovalScene, instruction: string, previou
     const before = phrase.slice(0, index).split(/\s+(?:над|под|между|рядом с)\s+/u).at(-1)!;
     const absent = /(?:^|\s)(?:без|вместо|не нужны?|не делай|нет)\s/u.test(before)
       || /\s+(?:нет|не нужны?|не делай|отсутству\p{L}*)\s*$/u.test(phrase);
-    const count = statedCount(before, phrase.slice(index));
+    const { count, perGroup } = statedCount(before, phrase.slice(index));
     const remove = /(?:убер|убра|удал)/u.test(before);
     const add = /(?:добав|прибав)/u.test(before);
     let expected = absent || remove ? 0 : count;
     if (original && !absent && (add || remove)) {
-      expected = remove && /все|всё|обе|оба/u.test(before) ? 0 : original[key] + (remove ? -1 : 1) * (count ?? 1);
+      const plural = count === undefined && /^(?:ручки|скобы|кнопки)(?!\p{L})/u.test(phrase.slice(index));
+      const all = remove && (plural || /все|обе|оба/u.test(before));
+      expected = all ? 0 : original[key] + (remove ? -1 : 1) * (count ?? 1);
+      if (add && plural) {
+        if (actual < expected) throw new Error('features_mismatch');
+        continue;
+      }
+    }
+    // Указание на одну сторону задаёт минимум. Противоположные группы не перекрываются.
+    if (count !== undefined && !absent && !add && !remove && !/всего/u.test(phrase)) {
+      const side = phrase.match(/сверху|снизу|слева|справа/u)?.[0];
+      if (side) {
+        const opposite = oppositeSide[side];
+        minimum.set(key + side, Math.max(count, minimum.get(key + side) ?? 0));
+        if (actual < count + (minimum.get(key + opposite) ?? 0)) throw new Error('features_mismatch');
+        continue;
+      }
+      if (perGroup) {
+        if (actual < count) throw new Error('features_mismatch');
+        continue;
+      }
     }
     const visible = incomplete && !absent && !add && !remove && /(?:видн[ыоа]?|вижу|различим\p{L}*)\s/u.test(phrase);
     if (expected === undefined ? !actual : visible ? actual < expected : actual !== expected)

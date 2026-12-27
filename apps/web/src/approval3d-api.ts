@@ -2,7 +2,7 @@ import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
 import { ApiError, json, request } from './api';
 
 export type PhotoProject = { id: string; name: string; updatedAt: string; currentId: string };
-export type PhotoRevision = { id: string; number: number; note: string; answer: string; createdAt: string };
+export type PhotoRevision = { id: string; number: number; note: string; answer: string; createdAt: string; quick?: boolean };
 export type PhotoModel = PhotoProject & { revisions: PhotoRevision[]; revision: PhotoRevision & { scene: ApprovalScene } };
 
 export function listModels(signal: AbortSignal) {
@@ -25,7 +25,7 @@ function imageData(file: File) {
   });
 }
 
-export async function makeTurn(project: PhotoModel | undefined, text: string, photos: File[], spec?: File) {
+export async function makeTurn(project: PhotoModel | undefined, text: string, photos: File[], spec?: File, quick = false) {
   const instruction = text.trim();
   if (spec) {
     try {
@@ -38,7 +38,7 @@ export async function makeTurn(project: PhotoModel | undefined, text: string, ph
   }
   const images = photos.length ? await Promise.all(photos.map(async file =>
     ({ name: file.name, mime: file.type, data: await imageData(file) }))) : undefined;
-  return { instruction, images, projectId: project?.id, baseRevisionId: project?.revision.id };
+  return { instruction, images, projectId: project?.id, baseRevisionId: project?.revision.id, ...(quick && { quick: true }) };
 }
 
 export function approvalKey(key: string) {

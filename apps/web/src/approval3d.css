@@ -85,6 +85,9 @@
 .photo-turn h3 { margin: 22px 0 10px; font-size: 14px; }
 .photo-turn h3 span { color: var(--muted); font-size: 13px; font-weight: 450; margin-left: auto; }
 .photo-wait { margin-top: 22px; color: var(--muted); }
+.photo-quick { margin-inline: var(--gutter); }
+.photo-quick .mantine-Switch-body { min-height: 44px; align-items: center; justify-content: space-between; cursor: pointer; }
+.photo-quick .mantine-Switch-description { color: var(--muted); font-size: 13px; line-height: 1.4; }
 .photo-form {
   margin: 8px clamp(14px, 1.3vw, 24px) max(env(safe-area-inset-bottom), 20px);
   border-radius: 18px;

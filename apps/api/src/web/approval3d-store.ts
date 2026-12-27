@@ -4,11 +4,11 @@ import { WebError } from './types.js';
 
 const projectFields = 'p.id, p.name, p.updated_at AS "updatedAt", p.current_id AS "currentId"';
 type Summary = { id: string; name: string; updatedAt: Date; currentId: string };
-type Revision = { id: string; number: number; note: string; answer: string; createdAt: Date };
-type Approval = { spec: unknown; scene: { name: string }; answer: string };
+type Revision = { id: string; number: number; note: string; answer: string; createdAt: Date; quick: boolean };
+type Approval = { spec: object; scene: { name: string }; answer: string };
 type Base = { projectId: string; revisionId: string };
 export type ApprovalImage = { id?: string; name: string; mime: string; bytes: Buffer };
-type Prepared = { note: string; model: Approval; images: ApprovalImage[]; base?: Base };
+type Prepared = { note: string; model: Approval; images: ApprovalImage[]; base?: Base; quick: boolean };
 
 export class Approval3dStore {
   constructor(private readonly pool: Pool) {}
@@ -24,6 +24,7 @@ export class Approval3dStore {
   async read(owner: string, projectId: string, revisionId?: string) {
     const { rows } = await this.pool.query<Summary & Omit<Revision, 'id'> & { revisionId: string; scene: unknown }>(`
       SELECT ${projectFields}, r.id AS "revisionId", r.number, r.note, r.answer, r.created_at AS "createdAt",
+             r.spec @> '{"_approvalQuick":true}'::jsonb AS quick,
              CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.scene END AS scene
       FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
       WHERE p.owner_key=$1 AND p.id=$2 ORDER BY r.number
@@ -31,14 +32,15 @@ export class Approval3dStore {
     const selected = rows.findIndex(row => row.scene !== null);
     if (selected < 0) throw new WebError(404, 'Проект или редакция не найдены.');
     const { id, name, updatedAt, currentId, scene } = rows[selected];
-    const revisions = rows.map(({ revisionId, number, note, answer, createdAt }) =>
-      ({ id: revisionId, number, note, answer, createdAt }));
+    const revisions = rows.map(({ revisionId, number, note, answer, createdAt, quick }) =>
+      ({ id: revisionId, number, note, answer, createdAt, ...(quick && { quick }) }));
     return { id, name, updatedAt, currentId, revisions, revision: { ...revisions[selected], scene } };
   }
 
   async source(owner: string, base: Base) {
     const { rows } = await this.pool.query<{ spec: unknown; image_ids: string[] }>(`
-      SELECT r.spec, r.image_ids FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
+      SELECT r.spec - '_approvalQuick' AS spec, r.image_ids
+      FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
       WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
     `, [owner, base.projectId, base.revisionId]);
     if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
@@ -81,7 +83,7 @@ export class Approval3dStore {
     }
   }
 
-  private async save(owner: string, key: string, revisionId: string, { note, model, images, base }: Prepared) {
+  private async save(owner: string, key: string, revisionId: string, { note, model, images, base, quick }: Prepared) {
     const projectId = base?.projectId ?? randomUUID();
     const client = await this.pool.connect();
     try {
@@ -112,10 +114,12 @@ export class Approval3dStore {
           imageIds.push(inserted.rows[0].id);
         }
       }
+      // Признак режима хранится только у редакции. При чтении исходной модели исключаем его из spec.
+      const storedSpec = quick ? { ...model.spec, _approvalQuick: true } : model.spec;
       await client.query(`
         INSERT INTO cad_approval3d_revisions (id,project_id,number,base_id,note,answer,spec,scene,image_ids)
         SELECT $1,$2,COALESCE(max(number),0)+1,$3,$4,$5,$6,$7,$8 FROM cad_approval3d_revisions WHERE project_id=$2
-      `, [revisionId, projectId, base?.revisionId, note, model.answer, model.spec, model.scene, imageIds]);
+      `, [revisionId, projectId, base?.revisionId, note, model.answer, storedSpec, model.scene, imageIds]);
       const completed = await client.query(`
         UPDATE cad_approval3d_turns SET project_id=$4
         WHERE owner_key=$1 AND request_key=$2 AND revision_id=$3 AND project_id IS NULL

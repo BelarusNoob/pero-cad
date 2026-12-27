@@ -250,3 +250,51 @@ test('замер без ручек относится к крышке при с�
   assert.throws(() => recipeSpec({...input, depthToFront: true}), /depthToBody/)
   assert.throws(() => recipeSpec({...input, frontDepth: 462}), /глубин/)
 })
+
+test('ручки у нижней кромки навесного шкафа зеркальны верхним и открываются с фасадами', () => {
+  for (const handle of ['edge', 'bar', 'knob', 'inset']) {
+    const input = {...basic, size: [1260, 690, 390], handle, frame: true, ornament: 'diamond',
+      bands: [row(column('pair'), column('drawers', 2))]}
+    const high = checked({...input, handleAt: 'top'})
+    const low = checked({...input, handleAt: 'bottom'})
+    assert.deepEqual(low.motions, high.motions)
+    for (const {id} of low.motions) {
+      const face = low.parts.find(p => p.id === id + '.face')
+      const lower = low.parts.find(p => p.id === id + '.handle')
+      const upper = high.parts.find(p => p.id === id + '.handle')
+      assert.equal(lower.motion, id)
+      assert.ok(lower.center[1] < face.center[1])
+      assert.equal(lower.center[1] + upper.center[1], 2 * face.center[1])
+      for (const axis of [0, 2]) assert.equal(lower.center[axis], upper.center[axis])
+      if (handle === 'edge') {
+        const lip = low.parts.find(p => p.id === id + '.handle.lip')
+        assert.equal(lip.motion, id)
+        assert.equal(lip.center[1], lower.center[1] + 4)
+        assert.equal(high.parts.find(p => p.id === lip.id).center[1], upper.center[1] - 4)
+      }
+    }
+  }
+})
+
+test('положение ручки в зоне имеет приоритет, прежняя профильная ручка остаётся сверху', () => {
+  const input = {...basic, handle: 'edge', bands: [row(column('left'), {...column('right'), handle: 'knob', handleAt: 'center'})]}
+  const original = checked(input)
+  const bottom = checked({...input, handleAt: 'top', bands: [row({...column('left'), handleAt: 'bottom'}, input.bands[0].columns[1])]})
+  const heights = scene => scene.parts.filter(p => p.id.endsWith('.handle')).map(p => p.center[1])
+  assert.deepEqual(heights(original), [971.5, 500])
+  assert.deepEqual(heights(bottom), [28.5, 500])
+})
+
+test('две тумбы занимают обе стороны стола, отдельная опора требует свободной стороны', () => {
+  const input = {...basic, kind: 'desk', size: [1570, 750, 640], bands: [row(column('left'))],
+    desk: {pedestal: 'both', pedestalWidth: 410, rail: true}}
+  for (const support of ['panel', 'metal', 'legs']) {
+    assert.throws(() => recipeSpec({...input, desk: {...input.desk, support}}), /desk\.support.*desk\.pedestal/)
+  }
+  const both = checked({...input, desk: {...input.desk, support: 'none'}})
+  assert.deepEqual(both, checked(input))
+  assert.equal(both.parts.filter(p => p.name === 'Царга').length, 1)
+  assert.deepEqual(both.parts.filter(p => p.id.endsWith('.face')).map(p => p.center[0]), [205, 1365])
+  const single = checked({...input, desk: {...input.desk, pedestal: 'left', support: 'panel'}})
+  assert.equal(single.parts.filter(p => p.name === 'Опора из плиты').length, 1)
+})

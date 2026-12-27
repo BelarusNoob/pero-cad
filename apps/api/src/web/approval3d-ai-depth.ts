@@ -7,11 +7,62 @@ type Depths = { frontDepth?: number; overallDepth?: number; bodyDepth?: number }
 const front = /до\s+(?:(?:(?:наружн\p{L}*|лицев\p{L}*)\s+)?плоскости\s+)?(?:закрыт\p{L}*\s+)?фасад(?:ов|а)(?!\p{L})/iu;
 const conflict = () => new WebError(422, 'Уточните глубину до фасадов, без ручек и по крайним точкам с ручками. Замеры расходятся.');
 
-// В описании стола тумба является отдельным узлом. Её замеры не задают габарит стола.
+const axis = String.raw`(?:ширин|высот|глубин|размер|габарит)\p{L}*`;
+const parts: Record<string, string> = {
+  столешниц: 'столешницы', царг: 'царги', тумб: 'тумбы', опор: 'опоры', полк: 'полки', ножк: 'ножки',
+};
+const part = String.raw`(${Object.keys(parts).join('|')})\p{L}*`;
+const number = String.raw`(?:[швгwhd]\s*)?\d+(?:[.,]\d+)?`;
+const order = String.raw`(?:\s*\(\s*[швгwhd](?:\s*[xх×]\s*[швгwhd]){2}\s*\))?`;
+const datum = String.raw`(?:\s+(?:${front.source}|с ручками|без ручек))?`;
+const measure = String.raw`${datum}(?:\s*[:=—-]|\s+до)?\s*${number}(?:\s*[xх×]\s*${number}){0,2}`
+  + String.raw`(?:\s*(?:мм|см|м)(?!\p{L}))?${order}(?:\s+(?:в|по)\s+${axis})?`;
+// В «тумба шириной 380 мм, глубиной 530 мм и высотой 600 мм» все три оси принадлежат тумбе.
+// Явное указание владельца следующего замера или слова «общая», «полная» завершают список.
+const partDimensions = new RegExp(
+  String.raw`(?<!\p{L})(?:(${axis})\s+(?:(?:левой|правой)\s+)?)?${part}(?:\s+(?:слева|справа))?`
+  + String.raw`((?:(?:\s*[:,—-])?\s*${axis})?${measure}(?:\s*(?:,|и)\s*${axis}${measure})*)`, 'giu');
+
+// Рецепт позволяет задать ширину тумбы. Её высоту и глубину определяет остальная конструкция.
+export function applyDeskMeasurements(value: unknown, instruction: string) {
+  if (!value || typeof value !== 'object' || !('kind' in value) || value.kind !== 'desk'
+      || !('desk' in value) || !value.desk || typeof value.desk !== 'object') return value;
+  const desk = value.desk;
+  const warnings: string[] = [];
+  let width: number | undefined;
+  for (const [, prefix, owner, measurements] of instruction.matchAll(partDimensions)) {
+    const name = parts[owner.toLowerCase()];
+    const text = (prefix ?? '') + ' ' + measurements.replace(front, '').replace(/без ручек/giu, '');
+    const sizes = userEnvelope('Габарит изделия ' + text);
+    if (name === 'тумбы' && (text.match(/ширин/giu)?.length ?? 0) > 1) {
+      const widths = text.split(/(?:,|и)\s*(?=ширин)/iu).map(item => userEnvelope(item).width);
+      if (new Set(widths).size > 1) throw new Error('desk_measurement_conflict');
+      sizes.width = widths[0];
+    }
+    if (name === 'тумбы' && Object.keys(sizes).length && (!('pedestal' in desk) || desk.pedestal === 'none'))
+      throw new Error('product_mismatch');
+    if (name === 'тумбы' && sizes.width !== undefined) {
+      if (width !== undefined && width !== sizes.width) throw new Error('desk_measurement_conflict');
+      width = sizes.width;
+      delete sizes.width;
+    }
+    const missing = [];
+    if (sizes.width) missing.push('ширина ' + sizes.width + ' мм');
+    if (sizes.depth) missing.push('глубина ' + sizes.depth + ' мм');
+    if (sizes.height) missing.push('высота ' + sizes.height + ' мм');
+    if (missing.length) warnings.push('Для ' + name + ' не применены отдельные замеры (' + missing.join(', ') + ').');
+  }
+  const result = width === undefined ? value : { ...value, desk: { ...desk, pedestalWidth: width } };
+  const assumptions = 'assumptions' in value ? value.assumptions : [];
+  if (!warnings.length || !Array.isArray(assumptions)) return result;
+  return { ...result, assumptions: [...warnings, ...assumptions] };
+}
+
 export function measurementText(text: string, previousName = '') {
   if (!/(?<!\p{L})стол(?:а|у|ом|е|ы)?(?!\p{L})/iu.test(text + ' ' + previousName)) return text;
   // userEnvelope распознаёт одну тройку на строку. Числа, единицы и порядок осей оставляем общему парсеру.
-  return text.replace(/(?<!\p{L})стол(?=\s*[:—-]?\s*[швгwhd]?\s*\d+(?:[.,]\d+)?\s*[xх×])/giu, 'Габарит стола')
+  return text.replace(partDimensions, '\n')
+    .replace(/(?<!\p{L})стол(?=\s*[:—-]?\s*[швгwhd]?\s*\d+(?:[.,]\d+)?\s*[xх×])/giu, 'Габарит стола')
     .replace(/(?<!\p{L})(?:столешниц|царг|тумб|опор|полк|ножк)\p{L}*(?=\s*[:—-]?\s*[швгwhd]?\s*\d+(?:[.,]\d+)?\s*[xх×])/giu, 'деталь')
     .replace(/[.;,](?!\d)\s*(?=[^.;,\n]*\d\s*[xх×]\s*[швгwhd]?\s*\d)/giu, '\n')
     .replace(/((?:ширин|высот|глубин|размер|габарит)\p{L}*\s+)(?:левой\s+|правой\s+)?тумбы(?!\p{L})/giu, '$1детали')

@@ -405,6 +405,36 @@ test.each([
   expect(updated.scene.motions).toHaveLength(count);
 });
 
+const drawerHandles = (...handles: string[]) => ({
+  ...cabinet(410), cabinets: [{ id: 'cab', sections: [{ rows: handles.map(handle => ({ kind: 'drawer', handle })) }] }],
+});
+
+test.each([
+  ['Добавь ручки на все ящики', 'none', 'bar'],
+  ['Убери все ручки у ящиков', 'bar', 'none'],
+  ['Убери ручки', 'bar', 'none'],
+] as const)('при правке «%s» проверяем каждую ручку, сохраняя ящики', async (instruction, from, to) => {
+  const request = { instruction, previous: changeDrawers(3, from), images: [], signal };
+  await expect(generateApproval({ ...request, invoke: async () => reply({ spec: drawerHandles(to, from, from) }) }))
+    .rejects.toMatchObject({ statusCode: 502 });
+  const result = await generateApproval({ ...request, invoke: async () => reply({ spec: changeDrawers(3, to) }) });
+  expect(result.scene.motions).toHaveLength(3);
+});
+
+test.each([
+  ['Комод, 2 ящика сверху, 2 ящика снизу', 4, 3],
+  ['Слева два ящика и справа три ящика', 5, 4],
+  ['Комод, сверху два ящика', 3, 1],
+  ['Всего четыре ящика, сверху два ящика', 4, 5],
+  ['Комод, по два ящика в каждой секции', 4, 1],
+  ['По фото два ящика', 2, 3],
+] as const)('локальное количество в задании «%s» не подменяет общее', async (instruction, valid, invalid) => {
+  const run = (count: number) => generateApproval({ instruction, images, signal,
+    invoke: async () => reply({ ...recipe, bands: [{ columns: [{ type: 'drawers', count }] }] }) });
+  expect((await run(valid)).scene.motions).toHaveLength(valid);
+  await expect(run(invalid)).rejects.toMatchObject({ statusCode: 502 });
+});
+
 test.each(['Ящиков 4, ручек 4', 'Ящиков четыре, ручек три', 'Ящиков 3, ручек 2'])(
   'числительное после названия узла задаёт количество «%s»', async instruction => {
     await expect(generateApproval({ instruction, images, signal, invoke: async () => reply(recipe) }))
@@ -416,6 +446,40 @@ const straightDesk = {
   ...recipe, kind: 'desk', name: 'Стол с тумбой', size: [1430, 765, 710],
   desk: { pedestal: 'left', support: 'panel' },
 };
+
+test.each([
+  ['Стол с правой тумбой и опорой из плиты', 'right', 'panel'],
+  ['Стол с тумбой справа', 'right', 'panel'],
+  ['Стол с двумя тумбами', 'both', 'none'],
+  ['Стол без тумбы', 'none', 'legs'],
+] as const)('проверяем сторону и число тумб по заданию «%s»', async (instruction, pedestal, support) => {
+  const run = (input: unknown) => generateApproval({ instruction, images, signal, invoke: async () => reply(input) });
+  const result = await run({ ...straightDesk, desk: { pedestal, support }, bands: pedestal === 'none' ? [] : recipe.bands });
+  expect(result.scene.motions).toHaveLength(pedestal === 'none' ? 0 : pedestal === 'both' ? 6 : 3);
+  await expect(run(straightDesk)).rejects.toMatchObject({ statusCode: 502, message: expect.stringMatching(/тумб/iu) });
+});
+
+test.each([['left', 1], ['both', 2]] as const)(
+  'подсказка и проверка допускают стол без отдельной опоры с ручками внизу, pedestal=%s', async (pedestal, count) => {
+    const calls: ModelCall[] = [];
+    const { scene } = await generateApproval({ instruction: 'По фото', images, signal, invoke: async call => {
+      calls.push(call);
+      return reply({ ...straightDesk, desk: { pedestal, support: 'none' },
+        bands: [{ columns: [{ type: 'left', handleAt: 'bottom' }] }] });
+    } });
+    expect(calls).toHaveLength(1);
+    const faces = scene.parts.filter(p => p.id.endsWith('.face'));
+    expect(faces).toHaveLength(count);
+    expect(scene.parts.some(p => p.name === 'Опора из плиты')).toBe(false);
+    for (const face of faces) {
+      const handle = scene.parts.find(p => p.motion === face.motion && p.id.endsWith('.handle'));
+      expect(handle?.center[1]).toBeLessThan(face.center[1]);
+    }
+    const prompt = (calls[0].messages[0] as { content: string }).content;
+    expect(prompt).toMatch(/handleAt.*bottom.*нижн/iu);
+    expect(prompt).toMatch(/pedestal="both".*support="none"/u);
+    expect(prompt).toMatch(/отдельн.*опор.*не видн.*support="none"/iu);
+  });
 
 test.each(['Шкаф-купе с раздвижными дверями', 'Шкаф с раздвижными створками', 'Круглый стол с тумбой', 'Стол с овальной столешницей'])(
   'предупреждаем до вызова ИИ об отсутствии поддержки «%s»', async instruction => {
@@ -437,6 +501,16 @@ test('правый возврат и круглые ручки на столе �
   const result = await generateApproval({ instruction: 'Угловой стол с возвратом справа, тумба с круглыми ручками', images, signal,
     invoke: async () => reply(value) });
   expect(result.scene.parts.find(p => p.id === 'top')?.outline).toBeDefined();
+});
+
+test.each([
+  'Глубина с ручками 465 мм, без ручек 435 мм',
+  'Глубина 465 мм с ручками, 435 мм без ручек',
+  'Глубина до фасада 435 мм, с ручками 465',
+])('уточнение глубины «%s» не требует удалить ручки или изменить их число', async instruction => {
+  const { scene, spec } = await generateApproval({ instruction, images, signal, invoke: async () => reply(recipe) });
+  expect(scene.size[2]).toBe(435);
+  expect(spec.confirmedOverallDepth).toBe(465);
 });
 
 test.each([
@@ -469,9 +543,20 @@ test('размеры частей стола не фиксируют непод�
 });
 
 
-test('указанный цвет всех фасадов важнее оценки ИИ, фактура и соседние материалы сохраняются', async () => {
+test.each([
+  'Только верхние фасады #112233',
+  'Левые фасады #112233, правые #ff00ff',
+  'Не крась фасады #112233',
+  'Все фасады #112233, кроме нижних',
+])('частное или отрицательное указание «%s» не меняет цвет всех фасадов', async instruction => {
+  const { scene } = await generateApproval({ instruction, images, signal, invoke: async () => reply(recipe) });
+  expect(scene.materials.front.color).toBe(recipe.colors.front);
+});
+
+test.each(['Цвет всех фасадов #123abc', 'Перекрась фасады в #123abc'])(
+  'общий цвет по заданию «%s» важнее оценки ИИ, фактура и соседние материалы сохраняются', async instruction => {
   const { scene } = await generateApproval({
-    instruction: 'Цвет всех фасадов #123abc', images, signal,
+    instruction, images, signal,
     invoke: async () => reply({ ...recipe, frame: true, colors: { ...recipe.colors, body: '#a5b287' } }),
   });
   const panels = scene.parts.filter(p => p.id.endsWith('.face') || p.id.includes('.frame.'));

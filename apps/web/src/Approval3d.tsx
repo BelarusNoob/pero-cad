@@ -1,3 +1,4 @@
+import { Switch } from '@mantine/core';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Box, FileJson, History, ImagePlus, LoaderCircle, MessageSquare, Plus, X } from 'lucide-react';
 import { ApiError, errorText } from './api';
@@ -12,6 +13,7 @@ import { useCadMutation } from './use-cad-mutation';
 import './approval3d.css';
 
 const noPoll = () => false;
+const quickLabel = 'Быстрый черновик';
 
 function Projects({ onOpen, onClose, onExpired }: {
   onOpen: (id: string) => void; onClose: () => void; onExpired: SessionExpired;
@@ -70,6 +72,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   const [text, setText] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [spec, setSpec] = useState<File>();
+  const [quick, setQuick] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [pane, setPane] = useState<'model' | 'chat'>('model');
@@ -87,6 +90,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
 
   function reset(next?: PhotoModel) {
     setProject(next);
+    setQuick(next?.revision.quick === true);
     setText('');
     setFiles([]);
     setSpec(undefined);
@@ -131,7 +135,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     const controller = new AbortController();
     read.current = controller;
     try {
-      const turn = await makeTurn(project, text, files, spec);
+      const turn = await makeTurn(project, text, files, spec, quick);
       if (controller.signal.aborted) return;
       const result = await save(turn, (key, signal) => sendTurn(turn, key, signal));
       if (result) reset(result.project);
@@ -187,6 +191,9 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
           {pending && <p role="status" className="photo-wait"><LoaderCircle className="spin" size={18} />
             {busy ? 'Строим 3D-модель…' : 'Загрузка…'}</p>}
         </div>
+        {!spec && <Switch className="photo-quick" label={quickLabel} aria-label={quickLabel} labelPosition="left"
+          description={quick ? 'GLM-5.3-Flash. Проверьте форму, фасады и ручки.' : undefined}
+          checked={quick} disabled={pending} onChange={event => setQuick(event.currentTarget.checked)} />}
         <form className="photo-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
           {project && project.currentId !== project.revision.id && <p>Правка создаст новую редакцию на основе выбранной.</p>}
           <input ref={picker} type="file" hidden multiple accept={photoTypes.join(',')} aria-label="Фотографии изделия"

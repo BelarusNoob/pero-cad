@@ -9,7 +9,7 @@ const ornament = z.enum(['diamond', 'none']).optional()
 const style = {
   ornament,
   handle: z.enum(['none', 'knob', 'bar', 'edge', 'inset']).optional(),
-  handleAt: z.enum(['top', 'center']).optional(),
+  handleAt: z.enum(['top', 'center', 'bottom']).optional(),
   frame: z.boolean().optional()
 }
 const column = z.object({
@@ -59,6 +59,9 @@ export function parseRecipe(value) {
   const {bands, desk, kind} = input
   if (kind === 'desk' && !desk) throw new Error('Задайте параметры стола в desk')
   if (kind === 'case' && desk) throw new Error('Поле desk применимо только к столу')
+  if (desk?.pedestal === 'both' && desk.support !== 'none') {
+    throw new Error('Для отдельной опоры (desk.support) нужна свободная сторона стола. При двух тумбах (desk.pedestal = both) укажите desk.support = none')
+  }
   const copies = desk?.pedestal === 'none' ? 0 : desk?.pedestal === 'both' ? 2 : 1
   if (copies && !bands.length) throw new Error('Опишите секции корпуса в bands')
   if (!copies && [input.sideOrnament, input.cornerOrnament, input.ornament].includes('diamond')) {
