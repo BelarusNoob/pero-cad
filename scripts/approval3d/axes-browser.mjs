@@ -2,7 +2,7 @@ import { axesStage } from './axes-stage.mjs';
 import './axes-view.css';
 
 const { sha256, projection } = JSON.parse(document.querySelector('#data').textContent);
-const { counts, hits, axes, panels, warnings, coverage } = projection;
+const { counts, hits, axes, panels, warnings, coverage, nativeSource } = projection;
 const get = id => document.getElementById(id);
 const root = document.querySelector('main');
 // Разметка неизменна. Внешние значения попадают в документ только как текст.
@@ -13,6 +13,11 @@ root.innerHTML = `
     <button id="about" aria-haspopup="dialog">Об отчёте</button>
     <div class="summary"><b id="coverage"></b><span id="panels"></span><span id="axes"></span></div>
   </header>
+  <section id="source" aria-label="Источник дополнений" hidden>
+    <b>Положения групп из БАЗИСа</b>
+    <span id="side"></span><span id="groups"></span>
+    <b id="comparison"></b>
+  </section>
   <div class="layout">
     <article>
       <section id="stage" aria-label="Схема сборки">
@@ -62,6 +67,17 @@ root.innerHTML = `
   <footer>Геометрия до обработки. Для проверки присадки и соединений сверьте карту с БАЗИСом и чертежами.</footer>
   <dialog aria-labelledby="heading">
     <div class="bar"><h2 id="heading">Об отчёте</h2><button id="close">Закрыть</button></div>
+    <section id="protocol" hidden>
+      <h3 id="copy"></h3>
+      <p id="result"></p>
+      <table>
+        <caption>Охват расчёта</caption>
+        <thead><tr><th>Показатель</th><th>Только B3D</th><th>С протоколом</th></tr></thead>
+        <tbody id="changes"></tbody>
+      </table>
+      <p>В снимке БАЗИСа зафиксированы координаты и ориентация объектов при повторном открытии этой копии. Для расчёта из снимка берутся только недостающие положения групп. Файл B3D не изменён.</p>
+      <p>Карта показывает исходные контуры до обработки. Она не подтверждает присадку, связи деталей или готовность к изготовлению. Протокол не удостоверяет личность оператора.</p>
+    </section>
     <p id="profile"></p><code id="digest"></code>
     <h3>Как читать карту</h3>
     <p>Потяните схему или используйте стрелки на клавиатуре. Меняйте масштаб колесом, кнопками или двумя пальцами.</p>
@@ -69,7 +85,7 @@ root.innerHTML = `
     <p>Точки заданы по направлению оси. Одна из них может лежать внутри панели. Если метки совпадают на экране, нажмите «К оси» или поверните схему.</p>
     <p>Номер оси у владельца начинается с нуля. Одна ось может пересекать несколько панелей. Разные оси могут совпадать. По числу пересечений нельзя определить число отверстий.</p>
     <p>Размеры округлены до 0,001 мм. Проход оценивается по осевой линии до обработки. Карта не подтверждает сверление, связи деталей или готовность к изготовлению.</p>
-    <h3>Охват расчёта</h3><p id="totals"></p><ul id="warnings"></ul>
+    <h3 id="limitations">Охват расчёта</h3><p id="totals"></p><ul id="warnings"></ul>
   </dialog>`;
 
 function element(tag, value) {
@@ -99,7 +115,45 @@ get('panels').textContent = `Панели ${counts.usedPanels} из ${counts.pan
 get('axes').textContent = `Оси ${counts.usedAxes} из ${counts.axes}`;
 get('profile').textContent = 'Профиль B3D ' + projection.profile;
 get('digest').textContent = 'SHA-256 файла B3D\n' + sha256;
-get('totals').textContent = `Пересечений ${counts.crossings}, касаний ${counts.touches}, спорных случаев ${counts.uncertain}. Оси без пары на учтённых панелях — ${counts.missed}.`;
+if (nativeSource) {
+  const { side, confirmedGroups, comparison, original } = nativeSource;
+  const source = get('source');
+  source.hidden = get('protocol').hidden = false;
+  source.dataset.comparison = comparison;
+  const copy = side === 'reference' ? 'Эталонная копия' : 'Проверяемая копия';
+  const result = {
+    matched: 'Проверенные поля пары совпали с учётом задания',
+    different: 'При сверке копий найдены различия',
+    incomplete: 'Сверка копий неполная',
+  }[comparison];
+  get('side').textContent = copy;
+  get('groups').textContent = `Дополнено групп ${confirmedGroups}`;
+  get('comparison').textContent = result;
+  get('copy').textContent = copy;
+  get('result').textContent = result + '.';
+  function compareRow(label, direct, supplemented) {
+    const row = get('changes').insertRow();
+    row.append(element('th', label), element('td', direct), element('td', supplemented));
+  }
+  compareRow('Положения из снимка', 0, confirmedGroups);
+  for (const [field, label] of [
+    ['usedPanels', 'Учтено панелей'], ['usedAxes', 'Учтено осей'], ['crossings', 'Пересечения'],
+    ['touches', 'Касания'], ['uncertain', 'Спорные случаи'], ['missed', 'Оси без пары'],
+  ]) {
+    compareRow(label, original[field], counts[field]);
+  }
+  compareRow('Пропущено панелей', counts.panels - original.usedPanels, counts.panels - counts.usedPanels);
+  compareRow('Пропущено осей', counts.axes - original.usedAxes, counts.axes - counts.usedAxes);
+  get('totals').hidden = true;
+  get('limitations').textContent = 'Ограничения расчёта';
+  get('limitations').hidden = !warnings.length;
+  // При выборе записи на узком экране панель источника не должна закрывать схему.
+  new ResizeObserver(() => {
+    document.documentElement.style.scrollPaddingTop = source.offsetHeight + 'px';
+  }).observe(source);
+} else {
+  get('totals').textContent = `Пересечений ${counts.crossings}, касаний ${counts.touches}, спорных случаев ${counts.uncertain}. Оси без пары на учтённых панелях — ${counts.missed}.`;
+}
 for (const warning of warnings) get('warnings').append(element('li', warning));
 get('about').onclick = () => get('heading').closest('dialog').showModal();
 get('close').onclick = () => get('heading').closest('dialog').close();

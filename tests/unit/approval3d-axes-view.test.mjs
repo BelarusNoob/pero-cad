@@ -42,3 +42,31 @@ test('карта отказывает явно при превышении бю�
   }
   await assert.rejects(makeAxesHtml({ sha256: '..', projection }), /SHA-256/);
 });
+
+const original = { usedPanels: 1, usedAxes: 0, crossings: 0, touches: 0, uncertain: 0, missed: 0 };
+const nativeSource = { side: 'candidate', confirmedGroups: 1, original, comparison: 'different' };
+
+test('карта сохраняет только сторону, сверку, число дополнений и исходный охват по протоколу', async () => {
+  const extra = 'частные данные </script><script>void 0</script>';
+  for (const source of [
+    nativeSource,
+    { ...nativeSource, side: 'reference', comparison: 'incomplete' },
+    { side: 'reference', comparison: 'matched', confirmedGroups: 0, original: { ...original, usedAxes: 1, crossings: 1 } },
+  ]) {
+    const html = await makeAxesHtml({ sha256, projection: { ...projection,
+      nativeSource: { ...source, path: extra, original: { ...source.original, capture: extra } } } });
+    assert.ok(!html.includes('частные данные'));
+    assert.equal(html.match(/<script\b/gi)?.length, 2);
+    const data = JSON.parse(html.match(/<script[^>]+type="application\/json"[^>]*>([\s\S]*?)<\/script>/i)[1]);
+    assert.deepEqual(data, { sha256, projection: { ...projection, nativeSource: source } });
+  }
+});
+
+test('испорченные сведения о протоколе блокируют выдачу карты', async () => {
+  for (const source of [null, { ...nativeSource, side: 'other' }, { ...nativeSource, comparison: 'constructor' },
+    { ...nativeSource, confirmedGroups: -1 }, { ...nativeSource, original: { ...original, missed: '0' } },
+    { ...nativeSource, original: { ...original, touches: undefined } }]) {
+    await assert.rejects(makeAxesHtml({ sha256, projection: { ...projection, nativeSource: source } }), /протокол/);
+  }
+  await assert.rejects(makeAxesHtml({ sha256, projection: { ...projection, coverage: 'complete', nativeSource } }), /протокол/);
+});

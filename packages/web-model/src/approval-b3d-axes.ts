@@ -1,4 +1,6 @@
 import { clipAxis, minimumTravel, roundoff, type Axis, type Hit, type Stock } from './approval-b3d-axes-clip.js';
+import { isDeepStrictEqual } from 'node:util';
+import { confirmNativeFrames, confirmNativeHits } from './approval-b3d-axes-native.js';
 import { coordinate, groupTypes, positioned, supported } from './approval-b3d-bounds.js';
 import { readApproval } from './approval-b3d-model.js';
 import { catalogBoundsAndIndices, entryFields } from './b3d-fastener-catalog.js';
@@ -87,8 +89,7 @@ function validPanelProperties(node: NativeNode) {
     (angle === undefined || coordinate(angle)) && (width === undefined || (coordinate(width) && width >= 0));
 }
 
-function collect(bytes: Buffer) {
-  const { members, catalog, summary, tree } = readApproval(bytes, 'projection');
+function collect({ members, catalog, summary, tree }: ReturnType<typeof readApproval>) {
   if (!tree.valid || summary.duplicates || summary.misplaced || summary.objects !== members.size)
     throw new Error('Неоднозначное дерево объектов B3D.');
   const warnings = new Set<string>();
@@ -149,7 +150,30 @@ function collect(bytes: Buffer) {
 }
 
 export function projectApprovalAxes(bytes: Buffer) {
-  const { panels, blanks, axes, warnings, summary } = collect(bytes);
+  return project(readApproval(bytes, 'projection'));
+}
+
+export function projectNativeApprovalAxes(bytes: Buffer, snapshot: unknown, identity: string) {
+  const model = readApproval(bytes, 'projection');
+  const native = confirmNativeFrames(bytes, model, snapshot, identity);
+  const direct = project(model);
+  const { usedPanels, usedAxes, crossings, touches, uncertain, missed } = direct.counts;
+  const original = { usedPanels, usedAxes, crossings, touches, uncertain, missed };
+  const projection = project(readApproval(bytes, 'projection', native.groups), native, direct.warnings);
+  // Порядок обхода прежних элементов одинаков при обоих расчётах.
+  function unchanged(before: unknown[], after: unknown[]) {
+    let index = 0;
+    for (const item of after) if (index < before.length && isDeepStrictEqual(before[index], item)) index++;
+    if (index !== before.length) throw new Error('После дополнения изменилась прежняя геометрия карты осей.');
+  }
+  unchanged(direct.panels, projection.panels);
+  unchanged(direct.axes, projection.axes);
+  unchanged(direct.hits, projection.hits);
+  return { projection, confirmedGroups: native.groups.size, original };
+}
+
+function project(model: ReturnType<typeof readApproval>, native?: ReturnType<typeof confirmNativeFrames>, prior?: string[]) {
+  const { panels, blanks, axes, warnings, summary } = collect(model);
   if (panels.length * axes.length > 2_000_000) throw new Error('Превышен предел числа пар осей и панелей.');
   const hits: Hit[] = [];
   const counts = { panels: summary.panels, usedPanels: panels.length, axes: summary.holes, usedAxes: axes.length,
@@ -168,7 +192,13 @@ export function projectApprovalAxes(bytes: Buffer) {
     if (hits.length === before) counts.missed++;
   }
   if (counts.uncertain) warnings.add('Есть неоднозначные участки. Проверьте наклон, глубину и расстояние до края панели.');
-  const coverage: 'partial' | 'complete' = warnings.size ? 'partial' : 'complete';
+  if (native) {
+    confirmNativeHits(native, blanks, axes, hits);
+    for (const warning of prior ?? []) {
+      if (!warnings.has(warning)) warnings.add('Предупреждение исходной карты «' + warning + '»');
+    }
+  }
+  const coverage: 'partial' | 'complete' = native || warnings.size ? 'partial' : 'complete';
   const projection = { profile: summary.profile, coverage, counts, panels, axes, hits, warnings: [...warnings] };
   if (Buffer.byteLength(JSON.stringify(projection)) > 8 * 1024 * 1024) throw new Error('Превышен предел размера отчёта об осях.');
   return projection;

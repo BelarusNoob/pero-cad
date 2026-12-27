@@ -69,7 +69,8 @@ function knownList(path: string, node: NativeNode) {
   return false;
 }
 
-export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement' | 'projection' = 'comparison') {
+export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement' | 'projection' = 'comparison',
+  groupFrames?: ReadonlyMap<number, Frame>) {
   let duplicates = 0, misplaced = 0;
   const tree = { valid: true, panels: 0 };
   function checkSection(node: NativeNode, parent = '') {
@@ -160,6 +161,16 @@ export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement
     if (identifier(uid) && members.has(uid)) tree.valid = false;
     if (!identifier(uid) || members.has(uid) || children(node, 'ID').length !== 1) return incomplete('ID');
     if (!identifier(type) || children(node, 'Type').length !== 1) incomplete('Type', uid);
+    // Только для повторной проекции. Временная копия узла проходит те же проверки
+    // положения и видимости, что и запись в файле. Исходное дерево не меняется.
+    const added = purpose === 'projection' && groupFrames?.get(uid);
+    if (added) {
+      if (nativeChild(node, 'Trans') || typeof type !== 'number' || ![1004, 1005, 4001, 4004].includes(type))
+        throw new Error('Недопустимая замена положения B3D.');
+      const values = [...added.origin, ...added.rotation];
+      const fields = transformKeys.map((name, i) => ({ name, value: values[i], children: [] }));
+      node = { ...node, children: [...node.children, { name: 'Trans', value: undefined, children: fields }] };
+    }
     const outer = parent === undefined ? undefined : members.get(parent)?.world;
     const trans = nativeChild(node, 'Trans');
     let world: Frame | undefined;
