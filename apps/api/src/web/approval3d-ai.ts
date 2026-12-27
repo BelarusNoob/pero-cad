@@ -33,6 +33,12 @@ type Request = {
 type WebApprovalSpec = ApprovalSpec & { confirmedOverallDepth?: number; confirmedFrontDepth?: number };
 const formatMm = (value: number) => String(Math.round(value * 100) / 100).replace('.', ',') + ' мм';
 
+const plurals = new Intl.PluralRules('ru');
+function countLabel(count: number, one: string, few: string, many: string) {
+  const form = plurals.select(count);
+  return count + ' ' + (form === 'one' ? one : form === 'few' ? few : many);
+}
+
 export function checkApproval(input: unknown) {
   checkImportLimits(input);
   try {
@@ -57,12 +63,25 @@ export function checkApproval(input: unknown) {
     const labels = sizeLabels(scene);
     const draft = labels.some(label => label.assumed);
     const dimensions = [0, 2, 1].map(i => labels[i].value).join(' × ') + ' мм (Ш × Г × В).';
-    const answer = [
+    const doors = scene.motions.filter(m => m.kind === 'hinge').length;
+    const drawers = scene.motions.filter(m => m.kind === 'slide').length;
+    const contents = [
+      doors && countLabel(doors, 'створка', 'створки', 'створок'),
+      drawers && countLabel(drawers, 'ящик', 'ящика', 'ящиков'),
+    ].filter(Boolean).join(' и ');
+    const summary = [
       (draft ? 'Черновик' : 'Модель') + ' для согласования. ' + dimensions,
+      ...(contents ? ['В модели ' + contents + '.'] : []),
       ...(spec.confirmedFrontDepth === undefined ? [] : ['Глубина до фасадов ' + formatMm(spec.confirmedFrontDepth) + '.']),
       ...(overall > body + 0.01 ? ['Глубина без ручек ' + formatMm(body) + ', с ручками ' + formatMm(overall) + '.'] : []),
-      ...scene.assumptions, ...report.warnings.slice(0, 3), ...scene.questions,
     ].join('\n');
+    const questions = new Set([...scene.questions, ...report.warnings.slice(0, 3)]);
+    const assumptions = new Set(scene.assumptions.filter(text => !questions.has(text)));
+    const answer = [
+      summary,
+      assumptions.size && ['Допущения', ...assumptions].join('\n'),
+      questions.size && ['Что уточнить', ...questions].join('\n'),
+    ].filter(Boolean).join('\n\n');
     return { spec, scene, answer };
   } catch (error) {
     if (error instanceof WebError) throw error;

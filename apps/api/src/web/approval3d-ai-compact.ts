@@ -56,8 +56,8 @@ export function compactSpec(value: unknown, instruction: string, sizes: Envelope
     throw new Error('Проверьте габариты изделия.');
   const [width, height, depth] = value.size;
   const desk = 'desk' in value && value.desk;
-  if (desk && typeof desk === 'object' && 'perpendicular' in desk && desk.perpendicular === true
-    && ('depthToBody' in value || 'depthToFront' in value || 'frontDepth' in value))
+  const across = desk && typeof desk === 'object' && 'perpendicular' in desk && desk.perpendicular === true ? desk : undefined;
+  if (across && ('depthToBody' in value || 'depthToFront' in value || 'frontDepth' in value))
     throw new Error('desk_measurement_conflict');
   const expected = requestedKind(instruction);
   if (expected && (!('kind' in value) || value.kind !== expected)) throw new Error('product_mismatch');
@@ -74,20 +74,32 @@ export function compactSpec(value: unknown, instruction: string, sizes: Envelope
     ...value, size: [sizes.width ?? width, sizes.height ?? height, depthToFront ? frontDepth : overallDepth ?? sizes.depth ?? depth],
     depthToFront, depthToBody, frontDepth: depthToFront ? undefined : frontDepth,
   });
+  // Фасады поперечной тумбы обращены к сидящему. После переноса меняется и сторона обзора.
+  if (across && 'pedestal' in across && 'view' in value) {
+    const outside = /(?:вид|ракурс|покажи|показать)\s+[^,.;!?\n]{0,48}(?:снаружи|сзади|с (?:внешней|наружной|задней) стороны|со стороны задней стенки)/iu;
+    if (!outside.test(instruction))
+      Object.assign(spec, { view: { azimuth: across.pedestal === 'left' ? 0.7 : -0.7, elevation: 0.31 } });
+  }
   const tint = frontColor(instruction);
   if (tint && spec.materials?.front) spec.materials.front.color = tint;
+  const hidden = 'motions' in spec && Array.isArray(spec.motions) && spec.motions.length > 0;
+  if (hidden && !spec.assumptions?.some(text => /наполнен|полк|полок|короб|за двер/iu.test(text)))
+    (spec.assumptions ??= []).push('Внутреннее наполнение предложено для согласования.');
   const estimates = [
-    sizes.width === undefined && 'ширина ' + width + ' мм',
-    sizes.height === undefined && 'высота ' + height + ' мм',
-    !depthToFront && overallDepth === undefined && sizes.depth === undefined && 'полная глубина ' + depth + ' мм',
+    sizes.width === undefined && 'ширина',
+    sizes.height === undefined && 'высота',
+    !depthToFront && overallDepth === undefined && sizes.depth === undefined && 'полная глубина',
   ].filter(Boolean);
   if (estimates.length) {
     const sizesText = estimates.join(', ');
     if (!spec.assumptions?.some(text => /размер|габарит|ширин|высот|глубин/iu.test(text)))
-      (spec.assumptions ??= []).unshift('По пропорциям фото оценены габариты (' + sizesText + ').');
-    if (!spec.questions?.some(text => /размер|габарит|ширин|высот|глубин/iu.test(text)))
-      (spec.questions ??= []).unshift('Верны ли размеры (' + sizesText + ') и предполагаемое наполнение?');
+      (spec.assumptions ??= []).unshift('Размеры со знаком ≈ оценены по фото.');
+    if (!spec.questions?.some(text => /размер|габарит|ширин|высот|глубин/iu.test(text))) {
+      const filling = hidden && !spec.questions?.length ? ' и предложенное наполнение' : '';
+      (spec.questions ??= []).unshift('Верны ли размеры (' + sizesText + ')' + filling + '?');
+    }
   }
+  if (hidden && !spec.questions?.length) spec.questions = ['Подходит ли предложенное наполнение?'];
   return spec;
 }
 
