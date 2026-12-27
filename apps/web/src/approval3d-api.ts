@@ -13,6 +13,7 @@ export type PhotoModel = PhotoProject & {
   revisions: PhotoRevision[];
   revision: PhotoRevision & {
     scene: ApprovalScene;
+    canResize?: true;
     requirements?: PhotoRequirements;
     layout?: ApprovalLayout;
     actual?: Required<Omit<PhotoMeasurements, 'drawerDirection'>> & {
@@ -42,18 +43,35 @@ function imageData(file: File) {
   });
 }
 
-export async function makeTurn(project: PhotoModel | undefined, text: string, photos: File[], spec?: File,
+async function readImport(file: File) {
+  const invalid = new ApiError(400, 'Не удалось прочитать модель. Выберите файл spec.json или recipe.json.');
+  let value: unknown;
+  try {
+    value = JSON.parse(await file.text());
+  } catch {
+    throw invalid;
+  }
+  if (!value || typeof value !== 'object' || !('size' in value) || !Array.isArray(value.size)
+    || Object.keys(value).some(key => key.startsWith('_approval') || key === 'recipe')) throw invalid;
+  // Определяем формат по содержимому. Полностью проверяет модель сервер.
+  if ('kind' in value) {
+    if ('parts' in value || 'cabinets' in value) throw invalid;
+    const cabinet = value.kind === 'case' && 'bands' in value && Array.isArray(value.bands);
+    const desk = value.kind === 'desk' && 'desk' in value && value.desk && typeof value.desk === 'object' && !Array.isArray(value.desk);
+    if (!cabinet && !desk) throw invalid;
+    return { importRecipe: value };
+  }
+  if (!('parts' in value || 'cabinets' in value)) throw invalid;
+  return { importSpec: value };
+}
+
+export async function makeTurn(project: PhotoModel | undefined, text: string, photos: File[], model?: File,
   quick = false, requirements?: PhotoRequirements) {
   const instruction = text.trim();
   const task = requirements && Object.keys(requirements).length ? { instruction, requirements } : { instruction };
-  if (spec) {
-    try {
-      const importSpec: unknown = JSON.parse(await spec.text());
-      if (!importSpec || typeof importSpec !== 'object' || Array.isArray(importSpec)) throw new Error();
-      return { ...task, importSpec };
-    } catch {
-      throw new ApiError(400, 'Не удалось прочитать модель. Проверьте содержимое файла spec.json.');
-    }
+  if (model) {
+    if (project || photos.length) throw new ApiError(400, 'Откройте модель для нового изделия без фото.');
+    return { ...task, ...await readImport(model) };
   }
   const images = photos.length ? await Promise.all(photos.map(async file =>
     ({ name: file.name, mime: file.type, data: await imageData(file) }))) : undefined;

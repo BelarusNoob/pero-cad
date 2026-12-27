@@ -4,8 +4,9 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { compile } from '../../approval3d/geometry.mjs';
+import { compile, overallSize } from '../../approval3d/geometry.mjs';
 import { measureLayout } from '../../approval3d/geometry-layout.mjs';
+import { recipeSpec } from '../../approval3d/recipe.mjs';
 
 const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, 'screenshots-dir': { type: 'string' } } });
 const target = new URL(values['base-url']);
@@ -27,6 +28,23 @@ const second = { id: 'r2', number: 2, quick: true, note: 'Увеличь тол�
 const fast = { ...first, id: 'fast', quick: true };
 const normalEdit = { ...second, id: 'normal', number: 2, quick: undefined };
 const submissions = [];
+const recipe = { name: 'Тумба с двумя ящиками', kind: 'case', size: [800, 900, 450], top: 'overhang',
+  bands: [{ columns: [{ type: 'drawers', count: 2, handle: 'bar' }] }] };
+function cabinetProject(requirements) {
+  const revisions = [{ id: 'cab1', number: 1, note: 'Импорт модели', answer: 'Проверьте габариты тумбы.' }];
+  const model = structuredClone(recipe);
+  if (requirements) {
+    revisions.push({ id: 'cab2', number: 2, note: 'Уточнение замеров', answer: 'Пересчитал размеры без ИИ.' });
+    model.size = [requirements.width, requirements.height, requirements.depth];
+    model.dimensionSources = { width: 'confirmed', height: 'confirmed', depth: 'confirmed' };
+  }
+  const scene = compile(recipeSpec(model));
+  const [width, height, depth] = overallSize(scene);
+  const revision = revisions.at(-1);
+  return { id: 'cabinet', name: recipe.name, currentId: revision.id, revisions,
+    revision: { ...revision, scene, requirements, canResize: true,
+      actual: { width, height, depth, drawers: 2, doors: 0, drawerDirection: 'front' } } };
+}
 const layout = { drawerRows: [1, 1, 1], doorRows: [1], handles: 4, openCells: 0 };
 const comparison = { width: 1300, depth: 490, drawers: 3, drawerDirection: 'front', ...layout };
 const conflict = 'Ширина — задано 1200.5 мм, по модели 1200 мм.\nЧисло створок — задано 0, по модели 1.';
@@ -69,8 +87,9 @@ try {
         failOnce = false;
         return route.fulfill({ status: 503, json: { error: 'Сервис временно недоступен.' } });
       }
-      const { importSpec, projectId, quick, requirements } = submissions.at(-1);
+      const { importRecipe, importSpec, projectId, quick, requirements } = submissions.at(-1);
       if (requirements?.doors === 0) return route.fulfill({ status: 422, json: { error: conflict } });
+      if (importRecipe || projectId === 'cabinet') return route.fulfill({ json: { project: cabinetProject(requirements) } });
       if (importSpec) return route.fulfill({ json: { project: project(null, [{ ...first, note: 'Импорт модели' }], 'imported') } });
       if (projectId === 'fast-project') return route.fulfill({ json: { project: project(null, [fast, normalEdit], projectId) } });
       if (!projectId && quick) return route.fulfill({ json: { project: project(null, [fast], 'fast-project') } });
@@ -89,6 +108,9 @@ try {
   await page.waitForURL('**/?approval3d=1');
   await button('Добавить фото').waitFor();
   assert.ok(await button('Модель').isVisible(), 'Для открытия готового файла есть кнопка «Модель»');
+  assert.match(await button('Модель').getAttribute('title'), /spec\.json.*recipe\.json/);
+  const importHint = page.getByText(/Есть готовый эскиз/);
+  assert.ok(await importHint.isVisible());
   const quick = page.getByRole('switch', { name: 'Быстрый черновик', exact: true });
   assert.ok(await quick.isVisible(), 'Сотруднику доступен выбор быстрого черновика до отправки задания');
   assert.equal(await quick.isChecked(), false, 'По умолчанию выбран обычный режим');
@@ -150,6 +172,7 @@ try {
   assert.deepEqual(await cells('Ручки'), ['Не задано', 'Неясно'], 'Неопределённое число ручек не подменяем нулём');
   assert.deepEqual(await cells('Ячейки по столбцам'), [], 'В старой редакции нет сведений о столбцах');
   await button('Изменить параметры').click();
+  assert.doesNotMatch(await dialog.innerText(), /без ИИ/i, 'Старая редакция не обещает локального пересчёта');
   await widthInput.fill('1300');
   await depthInput.fill('490');
   await drawers.fill('3');
@@ -429,8 +452,44 @@ try {
   assert.deepEqual(submissions[7].requirements, comparison);
   assert.ok(!Object.hasOwn(submissions[7], 'quick'), 'Явное отключение возвращает прежний формат правки');
   assert.equal(await quick.isChecked(), false);
+  await button('Новое изделие').click();
+  await page.getByLabel('Файл модели').setInputFiles({
+    name: 'тумба.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(recipe)),
+  });
+  assert.ok(await importHint.isHidden());
+  assert.ok(await button('Прикрепить фото').isDisabled());
+  await button('Отправить').click();
+  await page.getByText('Проверьте габариты тумбы.').waitFor();
+  assert.deepEqual(submissions[8].importRecipe, recipe);
+  assert.ok(!Object.hasOwn(submissions[8], 'importSpec'));
+  await parameters.click();
+  await rows.first().waitFor();
+  assert.deepEqual(await cells('Глубина с ручками'), ['Не задано', '450 мм']);
+  await button('Изменить параметры').click();
+  await dialog.getByText(/без ИИ.*без фото и сообщения/).waitFor();
+  await widthInput.fill('830');
+  await depthInput.fill('485');
+  await page.getByLabel('Высота, мм').fill('940');
+  await shot('resize');
+  await page.setViewportSize({ width: 320, height: 844 });
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await shot('resize-mobile');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await button('Применить').click();
+  assert.equal(submissions.length, 9);
+  await button('Отправить').click();
+  await page.getByText('Пересчитал размеры без ИИ.').waitFor();
+  const { key, ...turn } = submissions[9];
+  assert.deepEqual(turn, { instruction: '', projectId: 'cabinet', baseRevisionId: 'cab1',
+    requirements: { width: 830, depth: 485, height: 940 } });
+  await parameters.click();
+  await rows.first().waitFor();
+  for (const [label, size] of [['Ширина', '830 мм'], ['Глубина с ручками', '485 мм'], ['Высота', '940 мм']]) {
+    assert.deepEqual(await cells(label), [size, size]);
+  }
+  await shot('resize-result');
   assert.deepEqual(errors, []);
-  console.log('Проверены фото и импорт, режимы, ввод и сверка параметров, правка без текста, редакции, отказ 422, повтор после ошибки, открывание и малые экраны.');
+  console.log('Проверены фото и импорт обеих моделей, режимы, три замера без текста и фото, сверка параметров, редакции, отказ 422, повтор после ошибки, открывание и малые экраны.');
 } finally {
   await browser.close();
 }

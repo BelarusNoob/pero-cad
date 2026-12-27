@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Pool } from 'pg';
-import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { compile, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { parseSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
+import { checkRecipe } from './approval3d-ai-preserve.js';
 import { measureLayout } from '../../../../scripts/approval3d/geometry-layout.mjs';
 import { actualMeasurements, revisionChanges, type ApprovalRequirements } from './approval3d-requirements.js';
 import { WebError } from './types.js';
@@ -12,6 +15,19 @@ type Approval = { spec: object; scene: ApprovalScene; answer: string; recipe?: u
 type Base = { projectId: string; revisionId: string };
 export type ApprovalImage = { id?: string; name: string; mime: string; bytes: Buffer };
 type Prepared = { note: string; model: Approval; images: ApprovalImage[]; base?: Base; quick: boolean; requirements?: ApprovalRequirements };
+
+function canResize(scene: ApprovalScene, data?: Record<string, unknown> | null) {
+  if (!data?._approvalRecipe) return false;
+  try {
+    const spec = parseSpec(data);
+    if (!isDeepStrictEqual(compile(spec), scene)) return false;
+    checkRecipe({ spec, scene }, data._approvalRecipe);
+    return true;
+  } catch {
+    // Устаревший рецепт не должен мешать просмотру сохранённой редакции.
+    return false;
+  }
+}
 
 export class Approval3dStore {
   constructor(private readonly pool: Pool) {}
@@ -27,10 +43,12 @@ export class Approval3dStore {
   async read(owner: string, projectId: string, revisionId?: string) {
     const { rows } = await this.pool.query<Summary & Omit<Revision, 'id'> & {
       revisionId: string; scene: ApprovalScene | null; baseScene: ApprovalScene | null; requirements: ApprovalRequirements | null;
+      basis: Record<string, unknown> | null;
     }>(`
       SELECT ${projectFields}, r.id AS "revisionId", r.number, r.note, r.answer, r.created_at AS "createdAt",
              r.spec @> '{"_approvalQuick":true}'::jsonb AS quick,
              CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.spec -> '_approvalRequirements' END AS requirements,
+             CASE WHEN r.id=COALESCE($3::uuid,p.current_id) AND r.spec ? '_approvalRecipe' THEN r.spec END AS basis,
              b.scene AS "baseScene",
              CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.scene END AS scene
       FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
@@ -44,6 +62,7 @@ export class Approval3dStore {
       ({ id: revisionId, number, note, answer, createdAt, ...(quick && { quick }) }));
     const revision = {
       ...revisions[selected], scene, actual: actualMeasurements(scene), layout: measureLayout(scene),
+      ...(canResize(scene, rows[selected].basis) && { canResize: true }),
       ...(requirements && { requirements }), ...(baseScene && { changes: revisionChanges(baseScene, scene) }),
     };
     return { id, name, updatedAt, currentId, revisions, revision };
@@ -55,12 +74,14 @@ export class Approval3dStore {
     }>(`
       SELECT r.spec - '_approvalQuick' - '_approvalRecipe' - '_approvalRequirements' AS spec, r.image_ids,
              r.spec -> '_approvalRequirements' AS requirements, r.scene,
-             CASE WHEN r.spec @> '{"_approvalQuick":true}'::jsonb THEN r.spec -> '_approvalRecipe' END AS recipe
+             r.spec -> '_approvalRecipe' AS recipe
       FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
       WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
     `, [owner, base.projectId, base.revisionId]);
     if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
     const { spec, recipe, image_ids, requirements, scene } = rows[0];
+    if (recipe && !isDeepStrictEqual(compile(spec), scene))
+      throw new WebError(422, 'Модель не совпадает с сохранённой сценой. Уточните исходную редакцию.');
     const images = image_ids.length ? (await this.pool.query<ApprovalImage>(`
       SELECT id,name,mime,bytes FROM cad_approval3d_images
       WHERE project_id=$1 AND id=ANY($2::uuid[]) ORDER BY array_position($2,id)
@@ -132,7 +153,7 @@ export class Approval3dStore {
       }
       // Служебные поля исключаются из spec перед следующей правкой и не входят в гостевую сцену.
       const storedSpec = {
-        ...model.spec, ...(quick && { _approvalQuick: true, _approvalRecipe: model.recipe }),
+        ...model.spec, ...(quick && { _approvalQuick: true }), ...(model.recipe != null && { _approvalRecipe: model.recipe }),
         ...(requirements && { _approvalRequirements: requirements }),
       };
       await client.query(`

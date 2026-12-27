@@ -1,9 +1,11 @@
 ﻿import { isDeepStrictEqual as same } from 'node:util';
 import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
-import { compile, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { compile, overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { readRecipeSpec, type MeasuredSpec } from './approval3d-ai-recipe.js';
+import { checkImportLimits } from './approval3d-ai-limits.js';
 import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
-import { compactSpec, isHandleBody } from './approval3d-ai-compact.js';
-import { applyDeskMeasurements } from './approval3d-ai-depth.js';
+import { compactRecipe, compactSpec, isHandleBody } from './approval3d-ai-compact.js';
+import { applyDeskMeasurements, frontPlane } from './approval3d-ai-depth.js';
 import { finishGroup, finishTargets, recolorOnly } from './approval3d-ai-edit.js';
 import { changeCabinet, changeRecipe, structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
 
@@ -115,11 +117,19 @@ function checkScene(expected: ApprovalScene, next: ApprovalScene, finish?: Finis
 
 // Старый рецепт мог не соответствовать открытой редакции. Проверяем обратную сборку
 // с её замерами, уже выбранными материалами и индивидуальными правками деталей.
-export function checkRecipe(current: Current, recipe: unknown, measurements: Measures) {
+export function checkRecipe(current: Current, recipe: unknown, measurements?: Measures) {
   try {
-    const { sizes, overallDepth, frontDepth } = measurements;
-    const rebuilt = compactSpec(recipe, '', sizes, overallDepth, frontDepth);
+    checkImportLimits(recipe);
+    const rebuilt: MeasuredSpec = measurements
+      ? compactSpec(recipe, '', measurements.sizes, measurements.overallDepth, measurements.frontDepth)
+      : readRecipeSpec(recipe);
     checkScene(current.scene, compile({ ...rebuilt, materials: current.spec.materials, overrides: current.spec.overrides }));
+    // Указанные в файле замеры проверяем по исходной сцене до замены габаритов.
+    const { confirmedBodyDepth: body, confirmedFrontDepth: front, confirmedOverallDepth: full } = rebuilt;
+    const { scene } = current;
+    if ((body !== undefined && Math.abs(body - overallSize({ ...scene, parts: scene.parts.filter(p => p.role !== 'handle') })[2]) > 0.01)
+        || (front !== undefined && Math.abs(front - frontPlane(scene)) > 0.01)
+        || (full !== undefined && Math.abs(full - overallSize(scene)[2]) > 0.01)) throw new RevisionMismatch();
   } catch {
     throw new RevisionMismatch('Не удалось восстановить исходную конструкцию для пересчёта. Уточните состав и размеры изделия.');
   }
@@ -134,7 +144,7 @@ export function resizeReference(current: Current, recipe: unknown, instruction: 
     const spec = compactSpec(updated, '', sizes, overallDepth, frontDepth);
     spec.materials = current.spec.materials;
     spec.overrides = current.spec.overrides;
-    return { spec, recipe: updated };
+    return { spec, recipe: compactRecipe(updated, sizes, overallDepth, frontDepth) };
   } catch {
     throw new RevisionMismatch('Нельзя однозначно пересчитать исходные детали. Уточните размеры секций и опор.');
   }

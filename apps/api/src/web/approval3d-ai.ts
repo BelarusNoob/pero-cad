@@ -5,21 +5,23 @@ import { isProviderError } from '../../../../packages/web-model/src/model-limit.
 import { parseProviderJson } from '../../../../packages/web-model/src/provider-json.js';
 import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
 import { statedCaseworkDepthDatum } from '../../../../packages/web-model/src/dimensions.js';
-import { compile, inspect } from '../../../../scripts/approval3d/geometry.mjs';
+import { compile, inspect, overallSize } from '../../../../scripts/approval3d/geometry.mjs';
+import { recipeSpec } from '../../../../scripts/approval3d/recipe.mjs';
 import { parseSpec, type ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { sizeLabels } from '../../../../scripts/approval3d/viewer-dimensions.mjs';
 import { WebError } from './types.js';
 import { analogs } from './approval3d-ai-analogs.js';
-import { compactInstructions, compactSpec, checkFeatures, checkSupportedShape, requestedKind, UnclearLayout } from './approval3d-ai-compact.js';
+import { compactInstructions, compactRecipe, compactSpec, checkFeatures, checkSupportedShape, requestedKind, UnclearLayout } from './approval3d-ai-compact.js';
 import { correctionFor, normalizeObservation } from './approval3d-ai-correction.js';
 import { applyDeskMeasurements, compactDepths, explicitOverallDepth, frontPlane, measurementText } from './approval3d-ai-depth.js';
 import { changeMaterials, checkResizeMotions, exactTint, finishInstructions } from './approval3d-ai-edit.js';
 import { checkImportLimits, checkSceneLimits, maxSpecBytes } from './approval3d-ai-limits.js';
-import { reviseRecipe } from './approval3d-ai-revision.js';
+import { exactDimensions, exactTopTint, reviseRecipe, resizeInput } from './approval3d-ai-revision.js';
+import { readRecipeSpec, recordRecipeMeasurements, type MeasuredSpec as WebApprovalSpec, type Recipe } from './approval3d-ai-recipe.js';
 import { checkMeasurementText, checkRecipe, checkRevision, finishScope, resizeReference } from './approval3d-ai-preserve.js';
 import { structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
 import {
-  applyRequirements, assertRequirements, checkModelMotions, requirementPrompt, LayoutMismatch, RequirementMismatch, type ApprovalRequirements,
+  applyRequirements, assertRequirements, checkModelMotions, parseRequirements, requirementPrompt, LayoutMismatch, RequirementMismatch, type ApprovalRequirements,
 } from './approval3d-requirements.js';
 
 type Request = {
@@ -36,8 +38,6 @@ type Request = {
   compact?: boolean;
 };
 
-// Размер сцены исключает ручки. Край крышки может выступать за плоскость фасадов.
-type WebApprovalSpec = ApprovalSpec & { confirmedOverallDepth?: number; confirmedFrontDepth?: number };
 const formatMm = (value: number) => String(Math.round(value * 100) / 100).replace('.', ',') + ' мм';
 
 const plurals = new Intl.PluralRules('ru');
@@ -49,13 +49,19 @@ function countLabel(count: number, one: string, few: string, many: string) {
 export function checkApproval(input: unknown) {
   checkImportLimits(input);
   try {
-    const { confirmedOverallDepth, confirmedFrontDepth, ...data } = input as Record<string, unknown>;
+    const { confirmedBodyDepth, confirmedOverallDepth, confirmedFrontDepth, ...data } = input as Record<string, unknown>;
     const spec: WebApprovalSpec = parseSpec(data);
     const scene = compile(spec);
     checkSceneLimits(scene);
     const report = inspect(scene);
     if (!report.ok) throw new Error(report.errors.slice(0, 3).join('\n'));
     const body = report.bodySize![2], overall = report.overallSize![2];
+    if (confirmedBodyDepth !== undefined) {
+      if (typeof confirmedBodyDepth !== 'number' || Math.abs(confirmedBodyDepth - body) > 0.01
+          || scene.dimensionSources.depth !== 'confirmed' || Math.abs(scene.size[2] - body) > 0.01)
+        throw new Error('Глубина без ручек расходится с замером. Уточните размер с учётом свеса.');
+      spec.confirmedBodyDepth = confirmedBodyDepth;
+    }
     if (confirmedFrontDepth !== undefined) {
       if (typeof confirmedFrontDepth !== 'number' || Math.abs(confirmedFrontDepth - frontPlane(scene)) > 0.01)
         throw new Error('Глубина до фасада расходится с замером. Уточните плоскость измерения.');
@@ -292,8 +298,82 @@ type Generated = ReturnType<typeof checkApproval> & { recipe?: unknown };
 
 // Служебные данные доступны хранилищу и не входят в JSON результата, spec или сцену.
 function withRecipe(model: Generated, recipe: unknown): Generated {
-  if (recipe != null) Object.defineProperty(model, 'recipe', { value: recipe });
+  if (recipe != null) {
+    if (model.scene.dimensionSources.depth === 'confirmed') model.spec.confirmedBodyDepth = model.spec.size[2];
+    Object.defineProperty(model, 'recipe', { value: recordRecipeMeasurements(recipe, model.spec, model.scene) });
+  }
   return model;
+}
+
+export function importApprovalRecipe(value: unknown, instruction = '', requirements?: ApprovalRequirements) {
+  checkImportLimits(value);
+  try {
+    const spec = readRecipeSpec(value);
+    const recipe = value as Recipe;
+    const { size: [width, height, depth], depthToBody, depthToFront, frontDepth } = recipe;
+    const plane = depthToFront ? depth : frontDepth;
+    const overall = depthToBody || depthToFront ? undefined : depth;
+    const base = checkApproval(spec);
+    assertRequirements(base.scene, { width, height, depth: overall }, {
+      sizes: { depth: depthToBody ? depth : undefined }, frontDepth: plane, overallDepth: overall, hasMeasurement: false,
+    });
+    const model = checkImportedRevision(undefined, base, instruction, requirements, requirements);
+    return withRecipe(model, recipe);
+  } catch (error) {
+    if (error instanceof WebError) throw error;
+    throw new WebError(422, 'Проверьте рецепт изделия. ' + (error instanceof Error ? error.message.slice(0, 300) : ''));
+  }
+}
+
+// В прежнем CLI у модели без выступающих ручек единственный полный замер мог
+// одновременно попасть в dimensionSources корпуса. Уточняем точку до любой
+// правки, чтобы перекраска не закрепила совпадение как новый замер.
+function checkBasis(previous: unknown, recipe: unknown) {
+  const current = checkApproval(previous);
+  const { spec } = current;
+  const input = recipe as Recipe | undefined;
+  if (spec.confirmedBodyDepth !== undefined || spec.dimensionSources?.depth !== 'confirmed'
+      || input?.dimensionSources?.depth !== 'confirmed' || input.depthToBody) return current;
+  const datum = input.depthToFront ? spec.confirmedFrontDepth : spec.confirmedOverallDepth;
+  if (datum !== spec.size[2] || datum !== input.size?.[2]) return current;
+  return checkApproval({ ...spec, dimensionSources: { ...spec.dimensionSources, depth: 'calculated' } });
+}
+
+export function resizeApprovalRecipe(previous: unknown, recipe: unknown, requirements: ApprovalRequirements) {
+  return resizeFromRecipe(checkBasis(previous, recipe), recipe, requirements);
+}
+
+function resizeFromRecipe(current: ReturnType<typeof checkApproval>, value: unknown, requirements: ApprovalRequirements, announce = true) {
+  const fields = parseRequirements(requirements);
+  if (!fields || !axes.some(key => fields[key] !== undefined))
+    throw new WebError(422, 'Укажите ширину, высоту или полную глубину с ручками.');
+  checkRecipe(current, value);
+  const input = value as Recipe;
+  const prior = measuredSizes('', current.spec, true);
+  const measurements = applyRequirements(prior, fields, fields, current.scene, true, '');
+  const recipe = resizeInput(input, current, fields, measurements);
+  const { sizes, overallDepth, frontDepth } = measurements;
+  let spec: WebApprovalSpec;
+  try {
+    spec = recipeSpec(recipe);
+  } catch {
+    throw new WebError(422, 'Не удалось сохранить конструкцию. Проверьте габариты изделия, глубину до фасадов и размеры опор.');
+  }
+  spec.materials = current.spec.materials;
+  if (current.spec.overrides) spec.overrides = current.spec.overrides;
+  if ('view' in current.spec) Object.assign(spec, { view: current.spec.view });
+  if (overallDepth !== undefined) spec.confirmedOverallDepth = overallDepth;
+  if (frontDepth !== undefined) spec.confirmedFrontDepth = frontDepth;
+  spec.dimensionSources = {
+    ...recipe.dimensionSources,
+    depth: sizes.depth !== undefined ? 'confirmed'
+      : overallDepth !== undefined || frontDepth !== undefined ? 'calculated' : current.scene.dimensionSources.depth,
+  };
+  const next = checkApproval(spec);
+  assertRequirements(next.scene, fields, measurements);
+  checkRevision(current, next.scene, '', measurements, undefined, spec);
+  if (announce) next.answer = 'Размеры пересчитаны локально по сохранённому рецепту.\n' + next.answer;
+  return withRecipe(next, recipe);
 }
 
 async function runApproval({
@@ -316,14 +396,34 @@ async function runApproval({
     assertActive();
     return reply;
   };
-  const current = previous == null ? undefined : checkApproval(previous);
+  const current = previous == null ? undefined : checkBasis(previous, recipe);
   const prior = current?.spec;
+  if (current && recipe && !hasNewImages) {
+    const text = exactDimensions(instruction, current.scene);
+    if (text) {
+      const actual = overallSize(current.scene);
+      const only = /только/iu.test(instruction);
+      if (axes.some((axis, i) => requirements?.[axis] !== undefined && (text[axis] !== undefined
+        ? requirements[axis] !== text[axis] : only && Math.abs(requirements[axis] - actual[i]) > 0.001)))
+        throw new WebError(422, 'Замеры в тексте и параметрах расходятся.');
+      return resizeFromRecipe(current, recipe, { ...requirements, ...text }, !!requirements || Object.keys(text).length > 1);
+    }
+    if (!instruction && requirements && axes.some(key => requirements[key] !== undefined))
+      return resizeFromRecipe(current, recipe, requirements);
+  }
   const fast = compactMode ?? (process.env.PERO_APPROVAL3D_COMPACT === '1');
   const compact = fast && !current && images.length > 0;
   if (compact || (fast && current)) checkSupportedShape(instruction);
   const measurements = applyRequirements(measuredSizes(instruction, prior, fast), requirements, changedRequirements,
     current?.scene, fast, instruction);
   const { sizes, overallDepth, frontDepth, hasMeasurement } = measurements;
+  if (current && recipe && !hasNewImages && !hasMeasurement) {
+    const painted = exactTopTint(recipe, current, instruction);
+    if (painted) {
+      checkRecipe(current, recipe);
+      return withRecipe(checkApproval(painted), recipe);
+    }
+  }
   const structure = current && structuralEdit(instruction, current.scene);
   const local = (fast || structure?.kind === 'pedestal') && current && recipe
     ? reviseRecipe(recipe, instruction, current, measurements) : undefined;
@@ -351,7 +451,7 @@ async function runApproval({
       throw error;
     }
     checkRevision(source, changed.scene, instruction, measurements, scope);
-    return withRecipe(changed, fast ? recipe : undefined);
+    return withRecipe(changed, recipe);
   };
   if (current && targets && scope?.recolor && !(recipe && hasNewImages)) {
     const tint = exactTint(current.scene, targets, instruction);
@@ -360,7 +460,7 @@ async function runApproval({
   const content: unknown[] = [{ type: 'text', text: instruction }];
   if (requirements) content.push({ type: 'text', text: requirementPrompt(requirements) });
   if (current) {
-    const { confirmedOverallDepth: _measurement, confirmedFrontDepth: _front, ...shape } = current.spec;
+    const { confirmedBodyDepth: _body, confirmedOverallDepth: _measurement, confirmedFrontDepth: _front, ...shape } = current.spec;
     const fronts = targets ?? current.scene.parts.filter(p => p.id.endsWith('.face'));
     content.push(targets ? { type: 'text', text: 'Палитра\n' + JSON.stringify(current.scene.materials) }
       : { type: 'text', text: 'Текущая редакция изделия\n' + JSON.stringify(shape) });
@@ -410,7 +510,7 @@ async function runApproval({
           if (requirements) assertRequirements(compile(parsed), requirements, measurements);
           const next = checkApproval(annotate(parsed, measurements));
           checkFeatures(next.scene, instruction);
-          result = withRecipe(next, measured);
+          result = withRecipe(next, compactRecipe(measured, sizes, overallDepth, frontDepth));
           return true;
         }
         if (value && typeof value === 'object' && message.content.length < 64_000) candidate = JSON.stringify(value);

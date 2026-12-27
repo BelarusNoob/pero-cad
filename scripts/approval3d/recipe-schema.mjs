@@ -43,6 +43,7 @@ const desk = z.object({
 const recipe = z.object({
   name: text, kind: z.enum(['case', 'desk']), size: z.tuple([length, length, length]),
   depthToBody: z.boolean().optional(), depthToFront: z.boolean().optional(), frontDepth: length.optional(),
+  confirmedBodyDepth: length.optional(), confirmedFrontDepth: length.optional(), confirmedOverallDepth: length.optional(),
   colors: z.record(finish, color).default({}),
   wood: z.array(finish).default([]),
   base: z.enum(['none', 'plinth', 'feet', 'tapered']).default('none'),
@@ -65,6 +66,16 @@ export function parseRecipe(value) {
   const input = result.data
   if (input.depthToBody && input.depthToFront) throw new Error('Используйте только одно из полей depthToFront и depthToBody')
   if (input.depthToFront && input.frontDepth !== undefined) throw new Error('Используйте только одно из полей depthToFront и frontDepth')
+  if (input.depthToBody && input.confirmedBodyDepth !== undefined && Math.abs(input.size[2] - input.confirmedBodyDepth) > 0.01)
+    throw new Error('Глубина без ручек в confirmedBodyDepth расходится с размером в size')
+  const plane = input.depthToFront ? input.size[2] : input.frontDepth
+  if (plane !== undefined && input.confirmedFrontDepth !== undefined && Math.abs(plane - input.confirmedFrontDepth) > 0.01)
+    throw new Error('Глубина до фасада в confirmedFrontDepth расходится с исходной плоскостью')
+  if (input.confirmedOverallDepth !== undefined && !input.depthToBody && !input.depthToFront) {
+    if (input.frontDepth === undefined) throw new Error('Для confirmedOverallDepth нужна отдельная глубина до фасада или без ручек')
+    if (Math.abs(input.size[2] - input.confirmedOverallDepth) > 0.01)
+      throw new Error('Полная глубина в confirmedOverallDepth расходится с размером в size')
+  }
   const {bands, desk, kind} = input
   if (kind === 'desk' && !desk) throw new Error('Задайте параметры стола в desk')
   if (kind === 'case' && desk) throw new Error('Поле desk применимо только к столу')

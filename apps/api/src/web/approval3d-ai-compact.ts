@@ -60,7 +60,8 @@ function checkPedestal(text: string, pedestal: unknown) {
     || (present && pedestal === 'none')) throw new Error('product_mismatch');
 }
 
-export function compactSpec(value: unknown, instruction: string, sizes: Envelope, overallDepth?: number, frontDepth?: number) {
+// Храним те же исходные размеры и точки измерения, с которыми фактически собрали модель.
+export function compactRecipe(value: unknown, sizes: Envelope, overallDepth?: number, frontDepth?: number) {
   checkImportLimits(value);
   if (!value || typeof value !== 'object' || !('size' in value) || !Array.isArray(value.size) || value.size.length !== 3
     || !value.size.every(n => typeof n === 'number' && Number.isFinite(n) && n > 0))
@@ -70,8 +71,24 @@ export function compactSpec(value: unknown, instruction: string, sizes: Envelope
   const across = desk && typeof desk === 'object' && 'perpendicular' in desk && desk.perpendicular === true ? desk : undefined;
   if (across && ('depthToBody' in value || 'depthToFront' in value || 'frontDepth' in value))
     throw new Error('desk_measurement_conflict');
+  const wing = desk && typeof desk === 'object' && 'wing' in desk && desk.wing !== 'none';
+  const toFront = frontDepth !== undefined && overallDepth === undefined && sizes.depth === undefined && !wing;
+  const toBody = sizes.depth !== undefined && overallDepth === undefined;
+  const { depthToFront: _front, depthToBody: _body, frontDepth: _plane, confirmedOverallDepth: _overall,
+    confirmedBodyDepth: _bodyDepth, confirmedFrontDepth: _frontDepth, dimensionSources: _sources, ...fields } = value as Record<string, unknown>;
+  return {
+    ...fields, size: [sizes.width ?? width, sizes.height ?? height, toFront ? frontDepth : overallDepth ?? sizes.depth ?? depth],
+    ...(toFront && { depthToFront: true }), ...(toBody && { depthToBody: true }),
+    ...(!toFront && frontDepth !== undefined && { frontDepth }),
+  };
+}
+
+export function compactSpec(value: unknown, instruction: string, sizes: Envelope, overallDepth?: number, frontDepth?: number) {
+  const recipe = compactRecipe(value, sizes, overallDepth, frontDepth);
+  const { desk } = recipe as Record<string, unknown>;
+  const across = desk && typeof desk === 'object' && 'perpendicular' in desk && desk.perpendicular === true ? desk : undefined;
   const expected = requestedKind(instruction);
-  if (expected && (!('kind' in value) || value.kind !== expected)) throw new Error('product_mismatch');
+  if (expected && (!('kind' in recipe) || recipe.kind !== expected)) throw new Error('product_mismatch');
   if (expected === 'desk' && desk && typeof desk === 'object') {
     const text = requirements(instruction);
     checkPedestal(text, 'pedestal' in desk ? desk.pedestal : 'none');
@@ -79,22 +96,17 @@ export function compactSpec(value: unknown, instruction: string, sizes: Envelope
       throw new Error('product_mismatch');
   }
   const wing = desk && typeof desk === 'object' && 'wing' in desk && desk.wing !== 'none';
-  const depthToFront = frontDepth !== undefined && overallDepth === undefined && sizes.depth === undefined && !wing;
-  const depthToBody = sizes.depth !== undefined && overallDepth === undefined;
-  const fullDepth = overallDepth ?? sizes.depth ?? depth;
+  const { depthToFront, size: [, , fullDepth] } = recipe;
   let spec: ReturnType<typeof recipeSpec>;
   try {
-    spec = recipeSpec({
-      ...value, size: [sizes.width ?? width, sizes.height ?? height, depthToFront ? frontDepth : fullDepth],
-      depthToFront, depthToBody, frontDepth: depthToFront ? undefined : frontDepth,
-    });
+    spec = recipeSpec(recipe);
   } catch (error) {
     if (error instanceof Error && error.message === 'Проверьте ширину крыла, глубину столешницы и скос'
       && wing && 'topDepth' in desk && desk.topDepth === fullDepth) throw new Error('worktop_mismatch');
     throw error;
   }
   // Фасады поперечной тумбы обращены к сидящему. После переноса меняется и сторона обзора.
-  if (across && 'pedestal' in across && 'view' in value) {
+  if (across && 'pedestal' in across && 'view' in recipe) {
     const outside = /(?:вид|ракурс|покажи|показать)\s+[^,.;!?\n]{0,48}(?:снаружи|сзади|с (?:внешней|наружной|задней) стороны|со стороны задней стенки)/iu;
     if (!outside.test(instruction))
       Object.assign(spec, { view: { azimuth: across.pedestal === 'left' ? 0.7 : -0.7, elevation: 0.31 } });

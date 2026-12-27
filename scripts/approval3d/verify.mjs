@@ -1,36 +1,36 @@
-﻿import { readFile } from 'node:fs/promises'
+import { readLocalJson as readJson, sameJson } from './cli-files.mjs'
 import { measureLayout } from './geometry-layout.mjs'
-import { checkApproval, checkImportedRevision } from '../../apps/api/src/web/approval3d-ai.ts'
+import { checkApproval, checkImportedRevision, resizeApprovalRecipe } from '../../apps/api/src/web/approval3d-ai.ts'
 import {
   actualMeasurements, assertRequirements, checkRequirementText, hasLayout, parseRequirements, revisionChanges,
 } from '../../apps/api/src/web/approval3d-requirements.ts'
 
-async function readJson(path, label) {
-  if (/^[\\/]{2}|^[a-z]+:\/\//iu.test(path)) throw new Error('Укажите локальный файл ' + label + '.')
-  let text
-  try { text = await readFile(path, 'utf8') }
-  catch { throw new Error('Не удалось прочитать файл ' + label + '.') }
-  try { return JSON.parse(text.replace(/^\uFEFF/u, '')) }
-  catch { throw new Error('Проверьте JSON в файле ' + label + '.') }
-}
-
 const args = process.argv.slice(2)
 const result = { ok: false }
 try {
-  const [file, parameters, base, instruction] = args
-  if (!(args.length === 2 || (args.length === 4 && instruction.trim() && instruction.length <= 8000)))
-    throw new Error('Запуск node --import tsx scripts/approval3d/verify.mjs <spec.json> <requirements.json> [<base-spec.json> "<правка>"]')
-  const model = checkApproval(await readJson(file, 'spec.json'))
+  const [file, parameters, third, fourth, option, recipe] = args
+  const resize = third === '--resize-from'
+  const base = resize ? fourth : third
+  const instruction = resize ? undefined : fourth
+  if (!(args.length === 2 || (args.length === 4 && base && instruction?.trim() && instruction.length <= 8000) ||
+      (resize && args.length === 6 && option === '--recipe' && base && recipe)))
+    throw new Error('Запуск node --import tsx scripts/approval3d/verify.mjs <spec.json> <requirements.json> [<base-spec.json> "<правка>" | --resize-from <base-spec.json> --recipe <base-recipe.json>]')
+  const candidate = await readJson(file, 'spec.json')
+  const model = checkApproval(candidate)
   result.actual = actualMeasurements(model.scene)
   const requirements = parseRequirements(await readJson(parameters, 'requirements.json'))
   if (hasLayout(requirements)) result.layout = measureLayout(model.scene)
   const source = base && checkApproval(await readJson(base, 'base-spec.json'))
   if (source) {
     result.changes = revisionChanges(source.scene, model.scene)
-    checkRequirementText(instruction, requirements, source.scene)
+    if (!resize) checkRequirementText(instruction, requirements, source.scene)
   }
   assertRequirements(model.scene, requirements)
-  if (source) checkImportedRevision(source.spec, model, instruction, undefined, undefined, 'verify')
+  if (resize) {
+    const expected = resizeApprovalRecipe(source.spec, await readJson(recipe, 'base-recipe.json'), requirements)
+    if (!sameJson(candidate, expected.spec) || !sameJson(model.scene, expected.scene))
+      throw new Error('Редакция отличается от пересчёта по исходному рецепту и указанным замерам.')
+  } else if (source) checkImportedRevision(source.spec, model, instruction, undefined, undefined, 'verify')
   result.ok = true
 } catch (error) {
   result.error = error.message

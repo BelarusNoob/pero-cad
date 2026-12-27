@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual as same } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
+import { localPath, readLocalJson, sameJson } from './cli-files.mjs'
 import { searchConstructions } from '../../packages/web-model/src/construction-search.ts'
 
 const parseJson = source => JSON.parse(source.replace(/^\uFEFF/, ''))
@@ -48,7 +50,10 @@ async function search(file, query, ...dimensions) {
   return { matches, hint }
 }
 
+const json = value => JSON.stringify(value, null, 2) + '\n'
+const recipeHash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex')
 const ordinal = version => Number(version.slice(1))
+const versionName = n => 'v' + String(n).padStart(3, '0')
 
 async function versions(folder) {
   const entries = await readdir(folder, {withFileTypes: true})
@@ -62,7 +67,7 @@ async function versions(folder) {
 }
 
 async function readMetadata(folder, version) {
-  const metadata = await readJson(join(folder, version, 'metadata.json'))
+  const metadata = await readLocalJson(join(folder, version, 'metadata.json'), 'metadata.json')
   if (metadata?.version !== version || !metadata.createdAt || !Array.isArray(metadata.sources)) {
     throw new Error('Не удалось распознать редакцию ' + version + '. Проверьте путь проекта.')
   }
@@ -112,7 +117,6 @@ function changesSince(previous, scene) {
 async function build(command, file, folder, ...args) {
   if (!file || !folder || folder.startsWith('--')) throw new Error('Укажите файл JSON и папку проекта.')
   const { compile, inspect } = await import('./geometry.mjs')
-  const { makeHtml } = await import('./viewer.mjs')
   const source = await readFile(file, 'utf8')
   const input = parseJson(source)
   const recipe = command === 'recipe' ? await import('./cli-recipe.mjs') : undefined
@@ -132,29 +136,87 @@ async function build(command, file, folder, ...args) {
       inputs.push({name: basename(value), sha256})
     } else throw new Error('Неизвестный параметр ' + option)
   }
+  return save(folder, {spec, scene, checks, recipeSource: recipe && source}, {note, inputs})
+}
+
+async function resize(directory, parameters, ...args) {
+  if (!directory || !parameters || parameters.startsWith('--'))
+    throw new Error('Укажите папку исходной редакции и файл замеров requirements.json.')
+  let note, file
+  for (let i = 0; i < args.length; i += 2) {
+    const option = args[i], value = args[i + 1]
+    if (!value || value.startsWith('--')) throw new Error('Укажите значение параметра ' + option)
+    if (option === '--note' && !note) note = value
+    else if (option === '--recipe' && !file) file = value
+    else throw new Error('Неизвестный или повторный параметр ' + option)
+  }
+  const base = await localPath(directory, 'исходной редакции', true)
+  const folder = dirname(base), version = basename(base)
+  if (!(await versions(folder)).includes(version)) throw new Error('Укажите папку редакции вида v001.')
+  const metadata = await readMetadata(folder, version)
+  const spec = await readLocalJson(join(base, 'spec.json'), 'spec.json')
+  const before = await readLocalJson(join(base, 'scene.json'), 'scene.json')
+  const hasRecipe = (await readdir(base)).includes('recipe.json')
+  if (!hasRecipe && !file) throw new Error('Нет recipe.json. После перекраски укажите исходный рецепт через --recipe.')
+  const recipe = await readLocalJson(hasRecipe ? join(base, 'recipe.json') : file, 'recipe.json')
+  if ((metadata.recipeSha256 && recipeHash(recipe) !== metadata.recipeSha256) ||
+      (hasRecipe && file && !same(recipe, await readLocalJson(file, 'base-recipe.json'))))
+    throw new Error('Рецепт не совпадает с сохранённым в исходной редакции.')
+  const {checkApproval, resizeApprovalRecipe} = await import('../../apps/api/src/web/approval3d-ai.ts')
+  const {parseRequirements} = await import('../../apps/api/src/web/approval3d-requirements.ts')
+  const {inspect} = await import('./geometry.mjs')
+  const requirements = parseRequirements(await readLocalJson(parameters, 'requirements.json'))
+  if (!sameJson(before, checkApproval(spec).scene))
+    throw new Error('Сохранённая сцена расходится со спецификацией исходной редакции.')
+  const next = resizeApprovalRecipe(spec, recipe, requirements)
+  return save(folder, {...next, checks: inspect(next.scene), recipeSource: json(next.recipe)},
+    {note, parent: {metadata, before}})
+}
+
+async function publish(draft, directory) {
+  // В Windows новый каталог иногда кратко занят после закрытия последнего файла.
+  for (let attempt = 0; ; attempt++) {
+    if (existsSync(directory)) throw new Error('Редакция уже существует.')
+    try { return await rename(draft, directory) }
+    catch (error) {
+      if (process.platform !== 'win32' || attempt >= 3 || !['EPERM', 'EBUSY'].includes(error.code)) throw error
+      await delay(50 * (attempt + 1))
+    }
+  }
+}
+
+async function save(folder, {spec, scene, checks, recipeSource}, {note = '', inputs = [], parent}) {
+  const {makeHtml} = await import('./viewer.mjs')
   const html = await makeHtml(scene)
-  await mkdir(folder, {recursive: true})
-  const previous = (await versions(folder)).at(-1)
-  const last = previous && await readMetadata(folder, previous)
-  const before = previous && await readJson(join(folder, previous, 'scene.json'))
+  if (!parent) await mkdir(folder, {recursive: true})
+  const revisions = await versions(folder)
+  const latest = revisions.at(-1)
+  const previous = parent?.metadata.version ?? latest
+  if (parent) {
+    if (!revisions.includes(previous) || revisions.some((v, i) => v !== versionName(i + 1)))
+      throw new Error('В истории пропущена редакция. Проверьте проект перед пересчётом.')
+    if (latest !== previous) await readMetadata(folder, latest)
+  }
+  const last = parent ? parent.metadata : previous && await readMetadata(folder, previous)
+  const before = parent ? parent.before : previous && await readJson(join(folder, previous, 'scene.json'))
   const sources = [...(last?.sources ?? [])]
   for (const input of inputs) {
     if (!sources.some(s => s.sha256 === input.sha256)) sources.push(input)
   }
-  const version = 'v' + String(previous ? ordinal(previous) + 1 : 1).padStart(3, '0')
+  const version = versionName(latest ? ordinal(latest) + 1 : 1)
   const directory = resolve(folder, version)
   const metadata = {version, previous: previous ?? null, name: scene.name, createdAt: new Date().toISOString(), note, sources}
+  if (recipeSource) metadata.recipeSha256 = recipeHash(parseJson(recipeSource))
   const changes = changesSince(before, scene)
   // Каталог редакции становится видимым целиком, на том же диске, что и проект.
   const draft = await mkdtemp(join(folder, '.draft-'))
   try {
-    if (recipe) await writeFile(join(draft, 'recipe.json'), source)
+    if (recipeSource) await writeFile(join(draft, 'recipe.json'), recipeSource)
     for (const [name, data] of Object.entries({spec, scene, checks, changes, metadata})) {
-      await writeFile(join(draft, name + '.json'), JSON.stringify(data, null, 2) + '\n')
+      await writeFile(join(draft, name + '.json'), json(data))
     }
     await writeFile(join(draft, 'index.html'), html)
-    if (!existsSync(directory)) await rename(draft, directory)
-    else throw new Error('Редакция уже существует.')
+    await publish(draft, directory)
   } catch (error) {
     await rm(draft, {recursive: true, force: true})
     if (existsSync(directory)) throw new Error('Другой процесс уже создал ' + version + '. Сверьте историю перед повторной сборкой.')
@@ -166,8 +228,9 @@ async function build(command, file, folder, ...args) {
 async function main(command, ...args) {
   if (command === 'search') return search(...args)
   if (command === 'build' || command === 'recipe') return build(command, ...args)
+  if (command === 'resize') return resize(...args)
   if (command === 'history' && args.length === 1) return history(...args)
-  throw new Error('Укажите команду search <index.json> <слово> [W H D], build <spec.json> <проект>, recipe <recipe.json> <проект> или history <проект>. Для build и recipe доступны --source <фото> и --note <текст>.')
+  throw new Error('Укажите команду search <index.json> <слово> [W H D], build <spec.json> <проект>, recipe <recipe.json> <проект>, resize <проект/v001> <requirements.json> [--note <текст>] [--recipe <base-recipe.json>] или history <проект>. Для build и recipe доступны --source <фото> и --note <текст>.')
 }
 
 try {
