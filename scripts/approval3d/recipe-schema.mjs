@@ -25,9 +25,10 @@ const band = z.object({weight: length.default(1), columns: z.array(column).min(1
 const desk = z.object({
   pedestal: z.enum(['left', 'right', 'both', 'none']).default('none'),
   pedestalWidth: length.optional(), topDepth: length.optional(), thickness: length.optional(),
+  perpendicular: z.boolean().optional(), pedestalHeight: length.optional(), topInset: number.nonnegative().optional(),
   wing: z.enum(['none', 'left', 'right']).default('none'),
   wingWidth: length.optional(), bevel: number.nonnegative().optional(), outerBevel: number.nonnegative().optional(),
-  support: z.enum(['none', 'panel', 'legs', 'metal']).default('none'),
+  support: z.enum(['none', 'panel', 'legs', 'metal', 'splayed']).default('none'),
   rail: z.boolean().optional()
 }).strict()
 
@@ -59,6 +60,19 @@ export function parseRecipe(value) {
   const {bands, desk, kind} = input
   if (kind === 'desk' && !desk) throw new Error('Задайте параметры стола в desk')
   if (kind === 'case' && desk) throw new Error('Поле desk применимо только к столу')
+  if (desk?.perpendicular) {
+    if (!['left', 'right'].includes(desk.pedestal) || desk.support === 'none') {
+      throw new Error('Для desk.perpendicular задайте одну тумбу desk.pedestal и опору desk.support с другой стороны')
+    }
+    if (desk.wing !== 'none' || desk.wingWidth || desk.bevel || desk.outerBevel || input.top !== 'flush') {
+      throw new Error('Для перпендикулярной тумбы нужна прямая столешница без скосов, top = flush и desk.wing = none')
+    }
+    if (input.frontDepth || input.depthToFront || input.depthToBody) {
+      throw new Error('Укажите общий габарит в size и ширину перпендикулярной тумбы до фасада в desk.pedestalWidth')
+    }
+  } else if (desk?.pedestalHeight !== undefined || desk?.topInset !== undefined) {
+    throw new Error('desk.pedestalHeight и desk.topInset применимы только при desk.perpendicular = true')
+  }
   if (desk?.pedestal === 'both' && desk.support !== 'none') {
     throw new Error('Для отдельной опоры (desk.support) нужна свободная сторона стола. При двух тумбах (desk.pedestal = both) укажите desk.support = none')
   }

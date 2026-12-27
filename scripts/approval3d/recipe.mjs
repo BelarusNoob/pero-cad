@@ -1,5 +1,6 @@
 import { compile } from './geometry.mjs'
 import { parseRecipe } from './recipe-schema.mjs'
+import { splayed, splayedWidth, turnCabinet } from './recipe-return.mjs'
 
 const relief = 6
 
@@ -159,10 +160,12 @@ function clearance(input, columns, widths) {
   }))
 }
 
-function hingeTravel(spec, motion, x, width) {
+function hingeTravel(spec, motion, x, width, desk) {
   const [axis, , plane] = motion.pivot
-  if (axis < x + 12 || axis > x + width - 12) return
-  // У внутренней перегородки ручка не должна уходить в проём соседнего ящика.
+  const rail = desk?.perpendicular && desk.rail
+  if (axis < x + 12 && !(rail && desk.pedestal === 'right')) return
+  if (axis > x + width - 12 && !(rail && desk.pedestal === 'left')) return
+  // Ручка не должна уходить в проём соседнего ящика или задевать царгу за торцом тумбы.
   for (const part of spec.parts) {
     if (part.motion !== motion.id || part.role !== 'handle') continue
     const radius = Math.abs(part.center[0] - axis) - part.size[0] / 2
@@ -205,11 +208,11 @@ function cabinet(spec, input, id, x, w, height, depth) {
   for (const motion of scene.motions) {
     if (motion.kind === 'hinge') {
       motion.pivot[2] += frontStyle(input, cols.get(motion.id.replace(/\.r\d+(\..*)?$/, ''))).raised
-      hingeTravel(spec, motion, x + side, w - 2 * side)
+      hingeTravel(spec, motion, x + side, w - 2 * side, input.desk)
     }
     spec.motions.push(motion)
   }
-  if (!side) return
+  if (!side) return y
   const sideDepth = post ? depth - 7 : Math.min(...scene.parts.filter(p => p.name === 'Левая боковина').map(p => p.size[2]))
   for (const label of ['left', 'right']) {
     const prefix = id + '.' + label
@@ -233,11 +236,15 @@ function cabinet(spec, input, id, x, w, height, depth) {
         {rotation: [Math.PI / 4, 0, 0]})
     }
   }
+  return y
 }
+
+const supportWidth = {none: 0, panel: 24, legs: 48, metal: 30, splayed: splayedWidth}
 
 function support(spec, input, id, x, height, depth) {
   const {support} = input.desk
   if (support === 'none') return
+  if (support === 'splayed') return splayed(spec, id, x, height, depth)
   if (support === 'panel') {
     add(spec, id, 'Опора из плиты', 'body', [x, 0, 20], [24, height, depth - 40], 'y')
     return
@@ -284,6 +291,39 @@ function worktop(spec, desk, y, thickness, oppositePedestal) {
   }
 }
 
+function perpendicularDesk(spec, input, height, thickness, width, raised) {
+  const {desk, size: [w, , d]} = input
+  const {pedestal, pedestalHeight = height * 0.85, topDepth = d * 0.55, topInset = 0, rail} = desk
+  const left = pedestal === 'left'
+  const span = supportWidth[desk.support]
+  const free = w - width - span
+  if (topDepth < 160 || topDepth >= d) throw new Error('Проверьте desk.topDepth, нужна глубина от 160 мм и меньше общей')
+  if (pedestalHeight >= height) throw new Error('Оставьте зазор над тумбой, уменьшите desk.pedestalHeight')
+  if (free <= 0 || width < 110 || width - topInset < 60) {
+    throw new Error('Проверьте desk.pedestalWidth и desk.topInset, нужно место для опоры и перекрытие тумбы от 60 мм')
+  }
+  // Торцевая планка оставляет полосу под царгу вне хода фасадов.
+  const rear = rail ? 18 : 0
+  const x = left ? 0 : w - width
+  const unit = {...spec, parts: [], motions: []}
+  const base = cabinet(unit, input, pedestal, 0, d - rear, pedestalHeight - 18, width - raised)
+  turnCabinet(spec, unit, left, rear)
+  if (rail) {
+    add(spec, pedestal + '.end', 'Торцевая планка', 'body', [x, base, 0], [width, pedestalHeight - 18 - base, rear], 'y')
+    const railHeight = Math.min(290, height * 0.4)
+    add(spec, 'rail', 'Царга', 'body', [left ? width : span, height - railHeight, 0], [free, railHeight, rear], 'x')
+  }
+  add(spec, pedestal + '.lid', 'Крышка тумбы', 'body', [x, pedestalHeight - 18, 0], [width, 18, d], 'z')
+  const overlap = width - topInset
+  add(spec, pedestal + '.riser', 'Вставка под столешницей', 'body',
+    [x + (left ? topInset : 0) + overlap * 0.18, pedestalHeight, topDepth * 0.1],
+    [overlap * 0.64, height - pedestalHeight, topDepth * 0.8], 'z')
+  add(spec, 'top', 'Столешница', 'top', [left ? topInset : 0, height, 0],
+    [w - topInset, thickness, topDepth], 'x', {radius: 2})
+  support(spec, input, left ? 'right' : 'left', left ? w - span : 0, height, topDepth)
+  spec.view ??= {azimuth: left ? 0.7 : -0.7, elevation: 0.31}
+}
+
 function deskSpec(spec, input, total, raised) {
   const {desk, size: [w, h]} = input
   const {pedestal, support: type, rail} = desk
@@ -296,6 +336,7 @@ function deskSpec(spec, input, total, raised) {
   const height = h - thickness
   if (height < 0 || (wall && !rail && height !== 0)) throw new Error('Проверьте высоту и толщину столешницы')
   const width = desk.pedestalWidth ?? Math.min(440, w * 0.3)
+  if (desk.perpendicular) return perpendicularDesk(spec, input, height, thickness, width, raised)
   const lip = input.top === 'overhang' ? 18 : 0
   if (input.depthToFront) {
     if (desk.wing !== 'none') throw new Error('Для углового стола укажите общую глубину и замер до фасада раздельно')
@@ -309,7 +350,7 @@ function deskSpec(spec, input, total, raised) {
   const spans = []
   for (const side of ['left', 'right']) {
     const isCabinet = pedestal === 'both' || pedestal === side
-    const span = isCabinet ? width : {none: 0, panel: 24, legs: 48, metal: 30}[type]
+    const span = isCabinet ? width : supportWidth[type]
     const x = side === 'left' ? lip : w - lip - span
     spans.push(span + lip)
     const depth = depthAt(side, span + lip)
