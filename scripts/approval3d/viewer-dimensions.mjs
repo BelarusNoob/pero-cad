@@ -64,7 +64,9 @@ export function drawDimensions(svg, camera, labels, width, height) {
     const length = edge.length();
     // В проекции строго по оси само ребро не видно.
     if (length < 14) {
-      add('text', { x: width / 2, y: 17 + hidden++ * 18 }).textContent = label;
+      // В боковой проекции верхняя строка занята размером глубины.
+      const y = axis === 0 && length < 1e-6 ? height - 17 : 17 + hidden++ * 18;
+      add('text', { x: width / 2, y }).textContent = label;
       return;
     }
     const tangent = edge.clone().normalize();
