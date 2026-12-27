@@ -62,9 +62,29 @@ describe('Сохранённая 3D-редакция', () => {
   it('скрывает путь и вывод процесса при отказе экспортёра', async () => {
     const exportB3d = vi.fn(async () => { throw new Error('/private/path'); });
     await expect(exportApprovalSketch(revision(), exportB3d)).rejects.toMatchObject({
+      statusCode: 503,
       message: expect.stringMatching(/^((?!private).)*B3D((?!private).)*$/u),
     });
     expect(exportB3d).toHaveBeenCalledOnce();
+  });
+
+  it.each([[8, 422], [32 * 1024 * 1024 + 1, 413]])('отклоняет файл экспортёра длиной %i байт до выдачи эскиза', async (size, statusCode) => {
+    // Вместо Rust дочерний Node возвращает дефектный файл в той же временной папке.
+    const writer = `
+      import { writeFileSync, truncateSync } from 'node:fs';
+      import { basename } from 'node:path';
+      const file = process.argv[1];
+      if (basename(file) !== 'revision.b3d') process.exit(1);
+      writeFileSync(file, 'BZ85fake', { flag: 'wx' });
+      truncateSync(file, ${size});
+      process.exit(0);
+    `;
+    vi.stubEnv('NODE_OPTIONS', '--import=data:text/javascript;base64,' + Buffer.from(writer).toString('base64'));
+    try {
+      await expect(exportApprovalSketch(revision(), b3dExport(process.execPath))).rejects.toMatchObject({ statusCode });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

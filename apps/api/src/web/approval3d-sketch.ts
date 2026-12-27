@@ -6,6 +6,7 @@ import { verifySketch } from './approval3d-sketch-verify.js';
 import { checkApproval } from './approval3d-ai.js';
 import { maxSpecBytes } from './approval3d-ai-limits.js';
 import { assertRequirements, parseRequirements } from './approval3d-requirements.js';
+import { B3dOutputError } from './export.js';
 import { WebError, type WebRuntime } from './types.js';
 
 type SavedRevision = { spec: unknown; scene: unknown; requirements?: unknown };
@@ -81,23 +82,28 @@ function limitations(details: ReturnType<typeof sketchGeometry>['details'], inco
   return warnings;
 }
 
+const tooLarge = () => new WebError(413, 'Размер эскиза B3D превышает 32 МиБ.');
+const invalidFile = () => new WebError(422, 'Эскиз B3D не прошёл обратную проверку состава, геометрии, материалов и групп открывания.');
+
 export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebRuntime['exportB3d']) {
   const { source, requirements, spec, incompleteSize } = checkedRevision(input);
   const { scene, details } = sketchGeometry(source);
-  let bytes: Buffer;
+  let result: Buffer;
   try {
     // Переданная в runtime модель может измениться. Сверяем с её независимым оригиналом.
-    const result = await exportB3d(structuredClone(scene));
-    if (!Buffer.isBuffer(result) || result.length < 5 || result.length > 32 * 1024 * 1024) throw new Error();
-    bytes = Buffer.from(result);
-  } catch {
-    throw new WebError(422, 'Не удалось построить эскиз B3D. Проверьте доступность экспортёра и геометрию модели.');
+    result = await exportB3d(structuredClone(scene));
+  } catch (error) {
+    if (error instanceof B3dOutputError) throw error.tooLarge ? tooLarge() : invalidFile();
+    throw new WebError(503, 'Экспортёр B3D временно недоступен. Повторите скачивание позже.');
   }
+  if (!Buffer.isBuffer(result) || result.length < 5) throw invalidFile();
+  if (result.length > 32 * 1024 * 1024) throw tooLarge();
+  const bytes = Buffer.from(result);
   let measured;
   try {
     measured = verifySketch(bytes, scene, source);
   } catch {
-    throw new WebError(422, 'Эскиз B3D не прошёл обратную проверку состава, геометрии, материалов и групп открывания.');
+    throw invalidFile();
   }
   const { dimensions, bodyDepth, min, max } = measured;
   const matches = (i: number, target: number) => Math.abs(min[i]) <= .001 &&
@@ -117,5 +123,5 @@ export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebR
     sha256: createHash('sha256').update(bytes).digest('hex'),
     parts: source.parts.length, motions: source.motions.length, dimensions, details, warnings: limitations(details, incompleteSize),
   };
-  return { bytes, report };
+  return { bytes, report, incompleteSize };
 }

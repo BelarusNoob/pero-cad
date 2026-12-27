@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
@@ -6,10 +6,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { migrate } from '@bazis/storage';
 import { changeWebMaterial, compileWebModel, demoWebSpec, materialOptions } from '@bazis/web-model';
 import { buildApp } from '../../apps/api/src/app.js';
+import { b3dExport } from '../../apps/api/src/web/export.js';
 import { digest } from '../../apps/api/src/web/storage.js';
+import type { WebRuntime } from '../../apps/api/src/web/types.js';
 import type { callModel } from '../../packages/web-model/src/go.js';
 
 const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
+const executable = process.env.BAZIS_B3D_EXPORTER;
 const spec = {
   name: 'Тумба', size: [600, 750, 450],
   cabinets: [{ id: 'unit', sections: [{ rows: [{ kind: 'drawer', count: 2 }] }] }],
@@ -20,6 +23,7 @@ describe.skipIf(!database)('Инженерные решения редакции
   const invites = new Map<string, string>();
   const inbox = new Map<string, string>();
   const invoke = vi.fn<typeof callModel>();
+  const exportB3d = vi.fn<WebRuntime['exportB3d']>();
   let created = false;
   let admin: pg.Pool;
   let pool: pg.Pool;
@@ -27,6 +31,7 @@ describe.skipIf(!database)('Инженерные решения редакции
   let origin: string;
 
   beforeEach(() => {
+    exportB3d.mockReset().mockRejectedValue(new Error('private exporter stderr'));
     vi.stubEnv('PERO_APPROVAL3D_COMPACT', '');
     invoke.mockReset().mockResolvedValue({ role: 'assistant', content: JSON.stringify({ spec }) });
   });
@@ -55,7 +60,7 @@ describe.skipIf(!database)('Инженерные решения редакции
           listModels: async () => ({ defaultId: '', models: [] }),
           applyPartDecor: () => { throw new Error('Согласование не меняет декоры архива.'); },
           plan: async () => { throw new Error('Согласование не требует планировщика архива.'); },
-          exportB3d: async () => { throw new Error('Согласование не требует экспорта B3D.'); },
+          exportB3d,
         },
       },
     });
@@ -113,6 +118,114 @@ describe.skipIf(!database)('Инженерные решения редакции
 
   const empty = { current: null, history: [], releaseAllowed: false };
   const draft = { expectedDecisionId: null, mode: 'parameters', confirmed: false, order: '' };
+  const sketch = (path: string) => path.replace(/engineering$/u, 'sketch.b3d');
+
+  it('не отдаёт эскиз B3D при ошибке обратной проверки и не повторяет сборку', async () => {
+    const { cookie, projectPath, revisionId } = await fixture();
+    expect((await request(projectPath, cookie)).status).toBe(200);
+    exportB3d.mockResolvedValueOnce(Buffer.from('BZ85broken'));
+    const response = await request(projectPath + '/revisions/' + revisionId + '/sketch.b3d', cookie);
+    expect(response.status).toBe(422);
+    expect(response.headers.has('content-disposition')).toBe(false);
+    expect(await response.json()).toEqual({ error: expect.stringContaining('обратную проверку') });
+    expect(exportB3d).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('не строит эскиз B3D по параметрам браузера, повреждённой сцене или чужому заданию', async () => {
+    const { cookie, path, revisionId } = await fixture();
+    for (const query of ['spec={}', 'recipe={}', 'path=file', 'revisionId=' + randomUUID()]) {
+      expect((await request(sketch(path) + '?' + query, cookie)).status).toBe(400);
+    }
+    await pool.query(`UPDATE cad_approval3d_revisions SET spec = spec || '{"_approvalRequirements":{"width":700}}'
+                      WHERE id=$1`, [revisionId]);
+    expect((await request(sketch(path), cookie)).status).toBe(422);
+    await pool.query(`UPDATE cad_approval3d_revisions SET spec = spec - '_approvalRequirements', scene = '{}'
+                      WHERE id=$1`, [revisionId]);
+    const response = await request(sketch(path), cookie);
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: expect.stringContaining('Сохранённая сцена') });
+    expect(exportB3d).not.toHaveBeenCalled();
+  });
+
+  it('не выдаёт эскиз B3D сверх лимита и скрывает диагностику недоступного экспортёра', async () => {
+    const { cookie, path } = await fixture();
+    exportB3d.mockResolvedValueOnce(Buffer.alloc(32 * 1024 * 1024 + 1));
+    const tooBig = await request(sketch(path), cookie);
+    expect(tooBig.status).toBe(413);
+    expect(await tooBig.json()).toEqual({ error: expect.stringContaining('32 МиБ') });
+    const unavailable = await request(sketch(path), cookie);
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({ error: 'Экспортёр B3D временно недоступен. Повторите скачивание позже.' });
+    expect(exportB3d).toHaveBeenCalledTimes(2);
+  });
+
+  it.skipIf(!executable)('скачивает эскиз B3D редакции с рамками и ручками до и после быстрого пересчёта', async () => {
+    exportB3d.mockImplementation(b3dExport(executable!));
+    const cookie = await login();
+    const turn = async (body: object) => {
+      const response = await request('approval3d/turn', cookie, body, randomUUID());
+      expect(response.status).toBe(200);
+      return (await response.json()).project;
+    };
+    const imported = await turn({ importRecipe: {
+      kind: 'case', name: 'Тумба', size: [900, 850, 490], handle: 'knob', frame: true, depthToFront: true, top: 'overhang',
+      bands: [{ weight: 1, columns: [{ weight: 1, type: 'drawers', count: 3 }] }],
+    } });
+    const resized = await turn({
+      projectId: imported.id, baseRevisionId: imported.currentId, quick: true,
+      requirements: { width: 1020, height: 860, depth: 550, drawers: 3, handles: 3, drawerRows: [1, 1, 1] },
+    });
+    expect(resized.revision).toMatchObject({ quick: true, actual: { width: 1020, depth: 550 } });
+    expect(imported.revision.actual).toMatchObject({ width: 900, depth: 518 });
+    const projectPath = 'approval3d/projects/' + imported.id;
+    const base = projectPath + '/revisions/';
+    const saved = await (await request(base + imported.currentId + '/engineering', cookie, draft, randomUUID())).json();
+    const download = async (revisionId: string, number: number) => {
+      const response = await request(base + revisionId + '/sketch.b3d', cookie);
+      expect(response.status).toBe(200);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      const header = (name: string) => response.headers.get(name);
+      expect(bytes.subarray(0, 4).toString()).toBe('BZ85');
+      expect(header('Content-Type')).toBe('application/octet-stream');
+      expect(header('Cache-Control')).toBe('no-store');
+      expect(header('Content-Disposition')).toBe(`attachment; filename="SKETCH-rev-${number}.b3d"; filename*=UTF-8''` +
+        encodeURIComponent(`ЭСКИЗ-редакция-${number}.b3d`));
+      expect(header('X-Pero-Sketch-Kind')).toBe('approval-sketch');
+      expect(header('X-Pero-Sketch-Revision')).toBe(revisionId);
+      expect(header('X-Pero-Sketch-Parts')).toBe('42');
+      expect(header('X-Pero-Sketch-Motions')).toBe('3');
+      expect(header('X-Pero-Sketch-Warnings')).toBe('incomplete=0,radii=0,extruded=0,turned=3');
+      expect(header('X-Pero-Sketch-Sha256')).toBe(createHash('sha256').update(bytes).digest('hex'));
+      return bytes;
+    };
+    const latest = await download(resized.currentId, 2);
+    const original = await download(imported.currentId, 1);
+    expect(latest.equals(original)).toBe(false);
+    exportB3d.mockResolvedValueOnce(latest);
+    expect((await request(base + imported.currentId + '/sketch.b3d', cookie)).status).toBe(422);
+    expect(exportB3d).toHaveBeenCalledTimes(3);
+    expect((await (await request(projectPath, cookie)).json()).project).toEqual(resized);
+    expect(await (await request(base + imported.currentId + '/engineering', cookie)).json()).toEqual(saved);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(!executable)('не собирает эскиз B3D одновременно повторно и не выдаёт его после выхода из кабинета', async () => {
+    const { cookie, path } = await fixture();
+    let duplicate: Response | undefined;
+    let logout: Response | undefined;
+    exportB3d.mockImplementationOnce(async scene => {
+      duplicate = await request(sketch(path), cookie);
+      logout = await fetch(origin + '/api/web/session', { method: 'DELETE', headers: { cookie } });
+      return b3dExport(executable!)(scene);
+    });
+    const response = await request(sketch(path), cookie);
+    expect(duplicate?.status).toBe(409);
+    expect(logout?.status).toBe(200);
+    expect(response.status).toBe(401);
+    expect(response.headers.has('content-disposition')).toBe(false);
+    expect(exportB3d).toHaveBeenCalledTimes(1);
+  });
 
   it('начинает с пустой истории и сохраняет незаполненные параметры одним списком вопросов', async () => {
     const { path, cookie, revisionId } = await fixture();
@@ -266,7 +379,9 @@ describe.skipIf(!database)('Инженерные решения редакции
       expect((await request(url, cookie)).status).toBe(status);
       expect((await request(url, cookie, approved, randomUUID())).status).toBe(status);
       expect((await request(url + job, cookie)).status).toBe(status);
+      expect((await request(sketch(url), cookie)).status).toBe(status);
     }
+    expect(exportB3d).not.toHaveBeenCalled();
     expect((await request(path + '/abc/job', master)).status).toBe(404);
     expect((await request(path + '/' + randomUUID() + '/job', master)).status).toBe(409);
     expect((await request(second.path + job, master)).status).toBe(409);
@@ -286,7 +401,7 @@ describe.skipIf(!database)('Инженерные решения редакции
     const saved = await (await request(path, cookie, approved, randomUUID())).json();
     const job = path + '/' + saved.current.id + '/job';
     expect(invoke).not.toHaveBeenCalled();
-    for (const url of [path, job]) {
+    for (const url of [path, job, sketch(path)]) {
       expect((await fetch(origin + '/api/web/' + url, { headers })).status).toBe(401);
     }
     const unauthorized = await fetch(origin + '/api/web/' + path, {
