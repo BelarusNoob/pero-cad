@@ -16,10 +16,12 @@ export const compactInstructions = [
   'handle (none нет ручки, knob кнопка, bar скоба, edge захват за кромку, inset врезная). handleAt top у верхнего края фасада, center на середине высоты, bottom у нижнего края. Для edge выбирай top или bottom. frame и sideFrame равны true только при видимой наружной рамке на фасадах и боковинах соответственно. Простая кромка или шов рамкой не считаются.',
   'Для ornament (фасады), sideOrnament (боковины) и cornerOrnament (угловые стойки) значения diamond (ромбы) или none. В зоне можно переопределить handle, handleAt, frame, ornament.',
   'base (none, plinth цоколь, feet ножки, tapered суженные ножки), baseHeight в мм, top (flush вровень, overhang свес, none).',
-  'Объект desk добавь только при kind="desk". У case пропусти его целиком. Только внутри desk задай pedestal (тумба left, right, both, none), wing (возврат left, right, none), support (none без отдельной опоры, panel плита, legs ножки, metal металлическая рама), rail (царга true или false).',
-  'support описывает опору на стороне без тумбы. Боковина тумбы входит в её корпус. При двух тумбах (pedestal="both") всегда ставь support="none". При одной тумбе, если отдельная опора не видна и не указана в задании, ставь support="none".',
-  'В bands опиши секции одной тумбы, без тумбы []. Свободное место для стула и ног не является полкой или ячейкой open. Все размеры стола кроме size, включая ширину тумбы pedestalWidth и толщину столешницы thickness в мм, пиши внутри desk.',
-  'Только при возврате задай его ширину wingWidth и глубину основной столешницы topDepth в мм. Внутренний скос bevel и внешний outerBevel — длины в мм, только числа. Без скоса 0, со скосом оцени длину. Не используй true или false.',
+  'Объект desk добавь только при kind="desk". Стороны укажи глазами сидящего. Только внутри desk задай pedestal (тумба left, right, both, none), wing (крыло столешницы left, right, none), support (none без опоры, panel плита, legs ножки, metal рама, splayed наклонные металлические стойки от узла вверх и вниз), rail (царга true или false).',
+  'support относится к стороне без тумбы. При двух тумбах (pedestal="both") ставь support="none". При обычной тумбе, если отдельная опора не видна и не указана, ставь support="none".',
+  'В bands опиши одну тумбу, columns слева направо, глядя прямо на тумбу. Без тумбы bands=[]. Свободное место для ног и стула оставь вне bands. Все размеры стола кроме size пиши внутри desk в мм, включая ширину тумбы pedestalWidth и толщину столешницы thickness.',
+  'Только для Г-образной столешницы задай сторону wing, ширину крыла wingWidth, глубину основной части topDepth и скосы bevel (внутри), outerBevel (снаружи) в мм. Без скоса 0, со скосом оцени длину числом.',
+  'Если поперёк прямой столешницы стоит тумба на всю глубину изделия, фасадами к сидящему, задай desk.perpendicular=true, wing="none", top="flush". Одна тумба left или right, напротив обязательна опора. Исключи wingWidth и скосы.',
+  'Только в этом случае ящики выдвигаются по X, pedestalWidth по X до фасада без ручек, pedestalHeight от пола до верха тумбы, topInset отступ столешницы по X от внешнего края тумбы. Глубина столешницы topDepth меньше полной глубины size.',
   'colors — объект с цветами #RRGGBB по ключам body, front, top, inside, handle, base. Сохрани контрасты. wood — массив ключей colors с древесной фактурой. Одна строка на один ключ, например ["inside","front"]. Без дерева []. Никогда не объединяй ключи в строку. Породу, цвет и направление волокон в wood не записывай.',
   'В view задай azimuth и elevation в радианах, плюс показывает правый бок и верх.',
   'В assumptions отметь догадки о скрытом наполнении и опорах. В questions одним вопросом попроси их подтвердить. Оба поля — массивы коротких русских строк. Пояснения пиши без чисел, размеры указывай только в полях модели.',
@@ -34,6 +36,7 @@ function frontColor(instruction: string) {
 }
 
 function checkPedestal(text: string, pedestal: unknown) {
+  text = text.replace(/(?:поперечн|перпендикулярн)\p{L}*\s+(?=тумб)/gu, '');
   const none = /без\s+тумб(?:ы)?(?!\p{L})/u.test(text);
   const both = /(?:две|двумя|2)\s+тумб/u.test(text);
   const one = /(?:одной|одна|1)\s+тумб/u.test(text);
@@ -53,6 +56,9 @@ export function compactSpec(value: unknown, instruction: string, sizes: Envelope
     throw new Error('Проверьте габариты изделия.');
   const [width, height, depth] = value.size;
   const desk = 'desk' in value && value.desk;
+  if (desk && typeof desk === 'object' && 'perpendicular' in desk && desk.perpendicular === true
+    && ('depthToBody' in value || 'depthToFront' in value || 'frontDepth' in value))
+    throw new Error('desk_measurement_conflict');
   const expected = requestedKind(instruction);
   if (expected && (!('kind' in value) || value.kind !== expected)) throw new Error('product_mismatch');
   if (expected === 'desk' && desk && typeof desk === 'object') {
@@ -117,7 +123,7 @@ function featureCounts(scene: ApprovalScene) {
     handles: handles.length,
     bars: handles.filter(p => p.name.includes('скоба')).length,
     knobs: handles.filter(p => p.name.includes('кнопка')).length,
-    legs: parts.filter(p => /\.leg\d+$/u.test(p.id)).length,
+    legs: parts.filter(p => /\.leg\d+$|^(?:left|right)\.lower\.(?:front|back)$/u.test(p.id)).length,
   };
 }
 
@@ -162,7 +168,14 @@ export function checkSupportedShape(instruction: string) {
 }
 
 function checkWorktop(scene: ApprovalScene, text: string) {
-  if (!/углов\p{L}*\s+стол|стол\p{L}*\s+углов|[гl][- ]образн\p{L}*\s+стол|возврат|крыл[оаеу]/u.test(text)) return;
+  const across = /(?:поперечн|перпендикулярн)\p{L}*\s+(?:(?:лев|прав)\p{L}*\s+)?тумб|тумб\p{L}*\s+(?:поперек|перпендикулярно)/u.test(text);
+  const wing = /возврат|крыл[оаеу]|(?:[гl][- ]образн|углов)\p{L}*\s+столешниц/u.test(text);
+  const corner = /углов\p{L}*\s+стол|стол\p{L}*\s+углов|[гl][- ]образн\p{L}*\s+стол/u.test(text);
+  if (!across && !wing && !corner) return;
+  // Угловой стол может состоять из прямой столешницы и поперечной тумбы со своей крышкой.
+  const turned = scene.parts.some(p => /^(?:left|right)\.lid$/u.test(p.id));
+  if (across && !turned) throw new Error('product_mismatch');
+  if (turned && !wing) return;
   const top = scene.parts.find(p => p.id === 'top' || /столешниц/iu.test(p.name));
   const outline = top?.outline;
   const straight = /без\s+(?:возврат|крыл)/u.test(text);

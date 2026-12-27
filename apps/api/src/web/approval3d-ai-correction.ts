@@ -5,9 +5,9 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 const bevels = ['bevel', 'outerBevel'] as const;
-const deskSizes = ['pedestalWidth', 'thickness', 'topDepth', 'wingWidth', ...bevels];
+const deskSizes = ['pedestalWidth', 'pedestalHeight', 'topInset', 'thickness', 'topDepth', 'wingWidth', ...bevels];
 const inactive: Record<string, unknown> = {
-  pedestal: 'none', wing: 'none', support: 'none', rail: false, bevel: 0, outerBevel: 0,
+  pedestal: 'none', wing: 'none', support: 'none', rail: false, perpendicular: false, bevel: 0, outerBevel: 0,
 };
 
 function emptyDesk(desk: Record<string, unknown>) {

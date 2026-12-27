@@ -20,45 +20,59 @@ const measure = String.raw`${datum}(?:\s*[:=—-]|\s+до)?\s*${number}(?:\s*[x�
 // В «тумба шириной 380 мм, глубиной 530 мм и высотой 600 мм» все три оси принадлежат тумбе.
 // Явное указание владельца следующего замера или слова «общая», «полная» завершают список.
 const partDimensions = new RegExp(
-  String.raw`(?<!\p{L})(?:(${axis})\s+(?:(?:левой|правой)\s+)?)?${part}(?:\s+(?:слева|справа))?`
+  String.raw`(?<!\p{L})(?:(${axis})\s+(?:(?:левой|правой|прямой|поперечной|перпендикулярной)\s+)?)?${part}(?:\s+(?:слева|справа))?`
   + String.raw`((?:(?:\s*[:,—-])?\s*${axis})?${measure}(?:\s*(?:,|и)\s*${axis}${measure})*)`, 'giu');
 
-// Рецепт позволяет задать ширину тумбы. Её высоту и глубину определяет остальная конструкция.
+// В «ширина стола вместе с тумбой» число относится ко всему изделию.
+// Уточняем владельца замера до поиска размеров деталей в обоих проходах.
+function withOverallDimensions(text: string) {
+  return text.replace(/(?<!\p{L})((?:ширин|высот|глубин|размер|габарит)\p{L}*)(?:\s+(?:всего\s+)?(?:стола|изделия))?(?:\s*,\s*|\s+)(?:(?:вместе\s+)?с\s+тумбой|включая\s+тумбу)(?:\s*,)?(?=\s*(?:[:=—-]\s*)?\d)/giu,
+    '$1 изделия ');
+}
+
+// Только у поперечной тумбы высота и глубина столешницы независимы от габарита стола.
 export function applyDeskMeasurements(value: unknown, instruction: string) {
   if (!value || typeof value !== 'object' || !('kind' in value) || value.kind !== 'desk'
       || !('desk' in value) || !value.desk || typeof value.desk !== 'object') return value;
   const desk = value.desk;
   const warnings: string[] = [];
-  let width: number | undefined;
-  for (const [, prefix, owner, measurements] of instruction.matchAll(partDimensions)) {
+  const perpendicular = 'perpendicular' in desk && desk.perpendicular === true;
+  const measured: Partial<Record<'pedestalWidth' | 'pedestalHeight' | 'topDepth', number>> = {};
+  for (const [, prefix, owner, measurements] of withOverallDimensions(instruction).matchAll(partDimensions)) {
     const name = parts[owner.toLowerCase()];
     const text = (prefix ?? '') + ' ' + measurements.replace(front, '').replace(/без ручек/giu, '');
-    const sizes = userEnvelope('Габарит изделия ' + text);
-    if (name === 'тумбы' && (text.match(/ширин/giu)?.length ?? 0) > 1) {
-      const widths = text.split(/(?:,|и)\s*(?=ширин)/iu).map(item => userEnvelope(item).width);
-      if (new Set(widths).size > 1) throw new Error('desk_measurement_conflict');
-      sizes.width = widths[0];
-    }
-    if (name === 'тумбы' && Object.keys(sizes).length && (!('pedestal' in desk) || desk.pedestal === 'none'))
-      throw new Error('product_mismatch');
-    if (name === 'тумбы' && sizes.width !== undefined) {
-      if (width !== undefined && width !== sizes.width) throw new Error('desk_measurement_conflict');
-      width = sizes.width;
-      delete sizes.width;
-    }
     const missing = [];
-    if (sizes.width) missing.push('ширина ' + sizes.width + ' мм');
-    if (sizes.depth) missing.push('глубина ' + sizes.depth + ' мм');
-    if (sizes.height) missing.push('высота ' + sizes.height + ' мм');
+    if (perpendicular && front.test(measurements)) throw new Error('desk_measurement_conflict');
+    for (const item of text.split(/(?:,|и)\s*(?=ширин|глубин|высот)/iu)) {
+      const sizes = userEnvelope('Габарит изделия ' + item);
+      if (name === 'тумбы' && Object.keys(sizes).length && (!('pedestal' in desk) || desk.pedestal === 'none'))
+        throw new Error('product_mismatch');
+      function apply(axis: 'width' | 'height' | 'depth', key: keyof typeof measured) {
+        const mm = sizes[axis];
+        if (mm === undefined) return;
+        if (measured[key] !== undefined && measured[key] !== mm) throw new Error('desk_measurement_conflict');
+        measured[key] = mm;
+        delete sizes[axis];
+      }
+      if (name === 'тумбы') {
+        apply('width', 'pedestalWidth');
+        if (perpendicular) apply('height', 'pedestalHeight');
+      }
+      if (perpendicular && name === 'столешницы') apply('depth', 'topDepth');
+      if (sizes.width) missing.push('ширина ' + sizes.width + ' мм');
+      if (sizes.depth) missing.push('глубина ' + sizes.depth + ' мм');
+      if (sizes.height) missing.push('высота ' + sizes.height + ' мм');
+    }
     if (missing.length) warnings.push('Для ' + name + ' не применены отдельные замеры (' + missing.join(', ') + ').');
   }
-  const result = width === undefined ? value : { ...value, desk: { ...desk, pedestalWidth: width } };
+  const result = Object.keys(measured).length ? { ...value, desk: { ...desk, ...measured } } : value;
   const assumptions = 'assumptions' in value ? value.assumptions : [];
   if (!warnings.length || !Array.isArray(assumptions)) return result;
   return { ...result, assumptions: [...warnings, ...assumptions] };
 }
 
 export function measurementText(text: string, previousName = '') {
+  text = withOverallDimensions(text);
   if (!/(?<!\p{L})стол(?:а|у|ом|е|ы)?(?!\p{L})/iu.test(text + ' ' + previousName)) return text;
   // userEnvelope распознаёт одну тройку на строку. Числа, единицы и порядок осей оставляем общему парсеру.
   return text.replace(partDimensions, '\n')

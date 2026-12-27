@@ -789,6 +789,63 @@ const wingDesk = {
   ...straightDesk, name: 'Письменный стол', size: [1775, 816, 1120], handle: 'none',
   desk: { pedestal: 'left', support: 'metal', wing: 'left', rail: true },
 };
+const crossDesk = {
+  ...straightDesk, size: [1680, 770, 1230],
+  desk: { perpendicular: true, pedestal: 'left', support: 'splayed', wing: 'none', rail: true,
+    pedestalWidth: 415, pedestalHeight: 610, topDepth: 685, topInset: 85, thickness: 33 },
+};
+
+test.each(['left', 'right'])('угловой стол с поперечной тумбой %s сохраняет прямую столешницу', async pedestal => {
+  const calls: ModelCall[] = [];
+  const { scene } = await generateApproval({ instruction: 'Угловой стол с поперечной тумбой и ящиками', images, signal,
+    invoke: async call => {
+      calls.push(call);
+      return reply({ ...crossDesk, desk: { ...crossDesk.desk, pedestal } });
+    } });
+  expect(calls).toHaveLength(1);
+  const top = scene.parts.find(p => p.id === 'top')!;
+  expect(top.size).toEqual([1595, 33, 685]);
+  expect(top.outline).toBeUndefined();
+  expect(scene.parts.find(p => p.id === pedestal + '.lid')?.size).toEqual([415, 18, 1230]);
+  const prompt = (calls[0].messages[0] as { content: string }).content;
+  expect(prompt).toMatch(/splayed.*наклонн/iu);
+  expect(prompt).toMatch(/perpendicular=true.*wing="none".*flush/iu);
+  expect(prompt).toMatch(/pedestalWidth.*фасад.*pedestalHeight.*topInset/iu);
+  expect(prompt).toMatch(/columns.*глядя.*тумб/iu);
+});
+
+test('перенос вынесенных размеров поперечной тумбы не требует повторной генерации', async () => {
+  const { pedestalHeight, topInset, ...desk } = crossDesk.desk;
+  const invoke = vi.fn(async () => reply({ ...crossDesk, desk, pedestalHeight, topInset }));
+  const result = await generateApproval({ instruction: 'Стол с тумбой поперёк', images, signal, invoke });
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(result.scene.parts.find(p => p.id === 'top')?.size[0]).toBe(crossDesk.size[0] - topInset);
+});
+
+test.each([
+  ['Стол с поперечной тумбой', straightDesk],
+  ['Стол с тумбой поперёк', wingDesk],
+  ['Стол с правой поперечной тумбой', crossDesk],
+  ['Стол с Г-образной столешницей', crossDesk],
+  ['Стол с левым возвратом', crossDesk],
+  ['Стол с поперечной тумбой, глубина до фасадов 550 мм', crossDesk],
+] as const)('не подменяем конструкцию или замер в задании «%s»', async (instruction, input) => {
+  await expect(generateApproval({ instruction, images, signal, invoke: async () => reply(input) }))
+    .rejects.toMatchObject({ statusCode: 502 });
+});
+
+test.each([{ depthToBody: true }, { depthToFront: true }, { frontDepth: 530 }, { topInset: 120 }])(
+  'конфликтующий замер %j не теряется при сборке поперечной тумбы', async patch => {
+    await expect(generateApproval({ instruction: 'Стол по фото', images, signal,
+      invoke: async () => reply({ ...crossDesk, ...patch }) })).rejects.toMatchObject({ statusCode: 502 });
+  });
+
+test('наклонные опоры применимы и к прямому столу без тумбы', async () => {
+  const result = await generateApproval({ instruction: 'Прямой стол без тумбы на наклонных металлических ножках', images,
+    signal, invoke: async () => reply({ ...straightDesk, bands: [], desk: { support: 'splayed' } }) });
+  expect(result.scene.parts.filter(p => p.name === 'Узел опоры')).toHaveLength(2);
+});
+
 const deskMeasures = { pedestalWidth: 395, thickness: 41, wingWidth: 515, topDepth: 552, bevel: 27, outerBevel: 43 };
 
 test('вынесенные наружу размеры и совпадающие дубли однозначно относятся к столу', async () => {
