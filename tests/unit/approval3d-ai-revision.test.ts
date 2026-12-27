@@ -157,3 +157,116 @@ test('новая полная глубина не отменяет отдель�
   expect(next.spec).toMatchObject({ confirmedFrontDepth: 670, confirmedOverallDepth: 720 });
   await expect(edit(measured, 'Глубина 630 мм')).rejects.toMatchObject({ statusCode: 422 });
 });
+
+const across = {
+  ...desk, size: [1680, 770, 1230], name: 'Стол с правой поперечной тумбой',
+  desk: { ...desk.desk, perpendicular: true, topDepth: 685 }, view: { azimuth: 3.1, elevation: 0.2 },
+};
+
+test.each(['left', 'right'])('выбирает створку относительно передней стороны поперечной тумбы %s', async pedestal => {
+  const model = await create({
+    ...across, bands: [{ columns: [{ type: 'pair' }] }], desk: { ...across.desk, pedestal },
+  }, 'Стол');
+  model.spec.parts!.reverse();
+  for (const side of ['левую', 'правую']) {
+    const next = await edit(model, 'Перекрась ' + side + ' створку в #123456');
+    const faces = next.scene.parts.filter(p => p.id.endsWith('.face')).sort((a, b) => a.center[2] - b.center[2]);
+    const index = (side === 'левую') === (pedestal === 'left') ? 1 : 0;
+    expect(next.scene.materials[faces[index].material].color).toBe('#123456');
+    expect(next.scene.materials[faces[1 - index].material].color).toBe('#a66331');
+  }
+});
+
+const grid = {
+  kind: 'case', name: 'Комод', size: [1570, 850, 500],
+  bands: [{ columns: Array.from({ length: 4 }, () => ({ type: 'drawers' })) },
+    { columns: [{ type: 'drawers' }, { type: 'drawers' }] }],
+};
+
+test.each([
+  ['Перекрась второй слева ящик в верхнем ряду в #123456', 'unit.b1.s2.r1.face'],
+  ['Перекрась фасад второго справа ящика в верхнем ряду в #123456', 'unit.b1.s3.r1.face'],
+  ['Перекрась 2-й ящик слева в нижнем ряду в #123456', 'unit.b2.s2.r1.face'],
+])('выбирает ящик по месту в заданном ряду «%s»', async (instruction, id) => {
+  const model = await create(grid, 'Комод');
+  model.spec.parts!.reverse();
+  const next = await edit(model, instruction);
+  expect(next.scene.parts.filter(p => next.scene.materials[p.material].color === '#123456').map(p => p.id)).toEqual([id]);
+});
+
+test.each([
+  ['Перекрась фасад второго снизу ящика в #123456', 2],
+  ['Перекрась третий ящик сверху в #123456', 1],
+])('отсчитывает фасады от верхней или нижней границы «%s»', async (instruction, index) => {
+  const model = await create();
+  model.spec.parts!.reverse();
+  const next = await edit(model, instruction);
+  const target = next.scene.parts.find(p => next.scene.materials[p.material].color === '#123456');
+  expect(target?.id).toBe('right.b1.s1.r' + index + '.face');
+});
+
+test('выбирает вторую справа створку независимо от порядка деталей', async () => {
+  const model = await create({ ...grid, bands: [{ columns: [{ type: 'pair' }, { type: 'pair' }] }] }, 'Шкаф');
+  model.spec.parts!.reverse();
+  const next = await edit(model, 'Перекрась вторую справа створку в #123456');
+  const target = next.scene.parts.find(p => next.scene.materials[p.material].color === '#123456');
+  expect(target?.id).toBe('unit.b1.s2.r1.left.face');
+});
+
+test.each([
+  'Перекрась фасад второго слева ящика в #123456',
+  'Перекрась фасад третьего слева ящика в нижнем ряду в #123456',
+  'Перекрась второй ящик в #123456',
+  'Перекрась второй ящик слева или справа в верхнем ряду в #123456',
+  'Перекрась 2 ящика слева в верхнем ряду в #123456',
+  'Перекрась второй справа ящик верхнего или нижнего ряда в #123456',
+  'Перекрась второй слева правый ящик верхнего ряда в #123456',
+])('не выбирает крайний ящик при недостаточных или несовместимых условиях «%s»', async instruction => {
+  await expect(edit(await create(grid, 'Комод'), instruction)).rejects.toMatchObject({ statusCode: 422 });
+});
+
+test.each(['Поменяй цвет столешницы на #eeffee', 'Ширина 1900 мм'])(
+  'правка «%s» не разворачивает поперечную тумбу из явно заданного заднего вида', async instruction => {
+    const model = await create(across, 'Стол. Вид сзади');
+    const changed = await edit(model, instruction);
+    expect(changed.scene).toMatchObject({ view: across.view });
+  });
+
+test('при переносе поперечной тумбы актуализирует название и вид со стороны фасадов', async () => {
+  const model = await create(across, 'Стол. Вид сзади');
+  const moved = await edit(model, 'Перенеси тумбу налево');
+  const next = await edit(moved, 'Ширина 1900 мм');
+  expect(next.scene).toMatchObject({ name: 'Стол с левой поперечной тумбой', view: { azimuth: 0.7, elevation: 0.31 } });
+});
+
+test('прямая столешница следует за габаритом, глубина столешницы у поперечной тумбы независима', async () => {
+  const straight = await create({ ...desk, size: [1500, 750, 700], desk: { ...desk.desk, topDepth: 700 } }, 'Стол');
+  const deeper = await edit(straight, 'Глубина 750 мм');
+  const wider = await edit(deeper, 'Ширина 1800 мм');
+  expect(wider.scene.parts.find(p => p.id === 'top')?.size).toEqual([1800, 30, 750]);
+  const turned = await edit(await create(across, 'Стол'), 'Глубина 1350 мм');
+  expect(turned.scene.parts.find(p => p.id === 'top')?.size[2]).toBe(685);
+});
+
+test.each([
+  ['вместе с ромбом в #eeffee, сохрани фактуру', '#eeffee'],
+  ['вместе с ромбом в #eeffee и сохрани фактуру', '#eeffee'],
+  ['в #eeffee, сохрани украшения', '#a66331'],
+  ['в #eeffee, цвет декора не меняй', '#a66331'],
+])('отличает сохранение фактуры от сохранения цвета украшений «%s»', async (note, color) => {
+  const model = await create({ ...desk, frame: true, ornament: 'diamond' });
+  const upper = model.scene.parts.filter(p => p.id.endsWith('.face')).sort((a, b) => b.center[1] - a.center[1])[0];
+  const next = await generateApproval({
+    previous: model.spec, recipe: model.recipe, signal, compact: true, images: [],
+    instruction: 'Перекрась фасад верхнего ящика ' + note,
+    invoke: async () => reply({ overrides: { [upper.id]: 'mist' }, materials: { mist: { color: '#eeffee' } } }),
+  });
+  const diamond = next.scene.parts.find(p => p.motion === upper.motion && p.id.endsWith('.diamond'))!;
+  expect(next.scene.materials[diamond.material]).toMatchObject({ color, texture: 'wood' });
+});
+
+test('правка общей глубины сохраняет предупреждение о неприменённых замерах тумбы', async () => {
+  const model = await create(desk, 'Стол с тумбой шириной 380 мм, глубиной 530 мм и высотой 600 мм');
+  const next = await edit(model, 'Глубина 750 мм');
+  expect(next.answer).toMatch(/тумбы не применены отдельные замеры .*530 мм.*600 мм/u);
+});

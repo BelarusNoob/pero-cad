@@ -2,7 +2,17 @@ import { z } from 'zod';
 import { parseSpec, type ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 
-type Part = ApprovalScene['parts'][number];
+type Part = ApprovalScene['parts'][number] & { rotation?: number[] };
+
+// У поперечной тумбы ось вправо относительно фасадов направлена вдоль −Z или +Z.
+function frontSide(part: Part) {
+  const y = part.rotation?.[1] ?? 0;
+  return Math.abs(Math.abs(y) - Math.PI / 2) < 1e-6 ? Math.sign(y) : 0;
+}
+
+const ordinalRoots = ['перв', 'втор', 'трет', 'четверт', 'пят', 'шест', 'седьм', 'восьм', 'девят', 'десят'];
+const ordinal = /(?<![#\p{L}\d])(?:(перв|втор|трет|четверт|пят|шест|седьм|восьм|девят|десят)(?:ый|ой|ая|ую|ого|ий|ью|ья|ьего|ьей)|(\d+)(?:-?(?:й|я|ю|го|ую|ой|ый))?)(?=\s+(?:слева|справа|сверху|снизу|ящик|створк|двер|фасад))/gu;
+const direction = /(?<!\p{L})(?:слева|справа|сверху|снизу)(?!\p{L})/gu;
 
 // Уточнение габарита само по себе не меняет число и тип подвижных узлов.
 export function checkResizeMotions(previous: ApprovalScene, next: ApprovalScene, instruction: string) {
@@ -31,18 +41,45 @@ export const finishInstructions = [
 export function finishTargets(scene: ApprovalScene, instruction: string, strict = false) {
   const text = instruction.toLowerCase().replace(/ё/g, 'е');
   const finish = /цвет|оттен|отделк|материал|декор|фактур|текстур|крас[ьи]|окрас|бел[ыао]|черн|дуб|орех|зелен|красн|голуб|син[еия]|сер[ыао]|бежев|желт|розов|#[a-f0-9]{6}/u.test(text);
-  const front = /(?:фасад[ау]?|створк[ауи]|дверц[ауы]|двер[ьи])(?:\s|[,.!?]|$)/u.test(text);
+  const ranks = [...text.matchAll(ordinal)];
+  const front = /(?:фасад[ау]?|створк[ауи]|дверц[ауы]|двер[ьи])(?:\s|[,.!?]|$)/u.test(text)
+    || (ranks.length > 0 && /ящик[ау]?(?:\s|[,.!?]|$)/u.test(text));
   if (!finish || !front || /(?:все|обе|оба|две|два)\s+(?:фасад|двер|створк)|добав|убер|заменить\s+двер/u.test(text)) return;
   let candidates = scene.parts.filter(p => p.id.endsWith('.face') && !p.role);
   if (!candidates.length) return;
   const kind = /ящик/u.test(text) ? 'slide' : /двер|створк/u.test(text) ? 'hinge' : undefined;
   if (kind) candidates = candidates.filter(p => scene.motions.some(m => m.id === p.motion && m.kind === kind));
   // Считаем положение по геометрии, независимо от порядка секций и количества деталей в коробе.
-  function select(axis: number, position: 'first' | 'middle' | 'last') {
-    const values = [...new Set(candidates.map(part => part.center[axis]))].sort((a, b) => a - b);
-    const index = position === 'first' ? 0 : position === 'last' ? values.length - 1 : (values.length - 1) / 2;
-    if (Number.isInteger(index)) candidates = candidates.filter(p => p.center[axis] === values[index]);
+  const sides = new Set(candidates.map(frontSide));
+  const side = candidates.length ? frontSide(candidates[0]) : 0;
+  const horizontal = (part: Part) => side ? -side * part.center[2] : part.center[0];
+  const vertical = (part: Part) => part.center[1];
+  function select(axis: number, position: 'first' | 'middle' | 'last', rank = 1) {
+    if (axis === 0 && sides.size > 1) { candidates = []; return; }
+    const positionOf = axis === 0 ? horizontal : vertical;
+    const values = [...new Set(candidates.map(positionOf))].sort((a, b) => a - b);
+    const index = position === 'first' ? rank - 1 : position === 'last' ? values.length - rank : (values.length - 1) / 2;
+    if (Number.isInteger(index)) candidates = candidates.filter(p => positionOf(p) === values[index]);
     else if (strict) candidates = [];
+  }
+  if (ranks.length) {
+    const directions = text.match(direction);
+    if (ranks.length !== 1 || directions?.length !== 1 || sides.size !== 1) return [];
+    const rank = ranks[0][1] ? ordinalRoots.indexOf(ranks[0][1]) + 1 : Number(ranks[0][2]);
+    const from = directions[0];
+    const across = from === 'слева' || from === 'справа';
+    // «Два ящика» и «2 ящика» не обозначают второй ящик.
+    if (/(?<![#\p{L}\d])\d+\s+(?:ящика|ящиков|створки|створок|двери|дверей|фасада|фасадов)(?!\p{L})/u.test(text)) return [];
+    if (across ? /(?<!\p{L})(?:лев|прав)/u.test(text) : /верхн|нижн/u.test(text)) return [];
+    const first = across ? /нижн/u.test(text) : /(?<!\p{L})лев/u.test(text);
+    const last = across ? /верхн/u.test(text) : /(?<!\p{L})прав/u.test(text);
+    const middle = /средн/u.test(text);
+    if (Number(first) + Number(last) + Number(middle) > 1) return [];
+    if (first || last || middle) select(across ? 1 : 0, first ? 'first' : last ? 'last' : 'middle');
+    // У разных рядов могут быть разные центры. Смешанный список не задаёт порядковый номер.
+    if (new Set(candidates.map(across ? vertical : horizontal)).size !== 1) return [];
+    select(across ? 0 : 1, from === 'слева' || from === 'снизу' ? 'first' : 'last', rank);
+    return candidates.length === 1 ? candidates : [];
   }
   if (/лев[аоуые]/u.test(text)) select(0, 'first');
   if (/прав[аоуые]/u.test(text)) select(0, 'last');
@@ -77,7 +114,9 @@ export function exactTint(scene: ApprovalScene, targets: Part[], instruction: st
   if (targets.length !== 1) return;
   const colors = instruction.match(/#[a-f0-9]{6}(?![\p{L}\d])/giu);
   if (colors?.length !== 1) return;
-  const words = instruction.replace(colors[0], '').toLowerCase().match(/[\p{L}\d#]+/gu) ?? [];
+  const command = instruction.replace(colors[0], '').toLowerCase().replace(/ё/g, 'е');
+  const words = command.replace(ordinal, '').replace(direction, '').replace(/(?<!\p{L})ряд[уа](?!\p{L})/gu, '')
+    .match(/[\p{L}\d#]+/gu) ?? [];
   if (!words.every(word => /^(?:сделай|перекрась|покрась|поменяй|измени|задай|только|цвет|оттенок|в|на|для|самого|верхн\p{L}+|нижн\p{L}+|средн\p{L}+|лев\p{L}+|прав\p{L}+|фасад[ау]?|ящик[ау]?|дверц[ауы]|двер[ьи]|створк[ауи]|hex)$/u.test(word))) return;
   const material = 'tint_' + colors[0].slice(1);
   const key = Object.hasOwn(scene.materials, material) ? material + '_' + Object.keys(scene.materials).length : material;

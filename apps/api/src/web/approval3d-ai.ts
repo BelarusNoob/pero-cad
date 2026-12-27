@@ -280,7 +280,7 @@ async function runApproval({
   const targets = current && !hasMeasurement ? finishTargets(current.scene, instruction, strictFinish) : undefined;
   if (strictFinish && targets?.length === 0)
     throw new WebError(422, 'Уточните, какой фасад перекрасить. Укажите его положение среди дверей или ящиков.');
-  const preserveDecor = strictFinish && instruction.split(/[.;!?\n]/u).some(phrase =>
+  const preserveDecor = strictFinish && instruction.split(/[,.;!?\n]|\s+и\s+(?=сохран|не\s+|остав)/iu).some(phrase =>
     /декор|орнамент|украшени|ромб/iu.test(phrase)
     && /сохран|не\s+(?:меня|изменя|трог|перекраш|крас)|остав|без\s+изменен/iu.test(phrase));
   const recolor = !!targets && recolorOnly(preserveDecor ? instruction.replace(/декор\p{L}*/giu, '') : instruction, strictFinish);

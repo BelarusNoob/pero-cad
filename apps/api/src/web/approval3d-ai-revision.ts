@@ -7,7 +7,7 @@ import { WebError } from './types.js';
 // Изменяем только эти поля уже проверенного рецепта. Полную схему снова проверит compactSpec.
 type Recipe = {
   kind: 'desk' | 'case'; name: string; size: number[];
-  desk?: { pedestal?: string };
+  desk?: { pedestal?: string; perpendicular?: boolean; wing?: string; topDepth?: number };
   assumptions?: string[]; questions?: string[];
 };
 type Measurements = { sizes: Envelope; overallDepth?: number; frontDepth?: number; hasMeasurement: boolean };
@@ -25,7 +25,7 @@ function movePedestal(recipe: Recipe, direction: string) {
   if (recipe.desk.pedestal === pedestal) return false;
   recipe.desk = { ...recipe.desk, pedestal };
   recipe.name = recipe.name
-    .replace(/(?<!\p{L})(?:лев|прав)(ой|ая|ую)(?=\s+тумб)/giu, (left ? 'лев' : 'прав') + '$1')
+    .replace(/(?<!\p{L})(?:лев|прав)(ой|ая|ую)(?=\s+(?:поперечн\p{L}*\s+)?тумб)/giu, (left ? 'лев' : 'прав') + '$1')
     .replace(/(тумб\p{L}*\s+)(?:слева|справа)/giu, '$1' + (left ? 'слева' : 'справа'));
   return true;
 }
@@ -70,12 +70,19 @@ export function reviseRecipe(
       throw new WebError(422, 'Уточните новый габарит и направление изменения размера.');
     recipe.size = [...recipe.size];
     recipe.size[index] = goal;
-    if (index === 2) frontDepth ??= previous.spec.confirmedFrontDepth;
+    if (index === 2) {
+      frontDepth ??= previous.spec.confirmedFrontDepth;
+      const desk = recipe.desk;
+      // У прямого стола без поперечной тумбы глубина столешницы равна габариту.
+      if (desk?.topDepth !== undefined && !desk.perpendicular && (!desk.wing || desk.wing === 'none'))
+        recipe.desk = { ...desk, topDepth: goal };
+    }
   }
   // Оценки из исходного ответа могли содержать прежние размеры и сторону тумбы.
   const relevant = (text: string) =>
     !(moved && /тумб|опор/iu.test(text) && /лев|прав/iu.test(text))
-    && !(dimension && (text.toLowerCase().includes(dimension[2]) || /(?:размер|габарит).*\d|\d\s*[xх×]\s*\d/iu.test(text)))
+    && !(dimension && !text.includes('не применены отдельные замеры')
+      && (text.toLowerCase().includes(dimension[2]) || /(?:размер|габарит).*\d|\d\s*[xх×]\s*\d/iu.test(text)))
     && !(color && /столешниц/iu.test(text) && /цвет|оттен|#/iu.test(text));
   recipe.assumptions = recipe.assumptions?.filter(relevant);
   recipe.questions = recipe.questions?.filter(relevant);
@@ -86,6 +93,7 @@ export function reviseRecipe(
     throw new WebError(422, 'При заданных размерах не удалось сохранить конструкцию. Проверьте габариты изделия и опор.');
   }
   spec.materials = previous.spec.materials;
+  if (!moved && 'view' in previous.spec) Object.assign(spec, { view: previous.spec.view });
   if (previous.spec.overrides) spec.overrides = Object.fromEntries(Object.entries(previous.spec.overrides)
     .map(([id, patch]) => [moved ? opposite(id) : id, patch]));
   if (color) tintTop(spec, previous.scene, color);
