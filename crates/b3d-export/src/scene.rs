@@ -12,6 +12,8 @@ pub struct Scene {
     pub panels: Vec<Panel>,
     #[serde(default)]
     pub groups: Vec<Group>,
+    #[serde(default, rename = "explicitGroupFrames")]
+    pub explicit_group_frames: bool,
     #[serde(default)]
     pub solids: Vec<Solid>,
     #[serde(rename = "bounds")]

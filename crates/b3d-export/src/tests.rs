@@ -81,7 +81,10 @@ fn identified_material_keeps_the_native_catalog_label_and_provenance() {
     scene["materials"][0]["roughness"] = json!(0.87);
     let file = export(&scene.to_string());
     let objects = objects(&file);
-    let panel = objects.iter().find(|p| p.int("Type") == Some(4002)).unwrap();
+    let panel = objects
+        .iter()
+        .find(|p| p.int("Type") == Some(4002))
+        .unwrap();
     let user = panel.get("Params").unwrap().get("User").unwrap();
     let get = |name| {
         user.children
@@ -168,6 +171,33 @@ fn reflected_contour_keeps_edge_and_cut_positions() {
     );
     let section = contour::parse(cut.blob("Contour").unwrap()).unwrap();
     assert_eq!(contour::bounds(&section), Some(([0.0, -0.1], [4.0, 8.0])));
+}
+
+#[test]
+fn identity_frames_for_modules_and_groups_are_opt_in() {
+    let mut scene: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/panel.json")).unwrap();
+    scene["groups"] = json!([{"id":"fixed","moduleId":"panel-module","name":"Fixed"}]);
+    scene["panels"][0]["groupId"] = json!("fixed");
+    for mode in [None, Some(false), Some(true)] {
+        if let Some(enabled) = mode {
+            scene["explicitGroupFrames"] = json!(enabled);
+        }
+        let file = export(&scene.to_string());
+        let all = objects(&file);
+        assert_eq!(all.len(), 3);
+        for list in &all[..2] {
+            assert_eq!(list.int("Type"), Some(4001));
+            let frame = list.get("Trans");
+            assert_eq!(frame.is_some(), mode == Some(true));
+            if let Some(frame) = frame {
+                for field in ["X", "Y", "Z", "Rx", "Ry", "Rz"] {
+                    assert_eq!(frame.f64(field), Some(0.0));
+                }
+                assert_eq!(frame.f64("Rw"), Some(1.0));
+            }
+        }
+    }
 }
 
 #[test]
@@ -369,10 +399,12 @@ fn reflected_milling_flips_signed_offsets_and_rejects_excess_depth() {
         ]
     };
     let near = |actual: [f64; 3], expected: [f64; 3]| {
-        assert!(actual
-            .into_iter()
-            .zip(expected)
-            .all(|(a, b)| (a - b).abs() < 1e-8));
+        assert!(
+            actual
+                .into_iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-8)
+        );
     };
     near(world([0.0, 0.0]), [100.0, 0.0, 50.0]);
     let (a, b) = contour::ends(&path[0]);
@@ -402,6 +434,37 @@ fn reflected_milling_flips_signed_offsets_and_rejects_excess_depth() {
     let error = native::build(&rejected).unwrap_err();
     assert!(error.contains("milling \"offset\""));
     assert!(error.contains("depth must stay within"));
+}
+
+#[test]
+fn small_tilt_of_a_long_extrusion_contributes_to_world_bounds() {
+    let angle = 3.0e-7_f64;
+    let half = angle / 2.0;
+    let mut scene = json!({
+        "units": "mm", "name": "Test", "modules": [{"id": "m", "name": "m"}],
+        "materials": [{"id": "wood", "name": "Wood", "color": "#CCAA99"}],
+        "panels": [],
+        "solids": [{
+            "id": "rail", "moduleId": "m", "name": "Rail", "materialId": "wood",
+            "min": [0, -18.0 * angle.sin(), 0],
+            "max": [45, 1900.0 * angle.cos(), 1900.0 * angle.sin() + 18.0 * angle.cos()],
+            "frame": {"origin": [0, 0, 0], "rotation": [half.sin(), 0, 0, half.cos()]},
+            "geometry": {"kind": "extrusion", "height": 18, "contours": [[
+                {"type": "line", "start": [0, 0], "end": [45, 0]},
+                {"type": "line", "start": [45, 0], "end": [45, 1900]},
+                {"type": "line", "start": [45, 1900], "end": [0, 1900]},
+                {"type": "line", "start": [0, 1900], "end": [0, 0]}
+            ]]}
+        }]
+    });
+    let file = export(&scene.to_string());
+    let pose = objects(&file)[1].get("Trans").unwrap();
+    assert!((pose.f64("Rx").unwrap() - half.sin()).abs() < 1e-15);
+
+    scene["solids"][0]["max"][2] = json!(18.0);
+    let rejected: Scene = serde_json::from_value(scene).unwrap();
+    let error = native::build(&rejected).unwrap_err();
+    assert!(error.contains("world bounds"));
 }
 
 #[test]

@@ -46,7 +46,7 @@ function countLabel(count: number, one: string, few: string, many: string) {
   return count + ' ' + (form === 'one' ? one : form === 'few' ? few : many);
 }
 
-export function checkApproval(input: unknown) {
+export function checkApproval(input: unknown, onWarnings?: (warnings: readonly string[]) => void) {
   checkImportLimits(input);
   try {
     const { confirmedBodyDepth, confirmedOverallDepth, confirmedFrontDepth, ...data } = input as Record<string, unknown>;
@@ -55,6 +55,7 @@ export function checkApproval(input: unknown) {
     checkSceneLimits(scene);
     const report = inspect(scene);
     if (!report.ok) throw new Error(report.errors.slice(0, 3).join('\n'));
+    onWarnings?.(report.warnings);
     const body = report.bodySize![2], overall = report.overallSize![2];
     if (confirmedBodyDepth !== undefined) {
       if (typeof confirmedBodyDepth !== 'number' || Math.abs(confirmedBodyDepth - body) > 0.01
