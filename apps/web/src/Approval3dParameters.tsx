@@ -169,9 +169,11 @@ function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disabled'> &
     onClose();
   }
   return <form className="photo-parameters" onSubmit={apply} onChange={() => setError(undefined)}>
-    <p>{saved && Object.keys(saved).length
-      ? 'Прежние значения можно изменить. Оставьте их, если правка их не касается.'
-      : 'Заполните только известные параметры. Если ящиков или створок нет, укажите 0.'}</p>
+    <p>{revision?.canResize
+      ? 'Для пересчёта без ИИ измените только размеры. Нажмите «Применить», затем «Отправить» без фото и сообщения.'
+      : saved && Object.keys(saved).length
+        ? 'Прежние значения можно изменить. Оставьте их, если правка их не касается.'
+        : 'Заполните только известные параметры. Если ящиков или створок нет, укажите 0.'}</p>
     {fields.map(([key, label]) => <label key={key}>
       {label}{dimension(key) && ', мм'}
       <input name={key} inputMode={dimension(key) ? 'decimal' : 'numeric'} autoFocus={key === 'width'}

@@ -1,18 +1,9 @@
 import { frontPlane } from '../../apps/api/src/web/approval3d-ai-depth.ts'
 import { checkImportLimits, maxSpecBytes } from '../../apps/api/src/web/approval3d-ai-limits.ts'
-import { recipeSpec } from './recipe.mjs'
+import { readRecipeSpec } from '../../apps/api/src/web/approval3d-ai-recipe.ts'
 
 export function toSpec(input) {
-  // recipeSpec проверяет исходник через parseRecipe до расчёта деталей.
-  const spec = recipeSpec(input)
-  const {size, depthToBody, depthToFront, frontDepth, dimensionSources} = input
-  const source = dimensionSources?.depth ?? 'assumed'
-  if (source === 'confirmed') {
-    if (!depthToBody && !depthToFront) spec.confirmedOverallDepth = size[2]
-    if (depthToFront || frontDepth !== undefined) spec.confirmedFrontDepth = depthToFront ? size[2] : frontDepth
-  }
-  // Вычитание ручек или добавление свеса не делает оценку по фото точнее.
-  if (source === 'assumed' && spec.dimensionSources?.depth === 'calculated') spec.dimensionSources.depth = 'assumed'
+  const spec = readRecipeSpec(input)
   checkImportLimits(spec)
   if (Buffer.byteLength(JSON.stringify(spec, null, 2) + '\n') > maxSpecBytes) {
     throw new Error('Для импорта в веб сократите spec.json до 512 КиБ.')
@@ -31,6 +22,12 @@ export function checkSizes(input, scene, {bodySize, overallSize}) {
   verify('ширину', width, overallSize[0])
   verify('высоту', height, overallSize[1])
   verify('глубину модели без ручек', scene.size[2], bodySize[2])
+  if (input.confirmedBodyDepth !== undefined)
+    verify('глубину без ручек', input.confirmedBodyDepth, bodySize[2])
+  if (input.confirmedFrontDepth !== undefined)
+    verify('глубину до фасада', input.confirmedFrontDepth, frontPlane(scene))
+  if (input.confirmedOverallDepth !== undefined)
+    verify('полную глубину с ручками', input.confirmedOverallDepth, overallSize[2])
   if (depthToBody) verify('глубину без ручек', depth, bodySize[2])
   else if (!depthToFront) verify('полную глубину с ручками', depth, overallSize[2])
   if (depthToFront || frontDepth !== undefined) {

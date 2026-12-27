@@ -434,6 +434,87 @@ describe.skipIf(!database)('3D-модель для согласования че
     expect(JSON.stringify(painted)).not.toMatch(/_approval|baseScene|"spec"/u);
   });
 
+  it('импортирует рецепт без фото и пересчитывает три замера после перекраски в обоих режимах', async () => {
+    const cookie = await login();
+    const importRecipe = { ...recipe, size: [900, 850, 490], depthToFront: true, frame: true, top: 'overhang', handle: 'knob' };
+    const send = (body: object, key = randomUUID()) => request('approval3d/turn', cookie, { instruction: '', ...body }, key);
+    invoke.mockRejectedValue(new Error('Внешний провайдер отключён'));
+    const key = randomUUID();
+    const start = await send({ importRecipe }, key);
+    expect(start.status).toBe(200);
+    const { project } = await start.json();
+    expect(project.revision).toMatchObject({ canResize: true, actual: { depth: 518 }, scene: { size: [900, 850, 504] } });
+    expect(project.revision).not.toHaveProperty('quick');
+    expect((await send({ importRecipe: { ...importRecipe, handle: 'bar' } }, key)).status).toBe(409);
+    const base = { projectId: project.id, baseRevisionId: project.currentId };
+    const paint = await send({ ...base, instruction: 'Перекрась фасад верхнего ящика в #ff9900' });
+    expect(paint.status).toBe(200);
+    const painted = (await paint.json()).project.revision;
+    expect(painted.canResize).toBe(true);
+    const requirements = { width: 1020, height: 860, depth: 550, drawers: 3, handles: 3, drawerRows: [1, 1, 1] };
+    for (const quick of [false, true]) {
+      const body = { ...base, baseRevisionId: painted.id, requirements, quick };
+      const requestId = randomUUID();
+      const response = await send(body, requestId);
+      expect(response.status).toBe(200);
+      const current = (await response.json()).project;
+      expect(current.revision).toMatchObject({
+        requirements, actual: { width: 1020, height: 860, depth: 550 }, scene: { size: [1020, 860, 536] },
+        canResize: true, answer: expect.stringMatching(/локально/iu), changes: { added: 0, removed: 0, finish: 0 },
+      });
+      expect(current.revision.scene.materials).toEqual(painted.scene.materials);
+      expect(current.revision.changes.geometry).toBeGreaterThan(0);
+      expect(JSON.stringify(current)).not.toMatch(/_approval|"recipe"|"bands"|depthToFront/u);
+      expect((await (await send(body, requestId)).json()).project).toEqual(current);
+      const incompatible = await send({ ...body, requirements: { ...requirements, drawerRows: [3] } });
+      expect(incompatible.status).toBe(422);
+    }
+    const path = 'approval3d/projects/' + project.id;
+    const history = (await (await request(path + '?revisionId=' + project.currentId, cookie)).json()).project;
+    expect(history.revision).toEqual(project.revision);
+    expect(history.revisions).toHaveLength(4);
+    const { token } = await (await request(path + '/share', cookie, { revisionId: history.currentId })).json();
+    const guest = await fetch(origin + '/api/web/approval3d/guest', { headers: { 'X-Pero-Approval-Token': token } });
+    expect(guest.status).toBe(200);
+    expect(await guest.text()).not.toMatch(/_approval|"recipe"|"bands"|canResize|depthToFront/u);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('защищает импорт рецепта от служебных полей, подмены редакции и несовместимых параметров', async () => {
+    const cookie = await login();
+    const send = (body: object) => request('approval3d/turn', cookie, { instruction: '', importRecipe: recipe, ...body }, randomUUID());
+    const { project } = await (await send({ requirements: { width: 720, drawerRows: [1, 1, 1] } })).json();
+    for (const extra of [{ importSpec: spec }, { images: [await photo('png')] }, { projectId: project.id, baseRevisionId: project.currentId }])
+      expect((await send(extra)).status).toBe(400);
+    for (const extra of [
+      { importRecipe: { ...recipe, _approvalRecipe: recipe } }, { importRecipe: { ...recipe, materials: {} } },
+      { importRecipe: { ...recipe, depthToBody: true, depthToFront: true } }, { requirements: { drawerRows: [3] } },
+      { requirements: { handles: 4 } }, { requirements: { depth: 460 } }, { instruction: 'Ширина 900 мм' },
+    ]) expect((await send(extra)).status).toBe(422);
+    expect((await send({ importRecipe: { ...recipe, name: 'я'.repeat(270000) } })).status).toBe(413);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('сохраняет рецепт фото при выключении быстрого режима и подтверждении прежних значений', async () => {
+    const cookie = await login();
+    invoke.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify(recipe) });
+    const start = await request('approval3d/turn', cookie, {
+      instruction: '', quick: true, images: [await photo('png')], requirements: { width: 810, drawers: 3 },
+    }, randomUUID());
+    let { project } = await start.json();
+    invoke.mockRejectedValue(new Error('Внешний провайдер отключён'));
+    for (const width of [810, 920, 980]) {
+      const requirements = { width, drawers: 3, height: 910, depth: 540 };
+      const response = await request('approval3d/turn', cookie, {
+        projectId: project.id, baseRevisionId: project.currentId, instruction: '', quick: false, requirements,
+      }, randomUUID());
+      expect(response.status).toBe(200);
+      project = (await response.json()).project;
+      expect(project.revision).toMatchObject({ canResize: true, requirements, actual: requirements });
+    }
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
   it('применяет изменение одного замера из формы без повторного фото или дублирования параметров в сообщении', async () => {
     const cookie = await login();
     invoke.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify(recipe) });

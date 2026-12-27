@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import sharp from 'sharp';
 import { canonicalHash } from '@bazis/contracts';
-import { checkApproval, checkFileRequirements, checkImportedRevision, generateApproval } from './approval3d-ai.js';
+import { checkApproval, checkFileRequirements, checkImportedRevision, generateApproval, importApprovalRecipe, resizeApprovalRecipe } from './approval3d-ai.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
 import {
   checkRequirementText, LayoutMismatch, mergeRequirements, parseRequirements, requirementNote,
@@ -12,7 +12,7 @@ import { digest } from './storage.js';
 import { WebError } from './types.js';
 import { id, requestKey, stringValue } from './web-input.js';
 
-const turnFields = new Set(['instruction', 'importSpec', 'images', 'projectId', 'baseRevisionId', 'quick', 'requirements']);
+const turnFields = new Set(['instruction', 'importSpec', 'importRecipe', 'images', 'projectId', 'baseRevisionId', 'quick', 'requirements']);
 const maxImages = 4;
 const maxImageBytes = 5 * 1024 * 1024;
 const invalidPhoto = () => new WebError(400, 'Прикрепите исправное статичное фото JPEG, PNG или WebP до 40 Мп.');
@@ -78,7 +78,7 @@ export function registerApproval3dRoutes(
     const body = request.body;
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(field => !turnFields.has(field)))
       throw new WebError(400, 'Проверьте поля задания для 3D-модели.');
-    const { instruction, importSpec, projectId, baseRevisionId, quick } = body;
+    const { instruction, importSpec, importRecipe, projectId, baseRevisionId, quick } = body;
     const changedRequirements = parseRequirements(body.requirements);
     if (quick !== undefined && typeof quick !== 'boolean') throw new WebError(400, 'Проверьте режим быстрого черновика.');
     const base = projectId === undefined && baseRevisionId === undefined ? undefined : {
@@ -86,18 +86,23 @@ export function registerApproval3dRoutes(
       revisionId: id(stringValue(baseRevisionId, 'редакцию', 36), 'Редакция не найдена.'),
     };
     const added = references(body.images);
-    if (importSpec !== undefined) {
+    if (importRecipe !== undefined) {
+      if (base || added.length || importSpec !== undefined)
+        throw new WebError(400, 'Загрузите один рецепт для нового изделия без фото и других моделей.');
+      checkImportLimits(importRecipe);
+    } else if (importSpec !== undefined) {
       checkImportLimits(importSpec);
       if (importSpec && typeof importSpec === 'object' && Object.keys(importSpec).some(key => key.startsWith('_approval')))
         throw new WebError(422, 'В импортируемой модели есть служебные поля. Уберите их из spec.json.');
     }
-    else if (!base && !added.length) throw new WebError(400, 'Для первого задания прикрепите фото или spec.json.');
-    const fallback = importSpec !== undefined ? 'Импорт модели' : added.length ? 'Создать черновик по фото' : undefined;
+    else if (!base && !added.length) throw new WebError(400, 'Для первого задания прикрепите фото, spec.json или recipe.json.');
+    const fallback = importRecipe !== undefined ? 'Импорт рецепта' : importSpec !== undefined ? 'Импорт модели'
+      : added.length ? 'Создать черновик по фото' : undefined;
     const formOnly = base && !fallback && changedRequirements && Object.keys(changedRequirements).length > 0;
     const note = (instruction === '' || instruction === undefined) && (fallback || formOnly)
       ? fallback ?? '' : stringValue(instruction, 'задание', 8_000);
     const hash = canonicalHash({
-      base, note, importSpec, ...(quick !== undefined && { quick }),
+      base, note, importSpec, ...(importRecipe !== undefined && { importRecipe }), ...(quick !== undefined && { quick }),
       ...(changedRequirements && { requirements: changedRequirements }),
       images: added.map(({ name, mime, bytes }) => ({ name, mime, hash: digest(bytes) })),
     });
@@ -109,8 +114,13 @@ export function registerApproval3dRoutes(
       const images = source?.images.slice(Math.max(0, source.images.length + added.length - maxImages)) ?? [];
       for (const image of added) images.push(await decodePhoto(image));
       let model;
-      if (importSpec !== undefined) {
+      if (importRecipe !== undefined) {
+        model = importApprovalRecipe(importRecipe, task, requirements);
+      } else if (importSpec !== undefined) {
         model = checkImportedRevision(source?.spec, checkApproval(importSpec), task, requirements, changedRequirements);
+      } else if (source?.recipe && !note && !added.length && requirements
+          && (changedRequirements?.width !== undefined || changedRequirements?.height !== undefined || changedRequirements?.depth !== undefined)) {
+        model = resizeApprovalRecipe(source.spec, source.recipe, requirements);
       } else if (!task && source) {
         try {
           model = { ...checkFileRequirements(checkApproval(source.spec), requirements), recipe: source.recipe };
@@ -131,7 +141,7 @@ export function registerApproval3dRoutes(
       if (await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
       return {
         note: note || task || 'Подтверждение параметров модели', model, images, base, requirements,
-        quick: quick === true && importSpec === undefined,
+        quick: quick === true && importSpec === undefined && importRecipe === undefined,
       };
     });
     return { project };

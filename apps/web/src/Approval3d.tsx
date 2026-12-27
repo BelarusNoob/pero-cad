@@ -73,7 +73,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   const [history, setHistory] = useState(false);
   const [text, setText] = useState('');
   const [files, setFiles] = useState<File[]>([]);
-  const [spec, setSpec] = useState<File>();
+  const [modelFile, setModelFile] = useState<File>();
   const [quick, setQuick] = useState(false);
   const [requirements, setRequirements] = useState<PhotoRequirements>({});
   const [error, setError] = useState('');
@@ -97,7 +97,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     setRequirements(next?.revision.requirements ?? {});
     setText('');
     setFiles([]);
-    setSpec(undefined);
+    setModelFile(undefined);
     setError('');
     setPane('model');
   }
@@ -132,7 +132,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   }
 
   const changes = changedParameters(requirements, revision?.requirements);
-  const ready = !pending && !!(files.length || spec || (project && (text.trim() || changes)));
+  const ready = !pending && !!(files.length || modelFile || (project && (text.trim() || changes)));
   async function submit() {
     if (!ready) return;
     setError('');
@@ -140,7 +140,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     const controller = new AbortController();
     read.current = controller;
     try {
-      const turn = await makeTurn(project, text, files, spec, quick, requirements);
+      const turn = await makeTurn(project, text, files, modelFile, quick, requirements);
       if (controller.signal.aborted) return;
       const result = await save(turn, (key, signal) => sendTurn(turn, key, signal));
       if (result) reset(result.project);
@@ -154,7 +154,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   return <main className="photo-workspace" aria-label="Мебель по фото" data-pane={pane}
     onDragOver={event => event.preventDefault()} onDrop={event => {
       event.preventDefault();
-      if (!spec && event.target instanceof Node && event.currentTarget.contains(event.target)) {
+      if (!modelFile && event.target instanceof Node && event.currentTarget.contains(event.target)) {
         add(Array.from(event.dataTransfer.files));
       }
     }}>
@@ -180,7 +180,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
       <button type="button" aria-label="Закрыть сообщение" onClick={() => setError('')}><X size={18} /></button>
     </div>}
     <div className="photo-body">
-      {revision ? <Approval3dViewer scene={revision.scene} /> : <Start disabled={pending || !!spec} onAdd={() => picker.current?.click()} />}
+      {revision ? <Approval3dViewer scene={revision.scene} /> : <Start disabled={pending || !!modelFile} onAdd={() => picker.current?.click()} />}
       <aside className="photo-chat" aria-label="Чат по изделию">
         <div className="photo-chat-header">
           <h2><MessageSquare size={18} />{project ? 'Обсуждение' : 'Задание'}</h2>
@@ -193,6 +193,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
             <h3>Какой предмет смоделировать?</h3>
             <p>Если в кадре несколько предметов, укажите нужный. Известные размеры внесите в «Параметры».</p>
             <p>По фото я подготовлю эскиз для согласования. Сверьте размеры, конструкцию и внутреннее наполнение.</p>
+            {!files.length && !modelFile && <p>Есть готовый эскиз? Нажмите «Модель» и выберите файл spec.json или recipe.json.</p>}
           </div>}
           {project?.revisions.filter(item => item.number <= project.revision.number).map(item =>
             <article key={item.id} className="photo-turn">
@@ -203,32 +204,32 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
           {pending && <p role="status" className="photo-wait"><LoaderCircle className="spin" size={18} />
             {busy ? 'Строим 3D-модель…' : 'Загрузка…'}</p>}
         </div>
-        {!spec && <Switch className="photo-quick" label={quickLabel} aria-label={quickLabel} labelPosition="left"
+        {!modelFile && <Switch className="photo-quick" label={quickLabel} aria-label={quickLabel} labelPosition="left"
           description={quick ? 'GLM-5.3-Flash. Сверьте конструкцию и размеры с исходником.' : undefined}
           checked={quick} disabled={pending} onChange={event => setQuick(event.currentTarget.checked)} />}
         <form className="photo-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
           {project && project.currentId !== project.revision.id && <p>Правка создаст новую редакцию на основе выбранной.</p>}
           {changes && <p className="photo-parameters-pending"><strong>К отправке</strong>{changes}.</p>}
           <input ref={picker} type="file" hidden multiple accept={photoTypes.join(',')} aria-label="Фотографии изделия"
-            disabled={pending || !!spec} onChange={event => { add(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
+            disabled={pending || !!modelFile} onChange={event => { add(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
           {!project && <input ref={importer} type="file" hidden accept=".json,application/json" aria-label="Файл модели"
             disabled={pending || !!files.length} onChange={event => {
               const file = event.target.files?.[0];
               event.target.value = '';
               if (!file) return;
-              if (file.size > 512 * 1024) return setError('Выберите файл spec.json размером до 512 КБ.');
+              if (!file.size || file.size > 512 * 1024) return setError('Выберите непустой файл spec.json или recipe.json до 512 КБ.');
               setError('');
-              setSpec(file);
+              setModelFile(file);
             }} />}
           {!!files.length && <div className="photo-files">
             {files.map((file, i) => <Preview key={i} file={file} disabled={pending}
               onRemove={() => { setFiles(files.filter((_, n) => n !== i)); setError(''); }} />)}
           </div>}
-          {spec && <button type="button" className="photo-spec" disabled={pending} onClick={() => { setSpec(undefined); setError(''); }}>
-            <FileJson size={18} />{spec.name}<X size={16} />
+          {modelFile && <button type="button" className="photo-spec" disabled={pending} onClick={() => { setModelFile(undefined); setError(''); }}>
+            <FileJson size={18} />{modelFile.name}<X size={16} />
           </button>}
-          <textarea aria-label="Сообщение" maxLength={8000} value={text} disabled={pending || !!spec}
-            placeholder={spec ? 'Откройте готовую модель' : changes ? 'Комментарий по желанию' : project ? 'Что изменить в модели?' : 'Например, комод справа, ширина 1200 мм'}
+          <textarea aria-label="Сообщение" maxLength={8000} value={text} disabled={pending || !!modelFile}
+            placeholder={modelFile ? 'Откройте готовую модель' : changes ? 'Комментарий по желанию' : project ? 'Что изменить в модели?' : 'Например, комод справа, ширина 1200 мм'}
             onChange={event => setText(event.target.value)} onKeyDown={event => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && ready) {
                 event.preventDefault();
@@ -237,8 +238,8 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
             }} />
           <div className="photo-controls">
             <button type="button" aria-label="Прикрепить фото" title="Прикрепить фото" onClick={() => picker.current?.click()}
-              disabled={pending || !!spec || files.length === 4}><ImagePlus size={19} />Фото</button>
-            {!project && !files.length && !spec && <button type="button" title="Открыть файл spec.json" disabled={pending}
+              disabled={pending || !!modelFile || files.length === 4}><ImagePlus size={19} />Фото</button>
+            {!project && !files.length && !modelFile && <button type="button" title="Открыть файл spec.json или recipe.json" disabled={pending}
               onClick={() => importer.current?.click()}><FileJson size={17} />Модель</button>}
             <button type="submit" className="photo-primary" aria-label="Отправить" title="Отправить" disabled={!ready}>
               <ArrowUp size={21} />
