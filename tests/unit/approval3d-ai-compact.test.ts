@@ -794,6 +794,36 @@ const crossDesk = {
   desk: { perpendicular: true, pedestal: 'left', support: 'splayed', wing: 'none', rail: true,
     pedestalWidth: 415, pedestalHeight: 610, topDepth: 685, topInset: 85, thickness: 33 },
 };
+const frontRight = { ...straightDesk, desk: { pedestal: 'right', support: 'metal' } };
+const crossRight = { ...crossDesk, desk: { ...crossDesk.desk, pedestal: 'right' } };
+const noPedestal = { ...straightDesk, desk: { support: 'metal' }, bands: [] };
+
+test.each([
+  ['Стол без поперечной тумбы', noPedestal],
+  ['Стол без перпендикулярной тумбы', noPedestal],
+  ['Стол без поперечной тумбы, с обычной тумбой справа', frontRight],
+  ['Стол с обычной прямой тумбой справа, ящики выезжают прямо вперёд', frontRight],
+  ['Стол с тумбой справа, ящики выдвигаются вперёд', frontRight],
+] as const)('учитываем явное исключение поперечной тумбы в задании «%s»', async (instruction, valid) => {
+  const run = (input: unknown) => generateApproval({ instruction, images, signal, invoke: async () => reply(input) });
+  expect((await run(valid)).scene.size).toEqual(valid.size);
+  await expect(run(crossRight)).rejects.toMatchObject({ statusCode: 502 });
+});
+
+test('для необычно глубоких ящиков проверяем ориентацию с сотрудником, сохраняя замеры', async () => {
+  const value = { ...wingDesk, desk: { ...wingDesk.desk, wingWidth: 575, pedestalWidth: 480, topDepth: 640 },
+    bands: [{ columns: [{ type: 'drawers', count: 2 }, { type: 'pair' }, { type: 'open' }] }] };
+  const invoke = vi.fn(async () => reply(value));
+  const { scene, spec, answer } = await generateApproval({ instruction: 'Стол 1850×760×1550 мм по фото', images, signal, invoke });
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(scene.size).toEqual([1850, 760, 1550]);
+  expect(spec.confirmedOverallDepth).toBe(1550);
+  expect(answer).toMatch(/глубин.*ящик.*ширин/iu);
+  expect(scene.questions.filter(q => /ящик.*вперёд.*вбок/iu.test(q))).toHaveLength(1);
+  const ordinary = await generateApproval({ instruction: 'Стол по фото', images, signal, invoke: async () => reply(wingDesk) });
+  expect(ordinary.answer).not.toMatch(/ящик.*вперёд.*вбок/iu);
+});
+
 
 test.each(['left', 'right'])('угловой стол с поперечной тумбой %s сохраняет прямую столешницу', async pedestal => {
   const calls: ModelCall[] = [];

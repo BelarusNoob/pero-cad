@@ -35,8 +35,12 @@ function frontColor(instruction: string) {
   return found?.[1].toLowerCase();
 }
 
+const excludedAcross = /(?:без|вместо|не)\s+(?:поперечн|перпендикулярн)\p{L}*\s+тумб\p{L}*/gu;
+const forward = /(?:обычн|прям)\p{L}*\s+тумб|ящик\p{L}*\s+(?:выезжа|выдвига)\p{L}*\s+(?:прямо\s+)?вперед/u;
+
 function checkPedestal(text: string, pedestal: unknown) {
-  text = text.replace(/(?:поперечн|перпендикулярн)\p{L}*\s+(?=тумб)/gu, '');
+  text = text.replace(excludedAcross, '')
+    .replace(/(?:(?:поперечн|перпендикулярн|обычн|прям)\p{L}*\s+){1,2}(?=тумб)/gu, '');
   const none = /без\s+тумб(?:ы)?(?!\p{L})/u.test(text);
   const both = /(?:две|двумя|2)\s+тумб/u.test(text);
   const one = /(?:одной|одна|1)\s+тумб/u.test(text);
@@ -70,10 +74,18 @@ export function compactSpec(value: unknown, instruction: string, sizes: Envelope
   const wing = desk && typeof desk === 'object' && 'wing' in desk && desk.wing !== 'none';
   const depthToFront = frontDepth !== undefined && overallDepth === undefined && sizes.depth === undefined && !wing;
   const depthToBody = sizes.depth !== undefined && overallDepth === undefined;
-  const spec = recipeSpec({
-    ...value, size: [sizes.width ?? width, sizes.height ?? height, depthToFront ? frontDepth : overallDepth ?? sizes.depth ?? depth],
-    depthToFront, depthToBody, frontDepth: depthToFront ? undefined : frontDepth,
-  });
+  const fullDepth = overallDepth ?? sizes.depth ?? depth;
+  let spec: ReturnType<typeof recipeSpec>;
+  try {
+    spec = recipeSpec({
+      ...value, size: [sizes.width ?? width, sizes.height ?? height, depthToFront ? frontDepth : fullDepth],
+      depthToFront, depthToBody, frontDepth: depthToFront ? undefined : frontDepth,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Проверьте ширину крыла, глубину столешницы и скос'
+      && wing && 'topDepth' in desk && desk.topDepth === fullDepth) throw new Error('worktop_mismatch');
+    throw error;
+  }
   // Фасады поперечной тумбы обращены к сидящему. После переноса меняется и сторона обзора.
   if (across && 'pedestal' in across && 'view' in value) {
     const outside = /(?:вид|ракурс|покажи|показать)\s+[^,.;!?\n]{0,48}(?:снаружи|сзади|с (?:внешней|наружной|задней) стороны|со стороны задней стенки)/iu;
@@ -98,6 +110,13 @@ export function compactSpec(value: unknown, instruction: string, sizes: Envelope
       const filling = hidden && !spec.questions?.length ? ' и предложенное наполнение' : '';
       (spec.questions ??= []).unshift('Верны ли размеры (' + sizesText + ')' + filling + '?');
     }
+  }
+  // В первичном черновике проверяем пропорции дна в локальных осях ящика. Узкие ящики допустимы.
+  if (instruction && desk && !across && !forward.test(requirements(instruction))
+    && spec.parts?.some(p => p && typeof p === 'object' && 'name' in p && p.name === 'Дно ящика'
+      && 'size' in p && Array.isArray(p.size) && p.size[2] > 8 * p.size[0])) {
+    (spec.assumptions ??= []).push('Глубина ящика больше его ширины более чем в восемь раз. Возможно, тумба развёрнута неверно.');
+    (spec.questions ??= []).push('Ящики выдвигаются вперёд или вбок к сидящему?');
   }
   if (hidden && !spec.questions?.length) spec.questions = ['Подходит ли предложенное наполнение?'];
   return spec;
@@ -180,14 +199,17 @@ export function checkSupportedShape(instruction: string) {
 }
 
 function checkWorktop(scene: ApprovalScene, text: string) {
+  const positive = text.replace(excludedAcross, '');
+  const straightPedestal = positive !== text || forward.test(text);
+  text = positive;
   const across = /(?:поперечн|перпендикулярн)\p{L}*\s+(?:(?:лев|прав)\p{L}*\s+)?тумб|тумб\p{L}*\s+(?:поперек|перпендикулярно)/u.test(text);
   const wing = /возврат|крыл[оаеу]|(?:[гl][- ]образн|углов)\p{L}*\s+столешниц/u.test(text);
   const corner = /углов\p{L}*\s+стол|стол\p{L}*\s+углов|[гl][- ]образн\p{L}*\s+стол/u.test(text);
-  if (!across && !wing && !corner) return;
+  if (!across && !wing && !corner && !straightPedestal) return;
   // Угловой стол может состоять из прямой столешницы и поперечной тумбы со своей крышкой.
   const turned = scene.parts.some(p => /^(?:left|right)\.lid$/u.test(p.id));
-  if (across && !turned) throw new Error('product_mismatch');
-  if (turned && !wing) return;
+  if ((across && !turned) || (straightPedestal && turned)) throw new Error('product_mismatch');
+  if (!wing && (!corner || turned)) return;
   const top = scene.parts.find(p => p.id === 'top' || /столешниц/iu.test(p.name));
   const outline = top?.outline;
   const straight = /без\s+(?:возврат|крыл)/u.test(text);

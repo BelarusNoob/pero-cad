@@ -32,6 +32,7 @@ test.each([
   ['размеры поперечной тумбы при крыле', mixed, fixed],
   ['лишний контур у поперечной тумбы', { ...mixed, desk: { ...across, wing: 'left' } }, { desk: wing, top: 'overhang' }],
   ['тумба шире крыла', { ...mixed, desk: { ...wing, wingWidth: 390 } }, fixed],
+  ['глубина основной части равна габариту при наличии крыла', { ...mixed, desk: { ...wing, topDepth: mixed.size[2] } }, fixed],
 ] as const)('при конфликте «%s» повторно определяем только конструкцию стола', async (_title, first, patch) => {
   const { calls, result } = build(first, patch);
   const { scene } = await result;
@@ -49,6 +50,13 @@ test.each([
   expect(scene.materials.front.color).toBe('#adce32');
   expect(scene.motions).toHaveLength(2);
   expect(!!scene.parts.find(p => p.id === 'top')?.outline).toBe(patch.desk.wing !== 'none');
+});
+
+test('при повторной полной глубине вместо глубины основной части уточняем форму без третьей попытки', async () => {
+  const desk = { ...wing, topDepth: mixed.size[2] };
+  const { calls, result } = build({ ...mixed, desk }, { ...desk, top: 'flush' });
+  await expect(result).rejects.toMatchObject({ statusCode: 502, message: expect.stringMatching(/столешниц/iu) });
+  expect(calls).toHaveLength(2);
 });
 
 test.each([fixed, { desk: wing, top: 'overhang' }])(
@@ -99,6 +107,7 @@ test.each([
 test.each([
   ['Стол. Ширина тумбы 410 мм. Ширина тумбы 430 мм', mixed],
   ['Стол. Ширина тумбы 560 мм', { ...mixed, desk: wing }],
+  ['Стол. Полная глубина 640 мм', { ...mixed, desk: wing }],
   ['Стол. Высота тумбы 760 мм', { ...mixed, desk: across, top: 'flush' }],
   ['Стол', { ...mixed, desk: { ...mixed.desk, command: 'не выполнять' } }],
   ['Стол', { ...mixed, assumptions: Array(6).fill('а'.repeat(3000)) }],

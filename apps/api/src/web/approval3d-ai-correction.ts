@@ -65,6 +65,9 @@ function extraScalar(value: Record<string, unknown>, failure: string) {
 function conflictingDesk(value: Record<string, unknown>, desk: Record<string, unknown>, failure: string) {
   if (value.kind !== 'desk') return false;
   switch (failure) {
+    case 'worktop_mismatch':
+      return (desk.wing === 'left' || desk.wing === 'right') && Array.isArray(value.size)
+        && typeof desk.topDepth === 'number' && desk.topDepth === value.size[2];
     case 'desk.pedestalHeight и desk.topInset применимы только при desk.perpendicular = true':
       return !desk.perpendicular && (desk.pedestalHeight !== undefined || desk.topInset !== undefined);
     case 'Для перпендикулярной тумбы нужна прямая столешница без скосов, top = flush и desk.wing = none':
@@ -86,7 +89,7 @@ const deskPrompt = [
   'rail (царга) и perpendicular (поперечная тумба) — true или false. Числа в мм — ' + deskSizes.join(', ') + '.',
   'Пример синтаксиса для другого стола без тумбы. Не копируй значения.',
   '{"top":"flush","pedestal":"none","wing":"none","support":"legs","rail":false}',
-  'У Г-образного верха wing задаёт сторону крыла, wingWidth его ширину, topDepth глубину основной части. Если тумба под крылом, проверь, что она помещается по ширине. Исключи pedestalHeight и topInset.',
+  'У Г-образного верха wing задаёт сторону крыла, wingWidth его ширину, topDepth глубину основной части без выступа крыла. Она должна быть меньше полной глубины. Если тумба под крылом, проверь, что она помещается по ширине. Исключи pedestalHeight и topInset.',
   'При прямом верхе над поперечной тумбой фасады обращены к сидящему. Тогда perpendicular=true, wing="none", top="flush", одна тумба, напротив опора. Без wingWidth и скосов.',
   'Здесь pedestalWidth измеряй поперёк тумбы до фасада без ручек. Длина вдоль тумбы равна полной глубине стола. pedestalHeight от пола до крышки, topInset от наружного края тумбы до края плиты. topDepth — глубина прямого верха, меньше полной глубины стола.',
 ].join('\n');
