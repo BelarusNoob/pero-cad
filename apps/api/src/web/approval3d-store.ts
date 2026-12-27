@@ -68,6 +68,29 @@ export class Approval3dStore {
     return { id, name, updatedAt, currentId, revisions, revision };
   }
 
+  async sketchSource(owner: string, { projectId, revisionId }: Base) {
+    const { rows } = await this.pool.query<{
+      number: number; spec: unknown; scene: unknown; requirements?: unknown; hasRequirements: boolean;
+    }>(`
+      SELECT r.number, r.scene,
+             r.spec - ARRAY(SELECT key FROM jsonb_object_keys(r.spec) AS key WHERE starts_with(key, '_approval')) AS spec,
+             r.spec ? '_approvalRequirements' AS "hasRequirements", r.spec -> '_approvalRequirements' AS requirements
+      FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
+      WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
+    `, [owner, projectId, revisionId]);
+    if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
+    const { number, spec, scene, requirements, hasRequirements } = rows[0];
+    return { number, spec, scene, ...(hasRequirements && { requirements }) };
+  }
+
+  async assertSketchOwner(owner: string, { projectId, revisionId }: Base) {
+    const result = await this.pool.query(`
+      SELECT 1 FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
+      WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
+    `, [owner, projectId, revisionId]);
+    if (!result.rowCount) throw new WebError(404, 'Редакция не найдена.');
+  }
+
   async source(owner: string, base: Base) {
     const { rows } = await this.pool.query<{
       spec: unknown; recipe: unknown; image_ids: string[]; requirements: ApprovalRequirements | null; scene: ApprovalScene;

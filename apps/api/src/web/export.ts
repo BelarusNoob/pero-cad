@@ -7,6 +7,13 @@ import type { Scene } from './types.js';
 
 const B3D_LIMIT = 32 * 1024 * 1024;
 
+// Отказ процесса и отклонённый при чтении результат требуют разных действий.
+export class B3dOutputError extends Error {
+  constructor(message: string, readonly tooLarge = false) {
+    super(message);
+  }
+}
+
 export function b3dExport(executable: string) {
   return async (scene: Scene): Promise<Buffer> => {
     const directory = await mkdtemp(join(tmpdir(), 'pero-b3d-'));
@@ -33,13 +40,17 @@ export function b3dExport(executable: string) {
       });
       const output = await stat(file);
       if (!output.isFile() || output.size <= 4 || output.size > B3D_LIMIT) {
-        throw new Error('Экспортёр B3D вернул файл недопустимого размера.');
+        throw new B3dOutputError('Экспортёр B3D вернул файл недопустимого размера.', output.size > B3D_LIMIT);
       }
       const bytes = await readFile(file);
       if (bytes.subarray(0, 4).toString('ascii') !== 'BZ85') {
-        throw new Error('Экспортёр B3D вернул файл без заголовка BZ85.');
+        throw new B3dOutputError('Экспортёр B3D вернул файл без заголовка BZ85.');
       }
-      verifyB3dParts(bytes, scene);
+      try {
+        verifyB3dParts(bytes, scene);
+      } catch (error) {
+        throw new B3dOutputError(error instanceof Error ? error.message : 'Не удалось проверить детали B3D.');
+      }
       return bytes;
     } finally {
       await rm(file, { force: true });

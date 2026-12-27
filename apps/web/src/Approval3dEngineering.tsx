@@ -7,6 +7,7 @@ import { decisions, readJob } from './approval3d-engineering-api';
 import type { Decision, DecisionInput, Decisions } from './approval3d-engineering-api';
 import { localReport, MissingDimensionsError } from './approval3d-engineering-files';
 import { ReportSizes } from './Approval3dEngineeringSizes';
+import { Approval3dSketch } from './Approval3dSketch';
 import type { Report } from './approval3d-engineering-files';
 import { DecisionEditor, DecisionSummary } from './Approval3dEngineeringEditor';
 import type { EditorDraft } from './Approval3dEngineeringEditor';
@@ -237,6 +238,7 @@ function Engineering({ project, hasChanges, onExpired, pending, recovery, setRec
     {data && <>
       <p className="engineering-warning"><ShieldAlert size={17} />Нужна проверка в БАЗИСе. Выпуск в цех заблокирован.</p>
       {hasChanges && <p>Проверяем сохранённую редакцию {revision.number}. Неотправленные правки в чате и параметрах в неё не входят.</p>}
+      <Approval3dSketch project={project} disabled={busy} onExpired={onExpired} />
       <fieldset key={current?.id} disabled={busy} aria-busy={busy}>
         {review ? <>
           <h3>Последняя запись на сервере</h3>

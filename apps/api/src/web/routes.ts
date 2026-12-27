@@ -383,7 +383,8 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   }
 
   registerApproval3dEngineeringRoutes(app, new Approval3dEngineeringStore(pool), request => requireSession(request, 'write'));
-  registerApproval3dRoutes(app, new Approval3dStore(pool), request => requireSession(request, 'write'), options.callPlannerModel);
+  registerApproval3dRoutes(app, new Approval3dStore(pool), request => requireSession(request, 'write'),
+    options.callPlannerModel, options.runtime.exportB3d);
   registerApproval3dShareRoutes(app, new Approval3dShareStore(pool), request => requireSession(request, 'write'));
 
   if (options.convertCadImport) {

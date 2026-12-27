@@ -148,6 +148,13 @@
   border-radius: 6px;
   overflow-wrap: anywhere;
 }
+.approval-sketch { border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; }
+.approval-sketch summary { cursor: pointer; color: var(--ink); font-weight: 600; }
+.approval-sketch > summary { padding: 11px 0; }
+.approval-sketch .engineering-section { padding-bottom: 12px; }
+.approval-sketch .engineering-section summary, .approval-sketch [role="status"] { font-size: 13px; }
+.approval-sketch details p, .approval-sketch [role="status"] p { margin-top: 5px; }
+.approval-sketch .button { justify-self: start; max-width: 100%; }
 .engineering-history { border-top: 1px solid var(--line); }
 .engineering-history summary { cursor: pointer; padding: 10px 0; font-weight: 600; }
 .engineering-history details { border-top: 1px solid var(--line); }

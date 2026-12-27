@@ -7,6 +7,7 @@ import {
   checkRequirementText, LayoutMismatch, mergeRequirements, parseRequirements, requirementNote,
 } from './approval3d-requirements.js';
 import type { Approval3dStore, ApprovalImage } from './approval3d-store.js';
+import { registerApproval3dSketchRoutes } from './approval3d-sketch-routes.js';
 import type { WebOptions } from './config.js';
 import { digest } from './storage.js';
 import { WebError } from './types.js';
@@ -60,8 +61,11 @@ export function registerApproval3dRoutes(
   app: FastifyInstance,
   store: Approval3dStore,
   requireOwner: (request: FastifyRequest) => Promise<string>,
-  invoke?: WebOptions['callPlannerModel'],
+  invoke: WebOptions['callPlannerModel'],
+  exportB3d: WebOptions['runtime']['exportB3d'],
 ) {
+  registerApproval3dSketchRoutes(app, store, requireOwner, exportB3d);
+
   app.get('/approval3d/projects', async request => ({ projects: await store.list(await requireOwner(request)) }));
 
   app.get<{ Params: { id: string }; Querystring: { revisionId?: string } }>('/approval3d/projects/:id', async request => {

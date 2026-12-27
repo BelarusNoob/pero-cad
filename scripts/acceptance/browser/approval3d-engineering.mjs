@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { makeWorkshopB3dFixture } from '../fixtures/workshop-b3d.mjs';
-import { compile } from '../../approval3d/geometry.mjs';
+import { compile, inspect } from '../../approval3d/geometry.mjs';
+import { verifySketch } from './approval3d-sketch.mjs';
 
 const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, 'screenshots-dir': { type: 'string' } } });
 const target = new URL(values['base-url']);
@@ -20,15 +21,29 @@ const endpoint = '/api/web/approval3d/projects/' + project.id;
 const expected = { width: 1200, depth: 490.1254, height: 780 };
 const measurements = { ...expected, drawers: 3, doors: 1, drawerDirection: 'front' };
 function model(revision) {
-  const width = revision.number === 1 ? 1200 : 1300;
+  const first = revision.number === 1;
+  const width = first ? 1200 : 1300;
+  const depth = expected.depth - 30;
+  // В первой редакции корпус уже заявленной ширины, на трёх ящиках ручки-кнопки,
+  // у двух боковин волокна вдоль толщины.
   const scene = compile({
-    name: project.name, size: [width, 780, 460],
+    name: project.name, size: [first ? width + 4 : width, 780, depth],
     materials: { oak: { color: '#b98352', texture: 'wood' } },
-    cabinets: [{ id: 'cab', body: 'oak', front: 'oak', plinth: 80, handle: 'bar',
-      sections: [{ rows: [{ kind: 'door', shelves: 1 }] }, { rows: [{ kind: 'drawer', count: 3 }] }] }],
+    cabinets: [{ id: 'cab', size: [width, 780, depth], body: 'oak', front: 'oak', plinth: 80, handle: 'bar',
+      sections: [{ rows: [{ kind: 'door', shelves: 1 }] },
+        { rows: [{ kind: 'drawer', count: 3, handle: first ? 'knob' : 'bar' }] }] }],
+    overrides: first ? { 'cab.left': { grain: 'x' }, 'cab.right': { grain: 'x' } } : {},
     questions: [], assumptions: [],
   });
+  if (!first) for (const part of scene.parts) part.radius ??= 0;
   return { ...revision, scene, actual: { ...measurements, width } };
+}
+
+for (const revision of revisions) {
+  const geometry = inspect(model(revision).scene);
+  assert.deepEqual(geometry.errors, []);
+  assert.equal(geometry.warnings.length, revision.number === 1 ? 1 : 0);
+  if (revision.number === 1) assert.match(geometry.warnings[0], /^Проверьте габарит по оси X/);
 }
 
 const revisionId = revisions[0].id;
@@ -73,6 +88,8 @@ try {
   page.setDefaultTimeout(15_000);
   await page.addInitScript(() => localStorage.setItem('pero-theme', 'system'));
   const errors = [];
+  const downloads = [];
+  page.on('download', file => downloads.push(file.suggestedFilename()));
   page.on('pageerror', error => errors.push(error.message));
   const shot = async name => output && page.screenshot({ path: join(output, name + '.png'), animations: 'disabled' });
   const button = name => page.getByRole('button', { name, exact: true });
@@ -90,6 +107,10 @@ try {
     }
     if (!pathname.startsWith('/api/')) return route.continue();
     if (pathname === '/api/web/session') return route.fulfill({ json: { authenticated: true, demoAvailable: false } });
+    if (pathname === '/api/web/approval3d/guest') return route.fulfill({ json: {
+      name: project.name, number: 1, scene: model(revisions[0]).scene, comments: [],
+    } });
+    if (pathname === '/api/web/approval3d/guest/comments') return route.fulfill({ json: { comments: [] } });
     if (pathname === '/api/web/approval3d/projects') return route.fulfill({ json: { projects: [project] } });
     if (pathname === endpoint) {
       const current = revisions.find(r => r.id === searchParams.get('revisionId')) ?? revisions[1];
@@ -136,8 +157,6 @@ try {
   await button('Проекты').click();
   await page.getByRole('button', { name: /Комод с тремя ящиками/ }).click();
   const picker = page.getByRole('combobox', { name: 'Редакция модели' });
-  await picker.selectOption(revisions[0].id);
-  await page.getByText('Правка создаст новую редакцию на основе выбранной.').waitFor();
   const dialog = page.getByRole('dialog', { name: 'Проверка в БАЗИСе' });
   const orderField = dialog.getByLabel('Заказ', { exact: true });
   const checked = dialog.getByRole('checkbox', { name: 'Подтверждаю размеры и открывание' });
@@ -167,6 +186,11 @@ try {
     await shot(name + '-' + width);
   }
 
+  const scenario = { page, dialog, endpoint: target.origin + endpoint, verifyLayout };
+  await openDecision();
+  await verifySketch({ ...scenario, revision: model(revisions[1]), close });
+  await picker.selectOption(revisions[0].id);
+  await page.getByText('Правка создаст новую редакцию на основе выбранной.').waitFor();
   const message = page.getByRole('textbox', { name: 'Сообщение' });
   await message.fill('Увеличь ширину до 1800 мм');
   await openDecision();
@@ -178,6 +202,16 @@ try {
   assert.ok(await confirm.isDisabled());
   assert.equal(await download.count(), 0);
   await orderField.fill(order);
+  await dialog.getByRole('radio', { name: 'Параметры изделия' }).check();
+  const unsavedPanels = dialog.getByLabel('Панели и кромки');
+  await unsavedPanels.fill('Проверить кромку на фасаде');
+  await verifySketch({ ...scenario, revision: model(revisions[0]), otherId: revisions[1].id });
+  assert.equal(await unsavedPanels.inputValue(), 'Проверить кромку на фасаде');
+  await dialog.getByRole('radio', { name: 'Эталон', exact: true }).check();
+  assert.equal(await orderField.inputValue(), order);
+  assert.ok(!(await checked.isChecked()));
+  assert.equal(posts.length, 0);
+  assert.deepEqual(downloads, ['ЭСКИЗ-редакция-2.b3d', 'ЭСКИЗ-редакция-1.b3d']);
   await button('Сохранить черновик').click();
   await dialog.getByText(/История решений \(1\)/).waitFor();
   assert.deepEqual(posts, [{ expectedDecisionId: null, order, mode: 'reference', confirmed: false }]);
@@ -502,16 +536,29 @@ try {
   forbidden = true;
   await button('БАЗИС').click();
   await dialog.getByText('Нет доступа к этой редакции.').waitFor();
+  assert.equal(await dialog.locator('.approval-sketch').count(), 0);
   assert.equal(await orderField.count(), 0);
   assert.equal(await download.count(), 0);
   assert.ok(!(await dialog.innerText()).includes(order));
   await shot('forbidden');
+  await page.goto(target.origin + '/#approval3d=' + 'a'.repeat(43));
+  await page.getByText('Редакция 1', { exact: true }).waitFor();
+  await button('Отправить комментарий').waitFor();
+  await page.getByLabel('Трёхмерная модель').waitFor();
+  await button('Размеры').click();
+  await page.getByText('Ширина ≈1204 мм').waitFor();
+  await button('Размеры').click();
+  assert.equal(await button('БАЗИС').count(), 0);
+  assert.equal(await page.locator('.approval-sketch, a[download]').count(), 0);
+  assert.doesNotMatch(await page.locator('main').textContent(), /B3D/i);
+  await shot('guest');
+  assert.equal(downloads.length, 3, 'Два эскиза и одно задание');
   assert.equal(posts.length, 14);
   assert.equal(new Set(keys).size, posts.length - 2);
   for (const key of keys) assert.match(key, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
   assert.equal(jobs, 2);
   assert.deepEqual(errors, []);
-  console.log('Проверены редакции, черновик, эталон, задание, локальный отчёт, отзыв и восстановление ввода после сбоя.');
+  console.log('Проверены редакции, эскизы B3D, доступ гостя, черновик, эталон, задание, локальный отчёт, отзыв и восстановление ввода после сбоя.');
 } finally {
   await browser.close();
 }
