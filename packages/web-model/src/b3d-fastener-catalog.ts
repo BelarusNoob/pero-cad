@@ -4,7 +4,7 @@ const axes = ['X', 'Y', 'Z'] as const;
 const transformFields = ['X', 'Y', 'Z', 'Rx', 'Ry', 'Rz', 'Rw'];
 const instanceFields = new Set(['Type', 'ID', 'Name', 'FastID', 'Trans', 'Params', 'SalonType', 'BazisFlags', 'Color', 'Symmetrize', 'Symmetrized']);
 const instanceMetadata = new Set(['MaterialAttendance', 'User', 'ObjectNotes', 'CutSections']);
-const entryFields = new Set(['FastID', 'Name', 'DatumMode', 'ParamType', 'ParamOffset', 'Color',
+export const entryFields: ReadonlySet<string> = new Set(['FastID', 'Name', 'DatumMode', 'ParamType', 'ParamOffset', 'Color',
   'MinX', 'MinY', 'MinZ', 'MaxX', 'MaxY', 'MaxZ', 'Holes', 'RotEdgeIndex', 'RotHoleIndex', 'RotTriIndex',
   'Symmetrize', 'ParData', 'LAngle', 'LAngle.Min', 'LAngle.Max', 'SalonType', 'TriData', 'Edges']);
 const holeFields = new Set(['X', 'Y', 'Z', 'DirX', 'DirY', 'DirZ', 'Radius', 'Depth', 'DrillMode', 'Contour', 'Tag']);
@@ -73,14 +73,25 @@ function boundaryIndex(node: NativeNode, name: string, count: number) {
   return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= -1 && value <= count);
 }
 
+// Общие ограничения записи действуют и для установки без сетки.
+export function catalogBoundsAndIndices(node: NativeNode): CatalogBounds | undefined {
+  const min = axes.map(axis => nativeValue(node, 'Min' + axis));
+  const max = axes.map(axis => nativeValue(node, 'Max' + axis));
+  const mesh = nativeValue(node, 'TriData'), edges = nativeValue(node, 'Edges');
+  const holes = nativeChild(node, 'Holes')?.children ?? [];
+  if (!min.every(measured) || !max.every(measured) || min.some((value, i) => value > max[i]) ||
+      !boundaryIndex(node, 'RotHoleIndex', holes.length) ||
+      !boundaryIndex(node, 'RotTriIndex', Buffer.isBuffer(mesh) && mesh.length >= 4 ? mesh.readUInt32LE(0) : 0) ||
+      !boundaryIndex(node, 'RotEdgeIndex', Buffer.isBuffer(edges) && edges.length >= 4 ? edges.readUInt32LE(0) : 0)) return;
+  return { min, max };
+}
+
 export function readFastenerCatalogEntry(node: NativeNode, fastId: number): B3dCatalogEntry {
   const invalid = () => badNative('неподдерживаемая каталожная запись FastID в FurnList.');
   if (node.name !== `F${fastId}` || nativeValue(node, 'FastID') !== fastId || !uniqueFields(node, entryFields, ['Holes', 'ParData'])) return invalid();
   const name = nativeValue(node, 'Name');
-  const min = axes.map(axis => nativeValue(node, 'Min' + axis));
-  const max = axes.map(axis => nativeValue(node, 'Max' + axis));
-  if (!nameValue(name) || !min.every(measured) || !max.every(measured) || min.some((value, i) => value > max[i]) ||
-    !measured(nativeValue(node, 'ParamOffset'))) return invalid();
+  const bounds = catalogBoundsAndIndices(node);
+  if (!nameValue(name) || !bounds || !measured(nativeValue(node, 'ParamOffset'))) return invalid();
   const ink = nativeValue(node, 'Color');
   const datum = nativeValue(node, 'DatumMode');
   const parameter = nativeValue(node, 'ParamType');
@@ -94,10 +105,7 @@ export function readFastenerCatalogEntry(node: NativeNode, fastId: number): B3dC
     ['LAngle', 'LAngle.Min', 'LAngle.Max'].some(field => nativeChild(node, field) && !measured(nativeValue(node, field))) ||
     (nativeChild(node, 'Symmetrize') && nativeValue(node, 'Symmetrize') !== false)) return invalid();
   const holes = nativeChild(node, 'Holes')?.children ?? [];
-  if (!holes.every(hole => validCatalogHole(hole, { min, max }))) return invalid();
-  if (!boundaryIndex(node, 'RotHoleIndex', holes.length) ||
-    !boundaryIndex(node, 'RotTriIndex', Buffer.isBuffer(mesh) && mesh.length >= 4 ? mesh.readUInt32LE(0) : 0) ||
-    !boundaryIndex(node, 'RotEdgeIndex', Buffer.isBuffer(edges) && edges.length >= 4 ? edges.readUInt32LE(0) : 0)) return invalid();
+  if (!holes.every(hole => validCatalogHole(hole, bounds))) return invalid();
   return { fastId, name, node, hasMesh: Buffer.isBuffer(mesh) };
 }
 
