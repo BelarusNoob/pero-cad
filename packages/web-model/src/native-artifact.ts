@@ -13,7 +13,8 @@ export type B3dImportProfile = '10.13' | '23.15' | '25.17';
 type NativePreviewModel = { model: NativeNode; profile: B3dImportProfile; furnitureList?: NativeNode; camera?: NativeNode };
 type SectionBytes = { length: number; subarray(start: number, end: number): Buffer };
 type NodeBudget = { remaining: number };
-type SectionMode = 'full' | 'header' | 'camera' | 'inventory';
+type SectionMode = 'full' | 'header' | 'headerNames' | 'camera' | 'inventory';
+type SectionCheck = (root: NativeNode) => void;
 
 const prefix = Buffer.from([0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0]);
 const marker = Buffer.from([1, 0, 0, 255, 1]);
@@ -106,9 +107,11 @@ function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlo
   return { root, offset, largestBlob, modelChildren, oversized };
 }
 
-function readHeader(bytes: SectionBytes, budget: NodeBudget | undefined, preview: boolean) {
+function readHeader(bytes: SectionBytes, budget: NodeBudget | undefined, preview: boolean, check?: SectionCheck) {
   if (!bytes.subarray(0, prefix.length).equals(prefix)) badNative('неверный заголовок BZ85.');
-  const header = section(bytes, prefix.length, budget, Infinity, 'header');
+  // Для сверки нужны все имена свойств заголовка, но сами вложения не загружаем.
+  const header = section(bytes, prefix.length, budget, Infinity, check ? 'headerNames' : 'header');
+  check?.(header.root);
   const version = nativeValue(header.root, 'Version');
   const profile = profiles.find(candidate => candidate.minor === version && (preview || !candidate.previewOnly));
   if (header.root.name !== 'Header' || !profile ||
@@ -132,9 +135,10 @@ function documentCamera(root: NativeNode) {
   return cameras.length === 1 ? cameras[0] : undefined;
 }
 
-function readDocument(uncompressed: Buffer, profile: Profile, budget?: NodeBudget): NativePreviewModel {
+function readDocument(uncompressed: Buffer, profile: Profile, budget?: NodeBudget, check?: SectionCheck): NativePreviewModel {
   const document = section(uncompressed, 0, budget, profile.previewOnly ? modernPreviewBlobBytes : Infinity);
   verifyDocument(document, uncompressed.length, profile);
+  check?.(document.root);
   const model = nativeChild(document.root, 'Model');
   if (!model?.children.length) return badNative('в файле нет модели.');
   const furnitureLists = document.root.children.filter(node => node.name === 'FurnList');
@@ -143,17 +147,28 @@ function readDocument(uncompressed: Buffer, profile: Profile, budget?: NodeBudge
     ...(camera && { camera }) };
 }
 
-function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean): NativePreviewModel {
+function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean, check?: SectionCheck):
+    NativePreviewModel & { trailing?: Buffer } {
   const budget = maxNodes === undefined ? undefined : { remaining: maxNodes };
-  const { profile, dataOffset } = readHeader(bytes, budget, preview);
+  const { profile, dataOffset } = readHeader(bytes, budget, preview, check);
   const maxOutputLength = profile.previewOnly ? modernPreviewInflatedBytes : legacyInflatedBytes;
-  let uncompressed: Buffer;
+  const input = bytes.subarray(dataOffset);
+  let uncompressed: Buffer, consumed = input.length;
   try {
-    uncompressed = inflateSync(bytes.subarray(dataOffset), { maxOutputLength });
+    if (check) {
+      // Типы Node не различают результат с info и обычный Buffer.
+      const result = inflateSync(input, { maxOutputLength, info: true }) as unknown as
+        { buffer: Buffer; engine: { bytesWritten: number } };
+      uncompressed = result.buffer;
+      consumed = result.engine.bytesWritten;
+    } else uncompressed = inflateSync(input, { maxOutputLength });
   } catch {
     return badNative('не удалось распаковать документ.');
   }
-  return readDocument(uncompressed, profile, budget);
+  if (consumed !== input.length && profile.name !== '25.17') badNative('лишние данные после сжатого документа.');
+  const parsed = readDocument(uncompressed, profile, budget, check);
+  // Для сверки 25.17 сохраняем непрочитанный остаток как есть, без интерпретации.
+  return consumed === input.length ? parsed : { ...parsed, trailing: input.subarray(consumed) };
 }
 
 export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
@@ -163,6 +178,12 @@ export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
 // Современные профили используются для просмотра импортированных изделий.
 export function readNativePreviewModel(bytes: Buffer): NativePreviewModel {
   return readModel(bytes, legacyPreviewNodes, true);
+}
+
+// Дополнительные ограничения сверки не меняют режимы просмотра и импорта.
+export function readNativeApprovalModel(bytes: Buffer, check: SectionCheck) {
+  if (bytes.length > maxNativeFileBytes) badNative('превышен размер файла.');
+  return readModel(bytes, legacyPreviewNodes, true, check);
 }
 
 function readFileSpan(descriptor: number, start: number, length: number): Buffer<ArrayBuffer> {
