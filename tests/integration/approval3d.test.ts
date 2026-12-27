@@ -1,0 +1,341 @@
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import type { FastifyInstance } from 'fastify';
+import pg from 'pg';
+import sharp from 'sharp';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { migrate } from '@bazis/storage';
+import { changeWebMaterial, compileWebModel, demoWebSpec, materialOptions } from '@bazis/web-model';
+import { buildApp } from '../../apps/api/src/app.js';
+import { digest } from '../../apps/api/src/web/storage.js';
+import type { callModel } from '../../packages/web-model/src/go.js';
+
+const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
+const spec = {
+  name: 'Тумба', size: [600, 750, 450],
+  cabinets: [{ id: 'unit', sections: [{ rows: [{ kind: 'drawer', count: 2 }] }] }],
+};
+
+describe.skipIf(!database)('3D-модель для согласования через HTTP и PostgreSQL', () => {
+  const schema = 'approval3d_' + randomUUID().replaceAll('-', '');
+  const invites = new Map<string, string>();
+  const inbox = new Map<string, string>();
+  const invoke = vi.fn<typeof callModel>();
+  let admin: pg.Pool;
+  let pool: pg.Pool;
+  let app: FastifyInstance;
+  let origin: string;
+
+  beforeEach(() => {
+    invoke.mockReset().mockResolvedValue({ role: 'assistant', content: JSON.stringify({ spec }) });
+  });
+
+  beforeAll(async () => {
+    vi.stubEnv('PERO_CONSTRUCTION_INDEX', '');
+    admin = new pg.Pool({ connectionString: database });
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    pool = new pg.Pool({ connectionString: database, options: `-c search_path=${schema},pg_catalog` });
+    await migrate(pool, fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url)));
+    app = await buildApp({
+      pool,
+      cfg: {
+        postgres: { host: '', port: 0, database: '', user: '', password: '' },
+        apiHost: '127.0.0.1', apiPort: 0, masterKey: 'integration', opencodeUrl: '', publicApiUrl: 'https://cad.example.test',
+      },
+      web: {
+        demoEnabled: true, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: true,
+        invites, callPlannerModel: invoke,
+        publicOrigin: 'https://cad.example.test',
+        sendConfirmation: async (email, link) => { inbox.set(email, link); },
+        runtime: {
+          demo: demoWebSpec, compile: compileWebModel, materials: materialOptions, changeMaterial: changeWebMaterial,
+          listModels: async () => ({ defaultId: '', models: [] }),
+          applyPartDecor: () => { throw new Error('Согласование не меняет декоры архива.'); },
+          plan: async () => { throw new Error('Согласование не требует планировщика архива.'); },
+          exportB3d: async () => { throw new Error('Согласование не требует экспорта B3D.'); },
+        },
+      },
+    });
+    origin = await app.listen({ host: '127.0.0.1', port: 0 });
+  });
+
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await app?.close();
+    await pool?.end();
+    if (admin) {
+      await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await admin.end();
+    }
+  });
+
+  function request(path: string, cookie?: string, body?: object, key?: string) {
+    return fetch(`${origin}/api/web/${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        ...(cookie && { cookie }),
+        ...(body && { 'Content-Type': 'application/json' }),
+        ...(key && { 'Idempotency-Key': key }),
+      },
+      body: body && JSON.stringify(body),
+    });
+  }
+
+  async function session(credentials: object) {
+    const response = await request('session', undefined, credentials);
+    expect(response.status).toBe(200);
+    return response.headers.getSetCookie()[0]!.split(';')[0]!;
+  }
+
+  async function login() {
+    const token = randomUUID();
+    invites.set('employee:' + token, digest(token));
+    return session({ token });
+  }
+
+  async function photo(format: 'jpeg' | 'png' | 'webp') {
+    const image = sharp({ create: { width: 40, height: 30, channels: 3, background: '#c68833' } });
+    if (format === 'jpeg') image.withMetadata({ orientation: 6 });
+    const bytes = await image.toFormat(format).toBuffer();
+    return { name: 'Референс.' + format, mime: 'image/' + format, data: bytes.toString('base64') };
+  }
+
+  it('показывает сотруднику список проектов без конвертера B3D', async () => {
+    const cookie = await login();
+    const response = await request('approval3d/projects', cookie);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ projects: [] });
+  });
+
+  it('импортирует проверенный spec.json без ИИ и открывает сохранённую сцену по идентификатору', async () => {
+    const cookie = await login();
+    const result = await request('approval3d/turn', cookie, { instruction: '', importSpec: spec }, randomUUID());
+    expect(result.status).toBe(200);
+    const { project } = await result.json();
+    expect(project).toMatchObject({
+      name: 'Тумба', currentId: expect.any(String), updatedAt: expect.any(String),
+      revisions: [{ id: project.currentId, number: 1, note: 'Импорт модели', answer: expect.stringContaining('600'), createdAt: expect.any(String) }],
+      revision: { id: project.currentId, number: 1, scene: { size: [600, 750, 450], motions: [{ kind: 'slide' }, { kind: 'slide' }] } },
+    });
+    const { id, name, currentId, updatedAt } = project;
+    expect(await (await request('approval3d/projects', cookie)).json()).toEqual({ projects: [{ id, name, currentId, updatedAt }] });
+    expect(await (await request('approval3d/projects/' + id, cookie)).json()).toEqual({ project });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('правит выбранную раннюю редакцию и сохраняет все предыдущие сцены', async () => {
+    const cookie = await login();
+    const start = await request('approval3d/turn', cookie, { instruction: '', importSpec: spec }, randomUUID());
+    const { project: first } = await start.json();
+    const base = { projectId: first.id, baseRevisionId: first.revision.id };
+    for (const width of [800, 900]) {
+      invoke.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify({ spec: { ...spec, size: [width, 750, 450] } }) });
+      const instruction = 'Ширина ' + width + ' мм';
+      const result = await request('approval3d/turn', cookie, { ...base, instruction }, randomUUID());
+      expect(result.status).toBe(200);
+      const { project } = await result.json();
+      expect(project.revision.scene.size).toEqual([width, 750, 450]);
+      expect(project.revision.note).toBe(instruction);
+    }
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(invoke.mock.calls[1][0].messages)).toContain('[600,750,450]');
+    const path = 'approval3d/projects/' + first.id;
+    const { project } = await (await request(path, cookie)).json();
+    expect(project.revisions).toMatchObject([{ number: 1 }, { number: 2 }, { number: 3 }]);
+    expect(project.revision.id).toBe(project.currentId);
+    for (const [index, width] of [600, 800, 900].entries()) {
+      const revision = project.revisions[index];
+      const selected = await request(path + '?revisionId=' + revision.id, cookie);
+      expect(await selected.json()).toMatchObject({
+        project: { currentId: project.currentId, revision: { ...revision, scene: { size: [width, 750, 450] } } },
+      });
+    }
+  });
+
+  it('передаёт ИИ референсы выбранной редакции и скрывает их от браузера', async () => {
+    const cookie = await login();
+    const images = [await photo('jpeg'), await photo('png')];
+    const start = await request('approval3d/turn', cookie, { instruction: '', images }, randomUUID());
+    expect(start.status).toBe(200);
+    const { project } = await start.json();
+    expect(project.revision.note).toBe('Создать черновик по фото');
+    const edit = { projectId: project.id, baseRevisionId: project.currentId, instruction: 'Поменять цвет' };
+    const withPhoto = await request('approval3d/turn', cookie, { ...edit, images: [await photo('webp')] }, randomUUID());
+    expect(withPhoto.status).toBe(200);
+    const { project: second } = await withPhoto.json();
+    const latest = await request('approval3d/turn', cookie, { ...edit, baseRevisionId: second.currentId }, randomUUID());
+    expect(latest.status).toBe(200);
+    const branch = await request('approval3d/turn', cookie, edit, randomUUID());
+    expect(branch.status).toBe(200);
+    const attachments = invoke.mock.calls.map(([call]) =>
+      JSON.stringify(call.messages).match(/data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+/gu));
+    expect(attachments[0]).toEqual([expect.stringContaining('image/jpeg'), expect.stringContaining('image/png')]);
+    const cleaned = await sharp(Buffer.from(attachments[0]![0].split(',')[1], 'base64')).metadata();
+    expect(cleaned).toMatchObject({ width: 30, height: 40 });
+    expect(cleaned.exif).toBeUndefined();
+    expect(attachments[1]).toEqual([...attachments[0]!, expect.stringContaining('image/webp')]);
+    expect(attachments[2]).toEqual(attachments[1]);
+    expect(attachments[3]).toEqual(attachments[0]);
+    const opened = await request('approval3d/projects/' + project.id, cookie);
+    const payload = JSON.stringify([project, second, await opened.json(), await branch.json(), await latest.json()]);
+    expect(payload).not.toMatch(/Референс\.|"images"|"spec"|"data"|"image_ids"/u);
+    for (const image of attachments[1]!) expect(payload).not.toContain(image.split(',')[1]);
+  });
+
+  it('исключает повторную генерацию и сохранение, даже когда первый запрос ещё выполняется', async () => {
+    const cookie = await login();
+    const key = randomUUID();
+    const body = { instruction: 'Сделай тумбу', images: [await photo('png')] };
+    const turn = (owner = cookie) => request('approval3d/turn', owner, body, key);
+    expect((await request('approval3d/turn', cookie, body)).status).toBe(400);
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    invoke.mockImplementationOnce(async () => {
+      started.resolve();
+      await resume.promise;
+      return { role: 'assistant', content: JSON.stringify({ spec }) };
+    });
+    const first = turn();
+    try {
+      await started.promise;
+      const retries = [await turn(), await turn()];
+      expect(retries.map(response => response.status)).toEqual([503, 503]);
+      const changed = await request('approval3d/turn', cookie, { ...body, instruction: 'Шкаф' }, key);
+      expect(changed.status).toBe(409);
+    } finally {
+      resume.resolve();
+    }
+    const { project } = await (await first).json();
+    const replay = await turn();
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual({ project });
+    expect(project.revisions).toMatchObject([{ id: project.currentId, number: 1 }]);
+    const changed = await request('approval3d/turn', cookie, { ...body, instruction: 'Шкаф' }, key);
+    expect(changed.status).toBe(409);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect((await (await request('approval3d/projects', cookie)).json()).projects).toHaveLength(1);
+    const other = await (await turn(await login())).json();
+    expect(other.project.id).not.toBe(project.id);
+  });
+
+  it('проверяет формат, содержимое и размер вложений до обращения к ИИ', async () => {
+    const cookie = await login();
+    const image = await photo('png');
+    const malformed = [
+      { ...image, mime: 'image/jpeg' },
+      { ...image, data: image.data + '!' },
+      { ...image, data: Buffer.from('<svg onload="alert(1)"/>').toString('base64') },
+      { ...image, data: Buffer.from(image.data, 'base64').subarray(0, 40).toString('base64') },
+    ];
+    const send = (images: unknown[]) => request('approval3d/turn', cookie, { instruction: 'Построй тумбу', images }, randomUUID());
+    for (const bad of malformed) expect((await send([bad])).status).toBe(400);
+    expect((await send(Array(5).fill(image))).status).toBe(400);
+    expect((await send([{ ...image, data: Buffer.alloc(5 * 1024 * 1024 + 1).toString('base64') }])).status).toBe(413);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(await (await request('approval3d/projects', cookie)).json()).toEqual({ projects: [] });
+  });
+
+  it('начинает проект только по фото или по проверенному spec.json ограниченного размера', async () => {
+    const cookie = await login();
+    const submit = (body: object) => request('approval3d/turn', cookie, { instruction: 'Создать проект', ...body }, randomUUID());
+    expect((await submit({})).status).toBe(400);
+    expect((await submit({ importSpec: { ...spec, name: 'Ф'.repeat(280_000) } })).status).toBe(413);
+    expect((await submit({ importSpec: { ...spec, size: [600, 750, -5] } })).status).toBe(422);
+    expect((await submit({ importSpec: { ...spec, cabinets: [{ ...spec.cabinets[0], back: 500 }] } })).status).toBe(422);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(await (await request('approval3d/projects', cookie)).json()).toEqual({ projects: [] });
+  });
+
+  it('открывает раздел мастеру и не пускает анонимного посетителя, демо и сборщика', async () => {
+    const email = 'master@approval.example.test';
+    const password = 'Согласование 3D мастером';
+    const registration = await request('registration', undefined, { email, organizationName: 'Мебель' });
+    expect(registration.status).toBe(202);
+    const token = new URLSearchParams(new URL(inbox.get(email)!).hash.slice(1)).get('confirm-email');
+    expect((await request('registration/confirm', undefined, { token, password })).status).toBe(200);
+    const master = await session({ email, password });
+    const create = { instruction: '', importSpec: spec };
+    const { project } = await (await request('approval3d/turn', master, create, randomUUID())).json();
+    expect(project.name).toBe('Тумба');
+    const worker = 'worker@approval.example.test';
+    const temporaryPassword = 'Временный пароль сборщика';
+    expect((await request('assemblers', master, { email: worker, temporaryPassword })).status).toBe(201);
+    const initial = await session({ email: worker, password: temporaryPassword });
+    const nextPassword = 'Новый пароль сборщика';
+    expect((await request('account/password', initial, { currentPassword: temporaryPassword, newPassword: nextPassword })).status).toBe(200);
+    const assembler = await session({ email: worker, password: nextPassword });
+    for (const [cookie, code] of [[undefined, 401], ['pero_web_demo=1', 403], [assembler, 403]] as const) {
+      expect((await request('approval3d/projects', cookie)).status).toBe(code);
+      expect((await request('approval3d/projects/' + project.id, cookie)).status).toBe(code);
+      expect((await request('approval3d/turn', cookie, create, randomUUID())).status).toBe(code);
+    }
+  });
+
+  it('не читает и не передаёт ИИ чужие проекты и редакции другого изделия', async () => {
+    const cookie = await login();
+    const other = await login();
+    const create = () => request('approval3d/turn', cookie, { instruction: '', importSpec: spec }, randomUUID());
+    const { project: first } = await (await create()).json();
+    const { project: second } = await (await create()).json();
+    const path = 'approval3d/projects/' + first.id;
+    expect(await (await request('approval3d/projects', other)).json()).toEqual({ projects: [] });
+    expect((await request(path, other)).status).toBe(404);
+    expect((await request(path + '?revisionId=' + second.currentId, cookie)).status).toBe(404);
+    const edit = { instruction: 'Поменять цвет', projectId: first.id, baseRevisionId: first.currentId };
+    expect((await request('approval3d/turn', other, edit, randomUUID())).status).toBe(404);
+    expect((await request('approval3d/turn', cookie, { ...edit, baseRevisionId: second.currentId }, randomUUID())).status).toBe(404);
+    expect((await request('approval3d/turn', cookie, { ...edit, baseRevisionId: undefined }, randomUUID())).status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(await (await request(path, cookie)).json()).toEqual({ project: first });
+  });
+
+  it('сохраняет обе одновременные правки из локальных файлов в одном проекте', async () => {
+    const cookie = await login();
+    const start = await request('approval3d/turn', cookie, { instruction: '', importSpec: spec }, randomUUID());
+    const { project } = await start.json();
+    const edit = { projectId: project.id, baseRevisionId: project.currentId, instruction: '' };
+    const append = (width: number, key: string) => request('approval3d/turn', cookie, {
+      ...edit, importSpec: { ...spec, size: [width, 750, 450] },
+    }, key);
+    const key = randomUUID();
+    const invalid = await append(-1, key);
+    expect(invalid.status).toBe(422);
+    const results = await Promise.all([append(700, key), append(750, randomUUID())]);
+    expect(results.map(response => response.status)).toEqual([200, 200]);
+    const [a, b] = await Promise.all(results.map(async response => (await response.json()).project.revision));
+    expect(a.scene.size[0]).toBe(700);
+    expect(b.scene.size[0]).toBe(750);
+    expect([a.number, b.number].sort()).toEqual([2, 3]);
+    const replay = await (await append(700, key)).json();
+    expect(replay.project.revision).toEqual(a);
+    const loaded = await (await request('approval3d/projects/' + project.id, cookie)).json();
+    expect(loaded.project.revisions).toMatchObject([{ number: 1 }, { number: 2 }, { number: 3 }]);
+    expect(loaded.project.revision.number).toBe(3);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('не сохраняет результат при отказе ИИ и выходе из кабинета, разрешает повторить ход', async () => {
+    const token = randomUUID();
+    invites.set('employee:retry', digest(token));
+    const cookie = await session({ token });
+    const key = randomUUID();
+    const body = { instruction: 'Построй тумбу', images: [await photo('png')] };
+    const create = (sessionCookie: string) => request('approval3d/turn', sessionCookie, body, key);
+    invoke.mockRejectedValueOnce(Object.assign(new Error('PRIVATE_TOKEN'), { code: 'PROVIDER_UNAVAILABLE' }));
+    const failure = await create(cookie);
+    expect(failure.status).toBe(503);
+    expect(await failure.text()).not.toContain('PRIVATE_TOKEN');
+    invoke.mockImplementationOnce(async () => {
+      await fetch(origin + '/api/web/session', { method: 'DELETE', headers: { cookie } });
+      return { role: 'assistant', content: JSON.stringify({ spec }) };
+    });
+    expect((await create(cookie)).status).toBe(401);
+    const next = await session({ token });
+    expect(await (await request('approval3d/projects', next)).json()).toEqual({ projects: [] });
+    const completed = await create(next);
+    expect(completed.status).toBe(200);
+    expect(completed.headers.get('content-type')).toContain('application/json');
+    expect(completed.headers.get('x-content-type-options')).toBe('nosniff');
+    expect((await completed.json()).project.revisions).toHaveLength(1);
+  });
+});

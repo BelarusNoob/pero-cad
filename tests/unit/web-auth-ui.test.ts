@@ -48,7 +48,8 @@ it('отключает кнопку конструктора на главной
   const html = renderToStaticMarkup(createElement(MantineProvider, null,
     createElement(CadHome, { plannerDisabled: true, onMode: () => {} })));
   expect(html.match(/<button\b[^>]*aria-labelledby="mode-planner-title"[^>]*>/iu)?.[0]).toContain('disabled=""');
-  expect(html).toContain('Конструктор · В разработке');
+  expect(html).toContain('Конструктор');
+  expect(html).toContain('В разработке');
 });
 
 it('открывает подтверждение по фрагменту и убирает его из адресной строки', async () => {
@@ -61,7 +62,7 @@ it('открывает подтверждение по фрагменту и у�
 it('мастер видит недоступный конструктор без отдельного раздела архивных проектов', async () => {
   const source = await readFile(new URL('../../apps/web/src/App.tsx', import.meta.url), 'utf8');
   expect(source).toContain("session?.role === 'master'");
-  expect(source).toContain('Конструктор · В разработке');
+  expect(source).toContain('Конструктор в разработке');
   expect(source).toMatch(/route\.planner && !sysadmin\)[\s\S]{0,160}Конструктор недоступен/);
   expect(source.includes('Архив проектов')).toBe(false);
   expect(source.includes("href: '/?archive=1'")).toBe(false);

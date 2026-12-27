@@ -1,0 +1,49 @@
+import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
+import { ApiError, json, request } from './api';
+
+export type PhotoProject = { id: string; name: string; updatedAt: string; currentId: string };
+export type PhotoRevision = { id: string; number: number; note: string; answer: string; createdAt: string };
+export type PhotoModel = PhotoProject & { revisions: PhotoRevision[]; revision: PhotoRevision & { scene: ApprovalScene } };
+
+export function listModels(signal: AbortSignal) {
+  return request<{ projects: PhotoProject[] }>('/approval3d/projects', { signal });
+}
+
+export function readModel(id: string, revision: string | undefined, signal: AbortSignal) {
+  const query = revision ? '?revisionId=' + encodeURIComponent(revision) : '';
+  return request<{ project: PhotoModel }>('/approval3d/projects/' + encodeURIComponent(id) + query, { signal });
+}
+
+export const photoTypes = ['image/jpeg', 'image/png', 'image/webp'];
+
+function imageData(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new ApiError(400, 'Не удалось прочитать изображение. Выберите его заново.'));
+    reader.onload = () => resolve(String(reader.result).split(',')[1]);
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function makeTurn(project: PhotoModel | undefined, text: string, photos: File[], spec?: File) {
+  const instruction = text.trim();
+  if (spec) {
+    try {
+      const importSpec: unknown = JSON.parse(await spec.text());
+      if (!importSpec || typeof importSpec !== 'object' || Array.isArray(importSpec)) throw new Error();
+      return { instruction, importSpec };
+    } catch {
+      throw new ApiError(400, 'Не удалось прочитать модель. Проверьте содержимое файла spec.json.');
+    }
+  }
+  const images = photos.length ? await Promise.all(photos.map(async file =>
+    ({ name: file.name, mime: file.type, data: await imageData(file) }))) : undefined;
+  return { instruction, images, projectId: project?.id, baseRevisionId: project?.revision.id };
+}
+
+export function sendTurn(body: Awaited<ReturnType<typeof makeTurn>>, key: string, signal: AbortSignal) {
+  // useCadMutation сохраняет 16 случайных байтов на повтор запроса, в том числе в локальном HTTP.
+  const variant = (8 | (Number.parseInt(key[16], 16) & 3)).toString(16);
+  const uuid = [key.slice(0, 8), key.slice(8, 12), '4' + key.slice(13, 16), variant + key.slice(17, 20), key.slice(20)].join('-');
+  return request<{ project: PhotoModel }>('/approval3d/turn', { ...json(body, uuid), signal });
+}

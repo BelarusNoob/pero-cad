@@ -12,6 +12,8 @@ import { accountPassword, canonicalEmail, createAuthThrottle, hashAccountPasswor
 import { AccountStore, accountOwnerKey } from './account-store.js';
 import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
+import { registerApproval3dRoutes } from './approval3d-routes.js';
+import { Approval3dStore } from './approval3d-store.js';
 import { buildBazisPackage } from './bazis-package.js';
 import { renderBazisOpenModelScript } from './bazis-export-open-script.js';
 import { registerAssemblyDocumentRoutes } from './cad-assembly-document-routes.js';
@@ -375,6 +377,8 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     sessionCookie(reply, SESSION_COOKIE, token, SESSION_SECONDS, options.secureCookies);
     if (cookie(request, DEMO_COOKIE)) sessionCookie(reply, DEMO_COOKIE, '', 0, options.secureCookies);
   }
+
+  registerApproval3dRoutes(app, new Approval3dStore(pool), request => requireSession(request, 'write'), options.callPlannerModel);
 
   if (options.convertCadImport) {
     const convertCadImport = options.convertCadImport;

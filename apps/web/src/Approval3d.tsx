@@ -1,0 +1,249 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUp, Box, FileJson, History, ImagePlus, LoaderCircle, MessageSquare, Plus, X } from 'lucide-react';
+import { ApiError, errorText } from './api';
+import { listModels, makeTurn, photoTypes, readModel, sendTurn } from './approval3d-api';
+import type { PhotoModel } from './approval3d-api';
+import { Dialog } from './Dialog';
+import { useCadRead } from './use-cad-read';
+import type { SessionExpired } from './use-cad-read';
+import { useCadMutation } from './use-cad-mutation';
+import './approval3d.css';
+
+const noPoll = () => false;
+
+function Projects({ onOpen, onClose, onExpired }: {
+  onOpen: (id: string) => void; onClose: () => void; onExpired: SessionExpired;
+}) {
+  const { data, error, refresh } = useCadRead(listModels, noPoll, onExpired);
+  return <Dialog title="Проекты по фото" onClose={onClose}>
+    {error ? <div role="alert">{error} <button className="button secondary" onClick={() => refresh()}>Повторить</button></div>
+      : !data ? <p role="status">Загружаем проекты…</p>
+      : !data.projects.length ? <p>Здесь появятся сохранённые модели.</p>
+      : data.projects.map(item => <button key={item.id} className="photo-project" onClick={() => onOpen(item.id)}>
+        <Box size={19} aria-hidden="true" />
+        <span>{item.name}<small>{new Date(item.updatedAt).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' })}</small></span>
+      </button>)}
+  </Dialog>;
+}
+
+function Model({ revision }: { revision: PhotoModel['revision'] }) {
+  const host = useRef<HTMLDivElement>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let dispose: (() => void) | undefined;
+    let active = true;
+    const element = host.current!;
+    setFailed(false);
+    void import('../../../scripts/approval3d/viewer-browser.mjs').then(({ renderViewer }) => {
+      if (active) dispose = renderViewer(revision.scene, element);
+    }).catch(() => {
+      if (active) setFailed(true);
+    });
+    return () => { active = false; dispose?.(); element.replaceChildren(); };
+  }, [revision]);
+  return <div className="photo-model">
+    {failed && <p role="alert">Не удалось открыть 3D-модель. Выберите редакцию заново.</p>}
+    <div className="photo-viewer" ref={host} />
+  </div>;
+}
+
+function Preview({ file, onRemove, disabled }: { file: File; onRemove: () => void; disabled: boolean }) {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    const src = URL.createObjectURL(file);
+    setUrl(src);
+    return () => URL.revokeObjectURL(src);
+  }, [file]);
+  return <div className="photo-file">
+    <img src={url} alt={file.name} />
+    <button type="button" disabled={disabled} aria-label={'Убрать ' + file.name} onClick={onRemove}><X size={15} /></button>
+  </div>;
+}
+
+function Start({ onAdd, disabled }: { onAdd: () => void; disabled: boolean }) {
+  return <section className="photo-start">
+    <svg viewBox="0 0 360 202" aria-hidden="true" fill="none" stroke="currentColor" strokeLinejoin="round">
+      <path d="M22 145 142 184 337 119 213 86Z" fill="#20493e" stroke="none" opacity=".09" />
+      <path d="M48 143V53L129 80V173Z" fill="#a58968" />
+      <path d="M129 80 307 28V120L129 173Z" fill="#eee7da" />
+      <path d="M48 53 226 3 307 28 129 80Z" fill="#dfc5a3" />
+      <path d="M52 62 126 86V160L52 135Z" fill="#bda37f" />
+      <path d="M133 85 214 61V138L133 162Z" fill="#729083" />
+      <path d="M218 60 303 35V112L218 137Z" fill="#e1c49f" />
+      <path d="M218 85 303 60M218 111 303 86" />
+      <path d="M202 81V97M247 59 274 51M247 84 274 76M247 110 274 102" strokeWidth="3" strokeLinecap="round" />
+      <path d="M129 177V199M307 125V149M124 193 312 138M126 197l6-10M304 144l6-10M40 143 14 135M40 51 14 43M22 42v102M17 51l10-7M17 143l10-7" opacity=".55" />
+    </svg>
+    <h2>Покажите изделие</h2>
+    <p>Подойдёт фотография, эскиз или чертёж. Можно добавить несколько ракурсов.</p>
+    <button type="button" className="photo-primary" disabled={disabled} onClick={onAdd}>
+      <ImagePlus size={19} />Добавить фото
+    </button>
+    <small>До 4 файлов JPEG, PNG или WebP по 5 МБ</small>
+  </section>;
+}
+
+export default function Approval3d({ onExpired }: { onExpired: SessionExpired }) {
+  const [project, setProject] = useState<PhotoModel>();
+  const [history, setHistory] = useState(false);
+  const [text, setText] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
+  const [spec, setSpec] = useState<File>();
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [pane, setPane] = useState<'model' | 'chat'>('model');
+  const picker = useRef<HTMLInputElement>(null);
+  const importer = useRef<HTMLInputElement>(null);
+  const chat = useRef<HTMLDivElement>(null);
+  const read = useRef<AbortController | null>(null);
+  const { busy, save } = useCadMutation(onExpired);
+  const pending = busy || loading;
+  const revision = project?.revision;
+  useEffect(() => () => read.current?.abort(), []);
+  useEffect(() => {
+    if (chat.current) chat.current.scrollTop = chat.current.scrollHeight;
+  }, [revision, pane, busy]);
+
+  function reset(next?: PhotoModel) {
+    setProject(next);
+    setText('');
+    setFiles([]);
+    setSpec(undefined);
+    setError('');
+    setPane('model');
+  }
+
+  async function open(id: string, revisionId?: string) {
+    if (pending) return;
+    setHistory(false);
+    setLoading(true);
+    setError('');
+    const controller = new AbortController();
+    read.current = controller;
+    try {
+      const result = await readModel(id, revisionId, controller.signal);
+      if (!controller.signal.aborted) reset(result.project);
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
+      else setError(errorText(failure));
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+
+  function add(filesToAdd: File[]) {
+    if (pending || !filesToAdd.length) return;
+    setError('');
+    setPane('chat');
+    if (files.length + filesToAdd.length > 4) return setError('Можно добавить не более четырёх изображений.');
+    if (filesToAdd.some(f => !photoTypes.includes(f.type))) return setError('Выберите изображения JPEG, PNG или WebP.');
+    if (filesToAdd.some(f => !f.size || f.size > 5 * 1024 ** 2)) return setError('Каждое фото должно быть непустым и весить до 5 МБ.');
+    setFiles([...files, ...filesToAdd]);
+  }
+
+  const ready = !pending && !!(files.length || spec || (project && text.trim()));
+  async function submit() {
+    if (!ready) return;
+    setError('');
+    setLoading(true);
+    const controller = new AbortController();
+    read.current = controller;
+    try {
+      const turn = await makeTurn(project, text, files, spec);
+      if (controller.signal.aborted) return;
+      const result = await save(turn, (key, signal) => sendTurn(turn, key, signal));
+      if (result) reset(result.project);
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return <main className="photo-workspace" aria-label="Мебель по фото" data-pane={pane}
+    onDragOver={event => event.preventDefault()} onDrop={event => {
+      event.preventDefault();
+      if (!spec) add(Array.from(event.dataTransfer.files));
+    }}>
+    <div className="photo-bar">
+      <h1>Мебель по фото</h1>
+      <button type="button" disabled={pending} onClick={() => setHistory(true)}><History size={17} />Проекты</button>
+      {project && <>
+        <select aria-label="Редакция модели" disabled={pending} value={project.revision.id}
+          onChange={event => void open(project.id, event.target.value)}>
+          {project.revisions.map(item => <option key={item.id} value={item.id}>Редакция {item.number}</option>)}
+        </select>
+        <button type="button" aria-label="Новое изделие" title="Новое изделие" disabled={pending} onClick={() => reset()}>
+          <Plus size={18} /><span>Новое изделие</span>
+        </button>
+      </>}
+      <button className="photo-switch" type="button" onClick={() => setPane(pane === 'model' ? 'chat' : 'model')}>
+        {pane === 'model' ? <><MessageSquare size={17} />Чат</> : <><Box size={17} />3D</>}
+      </button>
+    </div>
+    {error && <div role="alert" className="photo-error">{error}
+      <button type="button" aria-label="Закрыть сообщение" onClick={() => setError('')}><X size={18} /></button>
+    </div>}
+    <div className="photo-body">
+      {revision ? <Model revision={revision} /> : <Start disabled={pending || !!spec} onAdd={() => picker.current?.click()} />}
+      <aside className="photo-chat" aria-label="Чат по изделию">
+        <h2><MessageSquare size={18} />{project ? 'Обсуждение' : 'Задание'}</h2>
+        <div className="photo-log scrollable" ref={chat} role="log">
+          {!project && <div className="photo-guide">
+            <h3>Какой предмет смоделировать?</h3>
+            <p>Если в кадре несколько предметов, укажите нужный. Добавьте известные размеры в миллиметрах.</p>
+            <p>Без замеров я оценю пропорции по фото, покажу черновик и предложу наполнение.</p>
+          </div>}
+          {project?.revisions.filter(item => item.number <= project.revision.number).map(item =>
+            <article key={item.id} className="photo-turn">
+              <p>{item.note}</p>
+              <h3><Box size={16} />PERO <span>Редакция {item.number}</span></h3>
+              <p>{item.answer}</p>
+            </article>)}
+          {pending && <p role="status" className="photo-wait"><LoaderCircle className="spin" size={18} />
+            {busy ? 'Строим 3D-модель…' : 'Загрузка…'}</p>}
+        </div>
+        <form className="photo-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
+          {project && project.currentId !== project.revision.id && <p>Правка создаст новую редакцию на основе выбранной.</p>}
+          <input ref={picker} type="file" hidden multiple accept={photoTypes.join(',')} aria-label="Фотографии изделия"
+            disabled={pending || !!spec} onChange={event => { add(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
+          {!project && <input ref={importer} type="file" hidden accept=".json,application/json" aria-label="Файл модели"
+            disabled={pending || !!files.length} onChange={event => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (!file) return;
+              if (file.size > 512 * 1024) return setError('Выберите файл spec.json размером до 512 КБ.');
+              setError('');
+              setSpec(file);
+            }} />}
+          {!!files.length && <div className="photo-files">
+            {files.map((file, i) => <Preview key={i} file={file} disabled={pending}
+              onRemove={() => { setFiles(files.filter((_, n) => n !== i)); setError(''); }} />)}
+          </div>}
+          {spec && <button type="button" className="photo-spec" disabled={pending} onClick={() => { setSpec(undefined); setError(''); }}>
+            <FileJson size={18} />{spec.name}<X size={16} />
+          </button>}
+          <textarea aria-label="Сообщение" maxLength={8000} value={text} disabled={pending || !!spec}
+            placeholder={spec ? 'Откройте готовую модель' : project ? 'Что изменить в модели?' : 'Например, комод справа, ширина 1200 мм'}
+            onChange={event => setText(event.target.value)} onKeyDown={event => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && ready) {
+                event.preventDefault();
+                void submit();
+              }
+            }} />
+          <div className="photo-controls">
+            <button type="button" aria-label="Прикрепить фото" title="Прикрепить фото" onClick={() => picker.current?.click()}
+              disabled={pending || !!spec || files.length === 4}><ImagePlus size={19} />Фото</button>
+            {!project && !files.length && !spec && <button type="button" title="Открыть файл spec.json" disabled={pending}
+              onClick={() => importer.current?.click()}><FileJson size={17} />Модель</button>}
+            <button type="submit" className="photo-primary" aria-label="Отправить" title="Отправить" disabled={!ready}>
+              <ArrowUp size={21} />
+            </button>
+          </div>
+        </form>
+      </aside>
+    </div>
+    {history && <Projects onClose={() => setHistory(false)} onOpen={id => void open(id)} onExpired={onExpired} />}
+  </main>;
+}

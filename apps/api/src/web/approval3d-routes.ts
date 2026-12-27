@@ -1,0 +1,101 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import sharp from 'sharp';
+import { canonicalHash } from '@bazis/contracts';
+import { checkApproval, generateApproval } from './approval3d-ai.js';
+import { checkImportLimits } from './approval3d-ai-limits.js';
+import type { Approval3dStore, ApprovalImage } from './approval3d-store.js';
+import type { WebOptions } from './config.js';
+import { digest } from './storage.js';
+import { WebError } from './types.js';
+import { id, requestKey, stringValue } from './web-input.js';
+
+type Turn = { instruction?: unknown; importSpec?: unknown; images?: unknown; projectId?: unknown; baseRevisionId?: unknown };
+const maxImages = 4;
+const maxImageBytes = 5 * 1024 * 1024;
+const invalidPhoto = () => new WebError(400, 'Прикрепите исправное статичное фото JPEG, PNG или WebP до 40 Мп.');
+const largePhoto = () => new WebError(413, 'Размер каждого изображения не должен превышать 5 МиБ.');
+
+function matchesFormat(bytes: Buffer, mime: string) {
+  if (mime === 'image/jpeg') return bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+  if (mime === 'image/png') return bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
+  return mime === 'image/webp' && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP';
+}
+
+function references(input: unknown): ApprovalImage[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > maxImages) throw new WebError(400, 'Прикрепите до четырёх изображений.');
+  return input.map((image: { name?: unknown; mime?: unknown; data?: unknown }) => {
+    const name = stringValue(image?.name, 'имя изображения', 255).split(/[\\/]/u).at(-1)!;
+    const mime = stringValue(image?.mime, 'формат изображения', 20);
+    if (!name || /[\u0000-\u001f]/u.test(name) || typeof image.data !== 'string') throw invalidPhoto();
+    if (image.data.length > 4 * Math.ceil(maxImageBytes / 3)) throw largePhoto();
+    const bytes = Buffer.from(image.data, 'base64');
+    if (bytes.length > maxImageBytes) throw largePhoto();
+    if (!matchesFormat(bytes, mime) || bytes.toString('base64') !== image.data) throw invalidPhoto();
+    return { name, mime, bytes };
+  });
+}
+
+async function decodePhoto({ name, mime, bytes }: ApprovalImage): Promise<ApprovalImage> {
+  // Полное декодирование обнаруживает битые данные, повторное кодирование удаляет EXIF.
+  try {
+    const image = sharp(bytes, { limitInputPixels: 40_000_000, failOn: 'warning' });
+    const { format, pages } = await image.metadata();
+    if ('image/' + format !== mime || (pages ?? 1) !== 1) throw invalidPhoto();
+    const frame = image.rotate().resize({ width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true });
+    if (format === 'jpeg') frame.jpeg({ quality: 92 });
+    if (format === 'webp') frame.webp({ quality: 92 });
+    const clean = await frame.toBuffer();
+    if (clean.length > maxImageBytes) throw largePhoto();
+    return { name, mime, bytes: clean };
+  } catch (error) {
+    throw error instanceof WebError ? error : invalidPhoto();
+  }
+}
+
+export function registerApproval3dRoutes(
+  app: FastifyInstance,
+  store: Approval3dStore,
+  requireOwner: (request: FastifyRequest) => Promise<string>,
+  invoke?: WebOptions['callPlannerModel'],
+) {
+  app.get('/approval3d/projects', async request => ({ projects: await store.list(await requireOwner(request)) }));
+
+  app.get<{ Params: { id: string }; Querystring: { revisionId?: string } }>('/approval3d/projects/:id', async request => {
+    const owner = await requireOwner(request);
+    const projectId = id(request.params.id, 'Проект не найден.');
+    const revisionId = request.query.revisionId;
+    return { project: await store.read(owner, projectId,
+      revisionId === undefined ? undefined : id(revisionId, 'Редакция не найдена.')) };
+  });
+
+  app.post<{ Body: Turn }>('/approval3d/turn', { bodyLimit: 28 * 1024 * 1024 }, async request => {
+    const owner = await requireOwner(request);
+    const key = requestKey(request);
+    const { instruction, importSpec, projectId, baseRevisionId } = request.body ?? {};
+    const base = projectId === undefined && baseRevisionId === undefined ? undefined : {
+      projectId: id(stringValue(projectId, 'проект', 36), 'Проект не найден.'),
+      revisionId: id(stringValue(baseRevisionId, 'редакцию', 36), 'Редакция не найдена.'),
+    };
+    const added = references(request.body?.images);
+    if (importSpec !== undefined) checkImportLimits(importSpec);
+    else if (!base && !added.length) throw new WebError(400, 'Для первого задания прикрепите фото или spec.json.');
+    const fallback = importSpec !== undefined ? 'Импорт модели' : added.length ? 'Создать черновик по фото' : undefined;
+    const note = instruction === '' && fallback ? fallback : stringValue(instruction, 'задание', 8_000);
+    const hash = canonicalHash({
+      base, note, importSpec, images: added.map(({ name, mime, bytes }) => ({ name, mime, hash: digest(bytes) })),
+    });
+    const project = await store.turn(owner, key, hash, async () => {
+      const source = base && await store.source(owner, base);
+      const images = source?.images.slice(Math.max(0, source.images.length + added.length - maxImages)) ?? [];
+      for (const image of added) images.push(await decodePhoto(image));
+      const model = importSpec !== undefined ? checkApproval(importSpec) : await generateApproval({
+        instruction: note, previous: source?.spec, signal: AbortSignal.timeout(300_000), invoke,
+        images: images.map(({ name, mime, bytes }) => ({ name, mime, data: bytes.toString('base64') })),
+      });
+      if (await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
+      return { note, model, images, base };
+    });
+    return { project };
+  });
+}

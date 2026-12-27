@@ -1,0 +1,133 @@
+import { randomUUID } from 'node:crypto';
+import type { Pool } from 'pg';
+import { WebError } from './types.js';
+
+const projectFields = 'p.id, p.name, p.updated_at AS "updatedAt", p.current_id AS "currentId"';
+type Summary = { id: string; name: string; updatedAt: Date; currentId: string };
+type Revision = { id: string; number: number; note: string; answer: string; createdAt: Date };
+type Approval = { spec: unknown; scene: { name: string }; answer: string };
+type Base = { projectId: string; revisionId: string };
+export type ApprovalImage = { id?: string; name: string; mime: string; bytes: Buffer };
+type Prepared = { note: string; model: Approval; images: ApprovalImage[]; base?: Base };
+
+export class Approval3dStore {
+  constructor(private readonly pool: Pool) {}
+
+  async list(owner: string) {
+    const { rows } = await this.pool.query<Summary>(`
+      SELECT ${projectFields} FROM cad_approval3d_projects p
+      WHERE p.owner_key=$1 ORDER BY p.updated_at DESC, p.id
+    `, [owner]);
+    return rows;
+  }
+
+  async read(owner: string, projectId: string, revisionId?: string) {
+    const { rows } = await this.pool.query<Summary & Omit<Revision, 'id'> & { revisionId: string; scene: unknown }>(`
+      SELECT ${projectFields}, r.id AS "revisionId", r.number, r.note, r.answer, r.created_at AS "createdAt",
+             CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.scene END AS scene
+      FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
+      WHERE p.owner_key=$1 AND p.id=$2 ORDER BY r.number
+    `, [owner, projectId, revisionId]);
+    const selected = rows.findIndex(row => row.scene !== null);
+    if (selected < 0) throw new WebError(404, 'Проект или редакция не найдены.');
+    const { id, name, updatedAt, currentId, scene } = rows[selected];
+    const revisions = rows.map(({ revisionId, number, note, answer, createdAt }) =>
+      ({ id: revisionId, number, note, answer, createdAt }));
+    return { id, name, updatedAt, currentId, revisions, revision: { ...revisions[selected], scene } };
+  }
+
+  async source(owner: string, base: Base) {
+    const { rows } = await this.pool.query<{ spec: unknown; image_ids: string[] }>(`
+      SELECT r.spec, r.image_ids FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
+      WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
+    `, [owner, base.projectId, base.revisionId]);
+    if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
+    const { spec, image_ids } = rows[0];
+    const images = image_ids.length ? (await this.pool.query<ApprovalImage>(`
+      SELECT id,name,mime,bytes FROM cad_approval3d_images
+      WHERE project_id=$1 AND id=ANY($2::uuid[]) ORDER BY array_position($2,id)
+    `, [base.projectId, image_ids])).rows : [];
+    return { spec, images };
+  }
+
+  async turn(owner: string, key: string, hash: string, prepare: () => Promise<Prepared>) {
+    // Вызов ИИ не удерживает подключение к БД. После сбоя процесса ход можно повторить
+    // за пределами пятиминутного срока генерации, старый процесс уже не сможет сохранить результат.
+    const { rows } = await this.pool.query<{ revision_id: string }>(`
+      INSERT INTO cad_approval3d_turns AS t (owner_key, request_key, request_hash) VALUES ($1,$2,$3)
+      ON CONFLICT (owner_key,request_key) DO UPDATE
+        SET revision_id=excluded.revision_id, started_at=excluded.started_at
+      WHERE t.project_id IS NULL AND t.request_hash=excluded.request_hash
+        AND t.started_at < clock_timestamp() - interval '6 minutes'
+      RETURNING revision_id
+    `, [owner, key, hash]);
+    if (!rows.length) {
+      const { rows: [prior] } = await this.pool.query<{ request_hash: string; project_id: string | null; revision_id: string }>(`
+        SELECT request_hash, project_id, revision_id FROM cad_approval3d_turns WHERE owner_key=$1 AND request_key=$2
+      `, [owner, key]);
+      if (prior && prior.request_hash !== hash) throw new WebError(409, 'Ключ повтора уже использован для другого задания.');
+      // Для незавершённого запроса клиент сохраняет ключ повтора при ответе 503.
+      if (!prior?.project_id) throw new WebError(503, 'Задание ещё выполняется. Повторите запрос позже.');
+      return this.read(owner, prior.project_id, prior.revision_id);
+    }
+    const revisionId = rows[0].revision_id;
+    try {
+      return await this.save(owner, key, revisionId, await prepare());
+    } catch (error) {
+      await this.pool.query(`
+        DELETE FROM cad_approval3d_turns WHERE owner_key=$1 AND request_key=$2 AND revision_id=$3 AND project_id IS NULL
+      `, [owner, key, revisionId]);
+      throw error;
+    }
+  }
+
+  private async save(owner: string, key: string, revisionId: string, { note, model, images, base }: Prepared) {
+    const projectId = base?.projectId ?? randomUUID();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: gate } = await client.query<{ paused: boolean }>(
+        'SELECT paused FROM web_release_gate WHERE singleton FOR SHARE',
+      );
+      if (!gate[0] || gate[0].paused) throw new WebError(503, 'Сайт обновляется. Повторите сохранение через минуту.');
+      if (base) {
+        // Записи одного проекта упорядочены даже при двух правках от одной ранней редакции.
+        const updated = await client.query(`
+          UPDATE cad_approval3d_projects SET current_id=$3, updated_at=clock_timestamp()
+          WHERE owner_key=$1 AND id=$2
+        `, [owner, projectId, revisionId]);
+        if (!updated.rowCount) throw new WebError(404, 'Проект не найден.');
+      } else {
+        await client.query(`
+          INSERT INTO cad_approval3d_projects (owner_key,id,current_id,name) VALUES ($1,$2,$3,$4)
+        `, [owner, projectId, revisionId, model.scene.name]);
+      }
+      const imageIds = [];
+      for (const { id, name, mime, bytes } of images) {
+        if (id) imageIds.push(id);
+        else {
+          const inserted = await client.query<{ id: string }>(`
+            INSERT INTO cad_approval3d_images (project_id,name,mime,bytes) VALUES ($1,$2,$3,$4) RETURNING id
+          `, [projectId, name, mime, bytes]);
+          imageIds.push(inserted.rows[0].id);
+        }
+      }
+      await client.query(`
+        INSERT INTO cad_approval3d_revisions (id,project_id,number,base_id,note,answer,spec,scene,image_ids)
+        SELECT $1,$2,COALESCE(max(number),0)+1,$3,$4,$5,$6,$7,$8 FROM cad_approval3d_revisions WHERE project_id=$2
+      `, [revisionId, projectId, base?.revisionId, note, model.answer, model.spec, model.scene, imageIds]);
+      const completed = await client.query(`
+        UPDATE cad_approval3d_turns SET project_id=$4
+        WHERE owner_key=$1 AND request_key=$2 AND revision_id=$3 AND project_id IS NULL
+      `, [owner, key, revisionId, projectId]);
+      if (!completed.rowCount) throw new WebError(409, 'Задание уже запущено повторно.');
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+    return this.read(owner, projectId, revisionId);
+  }
+}
