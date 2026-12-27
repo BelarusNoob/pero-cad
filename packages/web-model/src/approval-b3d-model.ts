@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { framePoint, multiplyRotation } from './frames.js';
+import { framePoint, multiplyRotation, unitQuaternion } from './frames.js';
 import { nativeChild, nativeContour, nativeFrame, nativeValue, readNativeApprovalModel, type NativeNode } from './native-artifact.js';
 import type { Frame, Vec3 } from './spec.js';
 
 export type Finding = { code: string; uid?: number; field?: string };
 export const limit = 32;
-type Axis = { start: Vec3; end: Vec3 };
+type Axis = { start: Vec3; end: Vec3; projection?: { index: number; linked: boolean; hole: NativeNode } };
 type Member = { node: NativeNode; parent?: number; world?: Frame; axes: Axis[] };
 const children = (n: NativeNode, key: string) => n.children.filter(c => c.name === key);
 const identifier = (id: unknown): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
@@ -19,10 +19,13 @@ const transformKeys = ['X', 'Y', 'Z', 'Rx', 'Ry', 'Rz', 'Rw'];
 // Положение физических деталей и их групп нельзя восстанавливать по умолчанию.
 const positionedTypes = new Set([1004, 1005, 2001, 2004, 3001, 4001, 4002, 4004, 10000, 10001]);
 
-function axis(hole: NativeNode, world?: Frame): Axis | undefined {
+function axis(hole: NativeNode, world: Frame | undefined, normalize: boolean): Axis | undefined {
   const start = vector(hole, ''), dir = vector(hole, 'Dir'), depth = nativeValue(hole, 'Depth');
+  const length = Math.hypot(...dir);
   if (!world || !positive(depth) || !positive(nativeValue(hole, 'Radius')) ||
-      ![...start, ...dir].every(Number.isFinite) || Math.abs(Math.hypot(...dir) - 1) > 1e-6) return;
+      ![...start, ...dir].every(Number.isFinite) || Math.abs(length - 1) > 1e-6) return;
+  // В проекции длину задаёт Depth. Строгая сверка сохраняет исходные значения Dir.
+  if (normalize) for (let i = 0; i < 3; i++) dir[i] /= length;
   const end: Vec3 = [start[0] + depth * dir[0], start[1] + depth * dir[1], start[2] + depth * dir[2]];
   const result = { start: framePoint(world, start), end: framePoint(world, end) };
   if ([...result.start, ...result.end].every(Number.isFinite)) return result;
@@ -66,14 +69,16 @@ function knownList(path: string, node: NativeNode) {
   return false;
 }
 
-export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement' = 'comparison') {
+export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement' | 'projection' = 'comparison') {
   let duplicates = 0, misplaced = 0;
   const tree = { valid: true, panels: 0 };
   function checkSection(node: NativeNode, parent = '') {
+    if (purpose === 'projection' && node.name === 'Hole' && node.children.length > 64)
+      throw new Error('Превышен предел числа полей одного отверстия B3D.');
     const path = parent + node.name.replaceAll('/', '%2F');
     // Считаем и панели без UID, которые не попадут в карту размещений.
     // Справка возможна только при однозначном составе дерева Model.
-    if (purpose === 'measurement' && (path === 'Document/Model' || parent.startsWith('Document/Model/'))) {
+    if (purpose !== 'comparison' && (path === 'Document/Model' || parent.startsWith('Document/Model/'))) {
       if (node.name === 'Obj') {
         const type = nativeValue(node, 'Type');
         if (!/^Document\/Model\/(Obj\/Objs\/)*Obj$/.test(path) || !identifier(type) ||
@@ -168,6 +173,7 @@ export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement
     else {
       try {
         const local = nativeFrame(node);
+        if (purpose === 'projection') local.rotation = unitQuaternion(local.rotation, 'Trans');
         if (parent === undefined) world = local;
         else if (outer) world = { origin: framePoint(outer, local.origin), rotation: multiplyRotation(outer.rotation, local.rotation) };
       } catch { incomplete('Trans', uid); }
@@ -226,6 +232,8 @@ export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement
     if (own.length || linked.length) summary.holeOwners++;
     summary.holes += own.length + linked.length;
     // Ограничиваем и раскрытие повторных ссылок, которое не входит в бюджет чтения узлов.
+    if (purpose === 'projection' && (summary.objects > 20_000 || summary.holes > 20_000))
+      throw new Error('Превышен предел числа объектов или осей B3D.');
     if (summary.holes > 500_000) throw new Error('В B3D слишком много размещённых отверстий.');
     // Снимок хранит диаметр и локальную ось владельца. Текст материала остаётся только во входе хеша.
     const material = nativeValue(node, 'Mat');
@@ -244,9 +252,11 @@ export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement
         summary.profiledHoles++;
         incomplete('HoleContour', uid);
       }
-      const line = axis(hole, world);
+      const line = axis(hole, world, purpose === 'projection');
       if (!line || new Set(hole.children.map(x => x.name)).size !== hole.children.length) incomplete('Hole', uid);
       else {
+        // Нумерацию задают все исходные определения, включая пропущенные.
+        if (purpose === 'projection') line.projection = { index: definitions.length - 1, linked: definitions.length > own.length, hole };
         axes.push(line);
         summary.worldAxes++;
       }

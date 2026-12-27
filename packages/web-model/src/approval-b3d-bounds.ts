@@ -11,7 +11,7 @@ type PanelSize = Size & { measured: number; total: number };
 type Geometry = { physical?: Size; panels?: PanelSize };
 type Model = ReturnType<typeof readApproval>;
 
-const groupTypes = new Set([1004, 1005, 4001, 4004]);
+export const groupTypes = new Set([1004, 1005, 4001, 4004]);
 const groupFields = ['Objs', 'JointLength', 'BazisFlags'];
 const fields = new Map<number, string[]>([
   [4002, ['Mat', 'Thick', 'TexDir', 'TexAngle', 'MtWidth', 'Contour', 'Butts', 'Cuts', 'Plastics']],
@@ -21,7 +21,7 @@ const fields = new Map<number, string[]>([
   [9000, ['Size', 'Length', 'Value', 'TextOffset', 'SignOffset', 'TextSize']],
 ]);
 const common = ['Type', 'ID', 'Name', 'Trans', 'Params', 'ArtPos', 'Des', 'Color', 'Vis'];
-const coordinate = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1_000_000;
+export const coordinate = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1_000_000;
 
 function metadata(params: NativeNode) {
   return params.value === undefined && params.children.every(section => {
@@ -37,7 +37,7 @@ function metadata(params: NativeNode) {
 
 // Неизвестная обработка, геометрия внутри метаданных или другой вид детали
 // делают непроверяемым общий габарит, даже если остальные детали прочитаны.
-function supported(node: NativeNode, type: number) {
+export function supported(node: NativeNode, type: number) {
   const allowed = groupTypes.has(type) ? groupFields : fields.get(type);
   if (!allowed || node.value !== undefined) return false;
   if (groupTypes.has(type) && !nativeChild(node, 'Objs')?.children.length) return false;
@@ -120,7 +120,7 @@ function physicalSize({ members, catalog, summary }: Model): Size | undefined {
   }
 }
 
-function positioned(node: NativeNode, world: Frame | undefined): world is Frame {
+export function positioned(node: NativeNode, world: Frame | undefined): world is Frame {
   const trans = nativeChild(node, 'Trans'), visible = nativeChild(node, 'Vis');
   return !!world && world.origin.every(coordinate) && Math.abs(Math.hypot(...world.rotation) - 1) <= 1e-6 &&
     !!trans && trans.value === undefined && trans.children.length === 7 &&

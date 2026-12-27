@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto'
-import { lstat, open } from 'node:fs/promises'
-import { isAbsolute, join, parse, resolve, sep } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { link, lstat, open, unlink } from 'node:fs/promises'
+import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { compareApprovalB3d, inspectApprovalB3d, measureApprovalGeometry } from '../../packages/web-model/src/approval-b3d.ts'
 import { prepareNative, verifyNative } from './native-capture.mjs'
@@ -184,9 +184,64 @@ export function compareChecks(file, native, sizes) {
     'Определения отверстий видны. Физическая присадка панелей и полный набор монтажных связей не подтверждены. ' + message }
 }
 
+// Публикуем только целый файл. link не заменит занятое имя, даже если его
+// успели создать во время записи. Временный файл находится на том же диске.
+async function saveAxesHtml(path, report) {
+  if (!path.toLowerCase().endsWith('.html')) throw new Error()
+  const target = await local(path, true)
+  const { makeAxesHtml } = await import('./axes-viewer.mjs')
+  const html = await makeAxesHtml(report)
+  const temp = join(dirname(target), randomUUID() + '.tmp')
+  const file = await open(temp, 'wx', 0o600)
+  try {
+    try { await file.writeFile(html) }
+    finally { await file.close() }
+    await link(temp, target)
+  } finally {
+    await unlink(temp)
+  }
+}
+
+async function axesReport(model, output) {
+  const sha256 = sha(model)
+  let projection
+  try {
+    const { projectApprovalAxes } = await import('../../packages/web-model/src/approval-b3d-axes.ts')
+    projection = projectApprovalAxes(model)
+  } catch (error) {
+    const reason = error.message?.startsWith('Превышен предел')
+      ? 'Превышен предел расчёта карты осей.'
+      : 'Не удалось рассчитать карту осей. Проверьте формат и структуру B3D.'
+    return { ...incomplete(reason), sha256 }
+  }
+  const complete = projection.coverage === 'complete'
+  const note = complete ? 'Рассчитаны пересечения осей с панелями до обработки.'
+    : 'Расчёт неполный. Проверьте охват и предупреждения.'
+  const report = { ...limits, sha256, projection, status: complete ? 'projected' : 'incomplete',
+    message: note + ' Физическая присадка и монтажные связи не подтверждены.' }
+  if (output === undefined) return report
+  if (!projection.axes.length && !projection.panels.length) {
+    return { ...report, ...incomplete('Нет данных для карты. HTML не создан.') }
+  }
+  try {
+    await saveAxesHtml(output, report)
+    return { ...report, message: report.message + ' Карта HTML сохранена.' }
+  } catch (error) {
+    const reason = error.message?.startsWith('Превышен предел')
+      ? 'Превышен предел размера карты HTML.'
+      : 'Не удалось записать HTML. Укажите абсолютный путь к новому файлу .html в существующей локальной папке. ' +
+        'Диск должен поддерживать жёсткие ссылки.'
+    return { ...report, ...incomplete(reason) }
+  }
+}
+
 export async function execute(command, ...args) {
   let message = 'Проверьте команду и количество аргументов.'
   try {
+    if (command === 'axes' && [1, 2].includes(args.length)) {
+      message = 'Проверьте локальный путь и размер B3D.'
+      return await axesReport(await bytes(args[0], '.b3d', modelLimit), args[1])
+    }
     if (command === 'inspect' && args.length === 1) {
       message = 'Проверьте локальный путь, размер и формат B3D.'
       const model = await bytes(args[0], '.b3d', modelLimit)
