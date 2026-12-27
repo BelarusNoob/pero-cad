@@ -37,15 +37,14 @@ function frame(width, height, rail) {
   rail('top', trim, height - trim, width - 2 * trim, trim)
 }
 
-function frontStyle(input, col) {
+function frontStyle(col) {
   const active = !['panel', 'open'].includes(col.type)
-  const handle = active ? col.handle ?? input.handle ?? 'none' : 'none'
-  const framed = col.type !== 'open' && (col.frame ?? input.frame)
-  const diamond = col.type !== 'open' && (col.ornament ?? input.ornament) === 'diamond'
+  const handle = active ? col.handle ?? 'none' : 'none'
+  const framed = col.type !== 'open' && col.frame
+  const diamond = col.type !== 'open' && col.ornament === 'diamond'
   const raised = framed ? relief : diamond ? 3 : 0
   const reach = {none: 0, bar: 30, knob: 28, edge: 18, inset: 3}[handle]
-  const handleAt = col.handleAt ?? input.handleAt ?? 'center'
-  return {handle, framed, diamond, raised, reach, handleAt}
+  return {handle, framed, diamond, raised, reach, handleAt: col.handleAt ?? 'center', handleCount: col.handleCount}
 }
 
 function handleParts(spec, face, style, hinge) {
@@ -65,9 +64,8 @@ function handleParts(spec, face, style, hinge) {
   else if (handleAt === 'top' || handle === 'edge') y = cy + h / 2 - offset
   const z = cz + d / 2 + (framed && (dx < trim || h / 2 - Math.abs(y - cy) < trim) ? relief : 0)
   const depth = cz + d / 2 + raised + reach - z
-  const prefix = face.motion + '.handle'
-  function piece(key, name, ox, oy, dz, width, height, thick, props) {
-    add(spec, prefix + key, name, 'handle', [x + ox - width / 2, y + oy - height / 2, z + dz],
+  function piece(key, name, ox, oy, dz, width, height, thick, props, parent = face.motion) {
+    add(spec, parent + '.handle' + key, name, 'handle', [x + ox - width / 2, y + oy - height / 2, z + dz],
       [width, height, thick], vertical ? 'y' : 'x', {motion: face.motion, role: 'handle', ...props})
   }
   if (handle === 'bar') {
@@ -77,8 +75,12 @@ function handleParts(spec, face, style, hinge) {
     }
     piece('', 'Ручка-скоба', 0, 0, depth - 10, vertical ? 10 : length, vertical ? length : 10, 10, {radius: 2})
   } else if (handle === 'knob') {
-    piece('.stem', 'Основание кнопки', 0, 0, 0, 9, 9, depth - 18)
-    piece('', 'Ручка-кнопка', 0, 0, depth - 18, 24, 24, 18, {shape: 'sphere', radius: 0})
+    const shifts = style.handleCount === 2 ? [-w / 4, w / 4] : [0]
+    for (const [index, shift] of shifts.entries()) {
+      const parent = index ? face.motion + '.second' : face.motion
+      piece('.stem', 'Основание кнопки', shift, 0, 0, 9, 9, depth - 18, {}, parent)
+      piece('', 'Ручка-кнопка', shift, 0, depth - 18, 24, 24, 18, {shape: 'sphere', radius: 0}, parent)
+    }
   } else if (handle === 'edge') {
     piece('', 'Профильная ручка', 0, 0, 0, length, 4, depth - 3)
     piece('.lip', 'Кромка ручки', 0, bottom ? 4 : -4, depth - 3, length, 12, 3)
@@ -87,17 +89,17 @@ function handleParts(spec, face, style, hinge) {
   }
 }
 
-function decorate(spec, input, face, col, motion) {
+function decorate(spec, face, col, motion) {
   const [cx, cy, cz] = face.center
   const [w, h, d] = face.size
   const z = cz + d / 2
   const group = face.motion ? {motion: face.motion} : {}
   const id = face.id.slice(0, -5)
-  const style = frontStyle(input, col)
+  const style = frontStyle(col)
   const hinge = motion?.kind === 'hinge' && motion
   if (style.framed) {
     frame(w, h, (key, x, y, width, height) => {
-      add(spec, id + '.frame.' + key, 'Рамка фасада', 'front',
+      add(spec, id + '.frame.' + key, 'Рамка фасада', face.material,
         [cx - w / 2 + x, cy - h / 2 + y, z], [width, height, relief], height > width ? 'y' : 'x', group)
     })
   }
@@ -106,7 +108,7 @@ function decorate(spec, input, face, col, motion) {
     const shift = style.handle !== 'none' && style.handle !== 'edge' && style.handleAt === 'center' && (!hinge || style.handle === 'inset')
     const a = (shift ? 0.13 : 0.23) * Math.min(w, h)
     const center = cy - (shift ? h * 0.18 : 0)
-    add(spec, id + '.diamond', 'Ромб на фасаде', 'front', [cx - a / 2, center - a / 2, z],
+    add(spec, id + '.diamond', 'Ромб на фасаде', face.material, [cx - a / 2, center - a / 2, z],
       [a, a, 3], 'x', {...group, rotation: [0, 0, Math.PI / 4]})
   }
 }
@@ -150,11 +152,11 @@ function foundation(spec, input, id, x, w, d) {
 
 // При раскрытии дальняя внутренняя кромка описывает дугу радиуса hypot(ширина, толщина).
 // Для двух встречных створок оставляем удвоенный запас на этот выход за край.
-function clearance(input, columns, widths) {
+function clearance(columns, widths) {
   return Math.max(3, ...columns.map((col, j) => {
     if (!['left', 'right', 'pair'].includes(col.type)) return 0
     const width = widths[j] / (col.type === 'pair' ? 2 : 1)
-    const thickness = 18 + frontStyle(input, col).raised
+    const thickness = 18 + frontStyle(col).raised
     if (width <= 2 * thickness) throw new Error('Проверьте ширину створки')
     return Math.ceil(thickness ** 2 / (width - thickness))
   }))
@@ -185,15 +187,25 @@ function cabinet(spec, input, id, x, w, height, depth) {
   const trim = sideFrame ? relief : 0
   const side = post + badge + trim
   const heights = split(bands, h)
+  if (input.desk?.pedestalHeight !== undefined && heights.some(height => height <= 36)) {
+    throw new Error('В desk.pedestalHeight недостаточно места для корпуса и основания тумбы')
+  }
   const cols = new Map()
   let bottom = y + h
-  const cabinets = bands.map(({columns}, i) => {
+  const cabinets = bands.map(({columns, colors, frontWood}, i) => {
     bottom -= heights[i]
     const widths = split(columns, w - 2 * side)
     const key = id + '.b' + (i + 1)
+    let front = 'front'
+    if (colors || frontWood !== undefined) {
+      front = 'front.b' + (i + 1)
+      const base = spec.materials.front
+      spec.materials[front] = {color: colors?.front ?? base.color,
+        texture: frontWood === undefined ? base.texture : frontWood ? 'wood' : 'plain'}
+    }
     return {
       id: key, origin: [x + side, bottom, 0], size: [w - 2 * side, heights[i], depth],
-      body: 'body', front: 'front', inside: 'inside', gap: clearance(input, columns, widths),
+      body: 'body', front, inside: 'inside', gap: clearance(columns, widths),
       sections: columns.map((col, j) => {
         cols.set(key + '.s' + (j + 1), col)
         return {width: widths[j], rows: [cell(col)]}
@@ -203,11 +215,11 @@ function cabinet(spec, input, id, x, w, height, depth) {
   const scene = compile({name: spec.name, size: spec.size, materials: spec.materials, cabinets})
   for (const part of scene.parts) {
     spec.parts.push({...part, radius: 1})
-    if (part.id.endsWith('.face')) decorate(spec, input, part, cols.get(part.id.replace(/\.r\d+\..*$/, '')), scene.motions.find(m => m.id === part.motion))
+    if (part.id.endsWith('.face')) decorate(spec, part, cols.get(part.id.replace(/\.r\d+\..*$/, '')), scene.motions.find(m => m.id === part.motion))
   }
   for (const motion of scene.motions) {
     if (motion.kind === 'hinge') {
-      motion.pivot[2] += frontStyle(input, cols.get(motion.id.replace(/\.r\d+(\..*)?$/, ''))).raised
+      motion.pivot[2] += frontStyle(cols.get(motion.id.replace(/\.r\d+(\..*)?$/, ''))).raised
       hingeTravel(spec, motion, x + side, w - 2 * side, input.desk)
     }
     spec.motions.push(motion)
@@ -337,6 +349,9 @@ function deskSpec(spec, input, total, raised) {
   if (height < 0 || (wall && !rail && height !== 0)) throw new Error('Проверьте высоту и толщину столешницы')
   const width = desk.pedestalWidth ?? Math.min(440, w * 0.3)
   if (desk.perpendicular) return perpendicularDesk(spec, input, height, thickness, width, raised)
+  const pedestalHeight = desk.pedestalHeight ?? height
+  const gap = height - pedestalHeight
+  if (gap !== 0 && gap < 4) throw new Error('Проверьте desk.pedestalHeight, для проставки нужен зазор от 4 мм')
   const lip = input.top === 'overhang' ? 18 : 0
   if (input.depthToFront) {
     if (desk.wing !== 'none') throw new Error('Для углового стола укажите общую глубину и замер до фасада раздельно')
@@ -361,7 +376,13 @@ function deskSpec(spec, input, total, raised) {
         front = input.frontDepth < depth ? input.frontDepth : depth - lip
         if (front + reach > spec.size[2] + 0.001) throw new Error('Проверьте глубину тумбы с ручками')
       }
-      cabinet(spec, input, side, x, width, height, front - raised)
+      const lid = gap ? 18 : 0
+      cabinet(spec, input, side, x, width, pedestalHeight - lid, front - raised)
+      if (gap) {
+        add(spec, side + '.cap', 'Крышка тумбы', 'body', [x, pedestalHeight - lid, 0], [width, lid, front], 'x')
+        add(spec, side + '.spacer', 'Проставка под столешницей', 'base',
+          [x + width * 0.18, pedestalHeight, front * 0.1], [width * 0.64, gap, front * 0.8], 'z')
+      }
     } else support(spec, input, side, x, height, depth)
   }
   const free = w - spans[0] - spans[1]
@@ -376,7 +397,7 @@ export function recipeSpec(value) {
   const input = parseRecipe(value)
   const {name, size, dimensionSources, assumptions, questions, view, top} = input
   const spec = {name, size, dimensionSources, assumptions, questions, view, materials: materials(input), parts: [], motions: []}
-  const styles = input.bands.flatMap(b => b.columns.map(c => frontStyle(input, c)))
+  const styles = input.bands.flatMap(b => b.columns.map(frontStyle))
   const raised = Math.max(0, ...styles.map(style => style.raised))
   const total = Math.max(0, ...styles.map(style => style.raised + style.reach))
   if (input.kind === 'desk') {
@@ -404,7 +425,7 @@ export function recipeSpec(value) {
   }
   const target = input.depthToFront ? size[2] : input.frontDepth
   if (target !== undefined) {
-    const faces = spec.parts.filter(p => p.material === 'front')
+    const faces = spec.parts.filter(p => p.material === 'front' || p.material.startsWith('front.b'))
     const plane = Math.max(...faces.map(p => p.center[2] + p.size[2] / 2))
     if (Math.abs(plane - target) > 0.001) throw new Error('Проверьте глубину до фасада')
   }

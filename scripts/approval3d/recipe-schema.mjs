@@ -3,12 +3,14 @@ import { z } from 'zod'
 const number = z.number().finite()
 const length = number.positive()
 const text = z.string().trim().min(1)
+const color = z.string().regex(/^#[0-9a-f]{6}$/i)
 const finish = z.enum(['body', 'front', 'top', 'base', 'inside', 'handle'])
 const source = z.enum(['confirmed', 'calculated', 'assumed'])
 const ornament = z.enum(['diamond', 'none']).optional()
 const style = {
   ornament,
   handle: z.enum(['none', 'knob', 'bar', 'edge', 'inset']).optional(),
+  handleCount: number.int().min(1).max(2).optional(),
   handleAt: z.enum(['top', 'center', 'bottom']).optional(),
   frame: z.boolean().optional()
 }
@@ -21,7 +23,12 @@ const column = z.object({
   .refine(c => c.type !== 'panel' || (c.count ?? 1) === 1, {path: ['count']})
   .refine(c => !['panel', 'open'].includes(c.type) || (c.handle ?? 'none') === 'none', {path: ['handle']})
   .refine(c => c.type !== 'open' || c.ornament !== 'diamond', {path: ['ornament']})
-const band = z.object({weight: length.default(1), columns: z.array(column).min(1).max(100)}).strict()
+  .refine(c => c.handleCount === undefined || c.type === 'drawers', {path: ['handleCount']})
+const band = z.object({
+  weight: length.default(1), columns: z.array(column).min(1).max(100),
+  colors: z.object({front: color}).strict().optional(), frontWood: z.boolean().optional(),
+  ...style
+}).strict()
 const desk = z.object({
   pedestal: z.enum(['left', 'right', 'both', 'none']).default('none'),
   pedestalWidth: length.optional(), topDepth: length.optional(), thickness: length.optional(),
@@ -35,7 +42,7 @@ const desk = z.object({
 const recipe = z.object({
   name: text, kind: z.enum(['case', 'desk']), size: z.tuple([length, length, length]),
   depthToBody: z.boolean().optional(), depthToFront: z.boolean().optional(), frontDepth: length.optional(),
-  colors: z.record(finish, z.string().regex(/^#[0-9a-f]{6}$/i)).default({}),
+  colors: z.record(finish, color).default({}),
   wood: z.array(finish).default([]),
   base: z.enum(['none', 'plinth', 'feet', 'tapered']).default('none'),
   baseHeight: number.nonnegative().optional(),
@@ -70,8 +77,10 @@ export function parseRecipe(value) {
     if (input.frontDepth || input.depthToFront || input.depthToBody) {
       throw new Error('Укажите общий габарит в size и ширину перпендикулярной тумбы до фасада в desk.pedestalWidth')
     }
-  } else if (desk?.pedestalHeight !== undefined || desk?.topInset !== undefined) {
-    throw new Error('desk.pedestalHeight и desk.topInset применимы только при desk.perpendicular = true')
+  } else if (desk?.topInset !== undefined) {
+    throw new Error('desk.topInset применим только при desk.perpendicular = true')
+  } else if (desk?.pedestalHeight !== undefined && (desk.pedestal === 'none' || desk.wing !== 'none')) {
+    throw new Error('Для desk.pedestalHeight нужна тумба и прямая столешница без крыла')
   }
   if (desk?.pedestal === 'both' && desk.support !== 'none') {
     throw new Error('Для отдельной опоры (desk.support) нужна свободная сторона стола. При двух тумбах (desk.pedestal = both) укажите desk.support = none')
@@ -97,5 +106,22 @@ export function parseRecipe(value) {
   }
   if (moves * copies > 32) throw new Error('Для просмотра допускается до 32 движений')
   if (parts * copies > 512) throw new Error('Для просмотра допускается до 512 деталей')
+  // Разрешаем наследование один раз, до расчёта глубины, зазоров и открывания.
+  const hasDrawers = band => band.columns.some(c => c.type === 'drawers')
+  if (input.handleCount !== undefined && !bands.some(hasDrawers)) throw new Error('Для handleCount нужны ящики')
+  for (const [i, band] of bands.entries()) {
+    if (band.handleCount !== undefined && !hasDrawers(band)) throw new Error('Для bands.' + i + '.handleCount нужны ящики')
+    for (const col of band.columns) {
+      if (col.type === 'open') continue
+      col.frame ??= band.frame ?? input.frame
+      col.ornament ??= band.ornament ?? input.ornament
+      if (col.type === 'panel') continue
+      col.handle ??= band.handle ?? input.handle
+      col.handleAt ??= band.handleAt ?? input.handleAt
+      if (col.type !== 'drawers') continue
+      col.handleCount ??= band.handleCount ?? input.handleCount
+      if (col.handleCount === 2 && col.handle !== 'knob') throw new Error('Для handleCount = 2 выберите ручки-кнопки knob')
+    }
+  }
   return input
 }

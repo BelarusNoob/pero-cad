@@ -30,6 +30,8 @@ function build(first: unknown, correction: unknown, instruction = 'Стол по
 
 test.each([
   ['размеры поперечной тумбы при крыле', mixed, fixed],
+  ['отступ столешницы у неповёрнутой тумбы', { ...mixed, desk: { ...wing, topInset: 52 } }, fixed],
+  ['высота тумбы без самой тумбы', { ...mixed, desk: { pedestal: 'none', pedestalHeight: 605 } }, fixed],
   ['лишний контур у поперечной тумбы', { ...mixed, desk: { ...across, wing: 'left' } }, { desk: wing, top: 'overhang' }],
   ['тумба шире крыла', { ...mixed, desk: { ...wing, wingWidth: 390 } }, fixed],
   ['глубина основной части равна габариту при наличии крыла', { ...mixed, desk: { ...wing, topDepth: mixed.size[2] } }, fixed],
@@ -57,6 +59,14 @@ test('при повторной полной глубине вместо глу�
   const { calls, result } = build({ ...mixed, desk }, { ...desk, top: 'flush' });
   await expect(result).rejects.toMatchObject({ statusCode: 502, message: expect.stringMatching(/столешниц/iu) });
   expect(calls).toHaveLength(2);
+});
+
+test('прямая тумба с собственной высотой не требует коррекции или поворота', async () => {
+  const { calls, result } = build({ ...mixed, desk: { pedestal: 'right', support: 'panel', pedestalHeight: 610 } }, fixed);
+  const { scene } = await result;
+  expect(calls).toHaveLength(1);
+  expect(scene.parts.some(p => p.id === 'right.cap')).toBe(true);
+  expect(scene.parts.some(p => p.id.endsWith('.lid'))).toBe(false);
 });
 
 test.each([fixed, { desk: wing, top: 'overhang' }])(

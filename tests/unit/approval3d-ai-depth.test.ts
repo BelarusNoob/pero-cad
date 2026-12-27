@@ -3,11 +3,11 @@ import { generateApproval } from '../../apps/api/src/web/approval3d-ai.js';
 
 afterEach(() => { vi.unstubAllEnvs(); });
 
-function buildDesk(instruction: string, perpendicular = false) {
+function buildDesk(instruction: string, perpendicular = false, dimensions: Record<string, unknown> = {}) {
   vi.stubEnv('PERO_CONSTRUCTION_INDEX', '');
   const observation = {
     kind: 'desk', name: 'Письменный стол', size: [1500, 750, 650],
-    desk: { pedestal: 'left', support: 'panel', perpendicular },
+    desk: { pedestal: 'left', support: 'panel', perpendicular, ...dimensions },
     bands: [{ columns: [{ type: 'drawers', count: 3 }] }],
   };
   return generateApproval({
@@ -60,11 +60,25 @@ test.each([
   await expect(buildDesk(instruction, true)).rejects.toMatchObject({ statusCode: 502 });
 });
 
-test('у обычного стола отдельные высота тумбы и глубина столешницы остаются предположениями', async () => {
-  const { scene, answer } = await buildDesk('Стол. Высота тумбы 615 мм. Глубина столешницы 520 мм');
+test('замер высоты обычной тумбы приоритетнее оценки, об отдельной глубине столешницы предупреждаем', async () => {
+  const { scene, answer } = await buildDesk('Стол. Высота тумбы 615 мм. Глубина столешницы 520 мм', false,
+    { pedestalHeight: 545 });
   expect(scene.size).toEqual([1500, 750, 650]);
-  expect(answer).toMatch(/тумбы.*615 мм/iu);
+  const cap = scene.parts.find(p => p.id === 'left.cap')!;
+  expect(cap.center[1] + cap.size[1] / 2).toBe(615);
+  expect(answer).not.toMatch(/тумбы.*615 мм/iu);
   expect(answer).toMatch(/столешницы.*520 мм/iu);
+});
+
+test.each([717, 718, 719, 725])('не подменяем несовместимый замер тумбы %i мм более подходящим', async height => {
+  await expect(buildDesk('Стол высотой 750 мм. Высота тумбы ' + height + ' мм', false, { thickness: 30 }))
+    .rejects.toMatchObject({ statusCode: 502 });
+});
+
+test('при крыле отдельную высоту обычной тумбы оставляем в предупреждениях', async () => {
+  const { answer } = await buildDesk('Стол с левым крылом. Высота тумбы 600 мм', false,
+    { wing: 'left', wingWidth: 515, topDepth: 430 });
+  expect(answer).toMatch(/тумбы.*600 мм/iu);
 });
 
 test.each([
@@ -92,7 +106,7 @@ test.each([
   'Стол шириной 1600 мм с тумбой шириной 38 см, глубиной 530 мм и высотой 600 мм. Высота стола 740 мм, глубина стола 680 мм',
   'Стол 1600×740×680 мм. Тумба 380×530×600 мм (Ш × Г × В)',
   'Стол. Ширина тумбы 380 мм, глубина тумбы 530 мм, высота тумбы 600 мм. Габариты стола 1600×740×680 мм',
-])('тумба получает свою ширину, а про её зависимые размеры есть предупреждение в «%s»', async instruction => {
+])('тумба получает свои ширину и высоту, о глубине есть предупреждение в «%s»', async instruction => {
   const { scene, spec, answer } = await buildDesk(instruction);
   expect(scene.size).toEqual([1600, 740, 680]);
   expect(spec.confirmedOverallDepth).toBe(680);
@@ -100,7 +114,9 @@ test.each([
   const side = scene.parts.find(part => part.id === 'left.b1.right')!;
   expect(side.center[0] + side.size[0] / 2).toBe(380);
   expect(answer).toMatch(/тумб.*глубин\p{L}* 530 мм/iu);
-  expect(answer).toMatch(/тумб.*высот\p{L}* 600 мм/iu);
+  expect(answer).not.toMatch(/тумб.*высот\p{L}* 600 мм/iu);
+  const cap = scene.parts.find(part => part.id === 'left.cap')!;
+  expect(cap.center[1] + cap.size[1] / 2).toBe(600);
 });
 
 test.each([

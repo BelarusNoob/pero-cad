@@ -42,7 +42,7 @@ function exactKeys(value: unknown, keys: string[]): value is Record<string, unkn
 }
 
 export const observationKeys = [
-  'name', 'kind', 'size', 'colors', 'wood', 'base', 'baseHeight', 'top', 'handle', 'handleAt', 'frame', 'sideFrame',
+  'name', 'kind', 'size', 'colors', 'wood', 'base', 'baseHeight', 'top', 'handle', 'handleCount', 'handleAt', 'frame', 'sideFrame',
   'ornament', 'sideOrnament', 'cornerOrnament', 'bands', 'desk', 'view', 'assumptions', 'questions',
 ] as const;
 const recipeFields = new Set([
@@ -68,8 +68,11 @@ function conflictingDesk(value: Record<string, unknown>, desk: Record<string, un
     case 'worktop_mismatch':
       return (desk.wing === 'left' || desk.wing === 'right') && Array.isArray(value.size)
         && typeof desk.topDepth === 'number' && desk.topDepth === value.size[2];
-    case 'desk.pedestalHeight и desk.topInset применимы только при desk.perpendicular = true':
-      return !desk.perpendicular && (desk.pedestalHeight !== undefined || desk.topInset !== undefined);
+    case 'desk.topInset применим только при desk.perpendicular = true':
+      return !desk.perpendicular && desk.topInset !== undefined;
+    case 'Для desk.pedestalHeight нужна тумба и прямая столешница без крыла':
+      return !desk.perpendicular && desk.pedestalHeight !== undefined
+        && (!desk.pedestal || desk.pedestal === 'none' || desk.wing === 'left' || desk.wing === 'right');
     case 'Для перпендикулярной тумбы нужна прямая столешница без скосов, top = flush и desk.wing = none':
       return desk.perpendicular === true && (desk.wing === 'left' || desk.wing === 'right'
         || !!desk.wingWidth || !!desk.bevel || !!desk.outerBevel || (value.top !== undefined && value.top !== 'flush'));
@@ -90,6 +93,7 @@ const deskPrompt = [
   'Пример синтаксиса для другого стола без тумбы. Не копируй значения.',
   '{"top":"flush","pedestal":"none","wing":"none","support":"legs","rail":false}',
   'У Г-образного верха wing задаёт сторону крыла, wingWidth его ширину, topDepth глубину основной части без выступа крыла. Она должна быть меньше полной глубины. Если тумба под крылом, проверь, что она помещается по ширине. Исключи pedestalHeight и topInset.',
+  'Под прямым верхом у обычной тумбы допустима своя высота pedestalHeight. Пропусти topInset.',
   'При прямом верхе над поперечной тумбой фасады обращены к сидящему. Тогда perpendicular=true, wing="none", top="flush", одна тумба, напротив опора. Без wingWidth и скосов.',
   'Здесь pedestalWidth измеряй поперёк тумбы до фасада без ручек. Длина вдоль тумбы равна полной глубине стола. pedestalHeight от пола до крышки, topInset от наружного края тумбы до края плиты. topDepth — глубина прямого верха, меньше полной глубины стола.',
 ].join('\n');

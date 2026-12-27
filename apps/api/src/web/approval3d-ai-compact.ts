@@ -14,12 +14,14 @@ export const compactInstructions = [
   'Сравни расстояния между швами. bands — полосы сверху вниз с weight по высоте. В каждой columns слева направо с weight по ширине. Равные доли имеют weight 1. Разные высоты фасадов задай отдельными полосами.',
   'У каждой зоны type. Для drawers count равен числу ящиков один над другим. Для open count равен числу открытых проёмов, один пустой проём имеет count 1. left и right — дверь с петлями на указанной стороне, pair — две створки. Только у дверей count означает число полок за ними. panel — один неподвижный щит.',
   'handle (none нет ручки, knob кнопка, bar скоба, edge захват за кромку, inset врезная). handleAt top у верхнего края фасада, center на середине высоты, bottom у нижнего края. Для edge выбирай top или bottom. frame и sideFrame равны true только при видимой наружной рамке на фасадах и боковинах соответственно. Простая кромка или шов рамкой не считаются.',
-  'Для ornament (фасады), sideOrnament (боковины) и cornerOrnament (угловые стойки) значения diamond (ромбы) или none. В зоне можно переопределить handle, handleAt, frame, ornament.',
+  'Для ornament (фасады), sideOrnament (боковины) и cornerOrnament (угловые стойки) значения diamond (ромбы) или none.',
+  'В полосе и секции можно переопределить handle, handleAt, frame, ornament. handleCount — число видимых ручек на одном ящике, 1 или 2 (две только у knob).',
+  'Для разных фасадов по полосам задай в каждой полосе colors с одним ключом front и frontWood (true дерево, false гладкая поверхность).',
   'base (none, plinth цоколь, feet ножки, tapered суженные ножки), baseHeight в мм, top (flush вровень, overhang свес, none).',
   'Объект desk добавь только при kind="desk". Стороны укажи глазами сидящего. Только внутри desk задай pedestal (тумба left, right, both, none), wing (крыло столешницы left, right, none), support (none без опоры, panel плита, legs ножки, metal рама, splayed наклонные металлические стойки от узла вверх и вниз), rail (царга true или false).',
   'support относится к стороне без тумбы. При двух тумбах (pedestal="both") ставь support="none". При обычной тумбе, если отдельная опора не видна и не указана, ставь support="none".',
   'В bands опиши одну тумбу, columns слева направо, глядя прямо на тумбу. Без тумбы bands=[]. Свободное место для ног и стула оставь вне bands. Все размеры стола кроме size пиши внутри desk в мм, включая ширину тумбы pedestalWidth и толщину столешницы thickness.',
-  'Только для Г-образной столешницы задай сторону wing, ширину крыла wingWidth, глубину основной части topDepth и скосы bevel (внутри), outerBevel (снаружи) в мм. Без скоса 0, со скосом оцени длину числом.',
+  'Под прямой столешницей можно задать pedestalHeight — высоту тумбы от пола. Для Г-образной вместо этого задай сторону wing, ширину крыла wingWidth, глубину основной части topDepth и скосы bevel (внутри), outerBevel (снаружи) в мм. Без скоса 0, со скосом оцени длину числом.',
   'Если поперёк прямой столешницы стоит тумба на всю глубину изделия, фасадами к сидящему, задай desk.perpendicular=true, wing="none", top="flush". Одна тумба left или right, напротив обязательна опора. Исключи wingWidth и скосы.',
   'Только в этом случае ящики выдвигаются по X, pedestalWidth по X до фасада без ручек, pedestalHeight от пола до верха тумбы, topInset отступ столешницы по X от внешнего края тумбы. Глубина столешницы topDepth меньше полной глубины size.',
   'colors — объект с цветами #RRGGBB по ключам body, front, top, inside, handle, base. Сохрани контрасты. wood — массив ключей colors с древесной фактурой. Одна строка на один ключ, например ["inside","front"]. Без дерева []. Никогда не объединяй ключи в строку. Породу, цвет и направление волокон в wood не записывай.',
@@ -93,7 +95,9 @@ export function compactSpec(value: unknown, instruction: string, sizes: Envelope
       Object.assign(spec, { view: { azimuth: across.pedestal === 'left' ? 0.7 : -0.7, elevation: 0.31 } });
   }
   const tint = frontColor(instruction);
-  if (tint && spec.materials?.front) spec.materials.front.color = tint;
+  if (tint) for (const [key, material] of Object.entries(spec.materials ?? {})) {
+    if (/^front(?:\.b\d+)?$/u.test(key)) material.color = tint;
+  }
   const hidden = 'motions' in spec && Array.isArray(spec.motions) && spec.motions.length > 0;
   if (hidden && !spec.assumptions?.some(text => /наполнен|полк|полок|короб|за двер/iu.test(text)))
     (spec.assumptions ??= []).push('Внутреннее наполнение предложено для согласования.');
@@ -227,6 +231,18 @@ function checkWorktop(scene: ApprovalScene, text: string) {
 
 // Просьба «дверь без ручки» относится к створке, даже если на соседних ящиках стоят скобы.
 function checkAttachedHandles(scene: ApprovalScene, text: string) {
+  // «По две ручки на каждом ящике» нельзя проверять по сумме на всём изделии.
+  const perDrawer = /(на\s+каждом\s+ящике\s+(?:по\s+)?|ящик\p{L}*\s+с\s+|по\s+)(одна|одной|две|двумя|[12])\s+(ручк\p{L}*(?:[- ]кнопк\p{L}*)?)(\s+на\s+каждом(?:\s+ящике)?)?/gu;
+  text = text.replace(perDrawer, (match, subject: string, count: string, handle: string, each?: string) => {
+    if (subject.startsWith('по') && !each?.endsWith('ящике')) return match;
+    if (subject.startsWith('ящик') && !each) return match;
+    for (const motion of scene.motions.filter(m => m.kind === 'slide')) {
+      const handles = scene.parts.filter(p => p.motion === motion.id && p.role === 'handle' && p.id.endsWith('.handle'));
+      if (handles.length !== numeral(count) || (handle.includes('кнопк') && handles.some(p => !p.name.includes('кнопка'))))
+        throw new Error('features_mismatch');
+    }
+    return 'ящики';
+  });
   // В «убери ручки у ящиков» действие относится к ручкам. Проверяем его на каждом названном фасаде.
   const command = /(?<!\p{L})(убери|убрать|удали|удалить|добавь|добавить)\s+(?:все\s+)?(ручки(?:[- ](?:скобы|кнопки))?)\s+(?:на|у|с)\s+(?:всех?\s+)?(ящики|ящиков|двери|дверей|дверцы|дверок|створки|створок)(?!\p{L})/gu;
   text = text.replace(command, (_, action: string, handles: string, subject: string) =>

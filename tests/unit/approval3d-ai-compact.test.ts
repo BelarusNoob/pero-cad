@@ -565,6 +565,32 @@ test.each(['Цвет всех фасадов #123abc', 'Перекрась фа�
   expect(scene.materials.body.color).toBe('#a5b287');
 });
 
+test('общая перекраска охватывает все полосы с сохранением их фактуры и кнопок', async () => {
+  const value = { ...recipe, handle: 'knob', handleCount: 2, bands: [
+    { columns: [{ type: 'drawers', count: 2 }], colors: { front: '#324567' }, frontWood: false, frame: true },
+    { columns: [{ type: 'drawers' }], colors: { front: '#876543' }, handleCount: 1, frontWood: true },
+  ] };
+  const run = (instruction: string) => generateApproval({ instruction, images, signal, invoke: async () => reply(value) });
+  const initial = await run('Три ящика. Всего пять ручек-кнопок');
+  const updated = await run('Цвет всех фасадов #112233');
+  for (const [material, color, texture] of [['front.b1', '#324567', 'plain'], ['front.b2', '#876543', 'wood']]) {
+    expect(initial.scene.materials[material]).toMatchObject({ color, texture });
+    expect(updated.scene.materials[material]).toMatchObject({ color: '#112233', texture });
+  }
+  const knobs = (scene: typeof updated.scene) => scene.parts.filter(p => p.id.endsWith('.handle'));
+  expect(knobs(updated.scene)).toHaveLength(5);
+  expect(knobs(updated.scene)).toEqual(knobs(initial.scene));
+});
+
+test.each(['На каждом ящике по две ручки-кнопки', 'Три ящика с двумя ручками-кнопками на каждом',
+  'По две ручки-кнопки на каждом ящике'])(
+  'число кнопок в просьбе «%s» относится к одному ящику', async instruction => {
+    const run = (handleCount: number) => generateApproval({ instruction, images, signal, invoke: async () =>
+      reply({ ...recipe, handle: 'knob', handleCount }) });
+    expect((await run(2)).scene.motions).toHaveLength(3);
+    await expect(run(1)).rejects.toMatchObject({ statusCode: 502 });
+  });
+
 test.each(['фактуру оставь как есть', 'текстуру сохрани', 'материал не меняй'])(
   'при просьбе «%s» проверяем заданный код цвета независимо от порядка слов', async note => {
     const { spec, scene } = await generateApproval({ instruction: 'По фото', images, signal, invoke: async () => reply(recipe) });
@@ -649,11 +675,14 @@ test('пример синтаксиса из запроса проходит п�
   const prompt = (calls[0].messages[0] as { content: string }).content;
   const keys = prompt.match(/в корне допустимы только ключи ([\w, ]+)\./iu)?.[1].split(', ');
   expect(keys?.sort()).toEqual([
-    'name', 'kind', 'size', 'bands', 'colors', 'wood', 'base', 'baseHeight', 'top', 'handle', 'handleAt',
+    'name', 'kind', 'size', 'bands', 'colors', 'wood', 'base', 'baseHeight', 'top', 'handle', 'handleCount', 'handleAt',
     'frame', 'sideFrame', 'ornament', 'sideOrnament', 'cornerOrnament', 'desk', 'view', 'assumptions', 'questions',
   ].sort());
   expect(prompt).toMatch(/значен.*не.*ключ/iu);
   expect(prompt).toMatch(/ornament.*diamond/iu);
+  expect(prompt).toMatch(/полос.*colors.*front.*frontWood/iu);
+  expect(prompt).toMatch(/handleCount.*ящик.*2.*knob/iu);
+  expect(prompt).toMatch(/прям.*pedestalHeight.*тумб/iu);
   expect(prompt).toMatch(/только внутри desk.*wing.*support/iu);
   expect(prompt).toMatch(/assumptions.*скрыт.*опор/iu);
   expect(prompt).toMatch(/questions.*одним.*подтверд/iu);

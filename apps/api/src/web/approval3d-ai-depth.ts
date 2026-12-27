@@ -30,13 +30,14 @@ function withOverallDimensions(text: string) {
     '$1 изделия ');
 }
 
-// Только у поперечной тумбы высота и глубина столешницы независимы от габарита стола.
+// Высота тумбы задаётся отдельно под прямой столешницей. Её глубина независима только у поперечной конструкции.
 export function applyDeskMeasurements(value: unknown, instruction: string) {
   if (!value || typeof value !== 'object' || !('kind' in value) || value.kind !== 'desk'
       || !('desk' in value) || !value.desk || typeof value.desk !== 'object') return value;
   const desk = value.desk;
   const warnings: string[] = [];
   const perpendicular = 'perpendicular' in desk && desk.perpendicular === true;
+  const straight = !('wing' in desk) || desk.wing === 'none';
   const measured: Partial<Record<'pedestalWidth' | 'pedestalHeight' | 'topDepth', number>> = {};
   for (const [, prefix, owner, measurements] of withOverallDimensions(instruction).matchAll(partDimensions)) {
     const name = parts[owner.toLowerCase()];
@@ -56,7 +57,7 @@ export function applyDeskMeasurements(value: unknown, instruction: string) {
       }
       if (name === 'тумбы') {
         apply('width', 'pedestalWidth');
-        if (perpendicular) apply('height', 'pedestalHeight');
+        if (straight) apply('height', 'pedestalHeight');
       }
       if (perpendicular && name === 'столешницы') apply('depth', 'topDepth');
       if (sizes.width) missing.push('ширина ' + sizes.width + ' мм');

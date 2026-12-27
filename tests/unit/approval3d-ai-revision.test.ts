@@ -265,8 +265,14 @@ test.each([
   expect(next.scene.materials[diamond.material]).toMatchObject({ color, texture: 'wood' });
 });
 
-test('правка общей глубины сохраняет предупреждение о неприменённых замерах тумбы', async () => {
-  const model = await create(desk, 'Стол с тумбой шириной 380 мм, глубиной 530 мм и высотой 600 мм');
+test('правка общей глубины сохраняет высоту тумбы и предупреждение о её отдельной глубине', async () => {
+  const model = await create(desk, 'Стол 1580×760×690 мм с тумбой шириной 380 мм, глубиной 530 мм и высотой 600 мм');
   const next = await edit(model, 'Глубина 750 мм');
-  expect(next.answer).toMatch(/тумбы не применены отдельные замеры .*530 мм.*600 мм/u);
+  expect(next.scene.size).toEqual([1580, 760, 750]);
+  expect(next.spec.confirmedOverallDepth).toBe(750);
+  const cap = next.scene.parts.find(p => p.id === 'right.cap')!;
+  expect(cap.center[1] + cap.size[1] / 2).toBe(600);
+  expect(cap.size[0]).toBe(380);
+  expect(next.answer).toMatch(/тумбы не применены отдельные замеры .*530 мм/u);
+  expect(next.answer).not.toMatch(/тумбы не применены отдельные замеры .*600 мм/u);
 });
