@@ -4,6 +4,7 @@ import { ArrowUp, Box, FileJson, History, ImagePlus, LoaderCircle, MessageSquare
 import { ApiError, errorText } from './api';
 import { listModels, makeTurn, photoTypes, readModel, sendTurn } from './approval3d-api';
 import type { PhotoModel, PhotoRequirements } from './approval3d-api';
+import { Approval3dEngineering } from './Approval3dEngineering';
 import { Approval3dParameters, changedParameters } from './Approval3dParameters';
 import { Dialog } from './Dialog';
 import { Approval3dShare } from './Approval3dShare';
@@ -153,7 +154,9 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   return <main className="photo-workspace" aria-label="Мебель по фото" data-pane={pane}
     onDragOver={event => event.preventDefault()} onDrop={event => {
       event.preventDefault();
-      if (!spec) add(Array.from(event.dataTransfer.files));
+      if (!spec && event.target instanceof Node && event.currentTarget.contains(event.target)) {
+        add(Array.from(event.dataTransfer.files));
+      }
     }}>
     <div className="photo-bar">
       <h1>Мебель по фото</h1>
@@ -181,6 +184,8 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
       <aside className="photo-chat" aria-label="Чат по изделию">
         <div className="photo-chat-header">
           <h2><MessageSquare size={18} />{project ? 'Обсуждение' : 'Задание'}</h2>
+          {project && <Approval3dEngineering key={project.id + project.revision.id} project={project} hasChanges={ready}
+            disabled={pending} onExpired={onExpired} />}
           <Approval3dParameters revision={revision} value={requirements} disabled={pending} onApply={setRequirements} />
         </div>
         <div className="photo-log scrollable" ref={chat} role="log">
