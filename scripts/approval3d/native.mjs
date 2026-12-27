@@ -3,7 +3,7 @@ import { link, lstat, open, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { compareApprovalB3d, inspectApprovalB3d, measureApprovalGeometry } from '../../packages/web-model/src/approval-b3d.ts'
-import { prepareNative, verifyNative } from './native-capture.mjs'
+import { prepareNative, verifyNative, verifyNativeAxes } from './native-capture.mjs'
 
 const sha = data => createHash('sha256').update(data).digest('hex')
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value)
@@ -128,8 +128,9 @@ const fields = {
   holes: 'определений отверстий', holeOwners: 'владельцев отверстий',
 }
 
-function crossCheck(file, native) {
+function crossCheck(file, native, selected) {
   for (const [side, title] of [['before', 'эталона'], ['after', 'новой модели']]) {
+    if (selected && side !== selected) continue
     for (const [key, name] of Object.entries(fields)) {
       const count = file[side]?.[key]
       if (!Number.isSafeInteger(count) || count < 0 || count !== native[side]?.[key]) {
@@ -219,10 +220,58 @@ async function axesReport(model, output) {
     : 'Расчёт неполный. Проверьте охват и предупреждения.'
   const report = { ...limits, sha256, projection, status: complete ? 'projected' : 'incomplete',
     message: note + ' Физическая присадка и монтажные связи не подтверждены.' }
-  if (output === undefined) return report
-  if (!projection.axes.length && !projection.panels.length) {
-    return { ...report, ...incomplete('Нет данных для карты. HTML не создан.') }
+  return publishAxes(report, output)
+}
+
+async function nativeAxesReport(options, file, sizes, side, output) {
+  const stage = side === 'reference' ? 'before' : 'after'
+  const records = await verifyNativeAxes(options)
+  const native = records.comparison
+  // В каждом снимке inspect отмечает неверный тип значения IsFastener
+  // одной проблемой на весь снимок. Список findings ограничен и может быть усечён.
+  const flagIssues = [native.before, native.after].filter(summary => summary.invalidFastenerFlags > 0).length
+  if (native.issues !== flagIssues) return incomplete('Обязательные сведения в снимках БАЗИСа неполны или противоречивы.')
+  try {
+    const { assertNativeFramesRightHanded } = await import('../../packages/web-model/src/approval-b3d-axes-native.ts')
+    assertNativeFramesRightHanded(stage === 'before' ? records.after : records.before)
+  } catch {
+    return incomplete('Не подтверждена правая система координат в снимке второй копии БАЗИСа.')
   }
+  const mismatch = crossCheck(file, native, stage)
+  if (mismatch) return incomplete(mismatch)
+  const comparison = compareChecks(file, native, sizes).status
+  const model = options[side]
+  let projection
+  try {
+    const { projectNativeApprovalAxes } = await import('../../packages/web-model/src/approval-b3d-axes.ts')
+    const result = projectNativeApprovalAxes(model, records[stage], native.identity[stage])
+    const nativeSource = { side, original: result.original, confirmedGroups: result.confirmedGroups, comparison }
+    projection = { ...result.projection, nativeSource }
+    if (Buffer.byteLength(JSON.stringify(projection)) > 8 * 1024 * 1024) {
+      return incomplete('Превышен предел размера карты осей.')
+    }
+  } catch (error) {
+    return incomplete(error.message?.startsWith('Превышен предел')
+      ? 'Превышен предел расчёта карты осей.'
+      : 'Не удалось подтвердить состав, положения, контуры и оси выбранного файла по его снимку БАЗИСа.')
+  }
+  const pair = { matched: 'Проверенные поля пары совпали с учётом задания.',
+    incomplete: 'Сверка пары неполна.', different: 'В ходе сверки пары обнаружены расхождения.' }
+  const message = [side === 'reference' ? 'Карта эталона.' : 'Карта новой модели.',
+    'Число положений групп, дополненных по снимку БАЗИСа, равно ' + projection.nativeSource.confirmedGroups + '.',
+    pair[comparison], !sizes && 'Габариты по заданию не проверены.',
+    flagIssues && 'Признак фурнитуры недостоверен.',
+    'Расчёт неполный. Физическая присадка и монтажные связи не подтверждены.'].filter(Boolean).join(' ')
+  return publishAxes({ ...incomplete(message), sha256: sha(model), projection }, output)
+}
+
+async function publishAxes(report, output) {
+  const { projection } = report
+  const failure = reason => projection.nativeSource ? incomplete(reason) : { ...report, ...incomplete(reason) }
+  if (!projection.axes.length && !projection.panels.length && (projection.nativeSource || output !== undefined)) {
+    return failure('Нет данных для карты. HTML не создан.')
+  }
+  if (output === undefined) return report
   try {
     await saveAxesHtml(output, report)
     return { ...report, message: report.message + ' Карта HTML сохранена.' }
@@ -231,7 +280,7 @@ async function axesReport(model, output) {
       ? 'Превышен предел размера карты HTML.'
       : 'Не удалось записать HTML. Укажите абсолютный путь к новому файлу .html в существующей локальной папке. ' +
         'Диск должен поддерживать жёсткие ссылки.'
-    return { ...report, ...incomplete(reason) }
+    return failure(reason)
   }
 }
 
@@ -252,10 +301,14 @@ export async function execute(command, ...args) {
       return { ...limits, status: 'inspected', sha256: sha(model), summary, measuredDimensions, panelDimensions,
         message: 'Прочитан паспорт файла. ' + note + info + ' Повторное открытие в БАЗИСе не проверялось.' }
     }
-    if (!(command === 'prepare' && args.length === 4 || command === 'compare' && [3, 5].includes(args.length))) {
+    const [jobPath, referencePath, candidatePath, folder, manifestSha256, side, output] = args
+    if (command === 'axes-native') {
+      if (![6, 7].includes(args.length) || !['reference', 'candidate'].includes(side) || !folder || !digest(manifestSha256)) {
+        return incomplete('Укажите задание, оба B3D, папку пакета, SHA-256 манифеста и сторону reference или candidate.')
+      }
+    } else if (!(command === 'prepare' && args.length === 4 || command === 'compare' && [3, 5].includes(args.length))) {
       return incomplete(message)
     }
-    const [jobPath, referencePath, candidatePath, folder, manifestSha256] = args
     message = 'Проверьте подтверждение эталона, размеры, идентификаторы редакции и решения, параметры замены в задании.'
     const { revisionId, decisionId, material, referenceSha256, dimensions: expected } = await job(jobPath)
     message = 'Проверьте локальный путь, размер и формат эталона B3D.'
@@ -280,6 +333,10 @@ export async function execute(command, ...args) {
         return { ...result, status: 'incomplete',
           message: result.message + ' Не удалось создать пакет. Укажите абсолютный путь к новой папке на локальном диске.' }
       }
+    }
+    if (command === 'axes-native') {
+      message = 'Проверьте папку пакета, SHA-256 манифеста, привязку задания и протоколы открытия обеих копий.'
+      return await nativeAxesReport({ ...options, directory: await local(folder), manifestSha256 }, file, sizes, side, output)
     }
     let native
     if (folder && digest(manifestSha256)) {

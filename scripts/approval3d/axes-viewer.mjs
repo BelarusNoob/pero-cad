@@ -25,13 +25,28 @@ async function bundle() {
 
 let assets;
 
+// В автономный документ из протокола попадает только сводка. Снимки и журналы остаются у оператора.
+function sourceSummary({ nativeSource, coverage }) {
+  const { side, comparison, confirmedGroups, original } = nativeSource ?? {};
+  const keys = ['usedPanels', 'usedAxes', 'crossings', 'touches', 'uncertain', 'missed'];
+  const counts = Object.fromEntries(keys.map(key => [key, original?.[key]]));
+  if (coverage !== 'partial' || !['reference', 'candidate'].includes(side)
+    || !['matched', 'different', 'incomplete'].includes(comparison)
+    || ![confirmedGroups, ...Object.values(counts)].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    throw new Error('Некорректная сводка протокола повторного открытия');
+  }
+  return { side, comparison, confirmedGroups, original: counts };
+}
+
 /** Локальная карта по результату projectApprovalAxes. Имена и пути из CLI в неё не входят. */
 export async function makeAxesHtml({ sha256, projection }) {
   if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Некорректный SHA-256 исходника');
   if (projection.panels.length > 20000 || projection.axes.length > 20000 || projection.hits.length > 25000) {
     throw new Error('Превышен предел числа элементов карты');
   }
-  const json = JSON.stringify(projection);
+  const json = JSON.stringify(Object.hasOwn(projection, 'nativeSource')
+    ? { ...projection, nativeSource: sourceSummary(projection) }
+    : projection);
   if (Buffer.byteLength(json) > 8 * 1024 * 1024) throw new Error('Превышен предел размера данных карты');
   const data = `{"sha256":"${sha256}","projection":${json.replaceAll('<', '\\u003c')}}`;
   const { js, css, csp } = await (assets ??= bundle());

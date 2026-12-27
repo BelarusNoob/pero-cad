@@ -25,8 +25,35 @@ async function bytes(path, limit) {
   return data
 }
 
-async function json(path) {
-  return JSON.parse(decoder.decode(await bytes(path, 64 * 1024 * 1024)))
+// Противоречие даже во вложенной записи нельзя скрыть одинаковыми копиями в журнале и снимке.
+const requiredTrue = new Set(['ok', 'consistent_snapshot', 'tree_complete', 'uid_complete'])
+const requiredFalse = new Set(['partial', 'truncated', 'isError', 'model_changed'])
+
+// JSON.parse сворачивает повторы, включая эквивалентные ключи с экранированием.
+// В правильном JSON число двоеточий вне строк равно числу полей всех объектов.
+function parseAxesJson(text) {
+  requireValid(typeof text === 'string')
+  let fields = 0, quoted = false
+  const parsed = JSON.parse(text, (key, value, context) => {
+    if (requiredTrue.has(key)) requireValid(value === true)
+    if (requiredFalse.has(key)) requireValid(value === false)
+    if (key === 'error') requireValid(value === null)
+    if (key === 'errors') requireValid(Array.isArray(value) && value.length === 0)
+    if (value && typeof value === 'object' && !Array.isArray(value)) fields += Object.keys(value).length
+    if (typeof value === 'number') {
+      requireValid(Number.isFinite(value))
+      // Даже дробный UID может округлиться до целого при разборе JSON.
+      if (/^(?:(?:parent|native_parent|panel|owner)_)?uid$/u.test(key)) requireValid(/^[1-9]\d*$/u.test(context.source))
+    }
+    return value
+  })
+  for (let i = 0; i < text.length; i++) {
+    if (quoted && text[i] === '\\') i++
+    else if (text[i] === '"') quoted = !quoted
+    else if (!quoted && text[i] === ':') fields--
+  }
+  requireValid(fields === 0)
+  return parsed
 }
 
 // Проверка повторно строит задания. Из входного манифеста не берутся пути либо исполняемый код.
@@ -82,12 +109,16 @@ export async function prepareNative(input) {
 
 // Внешний оператор проверяет пакет до первого открытия. Возвращаем восстановленный план.
 export async function verifyPreparation(input) {
+  return readPreparation(input, JSON.parse)
+}
+
+async function readPreparation(input, parse) {
   try {
     const { directory } = input
     await local(directory, false)
     const raw = await bytes(join(directory, 'manifest.json'), 64 * 1024)
     requireValid(sha(raw) === input.manifestSha256)
-    const saved = JSON.parse(decoder.decode(raw))
+    const saved = parse(decoder.decode(raw))
     const {manifest, files} = await plan(input, saved.id, saved.created)
     requireValid(equal(saved, manifest))
     for (const [path, expected] of files) {
@@ -101,22 +132,34 @@ export async function verifyPreparation(input) {
 }
 
 export async function verifyNative(input) {
+  return (await readNative(input, JSON.parse)).comparison
+}
+
+// Только локальному расчёту нужны сами снимки. Передаём проверенные объекты без повторного чтения.
+export async function verifyNativeAxes(input) {
+  return readNative(input, parseAxesJson)
+}
+
+async function readNative(input, parse) {
   try {
     const { directory } = input
-    const manifest = await verifyPreparation(input)
+    const manifest = await readPreparation(input, parse)
     const ids = new Set()
     const snapshots = []
     let since = manifest.created
     for (const stage of stages) {
-      const load = suffix => json(join(directory, stage + suffix))
+      const load = async suffix => parse(decoder.decode(await bytes(join(directory, stage + suffix), 64 * 1024 * 1024)))
       const open = await load('.open.json')
+      // checkJournal сверяет также JSON внутри текстового ответа моста.
+      if (parse === parseAxesJson) parse(open.response.content[0].text)
       const journal = await load('.journal.json')
       const snapshot = await load('.json')
       checkJournal({ directory, stage, ids, since, expected: manifest.stages[stage], open, journal, snapshot })
       snapshots.push(snapshot)
       since = journal.started_at * 1000
     }
-    return compareSnapshots(snapshots[0], snapshots[1], input.material)
+    const [before, after] = snapshots
+    return { before, after, comparison: compareSnapshots(before, after, input.material) }
   } catch {
     throw new Error('Не подтверждены файл, открытие модели или полнота протокола БАЗИС.')
   }

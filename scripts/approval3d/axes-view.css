@@ -41,6 +41,16 @@ strong { letter-spacing: .22em; font-size: 16px }
 #about:hover { background: white }
 #coverage { color: var(--green); background: #dfece4; border-radius: 18px; padding: 6px 12px }
 #coverage.partial { color: #85430f; background: #f8e6cc }
+#source {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 20px;
+  position: sticky; top: 0; z-index: 1;
+  background: #e4eee8; color: var(--green); border-radius: 12px;
+  padding: 10px 16px; margin-bottom: 16px;
+}
+#comparison { margin-left: auto; text-wrap: balance }
+[data-comparison=different] #comparison { color: #9c3511 }
+[data-comparison=incomplete] #comparison { color: #85430f }
+#source:not([hidden]) + .layout #viewport { min-height: max(360px, calc(100dvh - 492px)) }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) clamp(398px, 32vw, 490px); gap: 20px }
 article, aside { border: 1px solid var(--hair); border-radius: 18px; overflow: hidden; background: var(--paper) }
 article { display: flex; flex-direction: column }
@@ -98,6 +108,11 @@ dialog { width: min(94vw, 510px); background: var(--paper); border: none; border
 dialog::backdrop { background: #17241fb3 }
 dialog p, code { margin-top: 12px }
 dialog h3 { margin-bottom: 0 }
+#protocol h3 { color: var(--green) }
+#protocol table { margin-top: 16px }
+#protocol thead th { vertical-align: bottom }
+#protocol th + th { padding-left: 8px }
+#changes td:last-child { color: var(--green) }
 code { display: block; white-space: pre-wrap; font-size: 13px }
 @media (max-width: 1100px) {
   header { gap: 12px }
@@ -113,10 +128,12 @@ code { display: block; white-space: pre-wrap; font-size: 13px }
   header { flex-wrap: wrap; padding: 16px 0 }
   .summary { width: 100%; margin: 0 }
   #about { order: 0; margin-left: auto }
+  #source { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px }
+  #source b { grid-column: 1 / -1; margin: 0 }
 }
 @media (max-width: 860px) {
   .layout { grid-template-columns: 1fr }
-  #viewport { min-height: clamp(250px, 42dvh, 500px) }
+  #viewport, #source:not([hidden]) + .layout #viewport { min-height: clamp(250px, 42dvh, 500px) }
   #values { grid-template-columns: 1fr 1.25fr }
 }
 @media (max-width: 600px) {
@@ -125,6 +142,9 @@ code { display: block; white-space: pre-wrap; font-size: 13px }
   h1, h2 { font-size: 22px }
   strong { font-size: 13px; letter-spacing: .14em }
   #about, .summary, #labels, #rows span:last-child, footer { font-size: 12px }
+  #source { font-size: 13px; padding: 8px 12px; margin-bottom: 10px; gap: 2px 6px }
+  dialog { padding: 16px; font-size: 13px }
+  #protocol th { overflow-wrap: normal }
   .summary { flex-wrap: wrap; gap: 6px 10px }
   #about, #coverage { padding-inline: 8px }
   #stage nav { padding: 4px 5px 10px }
@@ -138,6 +158,7 @@ code { display: block; white-space: pre-wrap; font-size: 13px }
   #rows button { font-size: 13px }
 }
 @media (max-width: 370px) {
+  #source, #protocol table { font-size: 12px }
   h1 { font-size: 19px }
   .summary { gap: 6px; justify-content: space-between }
   #coverage { padding-inline: 5px }
