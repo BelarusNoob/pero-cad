@@ -104,16 +104,18 @@ export function changeCabinet(spec: ApprovalSpec, edit: Change) {
   return { ...spec, cabinets };
 }
 
-type Column = { type: string; count?: number; handle?: Handle };
+type Column = { type: string; count?: number; across?: number; handle?: Handle };
 export function changeRecipe(input: unknown, edit: Change) {
   const recipe = structuredClone(input) as { bands?: { columns: Column[] }[]; desk?: { pedestal?: string } };
   if (recipe.desk?.pedestal === 'both') return clarify();
   const columns = recipe.bands?.flatMap(band => band.columns) ?? [];
   if (edit.kind === 'shelf' && !edit.above) {
     const column = unique(columns.filter(c => ['open', 'pair', 'left', 'right'].includes(c.type)));
+    if ((column.across ?? 1) !== 1) return clarify();
     column.count = (column.count ?? (column.type === 'open' ? 1 : 0)) + edit.delta;
   } else if (edit.kind === 'drawers') {
     const column = unique(columns.filter(c => c.type === 'drawers'));
+    if ((column.across ?? 1) !== 1) return clarify();
     column.count = (column.count ?? 1) + edit.delta;
     if (edit.noHandles) column.handle = 'none';
   } else return clarify();

@@ -315,7 +315,87 @@ describe.skipIf(!database)('3D-модель для согласования че
     const { token } = await (await request(path + '/share', cookie, { revisionId: project.currentId })).json();
     const guest = await fetch(origin + '/api/web/approval3d/guest', { headers: { 'X-Pero-Approval-Token': token } });
     expect(guest.status).toBe(200);
-    expect(await guest.text()).not.toMatch(/_approval|requirements|"actual"|"changes"/u);
+    expect(await guest.text()).not.toMatch(/_approval|requirements|"actual"|"changes"|"layout"|drawerRows|doorRows|openCells|openColumns/u);
+  });
+
+  it('проверяет разбивку при импорте и наследует её без подмены или потери после правки отделки', async () => {
+    const cookie = await login();
+    const submit = (body: object) => request('approval3d/turn', cookie, body, randomUUID());
+    const layout = { drawerRows: [1, 1], doorRows: [], handles: 0, openCells: 0 };
+    const saved = await submit({ importSpec: spec, requirements: layout });
+    expect(saved.status).toBe(200);
+    const { project } = await saved.json();
+    expect(project.revision).toMatchObject({ requirements: layout, layout, actual: { drawers: 2 } });
+    expect(project.revision.actual).not.toHaveProperty('drawerRows');
+    const base = { projectId: project.id, baseRevisionId: project.currentId };
+    const sideBySide = { ...spec, cabinets: [{ id: 'unit', sections: [
+      { rows: [{ kind: 'drawer' }] }, { rows: [{ kind: 'drawer' }] },
+    ] }] };
+    for (const requirements of [undefined, {}, { width: 600 }, { drawers: 1 }]) {
+      const failed = await submit({ ...base, importSpec: sideBySide, requirements });
+      expect(failed.status).toBe(422);
+      expect(await failed.text()).toMatch(/ящик/iu);
+    }
+    expect((await submit({ ...base, importSpec: { ...sideBySide, _approvalLayout: layout } })).status).toBe(422);
+    expect((await submit({ ...base, importSpec: sideBySide, layout })).status).toBe(400);
+    expect((await submit({ ...base, importSpec: sideBySide, requirements: { drawerRows: null } })).status).toBe(400);
+    const unclear = await submit({ ...base, requirements: { drawerRows: [2] } });
+    expect(unclear.status).toBe(422);
+    expect(await unclear.text()).toMatch(/уточните в чате.+секции/iu);
+    const painted = await submit({ ...base, instruction: 'Перекрась только верхний ящик в #815A31' });
+    expect(painted.status).toBe(200);
+    const next = (await painted.json()).project;
+    expect(next.revisions).toHaveLength(2);
+    expect(next.revision).toMatchObject({ requirements: layout, layout, changes: { finish: 1, geometry: 0 } });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('наследует столбцы открытых ячеек при импорте и не принимает то же число ячеек без полок', async () => {
+    const cookie = await login();
+    const submit = (body: object) => request('approval3d/turn', cookie, body, randomUUID());
+    const rack = (count: number, shelves: number) => ({
+      name: 'Стеллаж', size: [2000, 900, 380],
+      cabinets: [{ id: 'unit', sections: Array.from({ length: count }, () => ({ rows: [{ kind: 'open', shelves }] })) }],
+    });
+    const requirements = { openColumns: [2, 2, 2, 2] };
+    const saved = await submit({ importSpec: rack(4, 1), requirements });
+    expect(saved.status).toBe(200);
+    const { project } = await saved.json();
+    expect(project.revision).toMatchObject({ requirements, layout: { ...requirements, openCells: 8 } });
+    const base = { projectId: project.id, baseRevisionId: project.currentId };
+    const wrong = await submit({ ...base, importSpec: rack(8, 0), requirements: { openCells: 8 } });
+    expect(wrong.status).toBe(422);
+    expect(await wrong.text()).toMatch(/слева направо.+2, 2, 2, 2.+по модели 1, 1, 1/iu);
+    const kept = await submit({ ...base, requirements: { openCells: 8 } });
+    expect(kept.status).toBe(200);
+    expect((await kept.json()).project.revision.requirements).toEqual({ ...requirements, openCells: 8 });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('не сохраняет ошибочную раскладку или нехватку ручек в обоих режимах и проверяет текст до ИИ', async () => {
+    const cookie = await login();
+    const images = [await photo('png')];
+    const submit = (body: object) => request('approval3d/turn', cookie, { images, ...body }, randomUUID());
+    const requirements = { drawerRows: [2], doorRows: [], handles: 4, openCells: 0 };
+    for (const instruction of ['Три ящика', 'Три ручки', 'Одна открытая ячейка', 'Две створки']) {
+      expect((await submit({ instruction, requirements })).status).toBe(422);
+    }
+    expect(invoke).not.toHaveBeenCalled();
+    for (const quick of [false, true]) {
+      const value = { ...recipe, handle: 'knob', bands: [{ columns: [{ type: 'drawers', count: 2 }] }] };
+      invoke.mockResolvedValue({ role: 'assistant', content: JSON.stringify(quick ? value : { spec }) });
+      const failed = await submit({ quick, requirements });
+      expect(failed.status).toBe(422);
+      const message = await failed.text();
+      expect(message).toMatch(/сверху вниз.+2.+по модели.+1, 1/iu);
+      expect(message).toMatch(/ручек.+4.+по модели/iu);
+    }
+    expect(await (await request('approval3d/projects', cookie)).json()).toEqual({ projects: [] });
+    const correct = { ...recipe, handle: 'knob', handleCount: 2, bands: [{ columns: [{ type: 'drawers', across: 2 }] }] };
+    invoke.mockResolvedValue({ role: 'assistant', content: JSON.stringify(correct) });
+    const passed = await submit({ quick: true, requirements });
+    expect(passed.status).toBe(200);
+    expect((await passed.json()).project.revision).toMatchObject({ requirements, layout: requirements });
   });
 
   it('сливает заданные поля выбранной версии и сравнивает с ней, сохраняя ранние редакции', async () => {

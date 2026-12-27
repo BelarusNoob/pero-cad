@@ -1,5 +1,6 @@
 import type { Envelope } from '../../../../packages/web-model/src/dimensions.js';
 import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { measureLayout, type ApprovalLayout } from '../../../../scripts/approval3d/geometry-layout.mjs';
 import { recipeSpec } from '../../../../scripts/approval3d/recipe.mjs';
 import { observationKeys } from './approval3d-ai-correction.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
@@ -12,10 +13,14 @@ export const compactInstructions = [
   'В корне допустимы только ключи ' + observationKeys.join(', ') + '. Варианты значений не используй как ключи.',
   'Обязательны name на русском, kind (case корпус или desk стол), size [ширина,высота,полная глубина с ручками] всего изделия в мм, bands. Оцени неизвестные размеры. Не добавляй отсутствующие детали.',
   'Сравни расстояния между швами. bands — полосы сверху вниз с weight по высоте. В каждой columns слева направо с weight по ширине. Равные доли имеют weight 1. Разные высоты фасадов задай отдельными полосами.',
-  'У каждой зоны type. Для drawers count равен числу ящиков один над другим. Для open count равен числу открытых проёмов, один пустой проём имеет count 1. left и right — дверь с петлями на указанной стороне, pair — две створки. Только у дверей count означает число полок за ними. panel — один неподвижный щит.',
+  'В columns поле across повторяет секцию по горизонтали, у drawers и open поле count задаёт число ящиков или открытых ячеек по вертикали. По умолчанию оба равны 1.',
+  'Пример двух рядов по четыре ящика рядом в каждом — {"columns":[{"type":"drawers","across":4,"count":2}]}. При разном числе ящиков в рядах задай отдельные bands сверху вниз.',
+  'Сверь открытые ячейки по столбцам слева направо. Три одинаковых столбца по две ячейки с полкой между ними — {"type":"open","across":3,"count":2}. Для разных столбцов укажи отдельные элементы columns.',
+  'У каждой зоны type. left и right — дверь с петлями на указанной стороне, pair — две створки. Только у дверей count означает число полок за ними. Скрытые полки не входят в открытые ячейки. panel — один неподвижный щит.',
   'handle (none нет ручки, knob кнопка, bar скоба, edge захват за кромку, inset врезная). handleAt top у верхнего края фасада, center на середине высоты, bottom у нижнего края. Для edge выбирай top или bottom. frame и sideFrame равны true только при видимой наружной рамке на фасадах и боковинах соответственно. Простая кромка или шов рамкой не считаются.',
   'Для ornament (фасады), sideOrnament (боковины) и cornerOrnament (угловые стойки) значения diamond (ромбы) или none.',
   'В полосе и секции можно переопределить handle, handleAt, frame, ornament. handleCount — число видимых ручек на одном ящике, 1 или 2 (две только у knob).',
+  'Проверь ручки на каждом фасаде и итог по изделию. Для двух кнопок на широком ящике задай "handle":"knob","handleCount":2.',
   'Для разных фасадов по полосам задай в каждой полосе colors с одним ключом front и frontWood (true дерево, false гладкая поверхность).',
   'base (none, plinth цоколь, feet ножки, tapered суженные ножки), baseHeight в мм, top (flush вровень, overhang свес, none).',
   'Объект desk добавь только при kind="desk". Стороны укажи глазами сидящего. Только внутри desk задай pedestal (тумба left, right, both, none), wing (крыло столешницы left, right, none), support (none без опоры, panel плита, legs ножки, metal рама, splayed наклонные металлические стойки от узла вверх и вниз), rail (царга true или false).',
@@ -148,10 +153,14 @@ function statedCount(before: string, after: string) {
 
 const oppositeSide: Record<string, string> = { сверху: 'снизу', снизу: 'сверху', слева: 'справа', справа: 'слева' };
 
+export function isHandleBody(part: ApprovalScene['parts'][number]) {
+  return part.role === 'handle' && /\.handle(?:\.second)?$/u.test(part.id);
+}
+
 // Сверяем только явно названные узлы с готовой сценой. Стойки скобы не являются отдельными ручками.
 function featureCounts(scene: ApprovalScene) {
   const { parts, motions } = scene;
-  const handles = parts.filter(p => p.role === 'handle' && p.id.endsWith('.handle'));
+  const handles = parts.filter(isHandleBody);
   return {
     drawers: motions.filter(m => m.kind === 'slide').length,
     doors: motions.filter(m => m.kind === 'hinge').length,
@@ -229,6 +238,13 @@ function checkWorktop(scene: ApprovalScene, text: string) {
   if (straight || (right && side <= 0) || (left && side >= 0)) throw new Error('worktop_mismatch');
 }
 
+// В «убери ручки у ящиков» действие относится к ручкам. Сами ящики должны остаться.
+function handleCommands(text: string) {
+  const command = /(?<!\p{L})(убери|убрать|удали|удалить|добавь|добавить)\s+(?:все\s+)?(ручки(?:[- ](?:скобы|кнопки))?)\s+(?:на|у|с)\s+(?:всех?\s+)?(ящики|ящиков|двери|дверей|дверцы|дверок|створки|створок)(?!\p{L})/gu;
+  return text.replace(command, (_, action: string, handles: string, subject: string) =>
+    subject + (action.startsWith('добав') ? ' с ' : ' без ') + handles);
+}
+
 // Просьба «дверь без ручки» относится к створке, даже если на соседних ящиках стоят скобы.
 function checkAttachedHandles(scene: ApprovalScene, text: string) {
   // «По две ручки на каждом ящике» нельзя проверять по сумме на всём изделии.
@@ -237,16 +253,12 @@ function checkAttachedHandles(scene: ApprovalScene, text: string) {
     if (subject.startsWith('по') && !each?.endsWith('ящике')) return match;
     if (subject.startsWith('ящик') && !each) return match;
     for (const motion of scene.motions.filter(m => m.kind === 'slide')) {
-      const handles = scene.parts.filter(p => p.motion === motion.id && p.role === 'handle' && p.id.endsWith('.handle'));
+      const handles = scene.parts.filter(p => p.motion === motion.id && isHandleBody(p));
       if (handles.length !== numeral(count) || (handle.includes('кнопк') && handles.some(p => !p.name.includes('кнопка'))))
         throw new Error('features_mismatch');
     }
     return 'ящики';
   });
-  // В «убери ручки у ящиков» действие относится к ручкам. Проверяем его на каждом названном фасаде.
-  const command = /(?<!\p{L})(убери|убрать|удали|удалить|добавь|добавить)\s+(?:все\s+)?(ручки(?:[- ](?:скобы|кнопки))?)\s+(?:на|у|с)\s+(?:всех?\s+)?(ящики|ящиков|двери|дверей|дверцы|дверок|створки|створок)(?!\p{L})/gu;
-  text = text.replace(command, (_, action: string, handles: string, subject: string) =>
-    subject + (action.startsWith('добав') ? ' с ' : ' без ') + handles);
   const attached = /(ящик\p{L}*|двер\p{L}*|створ\p{L}*)\s+(с|без)\s+(руч(?:к|ек)\p{L}*(?:[- ](?:скоб|кноп)\p{L}*)?)/gu;
   return text.replace(attached, (_match, subject: string, relation: string, handle: string) => {
     const kind = subject.startsWith('ящик') ? 'slide' : 'hinge';
@@ -279,22 +291,108 @@ export function checkFeatures(scene: ApprovalScene, instruction: string, previou
     if (!fronts.length || fronts.some(p => scene.materials[p.material].color.toLowerCase() !== tint))
       throw new Error('front_color_mismatch');
   }
-  checkFeatureCounts(instruction, checkAttachedHandles(scene, withoutDepthQualifiers(text)),
-    featureCounts(scene), previous && featureCounts(previous));
+  const remaining = checkLayoutText(text, measureLayout(scene), true);
+  checkFeatureCounts(instruction, checkAttachedHandles(scene, remaining), featureCounts(scene), previous && featureCounts(previous));
 }
 
-type Counts = Partial<ReturnType<typeof featureCounts>>;
-export function checkStatedCounts(instruction: string, counts: Counts, previous?: ApprovalScene) {
-  checkFeatureCounts(instruction, requirements(instruction), counts, previous && featureCounts(previous));
+type Counts = Partial<ReturnType<typeof featureCounts>> & ApprovalLayout;
+export function checkStatedCounts(instruction: string, counts: Counts, previous?: ApprovalScene, measured = false) {
+  const text = checkLayoutText(requirements(instruction), counts, measured);
+  checkFeatureCounts(instruction, text, { drawers: counts.drawers, doors: counts.doors }, previous && featureCounts(previous));
+}
+
+function unknownLayout(label: string): never {
+  throw new UnclearLayout(422, 'По модели не удалось однозначно определить ' + label + '. Уточните расположение секций и фасадов.');
+}
+
+export class UnclearLayout extends WebError {}
+
+function checkLayoutText(input: string, layout: Counts, measured: boolean) {
+  const text = handleCommands(withoutDepthQualifiers(input));
+  // Сопоставляем с формой только явный итог. «Дверь без ручки» и «по две на каждом» описывают один фасад.
+  const totals = [
+    [layout.handles, 'число ручек', /(?<!\p{L})руч(?:к|ек)\p{L}*/gu],
+    [layout.openCells, 'число открытых ячеек', /(?<!\p{L})открыт\p{L}*\s+(?:ячейк|ячеек|ниш|проем)\p{L}*/gu],
+  ] as const;
+  for (const [actual, label, pattern] of totals) {
+    if (actual === undefined && !measured) continue;
+    for (const phrase of text.split(/,|\s+и\s+/u)) for (const match of phrase.matchAll(pattern)) {
+      if (!/всего/u.test(phrase) && /кажд|сверху|снизу|справа|слева|добав|убер|удал/u.test(phrase)) continue;
+      const before = phrase.slice(0, match.index);
+      const after = phrase.slice(match.index + match[0].length);
+      const local = /двер|створ|ящик|фасад|глубин|размер|габарит|перекра|цвет|материал/u.test(before);
+      const absent = !local && (/(?:^|\s)(?:нет|без)\s*$/u.test(before) || /^\s+нет\s*$/u.test(after));
+      const { count, perGroup } = statedCount(before, after);
+      const expected = absent ? 0 : count;
+      if (perGroup || expected === undefined) continue;
+      if (actual === undefined) unknownLayout(label);
+      if (expected !== actual) throw new Error('features_mismatch');
+    }
+  }
+  return /ряд|сверху|снизу/u.test(text) ? checkRowDescriptions(text, layout, measured) : text;
+}
+
+// Убираем уже проверенные позиции перед поиском общего числа. Номер ряда и итог по изделию независимы.
+function checkRowDescriptions(text: string, layout: Counts, measured: boolean) {
+  function rowsFor(subject: string, count: number, complete: boolean) {
+    const drawers = subject.startsWith('ящик');
+    const rows = drawers ? layout.drawerRows : layout.doorRows;
+    if (measured && !rows) unknownLayout(drawers ? 'ряды ящиков' : 'ряды створок');
+    const total = drawers ? layout.drawers : layout.doors;
+    if (total !== undefined && (complete ? count !== total : count > total)) throw new Error('features_mismatch');
+    return rows;
+  }
+  const list = /(?<!\p{L})(?:(ящики|двери|створки)\s+по\s+рядам|ряды\s+(ящиков|дверей|створок))(?:\s+сверху\s+вниз)?\s*[:=—-]?\s*(\d+(?:(?:\s*,\s*|\s+)\d+)*)(?!\d|\s+(?:руч|кноп|скоб|открыт|двер|створ|ящик|мм|см))/gu;
+  text = text.replace(list, (_, subject: string, after: string, numbers: string) => {
+    const sequence = numbers.split(/[\s,]+/u).map(Number);
+    const rows = rowsFor(subject ?? after, sequence.reduce((sum, n) => sum + n, 0), true);
+    if (rows && (rows.length ? rows.join() : '0') !== sequence.join()) throw new Error('features_mismatch');
+    return ' ';
+  });
+  const positions = ['перв', 'втор', 'трет', 'четверт', 'пят', 'шест', 'седьм', 'восьм', 'девят', 'десят'];
+  // «Два ящика в первом ряду, один во втором» и «в первом ряду два ящика, во втором один».
+  const afterCount = /(?<![\p{L}\d])(\d+|\p{L}+)(?:\s+(ящик\p{L}*|створ[ко]\p{L}*|двер\p{L}*))?\s+(во?\s+\p{L}+(?:\s+ряду)?)/gu;
+  text = text.replace(afterCount, (match, value: string, subject: string, where: string) =>
+    numeral(value) !== undefined && (where.endsWith('ряду') || positions.some(root => where.includes(' ' + root)))
+      ? where + ' ' + value + (subject ? ' ' + subject : '') : match);
+  const bothEnds = /сверху/u.test(text) && /снизу/u.test(text);
+  const position = /(?<!\p{L})(?:(сверху|снизу)|ряд\s*№?\s*(\d+)|(?:во?\s+)?(\p{L}+)\s+ряд(?:у)?|во?\s+(\p{L}+))\s*[:=—-]?\s+(\d+|\p{L}+)(?:\s+(ящик\p{L}*|створ[ко]\p{L}*|двер\p{L}*))?/gu;
+  const singleRow = new Map<string, number>();
+  let last: string | undefined;
+  return text.replace(position, (match, side: string, rank: string, label: string, short: string, value: string, subject: string, offset: number) => {
+    const n = numeral(value);
+    // «Сверху два ящика» без второго уровня описывает видимую часть. Проверяем прежний минимум.
+    if (side && measured && !bothEnds) return match;
+    const continuation = /^\s*(?:$|,|и\s|а\s)/u.test(text.slice(offset + match.length));
+    const kind = subject ?? (continuation && last);
+    if (!kind || n === undefined) return match;
+    const word = label ?? short ?? '';
+    const index = rank ? Number(rank) - 1 : side === 'сверху' || word.startsWith('верхн') ? 0
+      : side === 'снизу' || word.startsWith('нижн') ? -1 : positions.findIndex(root => word.startsWith(root));
+    if (index < 0 && side !== 'снизу' && !word.startsWith('нижн')) return match;
+    const rows = rowsFor(kind, n, false);
+    if (!rows && side) return match;
+    if (rows && rows.at(index) !== n) throw new Error('features_mismatch');
+    // У единственного ряда индексы 0 и -1 совпадают. Два явно названных уровня требуют двух рядов.
+    if (rows?.length === 1) {
+      const type = kind.startsWith('ящик') ? 'drawers' : 'doors';
+      if (singleRow.has(type) && singleRow.get(type) !== index) throw new Error('features_mismatch');
+      singleRow.set(type, index);
+    }
+    last = kind;
+    return ' ';
+  });
 }
 
 function checkFeatureCounts(instruction: string, text: string, counts: Counts, original?: ReturnType<typeof featureCounts>) {
+  if (/цвет|материал|крас[ьи]|отделк|#/u.test(text))
+    text = text.replace(/(?<![\p{L}\d])\d+\s+(?=(?:ящик|дверь|створку)\s+(?:слева|справа|сверху|снизу))/gu, '');
   const incomplete = /за кадром|частично|(?:низ|верх|часть|бок)\s+(?:закрыт|скрыт|перекрыт|обрезан|не попал|не вид)/iu.test(instruction);
   const minimum = new Map<string, number>();
   const phrases = text
     .replace(/замен(?:и|ить)\s+([^,.;!?\n]+?)\s+на\s+/gu, 'вместо $1, ')
-    .split(/[,;.!?\n]|\s+и\s+(?=[^,]{0,40}(?:сверху|снизу|слева|справа))/u)
-    .flatMap(text => text.split(/\s+(?:с|со|на|но|а)\s+/u));
+    .split(/[,;.!?\n]|\s+и\s+(?=(?:не\s+)?(?:добав|сдела|определ|убер|удал)|[^,]{0,40}(?:сверху|снизу|слева|справа))/u)
+    .flatMap(text => text.split(/\s+(?:с|со|на(?!\s+фото)|но|а)\s+/u));
   for (const phrase of phrases) for (const [pattern, key] of features) {
     const index = phrase.search(pattern);
     if (index < 0) continue;
@@ -304,8 +402,21 @@ function checkFeatureCounts(instruction: string, text: string, counts: Counts, o
     const absent = /(?:^|\s)(?:без|вместо|не нужны?|не делай|нет)\s/u.test(before)
       || /\s+(?:нет|не нужны?|не делай|отсутству\p{L}*)\s*$/u.test(phrase);
     const { count, perGroup } = statedCount(before, phrase.slice(index));
+    // В новой модели запрет на добавление означает ноль, при правке оставляем прежнее количество.
+    const noAdd = /(?:^|\s)не\s+добав(?:ляй(?:те)?|лять|ить)(?!\p{L})/u;
+    const after = phrase.slice(index).replace(/^\p{L}+\s+/u, '');
+    if (noAdd.test(before) || (after.startsWith('не ') && noAdd.test(after))) {
+      if (actual !== (original?.[key] ?? 0)) throw new Error('features_mismatch');
+      continue;
+    }
     const remove = /(?:убер|убра|удал)/u.test(before);
     const add = /(?:добав|прибав)/u.test(before);
+    // «Определи число ящиков и створок по фото» допускает отсутствие любого из узлов.
+    if (count === undefined && !absent && !add && !remove && /(?:число|количество|сколько)/u.test(phrase)) {
+      if (/(?<!\p{L})(?:определи|оцени|посчитай|подсчитай)(?:те)?(?!\p{L})/u.test(phrase)) continue;
+      if (!original && /(?<!\p{L})(?:сохрани|повтори)(?:те)?\s+(?:число|количество)\s/u.test(before)
+        && /(?:как\s+на|по)\s+фото/u.test(after)) continue;
+    }
     let expected = absent || remove ? 0 : count;
     if (original && !absent && (add || remove)) {
       const plural = count === undefined && /^(?:ручки|скобы|кнопки)(?!\p{L})/u.test(phrase.slice(index));

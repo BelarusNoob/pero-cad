@@ -2,7 +2,7 @@
 import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
 import { compile, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
-import { compactSpec } from './approval3d-ai-compact.js';
+import { compactSpec, isHandleBody } from './approval3d-ai-compact.js';
 import { applyDeskMeasurements } from './approval3d-ai-depth.js';
 import { finishGroup, finishTargets, recolorOnly } from './approval3d-ai-edit.js';
 import { changeCabinet, changeRecipe, structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
@@ -62,7 +62,7 @@ export function finishScope(scene: ApprovalScene, instruction: string, fast: boo
   let targets = fronts;
   if (/(?:^|\s)(?:ручк|скоб|кнопк)/u.test(text)) {
     const motion = fronts?.length === 1 && fronts[0].motion;
-    targets = scene.parts.filter(p => motion && p.role === 'handle' && p.motion === motion && p.id.endsWith('.handle'));
+    targets = scene.parts.filter(p => motion && p.motion === motion && isHandleBody(p));
     fronts = undefined;
   } else if (/(?:^|\s)(?:дно|дна|стенк|боковин|короб|петл|полк|рамк|обрамлен|накладк|ромб)/u.test(text)
     && !/(?:вместе\s+)?с\s+(?:ромб|рамк|обрамлен|накладк)/u.test(text)) {
