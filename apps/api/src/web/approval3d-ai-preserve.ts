@@ -1,0 +1,169 @@
+﻿import { isDeepStrictEqual as same } from 'node:util';
+import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
+import { compile, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
+import { compactSpec } from './approval3d-ai-compact.js';
+import { applyDeskMeasurements } from './approval3d-ai-depth.js';
+import { finishGroup, finishTargets, recolorOnly } from './approval3d-ai-edit.js';
+import { changeCabinet, changeRecipe, structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
+
+type Current = { spec: ApprovalSpec & { confirmedOverallDepth?: number; confirmedFrontDepth?: number }; scene: ApprovalScene };
+type Measures = { sizes: ReturnType<typeof userEnvelope>; overallDepth?: number; frontDepth?: number; hasMeasurement: boolean };
+
+export function checkMeasurementText(instruction: string, scene: ApprovalScene) {
+  const values: ReturnType<typeof userEnvelope> = {};
+  if (/\d[^.!?;\n]*\s(?:или|либо)\s+(?:\p{L}+\s+)*\d/iu.test(instruction))
+    throw new RevisionMismatch('Уточните один итоговый размер для каждого габарита.');
+  for (const phrase of instruction.split(/[;!?\n]|[.,](?!\d)|\s+и\s+/iu)) {
+    const sizes = userEnvelope(phrase);
+    // У глубины могут быть разные точки отсчёта, их отдельно проверяет compactDepths.
+    for (const key of ['width', 'height'] as const) {
+      if (sizes[key] === undefined) continue;
+      const current = scene.size[key === 'width' ? 0 : 1];
+      if ((/уменьши/iu.test(phrase) && sizes[key] > current) || (/увеличь/iu.test(phrase) && sizes[key] < current))
+        throw new RevisionMismatch('Уточните новый габарит и направление изменения размера.');
+      if (values[key] !== undefined && values[key] !== sizes[key])
+        throw new RevisionMismatch('Замеры расходятся. Уточните ширину и высоту изделия.');
+      values[key] = sizes[key];
+    }
+  }
+}
+
+// Исключения могут стоять до или после команды. В «кроме ручки» сама
+// ручка никогда не становится целью, а уточнение цвета справа остаётся.
+function finishClauses(instruction: string) {
+  const excluded: string[] = [], positive: string[] = [];
+  const raw = instruction.toLowerCase().replace(/ё/gu, 'е');
+  const clauses = raw.split(/[,.;!?\n]|\s+(?:и|а|но)\s+(?=не\s+|сохран|остав|перекра|покра|окра|измени|поменяй|смени|сделай)/u);
+  let list = false;
+  for (const clause of clauses) {
+    const text = clause.replace(/(?:^|\s)(?:кроме|за исключением|без)\s+(?:(?:изменения|перекраски|покраски|цвета)\s+)*(?:руч(?:к|ек)|рамк|рамок|обрамлен|наклад|декор|орнамент|украшени|ромб)\p{L}*/gu,
+      part => { excluded.push(part); return ' '; }).trim();
+    if (!text) continue;
+    const keep = /(?:^|\s)(?:не\s+(?:\p{L}*кра[сш]|меня|изменя|трог|затраг)|сохран|оставь|без\s+изменен)/u.test(text);
+    list = keep || (list && /^(?:цвет|оттенок|материал|текстур|фактур|отделк|ручк|рамк|накладк|декор|украшени)\p{L}*(?:\s+и\s+все остальное.*)?$/u.test(text));
+    (list ? excluded : positive).push(text);
+  }
+  return { text: positive.join(' '), excluded };
+}
+
+export function finishScope(scene: ApprovalScene, instruction: string, fast: boolean, hasMeasurement: boolean) {
+  const strict = fast && scene.parts.some(p => p.id.endsWith('.face') && !p.role);
+  const { text, excluded } = finishClauses(instruction);
+  const preserved = (part: RegExp) => excluded.some(phrase => part.test(phrase));
+  let fronts = finishTargets(scene, text, true);
+  const hex = text.match(/#[a-f0-9]{6}(?![\p{L}\d])/gu) ?? [];
+  const paint = !!fronts || /цвет|оттен|отделк|материал|(?:пере|по|о)крас|#/u.test(text);
+  if (!paint) {
+    if (!hasMeasurement && preserved(/цвет|оттен|кра[сш]/u))
+      throw new RevisionMismatch('Уточните, какую деталь нужно перекрасить. Указан только запрет на перекраску.');
+    return;
+  }
+  let targets = fronts;
+  if (/(?:^|\s)(?:ручк|скоб|кнопк)/u.test(text)) {
+    const motion = fronts?.length === 1 && fronts[0].motion;
+    targets = scene.parts.filter(p => motion && p.role === 'handle' && p.motion === motion && p.id.endsWith('.handle'));
+    fronts = undefined;
+  } else if (/(?:^|\s)(?:дно|дна|стенк|боковин|короб|петл|полк|рамк|обрамлен|накладк|ромб)/u.test(text)
+    && !/(?:вместе\s+)?с\s+(?:ромб|рамк|обрамлен|накладк)/u.test(text)) {
+    throw new RevisionMismatch('Уточните, какую деталь перекрасить. Отделка фасада останется без изменений.');
+  }
+  if (!targets && /столешниц/u.test(text)) targets = scene.parts.filter(p => p.id === 'top' || /^столешница$/iu.test(p.name));
+  if (!targets && /первой детали/u.test(text)) targets = scene.parts.slice(0, 1);
+  if (!targets && /фасад/u.test(text))
+    targets = scene.parts.filter(p => !p.role && /^фасад(?!\p{L})/iu.test(p.name));
+  if (targets?.length !== 1 || hex.length > 1 || (text.includes('#') && !hex.length)
+    || (targets[0].role === 'handle' && preserved(/ручк|ручек|скоб|кнопк/u)))
+    throw new RevisionMismatch('Уточните, какую одну деталь перекрасить и в какой оттенок.');
+  const preserveDecor = preserved(/декор|орнамент|украшени|ромб|наклад/u);
+  const includeFrame = !preserved(/рамк|рамок|обрамлен|наклад/u);
+  const includeDecor = strict && !preserveDecor;
+  const recolor = recolorOnly(text, true);
+  return { targets, fronts, strict, includeDecor, includeFrame, recolor, hex: hex[0] };
+}
+
+type Finish = ReturnType<typeof finishScope>;
+
+// Сравниваем с результатом компиляции исходной конструкции. Проверяем каждую координату,
+// контур, ось, привязку и параметр движения, в том числе не описанные в сокращённом .d.mts.
+function checkScene(expected: ApprovalScene, next: ApprovalScene, finish?: Finish) {
+  const parts = new Map(next.parts.map(p => [p.id, p]));
+  const motions = new Map(next.motions.map(m => [m.id, m]));
+  if (!same(expected.size, next.size) || expected.parts.length !== parts.size || expected.motions.length !== motions.size
+      || expected.motions.some(m => !same(m, motions.get(m.id)))) throw new RevisionMismatch();
+  const target = finish?.targets[0];
+  const allowed = target && finishGroup(expected, target, finish.includeDecor, finish.includeFrame);
+  const changed = target && parts.get(target.id);
+  const paint = changed && next.materials[changed.material];
+  if (finish?.strict && finish.fronts && finish.hex && paint && finish.hex !== paint.color.toLowerCase())
+    throw new Error('Цвет фасада не соответствует заданному оттенку.');
+  if (target && (!paint || same(paint, expected.materials[target.material])
+    || (finish.recolor && paint.color.toLowerCase() === expected.materials[target.material].color.toLowerCase())
+    || (finish.hex && paint.color.toLowerCase() !== finish.hex)))
+    throw new RevisionMismatch('Уточните новый цвет или материал выбранной детали. Отделка не соответствует заданию.');
+  for (const part of expected.parts) {
+    const after = parts.get(part.id);
+    if (!after || !same(part, { ...after, material: part.material })) throw new RevisionMismatch();
+    const before = expected.materials[part.material], material = next.materials[after.material];
+    if (!finish || !paint || !allowed?.has(part.id)) {
+      if (part.material !== after.material || !same(before, material)) throw new RevisionMismatch();
+    } else if (finish.recolor ? !same({ ...before, color: paint.color }, material) : !same(material, paint)) {
+      throw new RevisionMismatch('Уточните отделку фасада и обрамления. При перекраске нужно сохранить фактуру.');
+    }
+  }
+}
+
+// Старый рецепт мог не соответствовать открытой редакции. Проверяем обратную сборку
+// с её замерами, уже выбранными материалами и индивидуальными правками деталей.
+export function checkRecipe(current: Current, recipe: unknown, measurements: Measures) {
+  try {
+    const { sizes, overallDepth, frontDepth } = measurements;
+    const rebuilt = compactSpec(recipe, '', sizes, overallDepth, frontDepth);
+    checkScene(current.scene, compile({ ...rebuilt, materials: current.spec.materials, overrides: current.spec.overrides }));
+  } catch {
+    throw new RevisionMismatch('Не удалось восстановить исходную конструкцию для пересчёта. Уточните состав и размеры изделия.');
+  }
+}
+
+// Если команда сложнее локального шаблона, всё равно сверяем ответ с пересчётом рецепта.
+export function resizeReference(current: Current, recipe: unknown, instruction: string, measurements: Measures) {
+  try {
+    const edit = structuralEdit(instruction, current.scene);
+    const updated = edit ? changeRecipe(recipe, edit) : applyDeskMeasurements(recipe, instruction);
+    const { sizes, overallDepth, frontDepth } = measurements;
+    const spec = compactSpec(updated, '', sizes, overallDepth, frontDepth);
+    spec.materials = current.spec.materials;
+    spec.overrides = current.spec.overrides;
+    return { spec, recipe: updated };
+  } catch {
+    throw new RevisionMismatch('Нельзя однозначно пересчитать исходные детали. Уточните размеры секций и опор.');
+  }
+}
+
+export function checkRevision(current: Current, next: ApprovalScene, instruction: string, measurements: Measures,
+  finish?: Finish, recalculated?: ApprovalSpec) {
+  const edit = !finish && structuralEdit(instruction, current.scene);
+  const { sizes, overallDepth, frontDepth, hasMeasurement } = measurements;
+  const { spec, scene } = current;
+  const depthChanged = overallDepth !== spec.confirmedOverallDepth || frontDepth !== spec.confirmedFrontDepth;
+  if (next.size[0] !== (sizes.width ?? scene.size[0]) || next.size[1] !== (sizes.height ?? scene.size[1])
+    || (!depthChanged && next.size[2] !== (sizes.depth ?? scene.size[2])))
+    throw new RevisionMismatch('Изменились незапрошенные габариты. Уточните итоговые размеры изделия.');
+  const resize = !same(scene.size, next.size);
+  if (!resize && !edit) return checkScene(scene, next, finish);
+  if (resize && !hasMeasurement) throw new RevisionMismatch();
+  let expected: ApprovalScene;
+  try {
+    // Только полноразмерный корпус имеет однозначную зависимость от габаритов изделия.
+    // Отдельные детали и движения произвольной старой сборки не растягиваем по догадке.
+    if (resize && !recalculated && (spec.cabinets?.length !== 1 || spec.parts?.length)) throw new RevisionMismatch();
+    const cabinets = spec.cabinets?.map(c => c && typeof c === 'object' && 'size' in c && same(c.size, spec.size)
+      ? { ...c, size: next.size } : c);
+    const resized = { ...spec, cabinets, size: next.size };
+    expected = compile(recalculated ?? (edit ? changeCabinet(resized, edit) : resized));
+  } catch (error) {
+    if (error instanceof RevisionMismatch) throw error;
+    throw new RevisionMismatch('Нельзя однозначно пересчитать исходные детали. Уточните размеры секций и опор.');
+  }
+  checkScene(expected, next, finish);
+}

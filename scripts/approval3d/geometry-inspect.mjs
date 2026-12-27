@@ -16,6 +16,13 @@ function placement(part, shift) {
   return {part, bounds, obb, matrix}
 }
 
+// Для уже проверенной редакции измеряем закрытую модель без повторной симуляции открывания.
+export function overallSize(scene) {
+  const total = new Box3()
+  for (const part of scene.parts) total.union(placement(part).bounds)
+  return total.getSize(new Vector3()).toArray()
+}
+
 function transform(motion, fraction) {
   if (motion.kind === 'slide') {
     return new Matrix4().makeTranslation(...motion.delta.map(v => fraction * v))

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { parseSpec, type ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { structuralEdit } from './approval3d-ai-preserve-structure.js';
 
 type Part = ApprovalScene['parts'][number] & { rotation?: number[] };
 
@@ -21,14 +22,7 @@ export function checkResizeMotions(previous: ApprovalScene, next: ApprovalScene,
   const [drawers, doors] = counts(previous);
   const [newDrawers, newDoors] = counts(next);
   if (drawers === newDrawers && doors === newDoors) return;
-  const clauses = instruction.toLowerCase().split(/[,;.!?\n]/u);
-  const explicitChange = clauses.some(text => {
-    if (/сохран|оставь\s+как|как\s+было|без\s+изменен|не\s+(?:меня|замен|убир|удал|добав)/u.test(text)) return false;
-    if (!/ящик|створк|двер|фасад|секци|про[её]м|ниш[ауи]|распашн|выдвижн|открыван|конструкц/u.test(text)) return false;
-    return /добав|убер|убра|удал|замен|вместо|раздел|объедин|передел|перестро|преврат|сократ|глух|неподвижн|без\s+(?:ящик|створ|двер)/u.test(text)
-      || /(?:\d+|один|одну|две|два|три|четыре|пять|шесть)\s+(?:\p{L}+\s+)?(?:ящик|двер|створк|секци)/u.test(text);
-  });
-  if (!explicitChange) throw new Error('Восстанови движения исходной модели. Выдвижных узлов ' + drawers + ', распашных ' + doors + '.');
+  if (!structuralEdit(instruction, previous)) throw new Error('Восстанови движения исходной модели. Выдвижных узлов ' + drawers + ', распашных ' + doors + '.');
 }
 
 export const finishInstructions = [
@@ -40,10 +34,10 @@ export const finishInstructions = [
 
 export function finishTargets(scene: ApprovalScene, instruction: string, strict = false) {
   const text = instruction.toLowerCase().replace(/ё/g, 'е');
-  const finish = /цвет|оттен|отделк|материал|декор|фактур|текстур|крас[ьи]|окрас|бел[ыао]|черн|дуб|орех|зелен|красн|голуб|син[еия]|сер[ыао]|бежев|желт|розов|#[a-f0-9]{6}/u.test(text);
+  const finish = /цвет|оттен|отделк|материал|декор|фактур|текстур|крас[ьи]|окрас|бел[ыао]|черн|дуб|орех|зелен|красн|голуб|син[еия]|сер[ыао]|бежев|желт|розов|мятн|#[a-f0-9]{6}/u.test(text)
+    || /(?:^|\s)с\s+(?:[\p{L}-]+[ыи]м\s+){1,3}фасадом(?!\p{L})/u.test(text);
   const ranks = [...text.matchAll(ordinal)];
-  const front = /(?:фасад[ау]?|створк[ауи]|дверц[ауы]|двер[ьи])(?:\s|[,.!?]|$)/u.test(text)
-    || (ranks.length > 0 && /ящик[ау]?(?:\s|[,.!?]|$)/u.test(text));
+  const front = /(?:фасад(?:[ау]|ом)?|створк[ауи]|дверц[ауы]|двер[ьи]|ящик[ау]?)(?:\s|[,.!?]|$)/u.test(text);
   if (!finish || !front || /(?:все|обе|оба|две|два)\s+(?:фасад|двер|створк)|добав|убер|заменить\s+двер/u.test(text)) return;
   let candidates = scene.parts.filter(p => p.id.endsWith('.face') && !p.role);
   if (!candidates.length) return;
@@ -81,8 +75,11 @@ export function finishTargets(scene: ApprovalScene, instruction: string, strict 
     select(across ? 0 : 1, from === 'слева' || from === 'снизу' ? 'first' : 'last', rank);
     return candidates.length === 1 ? candidates : [];
   }
-  if (/лев[аоуые]/u.test(text)) select(0, 'first');
-  if (/прав[аоуые]/u.test(text)) select(0, 'last');
+  const left = /(?<!\p{L})(?:лев[аоуые]|слева)/u.test(text);
+  const right = /(?<!\p{L})(?:прав[аоуые]|справа)/u.test(text);
+  if ((left && right) || (/верхн/u.test(text) && /нижн/u.test(text))) return [];
+  if (left) select(0, 'first');
+  if (right) select(0, 'last');
   if (/верхн/u.test(text)) select(1, 'last');
   else if (/нижн/u.test(text)) select(1, 'first');
   else if (/средн/u.test(text)) select(kind === 'hinge' ? 0 : 1, 'middle');
@@ -124,9 +121,29 @@ export function exactTint(scene: ApprovalScene, targets: Part[], instruction: st
   return { overrides: { [targets[0].id]: { material: key } }, materials: { [key]: { color: colors[0] } } };
 }
 
+export function finishGroup(scene: ApprovalScene, front: Part, includeDecor: boolean, includeFrame = true) {
+  const ids = new Set([front.id]);
+  if (front.role === 'handle') {
+    for (const p of scene.parts) {
+      if (p.role === 'handle' && p.motion === front.motion && p.id.startsWith(front.id + '.')) ids.add(p.id);
+    }
+    return ids;
+  }
+  if (!front.id.endsWith('.face')) return ids;
+  const prefix = front.id.slice(0, -'.face'.length);
+  for (const part of scene.parts) {
+    if (part.motion !== front.motion || part.role) continue;
+    const inlay = includeDecor && part.id === prefix + '.diamond' && part.material === front.material;
+    if (inlay || (includeFrame && part.id.startsWith(prefix + '.frame.'))) ids.add(part.id);
+  }
+  return ids;
+}
+
 export function changeMaterials(
   previous: { spec: ApprovalSpec; scene: ApprovalScene }, value: unknown,
-  { targets, recolor, strict, includeDecor }: { targets?: Part[]; recolor: boolean; strict: boolean; includeDecor: boolean },
+  { targets, recolor, strict, includeDecor, includeFrame }: {
+    targets?: Part[]; recolor: boolean; strict: boolean; includeDecor: boolean; includeFrame?: boolean;
+  },
 ) {
   const patch = (strict && targets ? compactPatch : patchSchema).safeParse(value);
   if (!patch.success) throw new Error('В overrides передай только id деталей и их новый material.');
@@ -135,15 +152,8 @@ export function changeMaterials(
   if (targets) {
     const front = targets.find(p => changes.has(p.id));
     if (!front) throw new Error('Выбери один существующий фасад из списка.');
-    const allowed = new Set([front.id]);
-    const prefix = front.motion ?? (strict ? front.id.slice(0, -'.face'.length) : undefined);
-    for (const part of previous.scene.parts) {
-      if (!prefix || part.motion !== front.motion || part.role) continue;
-      const inlay = includeDecor && part.id === prefix + '.diamond' && part.material === front.material;
-      if (!inlay && !part.id.startsWith(prefix + '.frame.')) continue;
-      allowed.add(part.id);
-      if (!changes.has(part.id)) changes.set(part.id, changes.get(front.id)!);
-    }
+    const allowed = finishGroup(previous.scene, front, includeDecor, includeFrame);
+    for (const id of allowed) if (!changes.has(id)) changes.set(id, changes.get(front.id)!);
     if ([...changes.keys()].some(id => !allowed.has(id))) throw new Error('Допустима только отделка выбранного фасада с рамкой.');
   }
   const overrides = { ...previous.spec.overrides };

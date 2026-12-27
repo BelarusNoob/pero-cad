@@ -279,11 +279,19 @@ export function checkFeatures(scene: ApprovalScene, instruction: string, previou
     if (!fronts.length || fronts.some(p => scene.materials[p.material].color.toLowerCase() !== tint))
       throw new Error('front_color_mismatch');
   }
-  const counts = featureCounts(scene);
-  const original = previous && featureCounts(previous);
+  checkFeatureCounts(instruction, checkAttachedHandles(scene, withoutDepthQualifiers(text)),
+    featureCounts(scene), previous && featureCounts(previous));
+}
+
+type Counts = Partial<ReturnType<typeof featureCounts>>;
+export function checkStatedCounts(instruction: string, counts: Counts, previous?: ApprovalScene) {
+  checkFeatureCounts(instruction, requirements(instruction), counts, previous && featureCounts(previous));
+}
+
+function checkFeatureCounts(instruction: string, text: string, counts: Counts, original?: ReturnType<typeof featureCounts>) {
   const incomplete = /за кадром|частично|(?:низ|верх|часть|бок)\s+(?:закрыт|скрыт|перекрыт|обрезан|не попал|не вид)/iu.test(instruction);
   const minimum = new Map<string, number>();
-  const phrases = checkAttachedHandles(scene, withoutDepthQualifiers(text))
+  const phrases = text
     .replace(/замен(?:и|ить)\s+([^,.;!?\n]+?)\s+на\s+/gu, 'вместо $1, ')
     .split(/[,;.!?\n]|\s+и\s+(?=[^,]{0,40}(?:сверху|снизу|слева|справа))/u)
     .flatMap(text => text.split(/\s+(?:с|со|на|но|а)\s+/u));
@@ -291,6 +299,7 @@ export function checkFeatures(scene: ApprovalScene, instruction: string, previou
     const index = phrase.search(pattern);
     if (index < 0) continue;
     const actual = counts[key];
+    if (actual === undefined) continue;
     const before = phrase.slice(0, index).split(/\s+(?:над|под|между|рядом с)\s+/u).at(-1)!;
     const absent = /(?:^|\s)(?:без|вместо|не нужны?|не делай|нет)\s/u.test(before)
       || /\s+(?:нет|не нужны?|не делай|отсутству\p{L}*)\s*$/u.test(phrase);

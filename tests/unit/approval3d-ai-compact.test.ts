@@ -59,7 +59,7 @@ test.each([
   const result = await generateApproval({ instruction, images, signal, invoke: async () => reply(recipe) });
   expect(result.answer).toContain('Глубина без ручек ' + body + ' мм, с ручками ' + overall + ' мм.');
   expect(result.spec.confirmedOverallDepth).toBe(overall === 381 ? overall : undefined);
-  expect(result.scene.dimensionSources.depth).toBe(overall === 381 ? 'calculated' : 'confirmed');
+  expect(result.scene.dimensionSources.depth).toBe(instruction.includes('без ручек') ? 'confirmed' : 'calculated');
 });
 
 test.each(['Тумба с ящиками', 'Шкаф с двумя дверцами'])('щит не заменяет открывание в задании «%s»', async instruction => {
@@ -304,7 +304,7 @@ test('для импортированной модели с произвольн
   };
   const invoke = vi.fn(async (_call: ModelCall) => reply({ overrides: { front: { material: 'black' } } }));
   const next = await generateApproval({ instruction: 'Поменяй цвет фасада на чёрный', images: [], previous, signal, invoke });
-  expect(next.scene.parts[0].material).toBe('black');
+  expect(next.scene.materials[next.scene.parts[0].material]).toEqual({ color: '#2c2d30', texture: 'wood' });
   expect(invoke.mock.calls[0][0].outputValidator?.operation).toBe('approval3d_design');
 });
 
@@ -331,17 +331,25 @@ const cabinet = (depth: number) => ({
   cabinets: [{ id: 'cab', handle: 'bar', sections: [{ rows: [{ kind: 'drawer', count: 3 }] }] }],
 });
 
-test('повторный полный замер не перескакивает на корпус, новая глубина до фасада заменяет прежний замер', async () => {
+test('замер до фасада не отменяет полную глубину, новый полный замер заменяет прежний', async () => {
   const first = await generateApproval({ instruction: 'Глубина 465 мм', images, signal, invoke: async () => reply(recipe) });
   const invoke = vi.fn(async () => reply({ spec: cabinet(435) }));
-  const again = await generateApproval({ instruction: 'Глубина 465 мм', images: [], previous: first.spec, signal, invoke });
+  await expect(generateApproval({ instruction: 'Глубина 465 мм', images: [], previous: first.spec, signal, invoke }))
+    .rejects.toMatchObject({ statusCode: 422 });
+  const again = await generateApproval({ instruction: 'Глубина 465 мм', images: [], previous: first.spec, signal,
+    invoke: async () => reply({ spec: first.spec }) });
+  expect(again.scene.parts).toEqual(first.scene.parts);
   expect(again.spec.confirmedOverallDepth).toBe(465);
   expect(again.scene.size[2]).toBe(435);
+  await expect(generateApproval({
+    instruction: 'Глубина до фасада 480 мм', images: [], previous: { ...cabinet(435), confirmedOverallDepth: 465 }, signal,
+    invoke: async () => reply({ spec: cabinet(480) }),
+  })).rejects.toMatchObject({ statusCode: 422 });
   const updated = await generateApproval({
-    instruction: 'Глубина до фасада 480 мм', images: [], previous: again.spec, signal,
+    instruction: 'Глубина с ручками 510 мм', images: [], previous: { ...cabinet(435), confirmedOverallDepth: 465 }, signal,
     invoke: async () => reply({ spec: cabinet(480) }),
   });
-  expect(updated.spec.confirmedOverallDepth).toBeUndefined();
+  expect(updated.spec.confirmedOverallDepth).toBe(510);
   expect(updated.scene.size[2]).toBe(480);
   expect(updated.answer).toContain('с ручками 510 мм');
 });

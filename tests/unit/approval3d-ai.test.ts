@@ -483,9 +483,12 @@ test('для точного HEX и единственного подходяще
   for (const part of tinted) expect(result.scene.materials[part.material]).toMatchObject({ texture: 'wood' });
 });
 
-test('неоднозначный HEX не подменяет выбор ИИ, а существующий цвет из палитры не стирает фактуру', async () => {
+test('при неоднозначном выборе запрашиваем уточнение, а существующий цвет из палитры не стирает фактуру', async () => {
   const invoke = vi.fn(async () => reply({ overrides: { 'unit.s1.r1.face': { material: 'black' } } }));
-  const result = await generateApproval({ previous: chest, instruction: 'Перекрась фасад в #2c2d30', signal, images: [], invoke });
+  await expect(generateApproval({ previous: chest, instruction: 'Перекрась фасад в #2c2d30', signal, images: [], invoke }))
+    .rejects.toMatchObject({ statusCode: 422 });
+  expect(invoke).not.toHaveBeenCalled();
+  const result = await generateApproval({ previous: chest, instruction: 'Перекрась нижний фасад в #2c2d30, пожалуйста', signal, images: [], invoke });
   expect(invoke).toHaveBeenCalled();
   const tinted = result.scene.parts.find(p => p.id === 'unit.s1.r1.face')!;
   expect(result.scene.materials[tinted.material]).toEqual({ color: '#2c2d30', texture: 'wood' });

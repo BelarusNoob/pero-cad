@@ -12,14 +12,16 @@ export interface ApprovalScene {
     size: Vector;
     center: Vector;
     material: string;
+    grain?: 'x' | 'y' | 'z';
     motion?: string;
     outline?: Array<[number, number]>;
     role?: 'handle';
   }>;
-  motions: Array<{ id: string; name: string; kind: 'hinge' | 'slide' }>;
+  motions: Array<{ id: string; name: string; kind: 'hinge' | 'slide'; delta?: Vector }>;
   materials: Record<string, { color: string }>;
 }
 export function compile(spec: unknown): ApprovalScene;
+export function overallSize(scene: ApprovalScene): Vector;
 export function inspect(scene: ApprovalScene): {
   ok: boolean;
   errors: string[];

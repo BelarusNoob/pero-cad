@@ -3,7 +3,21 @@ import { ApiError, json, request } from './api';
 
 export type PhotoProject = { id: string; name: string; updatedAt: string; currentId: string };
 export type PhotoRevision = { id: string; number: number; note: string; answer: string; createdAt: string; quick?: boolean };
-export type PhotoModel = PhotoProject & { revisions: PhotoRevision[]; revision: PhotoRevision & { scene: ApprovalScene } };
+export type PhotoRequirements = {
+  width?: number; depth?: number; height?: number;
+  drawers?: number; doors?: number; drawerDirection?: 'front' | 'left' | 'right';
+};
+export type PhotoModel = PhotoProject & {
+  revisions: PhotoRevision[];
+  revision: PhotoRevision & {
+    scene: ApprovalScene;
+    requirements?: PhotoRequirements;
+    actual?: Required<Omit<PhotoRequirements, 'drawerDirection'>> & {
+      drawerDirection?: PhotoRequirements['drawerDirection'] | 'mixed';
+    };
+    changes?: { added: number; removed: number; geometry: number; finish: number; motions: number };
+  };
+};
 
 export function listModels(signal: AbortSignal) {
   return request<{ projects: PhotoProject[] }>('/approval3d/projects', { signal });
@@ -25,20 +39,22 @@ function imageData(file: File) {
   });
 }
 
-export async function makeTurn(project: PhotoModel | undefined, text: string, photos: File[], spec?: File, quick = false) {
+export async function makeTurn(project: PhotoModel | undefined, text: string, photos: File[], spec?: File,
+  quick = false, requirements?: PhotoRequirements) {
   const instruction = text.trim();
+  const task = requirements && Object.keys(requirements).length ? { instruction, requirements } : { instruction };
   if (spec) {
     try {
       const importSpec: unknown = JSON.parse(await spec.text());
       if (!importSpec || typeof importSpec !== 'object' || Array.isArray(importSpec)) throw new Error();
-      return { instruction, importSpec };
+      return { ...task, importSpec };
     } catch {
       throw new ApiError(400, 'Не удалось прочитать модель. Проверьте содержимое файла spec.json.');
     }
   }
   const images = photos.length ? await Promise.all(photos.map(async file =>
     ({ name: file.name, mime: file.type, data: await imageData(file) }))) : undefined;
-  return { instruction, images, projectId: project?.id, baseRevisionId: project?.revision.id, ...(quick && { quick: true }) };
+  return { ...task, images, projectId: project?.id, baseRevisionId: project?.revision.id, ...(quick && { quick: true }) };
 }
 
 export function approvalKey(key: string) {

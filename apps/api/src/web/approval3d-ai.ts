@@ -12,12 +12,19 @@ import { WebError } from './types.js';
 import { analogs } from './approval3d-ai-analogs.js';
 import { compactInstructions, compactSpec, checkFeatures, checkSupportedShape, requestedKind } from './approval3d-ai-compact.js';
 import { correctionFor, normalizeObservation } from './approval3d-ai-correction.js';
-import { applyDeskMeasurements, compactDepths, frontPlane, measurementText } from './approval3d-ai-depth.js';
-import { changeMaterials, checkResizeMotions, exactTint, finishInstructions, finishTargets, recolorOnly } from './approval3d-ai-edit.js';
+import { applyDeskMeasurements, compactDepths, explicitOverallDepth, frontPlane, measurementText } from './approval3d-ai-depth.js';
+import { changeMaterials, checkResizeMotions, exactTint, finishInstructions } from './approval3d-ai-edit.js';
 import { checkImportLimits, checkSceneLimits, maxSpecBytes } from './approval3d-ai-limits.js';
 import { reviseRecipe } from './approval3d-ai-revision.js';
+import { checkMeasurementText, checkRecipe, checkRevision, finishScope, resizeReference } from './approval3d-ai-preserve.js';
+import { structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
+import {
+  applyRequirements, assertRequirements, checkImportedMotions, requirementPrompt, RequirementMismatch, type ApprovalRequirements,
+} from './approval3d-requirements.js';
 
 type Request = {
+  requirements?: ApprovalRequirements;
+  changedRequirements?: ApprovalRequirements;
   instruction: string;
   images: Array<{ name: string; mime: string; data: string }>;
   previous?: unknown;
@@ -118,24 +125,22 @@ const captions = { width: 'ширина', height: 'высота', depth: 'глу
 function measuredSizes(instruction: string, previous?: WebApprovalSpec, fast = false) {
   if (fast && requestedKind(instruction) !== 'case') instruction = measurementText(instruction, previous?.name);
   const sizes = userEnvelope(instruction);
-  const depths = fast ? compactDepths(instruction, sizes.depth) : {};
+  const separate = fast || explicitOverallDepth(instruction) || statedCaseworkDepthDatum(instruction) !== undefined
+    || /до\s+(?:\p{L}+\s+){0,4}фасад|без\s+ручек/iu.test(instruction);
+  const depths = separate ? compactDepths(instruction, sizes.depth) : {};
   const newDepth = Object.keys(depths).length > 0;
   const hasMeasurement = newDepth || Object.keys(sizes).length > 0;
-  let overallDepth = previous?.confirmedOverallDepth;
-  let frontDepth = previous?.confirmedFrontDepth;
+  // Наружная плоскость фасада, габарит без ручек и полный габарит могут быть тремя разными замерами.
+  const overallDepth = depths.overallDepth ?? previous?.confirmedOverallDepth;
+  const frontDepth = depths.frontDepth ?? previous?.confirmedFrontDepth;
   if (newDepth) {
-    overallDepth = depths.overallDepth;
-    frontDepth = depths.frontDepth;
     if (depths.bodyDepth !== undefined) sizes.depth = depths.bodyDepth;
     else delete sizes.depth;
-  } else if (sizes.depth !== undefined) {
-    frontDepth = undefined;
-    const withHandles = statedCaseworkDepthDatum(instruction) === 'including-hardware';
-    overallDepth = withHandles ? sizes.depth : undefined;
-    if (withHandles) delete sizes.depth;
   }
   axes.forEach((axis, i) => {
-    if (axis === 'depth' && newDepth) return;
+    // У старых редакций совпадение фасада с краем корпуса могло получить общую отметку confirmed.
+    if (axis === 'depth' && previous && previous.confirmedFrontDepth === previous.size[i]
+        && frontDepth !== previous.confirmedFrontDepth) return;
     if (previous?.dimensionSources?.[axis] === 'confirmed') sizes[axis] ??= previous.size[i];
   });
   return { sizes, overallDepth, frontDepth, hasMeasurement };
@@ -150,7 +155,7 @@ function annotate(spec: WebApprovalSpec, { sizes, overallDepth, frontDepth }: Re
       throw new WebError(422, 'Подтверждена ' + captions[axis] + ' ' + mm + ' мм. Исправьте габарит и зависимые детали.');
     const calculated = (axis === 'depth' && (overallDepth !== undefined || frontDepth !== undefined))
       || (previous?.size[i] === spec.size[i] && previous.dimensionSources?.[axis] === 'calculated');
-    const measured = mm !== undefined || (axis === 'depth' && frontDepth === spec.size[i]);
+    const measured = mm !== undefined;
     spec.dimensionSources![axis] = measured ? 'confirmed' : calculated ? 'calculated' : 'assumed';
     if (spec.dimensionSources![axis] === 'assumed') missing.push(captions[axis]);
   });
@@ -161,6 +166,52 @@ function annotate(spec: WebApprovalSpec, { sizes, overallDepth, frontDepth }: Re
   if (frontDepth !== undefined) spec.confirmedFrontDepth = frontDepth;
   if (overallDepth !== undefined) spec.confirmedOverallDepth = overallDepth;
   return spec;
+}
+
+// Файл может не содержать пометок замеров из чата. Переносим их только после сверки с новой геометрией.
+export function checkFileRequirements(next: ReturnType<typeof checkApproval>, requirements?: ApprovalRequirements,
+  measurements?: ReturnType<typeof measuredSizes>) {
+  if (!requirements && !measurements) return next;
+  const sizes: ReturnType<typeof userEnvelope> = measurements?.sizes ?? { width: requirements?.width, height: requirements?.height };
+  const frontDepth = measurements?.frontDepth;
+  const overallDepth = measurements?.overallDepth ?? requirements?.depth;
+  assertRequirements(next.scene, { ...requirements, width: sizes.width, height: sizes.height, depth: overallDepth }, measurements);
+  const sources = { ...next.spec.dimensionSources };
+  for (const [i, axis] of axes.entries()) {
+    const mm = sizes[axis];
+    if (mm === undefined) continue;
+    if (Math.abs(next.spec.size[i] - mm) > 0.001)
+      throw new WebError(422, 'Подтверждена ' + captions[axis] + ' ' + mm + ' мм. Проверьте габарит в файле.');
+    sources[axis] = 'confirmed';
+  }
+  if (sources.depth !== 'confirmed' && (frontDepth !== undefined || overallDepth !== undefined)) sources.depth = 'calculated';
+  if (axes.every(axis => sources[axis] === next.spec.dimensionSources?.[axis])
+      && (frontDepth === undefined || next.spec.confirmedFrontDepth === frontDepth)
+      && (overallDepth === undefined || next.spec.confirmedOverallDepth === overallDepth)) return next;
+  return checkApproval({
+    ...next.spec, dimensionSources: sources, confirmedFrontDepth: frontDepth ?? next.spec.confirmedFrontDepth,
+    confirmedOverallDepth: overallDepth ?? next.spec.confirmedOverallDepth,
+  });
+}
+
+export function checkImportedRevision(previous: unknown, next: ReturnType<typeof checkApproval>, instruction: string,
+  requirements?: ApprovalRequirements, changedRequirements?: ApprovalRequirements, mode: 'import' | 'verify' = 'import') {
+  const current = previous === undefined ? undefined : checkApproval(previous);
+  const text = measurementText(instruction, current?.spec.name ?? next.spec.name);
+  checkMeasurementText(text, current?.scene ?? next.scene);
+  checkImportedMotions(instruction, next.scene, current?.scene);
+  const measurements = applyRequirements(measuredSizes(text, current?.spec), requirements, changedRequirements,
+    current?.scene, false, text);
+  if (!current) return checkFileRequirements(next, requirements, measurements);
+  const updated = checkFileRequirements(next, requirements, measurements);
+  const structure = structuralEdit(instruction, current.scene);
+  const scope = structure ? undefined : finishScope(current.scene, instruction, false, measurements.hasMeasurement);
+  // При загрузке нового файла сотрудник может оставить свободную заметку.
+  // Для явного задания и проверки относительно базы такое исключение неприменимо.
+  const command = /сохран|не\s+|без\s+изменен|только|сдела[йт]|измен[ия]|поменя|замени|исправ|добав|убер|перенес|перекра|передел|разверн|увелич|уменьш|обнови/iu;
+  if (mode === 'import' && !structure && !scope && !measurements.hasMeasurement && !command.test(instruction)) return updated;
+  checkRevision(current, updated.scene, instruction, measurements, scope);
+  return updated;
 }
 
 function unavailable(error: unknown) {
@@ -242,7 +293,7 @@ function withRecipe(model: Generated, recipe: unknown): Generated {
 
 async function runApproval({
   instruction, images, signal, invoke: provider = callModel, previous, profile, compact: compactMode,
-  recipe, hasNewImages = images.length > 0,
+  recipe, requirements, changedRequirements, hasNewImages = images.length > 0,
 }: Request, deadline: number): Promise<Generated> {
   const assertActive = () => {
     if (signal.aborted || Date.now() >= deadline) throw cancellation(signal, deadline);
@@ -265,46 +316,44 @@ async function runApproval({
   const fast = compactMode ?? (process.env.PERO_APPROVAL3D_COMPACT === '1');
   const compact = fast && !current && images.length > 0;
   if (compact || (fast && current)) checkSupportedShape(instruction);
-  const measurements = measuredSizes(instruction, prior, fast);
+  const measurements = applyRequirements(measuredSizes(instruction, prior, fast), requirements, changedRequirements,
+    current?.scene, fast, instruction);
   const { sizes, overallDepth, frontDepth, hasMeasurement } = measurements;
-  if (fast && current && recipe && !hasNewImages) {
-    const revision = reviseRecipe(recipe, instruction, current, measurements);
-    if (revision) {
-      const next = checkApproval(annotate(revision.spec, { ...measurements, frontDepth: revision.frontDepth }, prior));
+  const structure = current && structuralEdit(instruction, current.scene);
+  const local = (fast || structure?.kind === 'pedestal') && current && recipe
+    ? reviseRecipe(recipe, instruction, current, measurements) : undefined;
+  if (local && current) {
+    checkRecipe(current, recipe, measuredSizes('', prior, true));
+    if (fast && !hasNewImages) {
+      const next = checkApproval(annotate(local.spec, { ...measurements, frontDepth: local.frontDepth }, prior));
       checkResizeMotions(current.scene, next.scene, instruction);
       checkFeatures(next.scene, instruction, current.scene);
-      return withRecipe(next, revision.recipe);
+      return withRecipe(next, local.recipe);
     }
   }
-  const strictFinish = fast && !!current?.scene.parts.some(p => p.id.endsWith('.face') && !p.role);
-  const targets = current && !hasMeasurement ? finishTargets(current.scene, instruction, strictFinish) : undefined;
-  if (strictFinish && targets?.length === 0)
-    throw new WebError(422, 'Уточните, какой фасад перекрасить. Укажите его положение среди дверей или ящиков.');
-  const preserveDecor = strictFinish && instruction.split(/[,.;!?\n]|\s+и\s+(?=сохран|не\s+|остав)/iu).some(phrase =>
-    /декор|орнамент|украшени|ромб/iu.test(phrase)
-    && /сохран|не\s+(?:меня|изменя|трог|перекраш|крас)|остав|без\s+изменен/iu.test(phrase));
-  const recolor = !!targets && recolorOnly(preserveDecor ? instruction.replace(/декор\p{L}*/giu, '') : instruction, strictFinish);
+  const scope = current && !structure ? finishScope(current.scene, instruction, fast, hasMeasurement) : undefined;
+  const reference = current && recipe && (hasMeasurement || structure) && structure?.kind !== 'pedestal'
+    ? local ?? resizeReference(current, recipe, instruction, measurements) : undefined;
+  if (reference && !local && current) checkRecipe(current, recipe, measuredSizes('', prior, true));
+  const targets = !hasMeasurement ? scope?.fronts : undefined;
   const finish = (source: ReturnType<typeof checkApproval>, patch: unknown) => {
-    const changed = checkApproval(changeMaterials(source, patch, {
-      targets, recolor, strict: strictFinish, includeDecor: strictFinish && !preserveDecor,
-    }));
-    if (strictFinish && targets) {
-      const front = targets[0];
-      const updated = changed.scene.parts.find(p => p.id === front.id)!;
-      const color = changed.scene.materials[updated.material].color.toLowerCase();
-      const hex = instruction.toLowerCase().match(/#[a-f0-9]{6}(?![\p{L}\d])/gu);
-      if (recolor && color === source.scene.materials[front.material].color.toLowerCase())
-        throw new WebError(422, 'Цвет фасада остался прежним. Уточните новый оттенок.');
-      if (hex?.length === 1 && hex[0] !== color)
-        throw new WebError(422, 'Цвет фасада не соответствует заданному оттенку.');
+    let changed: ReturnType<typeof checkApproval>;
+    try {
+      changed = checkApproval(changeMaterials(source, patch, scope ?? { recolor: false, strict: false, includeDecor: false }));
+    } catch (error) {
+      if (scope?.targets[0].role === 'handle')
+        throw new RevisionMismatch('Уточните, какую ручку перекрасить. Фасад останется без изменений.');
+      throw error;
     }
+    checkRevision(source, changed.scene, instruction, measurements, scope);
     return withRecipe(changed, fast ? recipe : undefined);
   };
-  if (current && targets && recolor && !(recipe && hasNewImages)) {
+  if (current && targets && scope?.recolor && !(recipe && hasNewImages)) {
     const tint = exactTint(current.scene, targets, instruction);
     if (tint) return finish(current, tint);
   }
   const content: unknown[] = [{ type: 'text', text: instruction }];
+  if (requirements) content.push({ type: 'text', text: requirementPrompt(requirements) });
   if (current) {
     const { confirmedOverallDepth: _measurement, confirmedFrontDepth: _front, ...shape } = current.spec;
     const fronts = targets ?? current.scene.parts.filter(p => p.id.endsWith('.face'));
@@ -332,6 +381,7 @@ async function runApproval({
   const operation = targets ? 'approval3d_finish' : compact ? 'approval3d_perceive' : 'approval3d_design';
   let messages: unknown[] = [{ role: 'system', content: system }, { role: 'user', content }];
   let correction: ReturnType<typeof correctionFor>;
+  let mismatch: WebError | undefined;
   let failure = '';
   for (let attempt = 1; attempt <= 3; attempt++) {
     let response: ProviderMessage | undefined;
@@ -351,23 +401,35 @@ async function runApproval({
         if (compact) {
           observation = attempt === 2 && correction ? correction.apply(value) : normalizeObservation(value);
           const measured = applyDeskMeasurements(observation, instruction);
-          const next = checkApproval(annotate(compactSpec(measured, instruction, sizes, overallDepth, frontDepth), measurements));
+          const parsed = compactSpec(measured, instruction, sizes, overallDepth, frontDepth);
+          if (requirements) assertRequirements(compile(parsed), requirements, measurements);
+          const next = checkApproval(annotate(parsed, measurements));
           checkFeatures(next.scene, instruction);
           result = withRecipe(next, measured);
           return true;
         }
         if (value && typeof value === 'object' && message.content.length < 64_000) candidate = JSON.stringify(value);
         if (!targets && value && typeof value === 'object' && 'spec' in value && Object.keys(value).length === 1) {
-          const next = checkApproval(annotate(parseSpec(value.spec), measurements, prior));
+          const parsed = parseSpec(value.spec);
+          if (current) checkMeasurementText(measurementText(instruction, prior?.name), current.scene);
+          if (requirements) assertRequirements(compile(parsed), requirements, measurements);
+          const next = checkApproval(annotate(parsed, measurements, prior));
           if (current && hasMeasurement) checkResizeMotions(current.scene, next.scene, instruction);
-          result = next;
+          if (current && fast && !targets)
+            checkFeatures(next.scene, instruction.replace(/без (?:замены|изменения|перестройки|переделки|удаления) /giu, ''), current.scene);
+          const expected = structure?.kind === 'pedestal' ? local : reference;
+          if (current) checkRevision(current, next.scene, instruction, measurements, scope, expected?.spec);
+          result = withRecipe(next, expected?.recipe);
         } else if (current && hasMeasurement) throw new Error('Для проверки нового габарита нужен полный spec. Пересчитай все зависимые детали.');
-        else if (current) result = finish(current, value);
+        else if (current) {
+          result = finish(current, value);
+          if (fast && !targets) checkFeatures(result.scene, instruction, current.scene);
+        }
         else throw new Error('Ожидается объект с единственным полем spec.');
-        if (fast && current && !targets) checkFeatures(result.scene, instruction, current.scene);
         return true;
       } catch (error) {
         result = undefined;
+        if (error instanceof RevisionMismatch || error instanceof RequirementMismatch) mismatch = error;
         failure = error instanceof Error && !(error instanceof SyntaxError)
           ? error.message.slice(0, 500) : 'Ожидается один корректный объект JSON.';
         if (compact && attempt === 1 && (message.content?.length ?? 0) < 16_000)
@@ -396,5 +458,6 @@ async function runApproval({
     if (candidate) messages.push({ role: 'assistant', content: candidate });
     messages.push({ role: 'user', content: 'Проверка модели выявила ошибки. Исправь их, сохрани остальные детали и верни JSON.\n' + failure });
   }
+  if (mismatch) throw mismatch;
   throw new WebError(502, invalidModel(failure, !!targets, compact));
 }
