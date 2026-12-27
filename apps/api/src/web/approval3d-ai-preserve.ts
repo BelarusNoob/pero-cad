@@ -8,7 +8,7 @@ import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schem
 import { compactRecipe, compactSpec, isHandleBody } from './approval3d-ai-compact.js';
 import { applyDeskMeasurements, frontPlane } from './approval3d-ai-depth.js';
 import { exactDimensions } from './approval3d-ai-revision.js';
-import { namedTint, protectedFinish, withFrame } from './approval3d-ai-tint.js';
+import { drawerScope, namedTint, protectedFinish, withFrame } from './approval3d-ai-tint.js';
 import { finishGroup, finishTargets, recolorOnly, singleTint } from './approval3d-ai-edit.js';
 import { changeCabinet, changeRecipe, structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
 
@@ -24,6 +24,16 @@ export function checkControlRevision(before: ApprovalScene, after: ApprovalScene
     assertControlDimensionsPreserved(before, after);
   } catch (error) {
     throw new RevisionMismatch(error instanceof Error ? error.message : 'Проверьте контрольные размеры.');
+  }
+}
+
+export function checkTintPalette(before: ApprovalScene, after: ApprovalScene) {
+  // Перекраска может назначить новый образец. Прежний образец сохраняет
+  // свои свойства, даже если его больше не использует ни одна деталь.
+  const used = new Set(after.parts.map(part => part.material));
+  for (const [id, material] of Object.entries(after.materials)) {
+    if (Object.hasOwn(before.materials, id) ? !same(before.materials[id], material) : !used.has(id))
+      throw new RevisionMismatch('Сохраните прежние образцы. Новый материал назначьте только выбранному фасаду или его рамке.');
   }
 }
 
@@ -64,17 +74,27 @@ function finishClauses(instruction: string) {
   return { text: positive.join(' '), excluded };
 }
 
+export function drawerTint(instruction: string) {
+  const text = instruction.toLowerCase().replace(/ё/gu, 'е');
+  return !!drawerScope(text) && (namedTint(text) || /#|цвет|оттен|кра[сш]/u.test(text));
+}
+
 export function finishScope(scene: ApprovalScene, instruction: string, fast: boolean, hasMeasurement: boolean) {
   const strict = fast && scene.parts.some(p => p.id.endsWith('.face') && !p.role);
+  const scoped = drawerTint(instruction);
   // Замер проверяется отдельно. Отделяем лишь законченное указание размера,
   // чтобы при нём оставались в силе все ограничения области перекраски.
   if (hasMeasurement && /фасад|ящик|двер|створк/iu.test(instruction) && /#|цвет|кра[сш]|оттен/iu.test(instruction))
     instruction = instruction.split(/[;!\n]|[.,](?!\d)/u).filter(part => !exactDimensions(part, scene)).join('. ');
   const framed = withFrame(instruction);
   const phrase = singleTint(instruction);
-  const { text, excluded } = finishClauses(phrase?.framed ? phrase.selection : instruction);
+  const { text, excluded } = finishClauses(phrase && (phrase.framed || scoped) ? phrase.selection : instruction);
   const preserved = (part: RegExp) => excluded.some(phrase => part.test(phrase));
   let fronts = finishTargets(scene, text, true, !!phrase);
+  // При явном выборе группы нельзя подставить столешницу или единственный фасад
+  // по названию, даже если в команде упомянута только одна такая деталь.
+  if (scoped && (hasMeasurement || !phrase || fronts?.length !== 1))
+    throw new RevisionMismatch('Уточните один фасад ящика и один оттенок. Остальные изменения укажите отдельно.');
   const hex = text.match(/#[a-f0-9]{6}(?![\p{L}\d])/gu) ?? [];
   const paint = !!fronts || /цвет|оттен|отделк|материал|(?:пере|по|о)крас|#/u.test(text);
   if (framed && !phrase && (paint || /сделай|перекра|покрас|цвет|оттен|#/iu.test(instruction)))
@@ -113,9 +133,9 @@ export function finishScope(scene: ApprovalScene, instruction: string, fast: boo
       throw new RevisionMismatch('Уточните один фасад и один оттенок. Остальные изменения укажите отдельно.');
   }
   const preserveDecor = preserved(/декор|орнамент|украшени|ромб|наклад/u);
-  const includeFrame = !preserved(/рамк|рамок|обрамлен|наклад/u);
+  const includeFrame = scoped ? framed : !preserved(/рамк|рамок|обрамлен|наклад/u);
   const includeDecor = strict && includeFrame && !framed && !preserveDecor;
-  const recolor = recolorOnly(text, true);
+  const recolor = scoped || recolorOnly(text, true);
   return { targets, fronts, strict, includeDecor, includeFrame, recolor, hex: hex[0] };
 }
 

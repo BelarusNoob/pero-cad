@@ -77,6 +77,77 @@ export function frontRows(scene, parts) {
   return orderedRows(fronts)?.map(row => row.map(f => f.part))
 }
 
+// Для составного изделия проверяем короб за фасадом по деталям того же хода.
+// У произвольной модели ключи стенок и префикс фасада могут различаться.
+function drawerBottom(group, face) {
+  const boards = group.filter(p => !p.role).map(rectangle).filter(r => r && r.turn === face.turn
+    && r.front <= face.back + tolerance && r.left >= face.left - tolerance && r.right <= face.right + tolerance
+    && r.bottom >= face.bottom - tolerance && r.top <= face.top + tolerance)
+  return boards.find(r => {
+    const depth = r.front - r.back
+    if (depth <= face.front - face.back || face.back - r.front > face.front - face.back
+        || r.left >= face.x || r.right <= face.x || r.top - r.bottom >= depth) return false
+    const sides = boards.filter(s => s !== r && s.right - s.left < s.top - s.bottom
+      && s.back <= r.z && s.front >= r.z && s.bottom <= r.top + tolerance && s.top > r.top)
+    return sides.some(s => s.right < face.x) && sides.some(s => s.left > face.x)
+  })
+}
+
+function worktop(parts) {
+  const panels = parts.filter(p => !p.motion && !p.role
+    && (/(?:^|[^\p{L}])столешница(?!\p{L})/iu.test(p.name) || (p.id === 'top' && p.material === 'top')))
+  const top = panels.length === 1 && rectangle(panels[0])
+  if (top && top.top - top.bottom < Math.min(top.right - top.left, top.front - top.back)) return top
+}
+
+function below(face, top) {
+  return face.left >= top.left - tolerance && face.right <= top.right + tolerance
+    && face.top <= top.bottom + tolerance && face.back <= top.front + tolerance && face.back > top.back
+}
+
+function underWorktop(top, row) {
+  const rows = orderedRows(row)
+  if (rows?.length !== 1) return false
+  return rows[0].every((face, i, sorted) => {
+    const gap = (face.front - face.back) / 2
+    return below(face, top) && face.box.back >= top.back - tolerance && face.top >= top.bottom - gap
+      && near(face.front, sorted[0].front) && (!i || face.left - sorted[i - 1].right <= gap)
+  })
+}
+
+export function scopedDrawers(scene, scope) {
+  const groups = new Map(scene.motions.filter(m => m.kind === 'slide').map(m => [m.id, []]))
+  for (const part of scene.parts) groups.get(part.motion)?.push(part)
+  const faces = []
+  for (const motion of scene.motions) {
+    const group = groups.get(motion.id)
+    if (!group) continue
+    const parts = group.filter(p => !p.role && p.id.endsWith('.face'))
+    const face = parts.length === 1 && frontRectangle(motion, parts[0])
+    if (!face || (faces.length && faces[0].turn !== face.turn)) return []
+    faces.push({...face, part: parts[0], box: drawerBottom(group, face)})
+  }
+  if (!faces.length) return []
+  const top = worktop(scene.parts)
+  // Одна тумба без соседних ящиков встречается и в ранних моделях без коробов.
+  const aligned = (a, b) => near(a.left, b.left) && near(a.right, b.right) && near(a.front, b.front)
+  if (faces.every(f => aligned(f, faces[0]))) {
+    if (scope !== 'pedestal' || (top?.turn === faces[0].turn && !faces.every(f => below(f, top)))) return []
+    return faces.map(f => f.part)
+  }
+  if (!top || top.turn !== faces[0].turn || faces.some(f => !f.box)) return []
+  // Сначала берём весь ряд у столешницы. Крайний ящик может совпадать
+  // по ширине и оси с отдельной колонкой под ним.
+  const row = faces.filter(f => f.top <= top.bottom + tolerance && f.top >= top.bottom - (f.front - f.back) / 2)
+  if (row.length < 2 || !underWorktop(top, row)) return []
+  const column = faces.filter(f => !row.includes(f))
+  if (column.length === 1 || !column.every(f => aligned(f, column[0])) || !orderedRows(column)) return []
+  if (column.length && row.some(f => aligned(f, column[0]) && f.bottom - column[0].top <= (f.front - f.back) / 2)) return []
+  // Колонка соседнего шкафа за краем столешницы не относится к тумбе стола.
+  if (scope === 'pedestal' && !column.every(f => below(f, top))) return []
+  return (scope === 'pedestal' ? column : row).map(f => f.part)
+}
+
 function handleCount(parts, fronts) {
   const bodies = new Map()
   const fittings = []
