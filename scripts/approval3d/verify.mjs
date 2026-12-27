@@ -1,5 +1,6 @@
 import { readLocalJson as readJson, sameJson } from './cli-files.mjs'
 import { measureLayout } from './geometry-layout.mjs'
+import { assertControlDimensionsPreserved, measureControlDimensions } from './geometry-controls.mjs'
 import { checkApproval, checkImportedRevision, resizeApprovalRecipe } from '../../apps/api/src/web/approval3d-ai.ts'
 import {
   actualMeasurements, assertRequirements, checkRequirementText, hasLayout, parseRequirements, revisionChanges,
@@ -18,10 +19,13 @@ try {
   const candidate = await readJson(file, 'spec.json')
   const model = checkApproval(candidate)
   result.actual = actualMeasurements(model.scene)
+  const controls = measureControlDimensions(model.scene)
+  if (controls.length) result.controlDimensions = controls
   const requirements = parseRequirements(await readJson(parameters, 'requirements.json'))
   if (hasLayout(requirements)) result.layout = measureLayout(model.scene)
   const source = base && checkApproval(await readJson(base, 'base-spec.json'))
   if (source) {
+    assertControlDimensionsPreserved(source.scene, model.scene)
     result.changes = revisionChanges(source.scene, model.scene)
     if (!resize) checkRequirementText(instruction, requirements, source.scene)
   }

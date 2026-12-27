@@ -1,9 +1,12 @@
+import type { ControlDimension, MeasuredControlDimension } from './geometry-controls.mjs';
+
 type Vector = [number, number, number];
 export type Sources = Record<'width' | 'height' | 'depth', 'assumed' | 'confirmed' | 'calculated'>;
 export interface ApprovalScene {
   name: string;
   size: Vector;
   dimensionSources: Sources;
+  controlDimensions?: ControlDimension[];
   assumptions: string[];
   questions: string[];
   parts: Array<{
@@ -36,6 +39,7 @@ export function inspect(scene: ApprovalScene): {
   ok: boolean;
   errors: string[];
   warnings: string[];
+  controlDimensions?: MeasuredControlDimension[];
   bodySize?: Vector;
   overallSize?: Vector;
 };

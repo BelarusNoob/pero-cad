@@ -3,7 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Pool } from 'pg';
 import { compile, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { parseSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
-import { checkRecipe } from './approval3d-ai-preserve.js';
+import { checkApproval } from './approval3d-ai.js';
+import { checkControlRevision, checkRecipe, hasControlDimensions } from './approval3d-ai-preserve.js';
 import { measureLayout } from '../../../../scripts/approval3d/geometry-layout.mjs';
 import { actualMeasurements, revisionChanges, type ApprovalRequirements } from './approval3d-requirements.js';
 import { WebError } from './types.js';
@@ -14,7 +15,22 @@ type Revision = { id: string; number: number; note: string; answer: string; crea
 type Approval = { spec: object; scene: ApprovalScene; answer: string; recipe?: unknown };
 type Base = { projectId: string; revisionId: string };
 export type ApprovalImage = { id?: string; name: string; mime: string; bytes: Buffer };
-type Prepared = { note: string; model: Approval; images: ApprovalImage[]; base?: Base; quick: boolean; requirements?: ApprovalRequirements };
+type Prepared = {
+  note: string; model: Approval; images: ApprovalImage[]; base?: Base & { scene: ApprovalScene };
+  quick: boolean; requirements?: ApprovalRequirements;
+};
+
+// Даже если поле потерялось в одной из копий, сверяем всю выбранную редакцию.
+function checkControlledModel({ spec, scene, recipe, hasRecipe = recipe != null }: {
+  spec: unknown; scene: unknown; recipe?: unknown; hasRecipe?: boolean;
+}) {
+  if (![spec, scene, recipe].some(hasControlDimensions)) return false;
+  const model = checkApproval(spec);
+  if (!isDeepStrictEqual(model.scene, scene))
+    throw new WebError(422, 'Модель и сохранённая сцена расходятся. Проверьте контрольные размеры и детали.');
+  if (hasRecipe) checkRecipe(model, recipe);
+  return true;
+}
 
 function canResize(scene: ApprovalScene, data?: Record<string, unknown> | null) {
   if (!data?._approvalRecipe) return false;
@@ -71,8 +87,10 @@ export class Approval3dStore {
   async sketchSource(owner: string, { projectId, revisionId }: Base) {
     const { rows } = await this.pool.query<{
       number: number; spec: unknown; scene: unknown; requirements?: unknown; hasRequirements: boolean;
+      recipe: unknown; hasRecipe: boolean;
     }>(`
       SELECT r.number, r.scene,
+             r.spec -> '_approvalRecipe' AS recipe, r.spec ? '_approvalRecipe' AS "hasRecipe",
              r.spec - ARRAY(SELECT key FROM jsonb_object_keys(r.spec) AS key WHERE starts_with(key, '_approval')) AS spec,
              r.spec ? '_approvalRequirements' AS "hasRequirements", r.spec -> '_approvalRequirements' AS requirements
       FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
@@ -80,6 +98,7 @@ export class Approval3dStore {
     `, [owner, projectId, revisionId]);
     if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
     const { number, spec, scene, requirements, hasRequirements } = rows[0];
+    checkControlledModel(rows[0]);
     return { number, spec, scene, ...(hasRequirements && { requirements }) };
   }
 
@@ -93,17 +112,17 @@ export class Approval3dStore {
 
   async source(owner: string, base: Base) {
     const { rows } = await this.pool.query<{
-      spec: unknown; recipe: unknown; image_ids: string[]; requirements: ApprovalRequirements | null; scene: ApprovalScene;
+      spec: unknown; recipe: unknown; hasRecipe: boolean; image_ids: string[]; requirements: ApprovalRequirements | null; scene: ApprovalScene;
     }>(`
       SELECT r.spec - '_approvalQuick' - '_approvalRecipe' - '_approvalRequirements' AS spec, r.image_ids,
              r.spec -> '_approvalRequirements' AS requirements, r.scene,
-             r.spec -> '_approvalRecipe' AS recipe
+             r.spec -> '_approvalRecipe' AS recipe, r.spec ? '_approvalRecipe' AS "hasRecipe"
       FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
       WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
     `, [owner, base.projectId, base.revisionId]);
     if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
     const { spec, recipe, image_ids, requirements, scene } = rows[0];
-    if (recipe && !isDeepStrictEqual(compile(spec), scene))
+    if (!checkControlledModel(rows[0]) && recipe && !isDeepStrictEqual(compile(spec), scene))
       throw new WebError(422, 'Модель не совпадает с сохранённой сценой. Уточните исходную редакцию.');
     const images = image_ids.length ? (await this.pool.query<ApprovalImage>(`
       SELECT id,name,mime,bytes FROM cad_approval3d_images
@@ -144,6 +163,8 @@ export class Approval3dStore {
   }
 
   private async save(owner: string, key: string, revisionId: string, { note, model, images, base, quick, requirements }: Prepared) {
+    if (base?.scene.controlDimensions) checkControlRevision(base.scene, model.scene);
+    checkControlledModel(model);
     const projectId = base?.projectId ?? randomUUID();
     const client = await this.pool.connect();
     try {

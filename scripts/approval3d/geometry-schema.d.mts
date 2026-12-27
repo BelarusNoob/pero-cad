@@ -1,9 +1,11 @@
 import type { ApprovalScene } from './geometry.mjs';
+export { controlDimensionsSchema } from './geometry-controls.mjs';
 
 export interface ApprovalSpec {
   name: string;
   size: ApprovalScene['size'];
   dimensionSources?: Partial<ApprovalScene['dimensionSources']>;
+  controlDimensions?: ApprovalScene['controlDimensions'];
   assumptions?: string[];
   questions?: string[];
   materials?: ApprovalScene['materials'];

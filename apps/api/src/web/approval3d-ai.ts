@@ -18,7 +18,9 @@ import { changeMaterials, checkResizeMotions, exactTint, finishInstructions } fr
 import { checkImportLimits, checkSceneLimits, maxSpecBytes } from './approval3d-ai-limits.js';
 import { exactDimensions, exactTopTint, reviseRecipe, resizeInput } from './approval3d-ai-revision.js';
 import { readRecipeSpec, recordRecipeMeasurements, type MeasuredSpec as WebApprovalSpec, type Recipe } from './approval3d-ai-recipe.js';
-import { checkMeasurementText, checkRecipe, checkRevision, finishScope, resizeReference } from './approval3d-ai-preserve.js';
+import {
+  checkControlRevision, checkMeasurementText, checkRecipe, checkRevision, finishScope, hasControlDimensions, resizeReference,
+} from './approval3d-ai-preserve.js';
 import { structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
 import {
   applyRequirements, assertRequirements, checkModelMotions, parseRequirements, requirementPrompt, LayoutMismatch, RequirementMismatch, type ApprovalRequirements,
@@ -221,6 +223,7 @@ export function checkImportedRevision(previous: unknown, next: ReturnType<typeof
   const updated = checkFileRequirements(next, requirements, measurements);
   checkModelMotions(instruction, updated.scene, current?.scene);
   if (!current) return updated;
+  checkControlRevision(current.scene, updated.scene);
   const structure = revisionStructure(instruction, current.scene);
   const scope = structure ? undefined : finishScope(current.scene, instruction, false, measurements.hasMeasurement);
   // При загрузке нового файла сотрудник может оставить свободную заметку.
@@ -406,6 +409,7 @@ async function runApproval({
   };
   const current = previous == null ? undefined : checkBasis(previous, recipe);
   const prior = current?.spec;
+  if (current && recipe != null && (prior?.controlDimensions || hasControlDimensions(recipe))) checkRecipe(current, recipe);
   if (current && recipe && !hasNewImages) {
     const text = exactDimensions(instruction, current.scene);
     if (text) {
@@ -468,7 +472,8 @@ async function runApproval({
   const content: unknown[] = [{ type: 'text', text: instruction }];
   if (requirements) content.push({ type: 'text', text: requirementPrompt(requirements) });
   if (current) {
-    const { confirmedBodyDepth: _body, confirmedOverallDepth: _measurement, confirmedFrontDepth: _front, ...shape } = current.spec;
+    const { confirmedBodyDepth: _body, confirmedOverallDepth: _measurement, confirmedFrontDepth: _front,
+      controlDimensions: _controls, ...shape } = current.spec;
     const fronts = targets ?? current.scene.parts.filter(p => p.id.endsWith('.face'));
     content.push(targets ? { type: 'text', text: 'Палитра\n' + JSON.stringify(current.scene.materials) }
       : { type: 'text', text: 'Текущая редакция изделия\n' + JSON.stringify(shape) });
@@ -511,6 +516,8 @@ async function runApproval({
         if (message.tool_calls?.length || typeof message.content !== 'string') throw new Error('Ожидается JSON без команд.');
         if (Buffer.byteLength(message.content) > maxSpecBytes) throw new Error('Ответ превышает лимит 512 КиБ.');
         const value = parseProviderJson(message.content);
+        if (hasControlDimensions(value) || (value && typeof value === 'object' && 'spec' in value && hasControlDimensions(value.spec)))
+          throw new Error('В ответе есть лишние поля. Верни только запрошенное описание изделия.');
         if (compact) {
           observation = attempt === 2 && correction ? correction.apply(value) : normalizeObservation(value);
           const measured = applyDeskMeasurements(observation, instruction);
@@ -524,6 +531,7 @@ async function runApproval({
         if (value && typeof value === 'object' && message.content.length < 64_000) candidate = JSON.stringify(value);
         if (!targets && value && typeof value === 'object' && 'spec' in value && Object.keys(value).length === 1) {
           const parsed = parseSpec(value.spec);
+          if (prior?.controlDimensions) parsed.controlDimensions = prior.controlDimensions;
           if (current) checkMeasurementText(measurementText(instruction, prior?.name), current.scene);
           if (requirements) assertRequirements(compile(parsed), requirements, measurements);
           const next = checkApproval(annotate(parsed, measurements, prior));
@@ -546,6 +554,11 @@ async function runApproval({
         if (error instanceof RevisionMismatch || error instanceof RequirementMismatch || error instanceof UnclearLayout) mismatch = error;
         failure = error instanceof Error && !(error instanceof SyntaxError)
           ? error.message.slice(0, 500) : 'Ожидается один корректный объект JSON.';
+        // Диагностика замера может содержать личную подпись и точки привязки сотрудника.
+        if (prior?.controlDimensions && error instanceof WebError) {
+          mismatch = error;
+          failure = 'Сохрани исходные размеры деталей, зазоры и расположение швов.';
+        }
         if (compact && attempt === 1 && (message.content?.length ?? 0) < 16_000) {
           // Только серверные замеры. Не включаем текст отклонённого ответа в системное задание.
           correction = error instanceof LayoutMismatch ? {

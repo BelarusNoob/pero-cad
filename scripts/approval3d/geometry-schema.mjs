@@ -9,6 +9,30 @@ const length = num.positive()
 const vector = z.tuple([num, num, num])
 const size = z.tuple([length, length, length])
 const grain = z.enum(['x', 'y', 'z'])
+const controlText = z.string().regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]*$/u).trim().min(1)
+const controlId = limit => controlText.max(limit).pipe(id)
+const reference = controlId(120)
+const anchor = z.union([
+  z.object({part: reference, edge: z.enum(['min', 'max'])}).strict(),
+  z.object({seam: z.tuple([reference, reference]).refine(([a, b]) => a !== b)}).strict()
+])
+export const controlDimensionsSchema = z.array(z.object({
+  id: controlId(100), label: controlText.max(100), axis: grain, from: anchor, to: anchor,
+  mm: length.max(100000), source: z.enum(['drawing', 'confirmed', 'calculated'])
+}).strict()).min(1).max(48).superRefine((dimensions, ctx) => {
+  const ids = new Set()
+  const spans = new Set()
+  for (const [i, d] of dimensions.entries()) {
+    // После разбора порядок ключей в привязке задан схемой.
+    const [a, b] = [JSON.stringify(d.from), JSON.stringify(d.to)].sort()
+    const span = JSON.stringify([d.axis, a, b])
+    if (ids.has(d.id) || spans.has(span) || a === b) {
+      ctx.addIssue({code: 'custom', path: [i], message: 'Повтор ключа, отрезка или его концов'})
+    }
+    ids.add(d.id)
+    spans.add(span)
+  }
+})
 const material = z.object({
   name: text.optional(),
   color: z.string().regex(/^#[0-9a-f]{6}$/i),
@@ -31,6 +55,7 @@ const motion = z.discriminatedUnion('kind', [
 const source = z.enum(['assumed', 'calculated', 'confirmed'])
 const scene = z.object({
   name: text, size, materials: z.record(id, material),
+  controlDimensions: controlDimensionsSchema.optional(),
   parts: z.array(part).min(1).max(maxParts), motions: z.array(motion).max(maxParts),
   assumptions: z.array(text).optional(), questions: z.array(text).optional(),
   view: z.object({azimuth: num.min(-Math.PI).max(Math.PI), elevation: num.min(-Math.PI / 2).max(Math.PI / 2)}).strict().optional(),
@@ -40,6 +65,7 @@ const scene = z.object({
 function issues(result) {
   return result.error.issues.map(i => {
     const path = i.path.join('.') || 'Модель'
+    if (i.path[0] === 'controlDimensions') return 'Проверьте контрольные размеры в ' + path
     if (i.code === 'unrecognized_keys') return path + ' содержит лишние поля ' + i.keys.join(', ')
     return path + ' — ' + (i.code === 'custom' ? i.message : 'проверьте тип и допустимое значение')
   })

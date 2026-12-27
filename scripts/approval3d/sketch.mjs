@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { link, lstat, open, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, sep } from 'node:path'
-import { localPath } from './cli-files.mjs'
+import { checkSavedControls, localPath } from './cli-files.mjs'
 
 class SketchError extends Error {}
 const invalidPath = 'Укажите локальный путь без ссылок и потоков.'
@@ -108,6 +108,11 @@ async function main(args) {
   const spec = await readJson(join(directory, 'spec.json'), 2 * 1024 * 1024, inputs)
   const scene = await readJson(join(directory, 'scene.json'), 4 * 1024 * 1024, inputs)
   if (metadata.name !== scene?.name) throw new SketchError('Сцена и metadata.json относятся к разным редакциям.')
+  if (metadata.controlDimensionsSha256 !== undefined || scene.controlDimensions !== undefined) {
+    const recipe = metadata.recipeSha256 ? await readJson(join(directory, 'recipe.json'), 2 * 1024 * 1024, inputs) : undefined
+    try { checkSavedControls(metadata, scene, recipe) }
+    catch { throw new SketchError('Сверьте контрольные размеры в файлах исходной редакции.') }
+  }
   const requirements = measurements === undefined ? undefined : await readJson(measurements, 64 * 1024, inputs)
   let executable = process.env.BAZIS_B3D_EXPORTER || 'pero-b3d-export'
   if (executable !== 'pero-b3d-export') {

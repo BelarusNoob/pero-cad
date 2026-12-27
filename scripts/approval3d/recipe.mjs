@@ -397,6 +397,7 @@ export function recipeSpec(value) {
   const input = parseRecipe(value)
   const {name, size, dimensionSources, assumptions, questions, view, top} = input
   const spec = {name, size, dimensionSources, assumptions, questions, view, materials: materials(input), parts: [], motions: []}
+  if (input.controlDimensions) spec.controlDimensions = input.controlDimensions
   const styles = input.bands.flatMap(b => b.columns.map(frontStyle))
   const raised = Math.max(0, ...styles.map(style => style.raised))
   const total = Math.max(0, ...styles.map(style => style.raised + style.reach))

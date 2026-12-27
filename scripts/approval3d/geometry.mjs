@@ -179,6 +179,7 @@ export function compile(input) {
   const dimensionSources = {width: 'assumed', height: 'assumed', depth: 'assumed', ...spec.dimensionSources}
   const scene = {name, size, dimensionSources, assumptions, questions, parts: [], motions: [...motions], materials: {...palette, ...materials}}
   if (spec.view) scene.view = spec.view
+  if (spec.controlDimensions) scene.controlDimensions = spec.controlDimensions
   for (const c of spec.cabinets ?? []) cabinet(scene, c)
   for (const {min, ...part} of spec.parts ?? []) {
     if (min) part.center = min.map((v, i) => v + part.size[i] / 2)

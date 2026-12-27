@@ -1,5 +1,6 @@
 import { planarContact, prismBounds } from './geometry-contour.mjs'
 import { sceneErrors } from './geometry-schema.mjs'
+import { measureControlDimensions } from './geometry-controls.mjs'
 import { Box3, Euler, Matrix3, Matrix4, Vector3 } from 'three'
 import { OBB } from 'three/addons/math/OBB.js'
 
@@ -113,5 +114,13 @@ export function inspect(scene) {
       else warnings.push(message)
     }
   })
-  return {ok: errors.length === 0, errors, warnings, bodySize, overallSize, steps, step}
+  const checks = {errors, warnings, bodySize, overallSize, steps, step}
+  if (scene.controlDimensions) {
+    try {
+      checks.controlDimensions = measureControlDimensions(scene)
+    } catch (error) {
+      errors.push(error.message)
+    }
+  }
+  return {ok: errors.length === 0, ...checks}
 }

@@ -3,6 +3,7 @@ import { userEnvelope } from '../../../../packages/web-model/src/product-paramet
 import { compile, overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { readRecipeSpec, type MeasuredSpec } from './approval3d-ai-recipe.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
+import { assertControlDimensionsPreserved } from '../../../../scripts/approval3d/geometry-controls.mjs';
 import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { compactRecipe, compactSpec, isHandleBody } from './approval3d-ai-compact.js';
 import { applyDeskMeasurements, frontPlane } from './approval3d-ai-depth.js';
@@ -13,6 +14,18 @@ import { changeCabinet, changeRecipe, structuralEdit, RevisionMismatch } from '.
 
 type Current = { spec: ApprovalSpec & { confirmedOverallDepth?: number; confirmedFrontDepth?: number }; scene: ApprovalScene };
 type Measures = { sizes: ReturnType<typeof userEnvelope>; overallDepth?: number; frontDepth?: number; hasMeasurement: boolean };
+
+export function hasControlDimensions(value: unknown): value is { controlDimensions: unknown } {
+  return !!value && typeof value === 'object' && Object.hasOwn(value, 'controlDimensions');
+}
+
+export function checkControlRevision(before: ApprovalScene, after: ApprovalScene) {
+  try {
+    assertControlDimensionsPreserved(before, after);
+  } catch (error) {
+    throw new RevisionMismatch(error instanceof Error ? error.message : 'Проверьте контрольные размеры.');
+  }
+}
 
 export function checkMeasurementText(instruction: string, scene: ApprovalScene) {
   const values: ReturnType<typeof userEnvelope> = {};
@@ -145,7 +158,10 @@ export function checkRecipe(current: Current, recipe: unknown, measurements?: Me
     const rebuilt: MeasuredSpec = measurements
       ? compactSpec(recipe, '', measurements.sizes, measurements.overallDepth, measurements.frontDepth)
       : readRecipeSpec(recipe);
-    checkScene(current.scene, compile({ ...rebuilt, materials: current.spec.materials, overrides: current.spec.overrides }));
+    const restored = compile({ ...rebuilt, materials: current.spec.materials, overrides: current.spec.overrides });
+    assertControlDimensionsPreserved(current.scene, restored);
+    assertControlDimensionsPreserved(restored, current.scene);
+    checkScene(current.scene, restored);
     // Указанные в файле замеры проверяем по исходной сцене до замены габаритов.
     const { confirmedBodyDepth: body, confirmedFrontDepth: front, confirmedOverallDepth: full } = rebuilt;
     const { scene } = current;
