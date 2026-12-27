@@ -28,10 +28,15 @@ export class Approval3dEngineeringStore {
 
   async job(selection: Selection, decisionId: string) {
     const { current } = await this.state(selection);
-    if (!current || current.id !== decisionId || !current.confirmed || current.mode !== 'reference' || !current.referenceSha256)
+    if (!current || current.id !== decisionId || !current.confirmed || current.mode !== 'reference' ||
+        !current.referenceSha256 || !current.measurements)
       throw new WebError(409, 'Для этого задания нужен действующий подтверждённый эталон.');
     const { revisionId, referenceSha256, material } = current;
-    return { version: 1, confirmed: true, revisionId, decisionId, referenceSha256, ...(material && { material }) };
+    const { width, height, depth } = current.measurements;
+    return {
+      version: 1, confirmed: true, revisionId, decisionId, referenceSha256,
+      dimensions: { width, height, depth }, ...(material && { material }),
+    };
   }
 
   async save(selection: Selection, key: string, input: EngineeringInput) {

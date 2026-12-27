@@ -16,6 +16,8 @@ function number(n: NativeNode, key: string): number {
 }
 const vector = (n: NativeNode, prefix: string) => ['X', 'Y', 'Z'].map(k => number(n, prefix + k)) as Vec3;
 const transformKeys = ['X', 'Y', 'Z', 'Rx', 'Ry', 'Rz', 'Rw'];
+// Положение физических деталей и их групп нельзя восстанавливать по умолчанию.
+const positionedTypes = new Set([1004, 1005, 2001, 2004, 3001, 4001, 4002, 4004, 10000, 10001]);
 
 function axis(hole: NativeNode, world?: Frame): Axis | undefined {
   const start = vector(hole, ''), dir = vector(hole, 'Dir'), depth = nativeValue(hole, 'Depth');
@@ -64,11 +66,24 @@ function knownList(path: string, node: NativeNode) {
   return false;
 }
 
-export function readApproval(bytes: Buffer) {
+export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement' = 'comparison') {
   let duplicates = 0, misplaced = 0;
+  const tree = { valid: true, panels: 0 };
   function checkSection(node: NativeNode, parent = '') {
-    if (!node.children.length) return;
     const path = parent + node.name.replaceAll('/', '%2F');
+    // Считаем и панели без UID, которые не попадут в карту размещений.
+    // Справка возможна только при однозначном составе дерева Model.
+    if (purpose === 'measurement' && (path === 'Document/Model' || parent.startsWith('Document/Model/'))) {
+      if (node.name === 'Obj') {
+        const type = nativeValue(node, 'Type');
+        if (!/^Document\/Model\/(Obj\/Objs\/)*Obj$/.test(path) || !identifier(type) ||
+            nativeChild(node, 'Type')?.children.length || node.value !== undefined) tree.valid = false;
+        if (type === 4002) tree.panels++;
+      }
+      if ((node.name === 'Model' || node.name === 'Objs') &&
+          (node.value !== undefined || node.children.some(child => child.name !== 'Obj'))) tree.valid = false;
+    }
+    if (!node.children.length) return;
     const seen = new Set<string>();
     let repeats = 0;
     for (const child of node.children) {
@@ -118,7 +133,8 @@ export function readApproval(bytes: Buffer) {
   if (trailing) incomplete('TrailingBytes');
   if (duplicates) incomplete('DuplicateField');
   if (misplaced) incomplete('MisplacedSection');
-  if (!furnitureList || furnitureList.value !== undefined) incomplete('FurnList');
+  // Для габарита панели без крепежа каталог не требуется. Ссылку без каталога ниже отклоняет FastID.
+  if ((!furnitureList && purpose === 'comparison') || furnitureList?.value !== undefined) incomplete('FurnList');
   for (const entry of furnitureList?.children ?? []) {
     summary.catalogEntries++;
     const id = nativeValue(entry, 'FastID');
@@ -136,12 +152,15 @@ export function readApproval(bytes: Buffer) {
   function visit(node: NativeNode, parent?: number) {
     const uid = nativeValue(node, 'ID'), type = nativeValue(node, 'Type');
     summary.objects++;
+    if (identifier(uid) && members.has(uid)) tree.valid = false;
     if (!identifier(uid) || members.has(uid) || children(node, 'ID').length !== 1) return incomplete('ID');
     if (!identifier(type) || children(node, 'Type').length !== 1) incomplete('Type', uid);
     const outer = parent === undefined ? undefined : members.get(parent)?.world;
     const trans = nativeChild(node, 'Trans');
     let world: Frame | undefined;
-    if ((type === 3001 && !trans) || (trans && (children(node, 'Trans').length !== 1 ||
+    if ((!trans && typeof type === 'number' && positionedTypes.has(type)) ||
+        (trans && (children(node, 'Trans').length !== 1 || trans.value !== undefined ||
+        trans.children.length !== transformKeys.length || trans.children.some(c => c.children.length) ||
         transformKeys.some(k => children(trans, k).length !== 1 || !Number.isFinite(nativeValue(trans, k)))))) {
       summary.missingTransforms++;
       incomplete('Trans', uid);
@@ -237,8 +256,10 @@ export function readApproval(bytes: Buffer) {
   if (model.value !== undefined || model.children.some(n => n.name !== 'Obj')) incomplete('Model');
   for (const root of children(model, 'Obj')) visit(root);
   if (!summary.panels) incomplete('Panels');
-  if (!summary.placements) incomplete('Placements');
-  if (!summary.holes) incomplete('Holes');
+  if (purpose === 'comparison') {
+    if (!summary.placements) incomplete('Placements');
+    if (!summary.holes) incomplete('Holes');
+  }
   const identity = createHash('sha256').update(JSON.stringify(rows.sort((a, b) => a[0] - b[0]))).digest('hex');
-  return { members, catalog, summary, findings, identity, trailing };
+  return { members, catalog, summary, findings, identity, trailing, tree };
 }

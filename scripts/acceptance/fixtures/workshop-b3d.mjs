@@ -65,7 +65,7 @@ function transform(x, y, z, incomplete = false) {
     ...(incomplete ? [] : [field('Rw', 1)]));
 }
 
-function stockPanel(index, omittedCuts, fault, label) {
+function stockPanel(index, omittedCuts, fault, label, shape = outline) {
   const cuts = Array.from({ length: omittedCuts }, (_, i) => node('Cut',
     ...fields([['Name', 'Неподтверждённая операция ' + (i + 1)], ['Sign', ''], ['Elem', -1], ['Thickness', 0]]),
     contour('Contour', cutSection), contour('Trajectory', [circle([30 + i * 10, 30], 4)]), field('Front', true), node('Params')));
@@ -74,7 +74,7 @@ function stockPanel(index, omittedCuts, fault, label) {
     ...fields([['Type', 4002], ['Name', label?.name ?? ('Контрольная панель ' + (index + 1))], ['ID', 400 + index],
       ['Mat', 'Контрольная плита'], ['Thick', 18], ['TexDir', 2]]),
     ...(label?.position ? [field('ArtPos', label.position)] : []),
-    transform(index * 170, 2 * index, 0), node('Params', node('ObjectNotes', ...notes)), contour('Contour', outline),
+    transform(index * 170, 2 * index, 0), node('Params', node('ObjectNotes', ...notes)), contour('Contour', shape),
     ...(cuts.length ? [node('Cuts', ...cuts)] : []));
 }
 
@@ -178,7 +178,7 @@ export function makeNativeMeshB3dFixture() {
 }
 
 export function makeCatalogMeshB3dFixture({
-  missingEntry = false, root = false, legacy = false, openRing = false,
+  missingEntry = false, root = false, legacy = false, openRing = false, rectangular = false, edit,
   legacyReferencePointCount = 0, legacyEdgeCount = 3 + legacyReferencePointCount,
 } = {}) {
   const { triData, edgeData } = nativeMeshFixtureData(legacy ? legacyEdgeCount : undefined, openRing, legacy ? legacyReferencePointCount : 0);
@@ -192,8 +192,10 @@ export function makeCatalogMeshB3dFixture({
     node('Params'), transform(x, 0, 0));
   const catalog = node('FurnList', ...(missingEntry ? [] : [fitting]), catalogEntry());
   if (root || legacy) {
-    return nativeDocument(legacy ? 10 : 23, legacy ? 13 : 15,
-      node('Model', stockPanel(0, 0), instance(702, 800, 0), instance(703, 800, 150)), catalog);
+    const panel = stockPanel(0, 0, undefined, undefined, rectangular ? rectangle(140, 80) : outline);
+    const model = node('Model', panel, instance(702, 800, 0), instance(703, 800, 150));
+    edit?.(model, catalog);
+    return nativeDocument(legacy ? 10 : 23, legacy ? 13 : 15, model, catalog);
   }
   const nested = node('Obj', ...fields([['ID', 704], ['Type', 4004], ['Name', 'Контрольная группа крепежа']]), node('Params'),
     node('Objs', instance(703, 800, 120), instance(705, catalogId, 0)));

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstat, open } from 'node:fs/promises'
 import { isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { compareApprovalB3d, inspectApprovalB3d } from '../../packages/web-model/src/approval-b3d.ts'
+import { compareApprovalB3d, inspectApprovalB3d, measureApprovalGeometry } from '../../packages/web-model/src/approval-b3d.ts'
 import { prepareNative, verifyNative } from './native-capture.mjs'
 
 const sha = data => createHash('sha256').update(data).digest('hex')
@@ -11,6 +11,8 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-
 const modelLimit = 250 * 1024 * 1024
 const limits = { releaseAllowed: false, physicalDrillingVerified: false, connectionsVerified: false }
 const incomplete = message => ({ ...limits, status: 'incomplete', message })
+const axes = { width: 'ширина', depth: 'глубина', height: 'высота' }
+const toleranceMm = 0.001
 
 // Отказываемся от UNC, имён устройств, потоков и переходов через ссылки в любом компоненте пути.
 async function local(path, creating = false) {
@@ -58,16 +60,22 @@ function only(value, keys) {
   return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(k => keys.includes(k))
 }
 
+function validDimensions(value) {
+  const keys = Object.keys(axes)
+  return only(value, keys) && keys.every(key => Number.isFinite(value[key]) && value[key] > 0)
+}
+
 async function job(path) {
   const text = new TextDecoder('utf-8', { fatal: true }).decode(await bytes(path, '.json', 64 * 1024))
   // Проверяем исходную запись чисел, иначе дробный UID может округлиться до целого.
-  const value = JSON.parse(text, (_key, item, context) => {
-    if (typeof item === 'number' && !/^[1-9]\d*$/u.test(context.source)) throw new Error()
+  const value = JSON.parse(text, (key, item, context) => {
+    if ((key === 'uid' || key === 'version') && !/^[1-9]\d*$/u.test(context.source)) throw new Error()
     return item
   })
-  if (!only(value, ['version', 'confirmed', 'referenceSha256', 'revisionId', 'decisionId', 'material']) ||
+  if (!only(value, ['version', 'confirmed', 'referenceSha256', 'revisionId', 'decisionId', 'material', 'dimensions']) ||
     value.version !== 1 || value.confirmed !== true || !digest(value.referenceSha256)) throw new Error()
-  const { revisionId, decisionId, material } = value
+  const { revisionId, decisionId, material, dimensions } = value
+  if (dimensions !== undefined && !validDimensions(dimensions)) throw new Error()
   if (revisionId !== undefined && !(typeof revisionId === 'string' && uuid.test(revisionId))) throw new Error()
   if (decisionId !== undefined && (!revisionId || typeof decisionId !== 'string' || !uuid.test(decisionId))) throw new Error()
   if (material !== undefined && (!only(material, ['uid', 'expected']) || !Number.isSafeInteger(material.uid) ||
@@ -75,8 +83,44 @@ async function job(path) {
     !material.expected.isWellFormed() || material.expected.includes('\0'))) throw new Error()
   // JSON.parse сохраняет последнюю запись. В задании разрешены только два уровня полей без повторов.
   const keys = text.match(/"(?:\\.|[^"\\])*"\s*:?/gu).filter(s => s.endsWith(':'))
-  if (keys.length !== Object.keys(value).length + (material ? 2 : 0)) throw new Error()
+  if (keys.length !== Object.keys(value).length + (material ? 2 : 0) + (dimensions ? 3 : 0)) throw new Error()
   return value
+}
+
+// Измеряем исходные байты заново, независимо от протоколов повторного открытия.
+function measureModels(expected, reference, candidate) {
+  const a = measureApprovalGeometry(reference)
+  const b = measureApprovalGeometry(candidate)
+  return { expected, reference: a.physical, candidate: b.physical, referencePanels: a.panels, candidatePanels: b.panels }
+}
+
+function checkDimensions(sizes) {
+  if (!sizes) return { message: 'В задании нет размеров. Габариты по заданию не проверены.' }
+  const { expected } = sizes
+  const dimensions = { expected, toleranceMm, status: 'matched' }
+  const reasons = []
+  for (const [side, title] of [['reference', 'Эталон'], ['candidate', 'Копия']]) {
+    const actual = sizes[side]
+    if (!validDimensions(actual)) {
+      if (dimensions.status === 'matched') dimensions.status = 'incomplete'
+      reasons.push(title + '. Не удалось проверить габариты. Геометрия B3D неполна или не поддерживается.')
+      const panels = sizes[side + 'Panels']
+      if (panels) {
+        dimensions[side + 'Panels'] = panels
+        reasons.push(`Справочно учтены контуры ${panels.measured} из ${panels.total} панелей до обработки, без фурнитуры.`)
+      }
+      continue
+    }
+    dimensions[side] = actual
+    for (const [axis, label] of Object.entries(axes)) {
+      // Границы включены. Разность 20,001 и 20 в Number чуть больше 0,001.
+      if (actual[axis] < expected[axis] - toleranceMm || actual[axis] > expected[axis] + toleranceMm) {
+        dimensions.status = 'different'
+        reasons.push(`${title}, ${label} ${actual[axis]} мм, задано ${expected[axis]} мм.`)
+      }
+    }
+  }
+  return { dimensions, message: reasons.join(' ') || 'Габариты обеих моделей соответствуют заданию.' }
 }
 
 const fields = {
@@ -110,10 +154,11 @@ function publicCheck({ before, after, identity, ...check }) {
   return { before: publicSummary(before), after: publicSummary(after), ...check }
 }
 
-export function compareChecks(file, native) {
-  const result = { ...limits, file: publicCheck(file), native: native && publicCheck(native) }
+export function compareChecks(file, native, sizes) {
+  const { message, ...geometry } = checkDimensions(sizes)
+  const result = { ...limits, ...geometry, file: publicCheck(file), native: native && publicCheck(native) }
   const reasons = []
-  let different = false
+  let different = geometry.dimensions?.status === 'different'
   for (const [check, where] of [[file, 'в файлах B3D'], [native, 'на снимках БАЗИСа']]) {
     if (!check) {
       reasons.push('Нужны манифест с верным SHA-256 и полные протоколы повторного открытия обеих копий в БАЗИСе.')
@@ -132,9 +177,11 @@ export function compareChecks(file, native) {
   }
   const mismatch = native && crossCheck(file, native)
   if (mismatch) reasons.push(mismatch)
-  if (reasons.length) return { ...result, status: different ? 'different' : 'incomplete', message: reasons.join(' ') }
+  if (reasons.length || (geometry.dimensions && geometry.dimensions.status !== 'matched')) {
+    return { ...result, status: different ? 'different' : 'incomplete', message: [message, ...reasons].join(' ') }
+  }
   return { ...result, status: 'matched', message: 'Проверенные поля совпали с учётом задания. ' +
-    'Определения отверстий видны. Физическая присадка панелей и полный набор монтажных связей не подтверждены.' }
+    'Определения отверстий видны. Физическая присадка панелей и полный набор монтажных связей не подтверждены. ' + message }
 }
 
 export async function execute(command, ...args) {
@@ -144,15 +191,18 @@ export async function execute(command, ...args) {
       message = 'Проверьте локальный путь, размер и формат B3D.'
       const model = await bytes(args[0], '.b3d', modelLimit)
       const summary = publicSummary(inspectApprovalB3d(model))
-      return { ...limits, status: 'inspected', sha256: sha(model), summary,
-        message: 'Прочитан паспорт файла. Повторное открытие в БАЗИСе не проверялось.' }
+      const { physical: measuredDimensions, panels: panelDimensions } = measureApprovalGeometry(model)
+      const note = measuredDimensions ? 'Измерены габариты.' : 'Габариты по геометрии файла не подтверждены.'
+      const info = panelDimensions ? ' Справочно указаны размеры по контурам панелей до обработки.' : ''
+      return { ...limits, status: 'inspected', sha256: sha(model), summary, measuredDimensions, panelDimensions,
+        message: 'Прочитан паспорт файла. ' + note + info + ' Повторное открытие в БАЗИСе не проверялось.' }
     }
     if (!(command === 'prepare' && args.length === 4 || command === 'compare' && [3, 5].includes(args.length))) {
       return incomplete(message)
     }
     const [jobPath, referencePath, candidatePath, folder, manifestSha256] = args
-    message = 'Проверьте локальное задание, подтверждение эталона, идентификаторы редакции и решения, параметры замены.'
-    const { revisionId, decisionId, material, referenceSha256 } = await job(jobPath)
+    message = 'Проверьте подтверждение эталона, размеры, идентификаторы редакции и решения, параметры замены в задании.'
+    const { revisionId, decisionId, material, referenceSha256, dimensions: expected } = await job(jobPath)
     message = 'Проверьте локальный путь, размер и формат эталона B3D.'
     const reference = await bytes(referencePath, '.b3d', modelLimit)
     if (sha(reference) !== referenceSha256) return incomplete('SHA-256 файла не совпадает с подтверждённым эталоном.')
@@ -162,12 +212,19 @@ export async function execute(command, ...args) {
     const options = { reference, candidate, revisionId, decisionId, material }
     message = 'Не удалось прочитать оба файла B3D. Проверьте формат и целостность моделей.'
     const file = compareApprovalB3d(options)
+    const sizes = expected && measureModels(expected, reference, candidate)
     if (command === 'prepare') {
-      message = 'Укажите абсолютный путь к новой папке на локальном диске.'
-      const directory = await local(folder, true)
-      const prepared = await prepareNative({ ...options, directory })
-      return { ...limits, ...binding, ...prepared, status: 'prepared',
-        message: 'Созданы две копии и задания. Сохраните SHA-256 манифеста отдельно до открытия моделей.' }
+      const result = { ...limits, ...binding, ...checkDimensions(sizes) }
+      if (result.dimensions?.status === 'different') return { ...result, file: publicCheck(file), status: 'different' }
+      try {
+        const directory = await local(folder, true)
+        const prepared = await prepareNative({ ...options, directory })
+        return { ...result, ...prepared, status: 'prepared',
+          message: result.message + ' Созданы две копии и задания. Сохраните SHA-256 манифеста отдельно до открытия моделей.' }
+      } catch {
+        return { ...result, status: 'incomplete',
+          message: result.message + ' Не удалось создать пакет. Укажите абсолютный путь к новой папке на локальном диске.' }
+      }
     }
     let native
     if (folder && digest(manifestSha256)) {
@@ -177,7 +234,7 @@ export async function execute(command, ...args) {
         // При недостоверном пакете сохраняем результат отдельной сверки B3D.
       }
     }
-    return { ...binding, ...compareChecks(file, native) }
+    return { ...binding, ...compareChecks(file, native, sizes) }
   } catch {
     return incomplete(message)
   }

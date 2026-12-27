@@ -129,7 +129,46 @@ function readSurfaces(block: MeshBlock, frame: Frame, triangleLimit: number, cat
   }
   block.end();
   if (!drawable) badNative('сетка 10000 не содержит треугольников ненулевой площади.');
-  return { surfaces, triangles, drawable, boundsMm };
+  return { surfaces, count, triangles, drawable, boundsMm };
+}
+
+// Минимум четыре разные грани и четвёртая вершина вне плоскости первой.
+// Это проверка объёмности сетки, замкнутость поверхности она не доказывает.
+function spansVolume(surfaces: Surface[]) {
+  const first = surfaces[0].rows;
+  const [x, y, z] = point32(first, 0), b = point32(first, 12), c = point32(first, 24);
+  const ux = b[0] - x, uy = b[1] - y, uz = b[2] - z;
+  const vx = c[0] - x, vy = c[1] - y, vz = c[2] - z;
+  const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+  const faces = new Set<string>();
+  let outside = false;
+  // Погрешность смешанного произведения масштабируется длинами трёх векторов.
+  // У копланарных точек с дробными координатами результат может отличаться от нуля.
+  const errorScale = 16 * Number.EPSILON * Math.hypot(ux, uy, uz) * Math.hypot(vx, vy, vz);
+  for (const { rows } of surfaces) {
+    for (let at = 0; at < rows.length; at += triangleBytes) {
+      const points = [point32(rows, at), point32(rows, at + 12), point32(rows, at + 24)];
+      if (faces.size < 4) faces.add(points.map(p => p.join(',')).sort().join('/'));
+      for (const [px, py, pz] of points) {
+        const dx = px - x, dy = py - y, dz = pz - z;
+        if (Math.abs(nx * dx + ny * dy + nz * dz) > errorScale * Math.hypot(dx, dy, dz)) outside = true;
+      }
+      if (outside && faces.size >= 4) return true;
+    }
+  }
+  return false;
+}
+
+// Габарит установки в мировых координатах учитывает только полные поверхности.
+// Edges может содержать служебные точки или один счётчик без геометрии.
+export function measureB3dCatalogSurfaces(node: NativeNode, frame: Frame, budget: Pick<B3dMeshBudget, 'triangles' | 'bytes'>) {
+  const data = meshBlock(node, 'TriData');
+  if (!data || data.remaining > budget.bytes) return;
+  budget.bytes -= data.remaining;
+  const { surfaces, count, triangles, drawable, boundsMm } = readSurfaces(data, frame, budget.triangles, true);
+  budget.triangles -= triangles;
+  if (triangles < 4 || drawable !== triangles || surfaces.length !== count || !spansVolume(surfaces)) return;
+  return boundsMm;
 }
 
 function readEdgePaths(block: MeshBlock | undefined, segmentLimit: number, catalogProfile?: B3dImportProfile): {

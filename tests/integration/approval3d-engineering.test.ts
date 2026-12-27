@@ -181,6 +181,7 @@ describe.skipIf(!database)('Инженерные решения редакции
     expect(download.headers.get('cache-control')).toContain('no-store');
     expect(await download.json()).toEqual({
       version: 1, revisionId, decisionId: current.id, confirmed: true, referenceSha256, material,
+      dimensions: { width: measurements.width, height: measurements.height, depth: measurements.depth },
     });
     const revoke = { ...reference, confirmed: false, expectedDecisionId: current.id };
     const revoked = await (await request(path, cookie, revoke, randomUUID())).json();
@@ -354,7 +355,7 @@ describe.skipIf(!database)('Инженерные решения редакции
   it('не принимает направление при нуле ящиков и не подставляет замену материала при её отсутствии', async () => {
     const cookie = await login();
     const importSpec = {
-      ...spec, cabinets: [{ id: 'unit', sections: [{ rows: [{ kind: 'door', hinge: 'pair' }] }] }],
+      ...spec, size: [600.125, 750.25, 450.5], cabinets: [{ id: 'unit', sections: [{ rows: [{ kind: 'door', hinge: 'pair' }] }] }],
     };
     const response = await request('approval3d/turn', cookie, { importSpec }, randomUUID());
     expect(response.status).toBe(200);
@@ -369,6 +370,7 @@ describe.skipIf(!database)('Инженерные решения редакции
     const { current } = await (await request(path, cookie, { ...reference, measurements }, randomUUID())).json();
     expect(await (await request(path + '/' + current.id + '/job', cookie)).json()).toEqual({
       version: 1, revisionId, decisionId: current.id, confirmed: true, referenceSha256,
+      dimensions: { width: 600.125, height: 750.25, depth: 450.5 },
     });
   });
 });
