@@ -137,7 +137,8 @@
   .photo-chat { border: none; }
   .photo-bar { padding: 7px 10px; gap: 5px; }
   .photo-bar h1 { font-size: 16px; }
-  .photo-bar:has(select) h1, .photo-bar button span { display: none; }
+  .photo-bar:has(select) h1, .photo-bar:has(select) button span { display: none; }
+  .photo-bar:has(select) button:not(.photo-switch) { min-width: 39px; }
   .photo-bar select { flex: 1; min-width: 0; }
   .photo-bar button, .photo-bar select { padding: 4px 8px; gap: 4px; font-size: 13px; min-height: 41px; }
   .photo-bar .photo-switch { display: inline-flex; background: var(--accent); color: var(--on-accent); margin-left: auto; }
@@ -168,5 +169,5 @@
   .photo-model .p3d header p { font-size: 11px; }
   .photo-bar h1 { font-size: 14px; }
   .photo-bar button { padding-inline: 6px; }
-  .photo-bar button:not(.photo-switch):has(+ select) svg { display: none; }
+  .photo-bar:has(select) button:not(.photo-switch) { min-width: 34px; }
 }

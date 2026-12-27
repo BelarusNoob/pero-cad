@@ -13,6 +13,8 @@ import { AccountStore, accountOwnerKey } from './account-store.js';
 import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { registerApproval3dRoutes } from './approval3d-routes.js';
+import { registerApproval3dShareRoutes } from './approval3d-share-routes.js';
+import { Approval3dShareStore } from './approval3d-share-store.js';
 import { Approval3dStore } from './approval3d-store.js';
 import { buildBazisPackage } from './bazis-package.js';
 import { renderBazisOpenModelScript } from './bazis-export-open-script.js';
@@ -379,6 +381,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   }
 
   registerApproval3dRoutes(app, new Approval3dStore(pool), request => requireSession(request, 'write'), options.callPlannerModel);
+  registerApproval3dShareRoutes(app, new Approval3dShareStore(pool), request => requireSession(request, 'write'));
 
   if (options.convertCadImport) {
     const convertCadImport = options.convertCadImport;

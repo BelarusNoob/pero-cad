@@ -40,7 +40,7 @@ function draft(dialog, scene, labels) {
 }
 
 /** Монтирует просмотр в контейнер заданной высоты. При размонтировании вызовите возвращённую функцию. */
-export function renderViewer(scene, element) {
+export function renderViewer(scene, element, { guest = false } = {}) {
   const root = document.createElement('article');
   root.className = 'p3d';
   // Только постоянная разметка. Любые пользовательские значения назначаются через textContent.
@@ -76,10 +76,15 @@ export function renderViewer(scene, element) {
   get('h1').textContent = scene.name;
   get('header p').textContent = [0, 2, 1].map(i => labels[i].value).join(' × ') + ' мм (Ш × Г × В)';
   const dialog = get('dialog');
-  draft(dialog, scene, labels);
-  tool('draft').onclick = () => dialog.showModal();
-  tool('close').onclick = () => dialog.close();
-  dialog.onclick = e => { if (e.target === dialog && !dialog.matches(':hover')) dialog.close(); };
+  if (guest) {
+    tool('draft').remove();
+    dialog.remove();
+  } else {
+    draft(dialog, scene, labels);
+    tool('draft').onclick = () => dialog.showModal();
+    tool('close').onclick = () => dialog.close();
+    dialog.onclick = e => { if (e.target === dialog && !dialog.matches(':hover')) dialog.close(); };
+  }
 
   const opened = new Set();
   const buttons = new Map();

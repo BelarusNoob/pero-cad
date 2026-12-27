@@ -41,9 +41,12 @@ export async function makeTurn(project: PhotoModel | undefined, text: string, ph
   return { instruction, images, projectId: project?.id, baseRevisionId: project?.revision.id };
 }
 
-export function sendTurn(body: Awaited<ReturnType<typeof makeTurn>>, key: string, signal: AbortSignal) {
+export function approvalKey(key: string) {
   // useCadMutation сохраняет 16 случайных байтов на повтор запроса, в том числе в локальном HTTP.
   const variant = (8 | (Number.parseInt(key[16], 16) & 3)).toString(16);
-  const uuid = [key.slice(0, 8), key.slice(8, 12), '4' + key.slice(13, 16), variant + key.slice(17, 20), key.slice(20)].join('-');
-  return request<{ project: PhotoModel }>('/approval3d/turn', { ...json(body, uuid), signal });
+  return [key.slice(0, 8), key.slice(8, 12), '4' + key.slice(13, 16), variant + key.slice(17, 20), key.slice(20)].join('-');
+}
+
+export function sendTurn(body: Awaited<ReturnType<typeof makeTurn>>, key: string, signal: AbortSignal) {
+  return request<{ project: PhotoModel }>('/approval3d/turn', { ...json(body, approvalKey(key)), signal });
 }
