@@ -5,7 +5,7 @@ import { isProviderError } from '../../../../packages/web-model/src/model-limit.
 import { parseProviderJson } from '../../../../packages/web-model/src/provider-json.js';
 import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
 import { statedCaseworkDepthDatum } from '../../../../packages/web-model/src/dimensions.js';
-import { compile, inspect, overallSize } from '../../../../scripts/approval3d/geometry.mjs';
+import { compile, inspect, overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { recipeSpec } from '../../../../scripts/approval3d/recipe.mjs';
 import { parseSpec, type ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { sizeLabels } from '../../../../scripts/approval3d/viewer-dimensions.mjs';
@@ -203,6 +203,13 @@ export function checkFileRequirements(next: ReturnType<typeof checkApproval>, re
   });
 }
 
+function revisionStructure(instruction: string, scene: ApprovalScene) {
+  const change = structuralEdit(instruction, scene);
+  if (change && /фасад|ящик|двер|створк/iu.test(instruction) && /#|перекра|покрас|измени цвет/iu.test(instruction))
+    throw new RevisionMismatch('Уточните изменение конструкции и перекраску фасада отдельными командами.');
+  return change;
+}
+
 export function checkImportedRevision(previous: unknown, next: ReturnType<typeof checkApproval>, instruction: string,
   requirements?: ApprovalRequirements, changedRequirements?: ApprovalRequirements, mode: 'import' | 'verify' = 'import') {
   const current = previous === undefined ? undefined : checkApproval(previous);
@@ -213,7 +220,7 @@ export function checkImportedRevision(previous: unknown, next: ReturnType<typeof
   const updated = checkFileRequirements(next, requirements, measurements);
   checkModelMotions(instruction, updated.scene, current?.scene);
   if (!current) return updated;
-  const structure = structuralEdit(instruction, current.scene);
+  const structure = revisionStructure(instruction, current.scene);
   const scope = structure ? undefined : finishScope(current.scene, instruction, false, measurements.hasMeasurement);
   // При загрузке нового файла сотрудник может оставить свободную заметку.
   // Для явного задания и проверки относительно базы такое исключение неприменимо.
@@ -424,7 +431,7 @@ async function runApproval({
       return withRecipe(checkApproval(painted), recipe);
     }
   }
-  const structure = current && structuralEdit(instruction, current.scene);
+  const structure = current && revisionStructure(instruction, current.scene);
   const local = (fast || structure?.kind === 'pedestal') && current && recipe
     ? reviseRecipe(recipe, instruction, current, measurements) : undefined;
   if (local && current) {

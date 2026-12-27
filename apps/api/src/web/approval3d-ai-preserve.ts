@@ -6,7 +6,9 @@ import { checkImportLimits } from './approval3d-ai-limits.js';
 import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { compactRecipe, compactSpec, isHandleBody } from './approval3d-ai-compact.js';
 import { applyDeskMeasurements, frontPlane } from './approval3d-ai-depth.js';
-import { finishGroup, finishTargets, recolorOnly } from './approval3d-ai-edit.js';
+import { exactDimensions } from './approval3d-ai-revision.js';
+import { namedTint, protectedFinish, withFrame } from './approval3d-ai-tint.js';
+import { finishGroup, finishTargets, recolorOnly, singleTint } from './approval3d-ai-edit.js';
 import { changeCabinet, changeRecipe, structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
 
 type Current = { spec: ApprovalSpec & { confirmedOverallDepth?: number; confirmedFrontDepth?: number }; scene: ApprovalScene };
@@ -51,23 +53,36 @@ function finishClauses(instruction: string) {
 
 export function finishScope(scene: ApprovalScene, instruction: string, fast: boolean, hasMeasurement: boolean) {
   const strict = fast && scene.parts.some(p => p.id.endsWith('.face') && !p.role);
-  const { text, excluded } = finishClauses(instruction);
+  // Замер проверяется отдельно. Отделяем лишь законченное указание размера,
+  // чтобы при нём оставались в силе все ограничения области перекраски.
+  if (hasMeasurement && /фасад|ящик|двер|створк/iu.test(instruction) && /#|цвет|кра[сш]|оттен/iu.test(instruction))
+    instruction = instruction.split(/[;!\n]|[.,](?!\d)/u).filter(part => !exactDimensions(part, scene)).join('. ');
+  const framed = withFrame(instruction);
+  const phrase = singleTint(instruction);
+  const { text, excluded } = finishClauses(phrase?.framed ? phrase.selection : instruction);
   const preserved = (part: RegExp) => excluded.some(phrase => part.test(phrase));
-  let fronts = finishTargets(scene, text, true);
+  let fronts = finishTargets(scene, text, true, !!phrase);
   const hex = text.match(/#[a-f0-9]{6}(?![\p{L}\d])/gu) ?? [];
   const paint = !!fronts || /цвет|оттен|отделк|материал|(?:пере|по|о)крас|#/u.test(text);
+  if (framed && !phrase && (paint || /сделай|перекра|покрас|цвет|оттен|#/iu.test(instruction)))
+    throw new RevisionMismatch('Уточните один фасад, его рамку и один оттенок. Остальные изменения укажите отдельно.');
   if (!paint) {
     if (!hasMeasurement && preserved(/цвет|оттен|кра[сш]/u))
       throw new RevisionMismatch('Уточните, какую деталь нужно перекрасить. Указан только запрет на перекраску.');
     return;
   }
+  if (framed && (fronts?.length !== 1
+    || preserved(/рамк|рамок|обрамлен/u) || !fronts[0].motion || finishGroup(scene, fronts[0], false).size === 1))
+    throw new RevisionMismatch('Уточните один фасад и его рамку. Рамку нужно однозначно определить в выбранной редакции.');
   let targets = fronts;
   if (/(?:^|\s)(?:ручк|скоб|кнопк)/u.test(text)) {
+    if (fronts && (/фасад/u.test(text) || /(?:^|\s)и\s/u.test(text)))
+      throw new RevisionMismatch('Уточните, нужно ли перекрасить ручку или сам фасад.');
     const motion = fronts?.length === 1 && fronts[0].motion;
     targets = scene.parts.filter(p => motion && p.motion === motion && isHandleBody(p));
     fronts = undefined;
   } else if (/(?:^|\s)(?:дно|дна|стенк|боковин|короб|петл|полк|рамк|обрамлен|накладк|ромб)/u.test(text)
-    && !/(?:вместе\s+)?с\s+(?:ромб|рамк|обрамлен|накладк)/u.test(text)) {
+    && !framed && !/(?:вместе\s+)?с\s+(?:ромб|рамк|обрамлен|накладк)/u.test(text)) {
     throw new RevisionMismatch('Уточните, какую деталь перекрасить. Отделка фасада останется без изменений.');
   }
   if (!targets && /столешниц/u.test(text)) targets = scene.parts.filter(p => p.id === 'top' || /^столешница$/iu.test(p.name));
@@ -77,9 +92,16 @@ export function finishScope(scene: ApprovalScene, instruction: string, fast: boo
   if (targets?.length !== 1 || hex.length > 1 || (text.includes('#') && !hex.length)
     || (targets[0].role === 'handle' && preserved(/ручк|ручек|скоб|кнопк/u)))
     throw new RevisionMismatch('Уточните, какую одну деталь перекрасить и в какой оттенок.');
+  if (fronts && (hex.length || namedTint(text)) && !phrase) {
+    // Старые команды с отдельным условием по декору или исключением из перекраски
+    // проверяются по ответу модели. Второе изменение применять частично нельзя.
+    const positive = text.replace(/(?:вместе )?с ромбом/u, '').replace(/(?:^|\s)пожалуйста(?!\p{L})/u, '').replace(/^а /u, '');
+    if (!singleTint(positive) || !excluded.every(protectedFinish))
+      throw new RevisionMismatch('Уточните один фасад и один оттенок. Остальные изменения укажите отдельно.');
+  }
   const preserveDecor = preserved(/декор|орнамент|украшени|ромб|наклад/u);
   const includeFrame = !preserved(/рамк|рамок|обрамлен|наклад/u);
-  const includeDecor = strict && !preserveDecor;
+  const includeDecor = strict && includeFrame && !framed && !preserveDecor;
   const recolor = recolorOnly(text, true);
   return { targets, fronts, strict, includeDecor, includeFrame, recolor, hex: hex[0] };
 }

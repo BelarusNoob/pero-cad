@@ -9,6 +9,7 @@ import { changeWebMaterial, compileWebModel, demoWebSpec, materialOptions } from
 import { buildApp } from '../../apps/api/src/app.js';
 import { digest } from '../../apps/api/src/web/storage.js';
 import type { callModel } from '../../packages/web-model/src/go.js';
+import type { ApprovalScene } from '../../scripts/approval3d/geometry.mjs';
 
 const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const spec = {
@@ -477,6 +478,68 @@ describe.skipIf(!database)('3D-модель для согласования че
     const guest = await fetch(origin + '/api/web/approval3d/guest', { headers: { 'X-Pero-Approval-Token': token } });
     expect(guest.status).toBe(200);
     expect(await guest.text()).not.toMatch(/_approval|"recipe"|"bands"|canResize|depthToFront/u);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('перекрашивает только верхний правый фасад с рамкой и сохраняет выбор в истории после двух пересчётов', async () => {
+    const cookie = await login();
+    const submit = (body: object) => request('approval3d/turn', cookie, body, randomUUID());
+    const send = async (body: object) => {
+      const response = await submit(body);
+      expect(response.status).toBe(200);
+      const { project } = await response.json();
+      expect(JSON.stringify(project)).not.toMatch(/_approval|"recipe"|"bands"|"spec"|baseScene/u);
+      return project;
+    };
+    const instruction = 'Измени цвет только правого верхнего фасада вместе с его рамкой на сине-зелёный #446167. Сохрани рисунок древесины, ручки и всё остальное без изменений.';
+    const importRecipe = {
+      ...recipe, size: [900, 800, 490], handle: 'knob', frame: true, ornament: 'diamond', sideFrame: true,
+      bands: [2, 3].map(across => ({ columns: [{ type: 'drawers', count: 1, across }] })),
+    };
+    const layout = { drawerRows: [2, 3], handles: 5 };
+    const first = await send({ importRecipe, requirements: { ...layout, depth: 490 } });
+    const base = { projectId: first.id, baseRevisionId: first.currentId };
+    const motion = 'unit.b1.s2.r1';
+    const ids = ['face', 'frame.left', 'frame.right', 'frame.top', 'frame.bottom'].map(key => motion + '.' + key);
+    function checkTint(scene: ApprovalScene, x: number, y: number) {
+      const painted = scene.parts.filter(p => scene.materials[p.material].color === '#446167');
+      expect(painted.map(p => p.id).sort()).toEqual([...ids].sort());
+      for (const part of painted) {
+        expect(part.motion).toBe(motion);
+        expect(scene.materials[part.material]).toMatchObject({ texture: 'wood' });
+      }
+      expect(painted.find(p => p.id === ids[0])?.center).toEqual([x, y, 447]);
+      expect(scene.parts.find(p => p.id === motion + '.handle')?.center).toEqual([x, y, 481]);
+    }
+    const painted = await send({ ...base, instruction, quick: false });
+    expect(painted.revision).toMatchObject({
+      note: instruction, canResize: true, layout, changes: { added: 0, removed: 0, geometry: 0, finish: 5, motions: 0 },
+    });
+    checkTint(painted.revision.scene, 672, 582);
+    const wider = await send({ ...base, baseRevisionId: painted.currentId, requirements: { width: 1020 } });
+    checkTint(wider.revision.scene, 762, 582);
+    const taller = await send({ ...base, baseRevisionId: wider.currentId, requirements: { height: 860 }, quick: true });
+    expect(taller.revision).toMatchObject({
+      canResize: true, layout, actual: { width: 1020, height: 860, depth: 490 }, changes: { finish: 0 },
+    });
+    checkTint(taller.revision.scene, 762, 627);
+    const rejected = await submit({
+      ...base, baseRevisionId: taller.currentId,
+      instruction: 'Перекрась верхний правый фасад вместе с его рамкой в #446187, но рамку не меняй',
+    });
+    expect(rejected.status).toBe(422);
+    const branch = await send({ ...base, instruction, quick: true });
+    expect(branch.revision.scene).toEqual(painted.revision.scene);
+    const path = 'approval3d/projects/' + first.id;
+    const history = (await (await request(path + '?revisionId=' + first.currentId, cookie)).json()).project;
+    expect(history.revisions).toHaveLength(5);
+    expect(history.revision).toEqual(first.revision);
+    const { token } = await (await request(path + '/share', cookie, { revisionId: taller.currentId })).json();
+    const guest = await fetch(origin + '/api/web/approval3d/guest', { headers: { 'X-Pero-Approval-Token': token } });
+    expect(guest.status).toBe(200);
+    const published = await guest.json();
+    checkTint(published.scene, 762, 627);
+    expect(JSON.stringify(published)).not.toMatch(/_approval|"recipe"|"bands"|"spec"|"note"|"quick"|canResize|requirements/u);
     expect(invoke).not.toHaveBeenCalled();
   });
 
