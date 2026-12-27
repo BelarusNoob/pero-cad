@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Box, FileJson, History, ImagePlus, LoaderCircle, MessageSquare, Plus, X } from 'lucide-react';
 import { ApiError, errorText } from './api';
 import { listModels, makeTurn, photoTypes, readModel, sendTurn } from './approval3d-api';
-import type { PhotoModel } from './approval3d-api';
+import type { PhotoModel, PhotoRequirements } from './approval3d-api';
+import { Approval3dParameters, changedParameters } from './Approval3dParameters';
 import { Dialog } from './Dialog';
 import { Approval3dShare } from './Approval3dShare';
 import { Approval3dViewer } from './Approval3dViewer';
@@ -73,6 +74,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   const [files, setFiles] = useState<File[]>([]);
   const [spec, setSpec] = useState<File>();
   const [quick, setQuick] = useState(false);
+  const [requirements, setRequirements] = useState<PhotoRequirements>({});
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [pane, setPane] = useState<'model' | 'chat'>('model');
@@ -91,6 +93,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   function reset(next?: PhotoModel) {
     setProject(next);
     setQuick(next?.revision.quick === true);
+    setRequirements(next?.revision.requirements ?? {});
     setText('');
     setFiles([]);
     setSpec(undefined);
@@ -127,7 +130,8 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     setFiles([...files, ...filesToAdd]);
   }
 
-  const ready = !pending && !!(files.length || spec || (project && text.trim()));
+  const changes = changedParameters(requirements, revision?.requirements);
+  const ready = !pending && !!(files.length || spec || (project && (text.trim() || changes)));
   async function submit() {
     if (!ready) return;
     setError('');
@@ -135,7 +139,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     const controller = new AbortController();
     read.current = controller;
     try {
-      const turn = await makeTurn(project, text, files, spec, quick);
+      const turn = await makeTurn(project, text, files, spec, quick, requirements);
       if (controller.signal.aborted) return;
       const result = await save(turn, (key, signal) => sendTurn(turn, key, signal));
       if (result) reset(result.project);
@@ -175,12 +179,15 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     <div className="photo-body">
       {revision ? <Approval3dViewer scene={revision.scene} /> : <Start disabled={pending || !!spec} onAdd={() => picker.current?.click()} />}
       <aside className="photo-chat" aria-label="Чат по изделию">
-        <h2><MessageSquare size={18} />{project ? 'Обсуждение' : 'Задание'}</h2>
+        <div className="photo-chat-header">
+          <h2><MessageSquare size={18} />{project ? 'Обсуждение' : 'Задание'}</h2>
+          <Approval3dParameters revision={revision} value={requirements} disabled={pending} onApply={setRequirements} />
+        </div>
         <div className="photo-log scrollable" ref={chat} role="log">
           {!project && <div className="photo-guide">
             <h3>Какой предмет смоделировать?</h3>
-            <p>Если в кадре несколько предметов, укажите нужный. Добавьте известные размеры в миллиметрах.</p>
-            <p>По фото я подготовлю эскиз для согласования. Без замеров размеры будут примерными.</p>
+            <p>Если в кадре несколько предметов, укажите нужный. Известные размеры внесите в «Параметры».</p>
+            <p>По фото я подготовлю эскиз для согласования. Сверьте размеры, конструкцию и внутреннее наполнение.</p>
           </div>}
           {project?.revisions.filter(item => item.number <= project.revision.number).map(item =>
             <article key={item.id} className="photo-turn">
@@ -196,6 +203,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
           checked={quick} disabled={pending} onChange={event => setQuick(event.currentTarget.checked)} />}
         <form className="photo-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
           {project && project.currentId !== project.revision.id && <p>Правка создаст новую редакцию на основе выбранной.</p>}
+          {changes && <p className="photo-parameters-pending"><strong>К отправке</strong>{changes}.</p>}
           <input ref={picker} type="file" hidden multiple accept={photoTypes.join(',')} aria-label="Фотографии изделия"
             disabled={pending || !!spec} onChange={event => { add(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
           {!project && <input ref={importer} type="file" hidden accept=".json,application/json" aria-label="Файл модели"
@@ -215,7 +223,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
             <FileJson size={18} />{spec.name}<X size={16} />
           </button>}
           <textarea aria-label="Сообщение" maxLength={8000} value={text} disabled={pending || !!spec}
-            placeholder={spec ? 'Откройте готовую модель' : project ? 'Что изменить в модели?' : 'Например, комод справа, ширина 1200 мм'}
+            placeholder={spec ? 'Откройте готовую модель' : changes ? 'Комментарий по желанию' : project ? 'Что изменить в модели?' : 'Например, комод справа, ширина 1200 мм'}
             onChange={event => setText(event.target.value)} onKeyDown={event => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && ready) {
                 event.preventDefault();

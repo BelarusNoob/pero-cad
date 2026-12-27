@@ -1,0 +1,236 @@
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
+import type { Envelope } from '../../../../packages/web-model/src/dimensions.js';
+import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
+import { overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { checkStatedCounts } from './approval3d-ai-compact.js';
+import { compactDepths, frontPlane, measurementText } from './approval3d-ai-depth.js';
+import { checkSceneLimits } from './approval3d-ai-limits.js';
+import { structuralEdit } from './approval3d-ai-preserve-structure.js';
+import { WebError } from './types.js';
+
+const mm = z.number().finite().positive();
+const count = z.number().int().min(0).max(32);
+const fields = z.object({
+  width: mm, height: mm, depth: mm, drawers: count, doors: count,
+  drawerDirection: z.enum(['front', 'left', 'right']),
+}).partial().strict();
+
+export type ApprovalRequirements = z.infer<typeof fields>;
+type Direction = NonNullable<ApprovalRequirements['drawerDirection']>;
+const axes = ['width', 'height', 'depth'] as const;
+const labels = {
+  width: 'Ширина', height: 'Высота', depth: 'Полная глубина', drawers: 'Число ящиков',
+  doors: 'Число створок', drawerDirection: 'Выдвижение ящиков',
+};
+const directions = { front: 'вперёд', left: 'влево', right: 'вправо', mixed: 'разные направления или наклонный ход' };
+
+export function parseRequirements(input: unknown) {
+  if (input === undefined) return;
+  const parsed = fields.safeParse(input);
+  if (!parsed.success) throw new WebError(400, 'Проверьте габариты, количество ящиков и створок и направление выдвижения.');
+  return parsed.data;
+}
+
+export function mergeRequirements(previous?: ApprovalRequirements, patch?: ApprovalRequirements) {
+  const values = { ...previous, ...patch };
+  if (values.drawers === 0) {
+    if (patch?.drawerDirection) throw new WebError(422, 'Без ящиков нельзя задать направление выдвижения.');
+    delete values.drawerDirection;
+  }
+  return Object.keys(values).length ? values : undefined;
+}
+
+function direction([x, y, z]: number[]): Direction | 'mixed' {
+  if (y === 0 && x === 0 && z > 0) return 'front';
+  if (y === 0 && z === 0 && x !== 0) return x < 0 ? 'left' : 'right';
+  return 'mixed';
+}
+
+export function actualMeasurements(scene: ApprovalScene) {
+  const [width, height, depth] = overallSize(scene);
+  const slides = scene.motions.filter(m => m.kind === 'slide');
+  const doors = scene.motions.filter(m => m.kind === 'hinge').length;
+  const ways = new Set(slides.map(m => direction(m.delta ?? [])));
+  const drawerDirection = ways.size === 1 ? [...ways][0] : 'mixed';
+  return { width, height, depth, drawers: slides.length, doors, ...(slides.length > 0 && { drawerDirection }) };
+}
+
+export class RequirementMismatch extends WebError {}
+
+export function assertRequirements(scene: ApprovalScene, values?: ApprovalRequirements, measurements?: Measurements) {
+  if (!values) return;
+  checkSceneLimits(scene);
+  const actual = actualMeasurements(scene);
+  const errors: string[] = [];
+  if (measurements?.frontDepth !== undefined) {
+    const front = frontPlane(scene);
+    if (Math.abs(front - measurements.frontDepth) > 0.01) {
+      const observed = Number.isFinite(front) ? Number(front.toFixed(4)) + ' мм' : 'фасады не найдены';
+      errors.push('Глубина до фасада — задано ' + measurements.frontDepth + ' мм, по модели ' + observed + '.');
+    }
+  }
+  if (measurements?.sizes.depth !== undefined && Math.abs(measurements.sizes.depth - scene.size[2]) > 0.001)
+    errors.push('Глубина без ручек — задано ' + measurements.sizes.depth + ' мм, по модели ' + scene.size[2] + ' мм.');
+  for (const key of axes) {
+    const target = values[key];
+    if (target !== undefined && Math.abs(target - actual[key]) > 0.001)
+      errors.push(labels[key] + ' — задано ' + target + ' мм, по модели ' + Number(actual[key].toFixed(4)) + ' мм.');
+  }
+  for (const key of ['drawers', 'doors'] as const) {
+    if (values[key] !== undefined && values[key] !== actual[key])
+      errors.push(labels[key] + ' — задано ' + values[key] + ', по модели ' + actual[key] + '.');
+  }
+  if (values.drawerDirection && values.drawerDirection !== actual.drawerDirection) {
+    const measured = actual.drawerDirection ? directions[actual.drawerDirection] : 'нет ящиков';
+    errors.push(labels.drawerDirection + ' — задано ' + directions[values.drawerDirection] + ', по модели ' + measured + '.');
+  }
+  if (errors.length) throw new RequirementMismatch(422, errors.join('\n'));
+}
+
+export function requirementPrompt(values: ApprovalRequirements) {
+  const lines = ['Обязательные параметры сотрудника. Замеры по крайним точкам закрытого изделия со всеми выступами и ручками.'];
+  for (const key of axes) if (values[key] !== undefined) lines.push(labels[key] + ' ' + values[key] + ' мм.');
+  for (const key of ['drawers', 'doors'] as const) if (values[key] !== undefined) lines.push(labels[key] + ' ' + values[key] + '.');
+  const way = values.drawerDirection;
+  if (way) lines.push('Все ящики выдвигаются ' + directions[way] + ' по оси ' + { front: '+Z', left: '-X', right: '+X' }[way] + '.');
+  return lines.join('\n');
+}
+
+// Присланная форма может повторять прежние поля. Для локального пересчёта нужна только сама правка.
+export function requirementNote(values: ApprovalRequirements, previous: ApprovalScene, note = '') {
+  const actual = actualMeasurements(previous);
+  if (note) {
+    // Размеры идут через applyRequirements. Для изменения конструкции нужно также указать разрешённую операцию.
+    if (values.drawers === undefined || values.drawers === actual.drawers) return note;
+    if (/(?:не\s+(?:меняй|изменяй|трогай)|сохрани|оставь прежним)\s+(?:число|количество)\s+ящиков|(?:число|количество)\s+ящиков\s+(?:не\s+меняй|сохрани|без изменений)/iu.test(note))
+      throw conflict();
+    const edit = structuralEdit(note, previous);
+    if (edit?.kind === 'drawers' || edit?.kind === 'pair') return note;
+    return note + '\n' + labels.drawers + ' ' + values.drawers;
+  }
+  const lines: string[] = [];
+  for (const key of axes) {
+    if (values[key] === undefined || Math.abs(values[key] - actual[key]) <= 0.001) continue;
+    lines.push((key === 'depth' ? 'Глубина с ручками' : labels[key]) + ' ' + values[key] + ' мм');
+  }
+  for (const key of ['drawers', 'doors'] as const) {
+    if (values[key] !== undefined && values[key] !== actual[key]) lines.push(labels[key] + ' ' + values[key]);
+  }
+  if (values.drawerDirection && values.drawerDirection !== actual.drawerDirection)
+    lines.push(labels.drawerDirection + ' ' + directions[values.drawerDirection]);
+  return lines.join(', ');
+}
+
+function conflict() {
+  return new WebError(422, 'Текст задания и заданные параметры расходятся. Уточните замеры, количество и направление открывания.');
+}
+
+export function checkRequirementText(instruction: string, values?: ApprovalRequirements, previous?: ApprovalScene) {
+  if (!values) return;
+  const text = measurementText(instruction, previous?.name);
+  if (axes.some(key => values[key] !== undefined) && /(?:ширин|высот|глубин|размер|габарит)[^.;!?\n]*\d\s*(?:мм|см|м)?\s+(?:или|либо)\s+\d/iu.test(text))
+    throw conflict();
+  for (const phrase of [text, ...text.split(/[;!?\n]|[.,](?!\d)|\s+(?:и|или|либо)\s+/iu)]) {
+    const { width, height, depth } = userEnvelope(phrase);
+    if ((width !== undefined && values.width !== undefined && values.width !== width)
+      || (height !== undefined && values.height !== undefined && values.height !== height)) throw conflict();
+    if (values.depth !== undefined) {
+      const { overallDepth, bodyDepth, frontDepth } = compactDepths(phrase, depth);
+      if ((overallDepth !== undefined && values.depth !== overallDepth)
+        || (bodyDepth ?? 0) > values.depth || (frontDepth ?? 0) > values.depth) throw conflict();
+    }
+  }
+  checkTextMotions(instruction, values, previous);
+}
+
+export function checkImportedMotions(instruction: string, scene: ApprovalScene, previous?: ApprovalScene) {
+  const actual = actualMeasurements(scene);
+  checkTextMotions(instruction, actual, previous, true);
+}
+
+function checkTextMotions(
+  instruction: string, values: Pick<ReturnType<typeof actualMeasurements>, 'drawerDirection'> & Pick<ApprovalRequirements, 'doors' | 'drawers'>,
+  previous?: ApprovalScene, imported = false,
+) {
+  const mismatch = () => imported
+    ? new WebError(422, 'Проверьте число и открывание ящиков и створок. По модели ящиков ' + values.drawers
+      + ', створок ' + values.doors + (values.drawerDirection ? ', выдвижение ' + directions[values.drawerDirection] : '') + '.')
+    : conflict();
+  try {
+    checkStatedCounts(instruction, values, previous);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'features_mismatch') throw mismatch();
+    throw error;
+  }
+  if (!imported && !values.drawerDirection) return;
+  for (const phrase of instruction.toLowerCase().replaceAll('ё', 'е').split(/[;,.!\n]|\s+и\s+/u)) {
+    // В «перенеси тумбу с ящиками налево» названо положение тумбы, а не вектор хода.
+    const opening = /выдви(?:жени|г|н)|выезж|вые[дх]|ящи[кч]\p{L}*[^,]*откры|откры\p{L}*\s+ящи[кч]|^\s*ящики\s+/u;
+    if (!opening.test(phrase) || phrase.includes('?')) continue;
+    let start = 0;
+    for (const match of phrase.matchAll(/влево|налево|вправо|направо|вперед|на себя|к зрителю|назад|вверх|вниз/gu)) {
+      const stated = match[0];
+      const negated = /(?:^|\s)не\s+(?!только\s)/u.test(phrase.slice(start, match.index));
+      const desired = stated.includes('лево') ? 'left' : stated.includes('право') ? 'right'
+        : ['назад', 'вверх', 'вниз'].includes(stated) ? undefined : 'front';
+      if ((desired !== undefined && values.drawerDirection === desired) === negated) throw mismatch();
+      start = match.index + stated.length;
+    }
+  }
+}
+
+type Measurements = { sizes: Envelope; overallDepth: number | undefined; frontDepth: number | undefined; hasMeasurement: boolean };
+
+export function applyRequirements(
+  measured: Measurements, values: ApprovalRequirements | undefined, patch: ApprovalRequirements | undefined,
+  previous: ApprovalScene | undefined, fast: boolean, instruction: string,
+): Measurements {
+  const sizes = { ...measured.sizes };
+  const actual = patch && previous && actualMeasurements(previous);
+  const changed = axes.some(key => patch?.[key] !== undefined && (!actual || Math.abs(actual[key] - patch[key]) > 0.001));
+  if (values?.width !== undefined) sizes.width = values.width;
+  if (values?.height !== undefined) sizes.height = values.height;
+  let { overallDepth, frontDepth } = measured;
+  if (values?.depth !== undefined) {
+    overallDepth = values.depth;
+    const text = measurementText(instruction, previous?.name);
+    const depth = compactDepths(text, userEnvelope(text).depth);
+    if (depth.bodyDepth !== undefined) sizes.depth = depth.bodyDepth;
+    else if (!fast && depth.overallDepth !== undefined && sizes.depth === depth.overallDepth) {
+      if (previous?.dimensionSources.depth === 'confirmed' && frontDepth !== previous.size[2]) sizes.depth = previous.size[2];
+      else delete sizes.depth;
+    }
+    if (!fast && depth.frontDepth !== undefined) frontDepth = depth.frontDepth;
+  }
+  // Сначала объединяем поля и текст. В одном запросе могут обновить полный габарит в форме и фасад в чате.
+  if ((frontDepth ?? 0) > (sizes.depth ?? overallDepth ?? Infinity) || (sizes.depth ?? 0) > (overallDepth ?? Infinity))
+    throw new WebError(422, 'Уточните глубину до фасадов, без ручек и с ручками. Полный габарит меньше подтверждённого замера.');
+  return { sizes, overallDepth, frontDepth, hasMeasurement: measured.hasMeasurement || changed };
+}
+
+export function revisionChanges(base: ApprovalScene, next: ApprovalScene) {
+  const parts = new Map(base.parts.map(p => [p.id, p]));
+  const modified = new Set<string>();
+  let added = 0, geometry = 0, finish = 0;
+  function shape({ id, name, material, grain, motion, ...data }: ApprovalScene['parts'][number]) { return data; }
+  for (const part of next.parts) {
+    const before = parts.get(part.id);
+    if (!before) { added++; continue; }
+    parts.delete(part.id);
+    if (!isDeepStrictEqual(shape(before), shape(part))) geometry++;
+    if (before.material !== part.material || before.grain !== part.grain
+      || !isDeepStrictEqual(base.materials[before.material], next.materials[part.material])) finish++;
+    if (part.motion !== before.motion) {
+      if (before.motion) modified.add(before.motion);
+      if (part.motion) modified.add(part.motion);
+    }
+  }
+  const motions = new Map(base.motions.map(m => [m.id, m]));
+  for (const m of next.motions) {
+    if (!isDeepStrictEqual(motions.get(m.id), m)) modified.add(m.id);
+    motions.delete(m.id);
+  }
+  for (const id of motions.keys()) modified.add(id);
+  return { added, removed: parts.size, geometry, finish, motions: modified.size };
+}

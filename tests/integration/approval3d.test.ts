@@ -252,7 +252,7 @@ describe.skipIf(!database)('3D-модель для согласования че
     expect(side.scene.parts.find((p: { id: string }) => p.id === 'right.b1.s1.r3.face').center[0]).toBe(1400);
     expect(invoke).toHaveBeenCalledTimes(1);
     invoke.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify({ overrides: { top: { material: 'black' } } }) });
-    await edit(side.id, 'Перекрась только столешницу в #000000', [await photo('jpeg')]);
+    await edit(side.id, 'Перекрась только столешницу в #2c2d30', [await photo('jpeg')]);
     expect(invoke).toHaveBeenCalledTimes(2);
     const prompt = JSON.stringify(invoke.mock.calls[1][0].messages);
     expect(prompt).not.toMatch(/_approvalRecipe|pedestalWidth|"bands"/u);
@@ -281,6 +281,182 @@ describe.skipIf(!database)('3D-модель для согласования че
     }, randomUUID());
     expect(forged.status).toBe(422);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('сверяет фактические габариты с ручками и движения до сохранения, защищает поля и ключ повтора', async () => {
+    const cookie = await login();
+    const importSpec = { ...spec, cabinets: [{ ...spec.cabinets[0], handle: 'bar' }] };
+    const body = { instruction: '', importSpec };
+    const requirements = { width: 600, height: 750, depth: 480, drawers: 2, doors: 0, drawerDirection: 'front' };
+    const key = randomUUID();
+    for (const invalid of [null, [], { width: '600' }, { depth: null }, { width: 0 }, { drawerDirection: 'mixed' },
+      { drawers: 33 }, { doors: -1 }, { doors: 0.1 }, { length: 600 }]) {
+      expect((await request('approval3d/turn', cookie, { ...body, requirements: invalid }, key)).status).toBe(400);
+    }
+    for (const invalid of [{ depth: 450 }, { drawers: 0 }, { doors: 1 }, { drawerDirection: 'left' }]) {
+      const failed = await request('approval3d/turn', cookie, { ...body, requirements: invalid }, key);
+      expect(failed.status).toBe(422);
+      expect(await failed.text()).toMatch(/задано.+по модели/iu);
+    }
+    expect((await request('approval3d/turn', cookie, {
+      ...body, importSpec: { ...importSpec, _approvalRequirements: requirements },
+    }, key)).status).toBe(422);
+    expect(await (await request('approval3d/projects', cookie)).json()).toEqual({ projects: [] });
+    const saved = await request('approval3d/turn', cookie, { ...body, requirements }, key);
+    expect(saved.status).toBe(200);
+    const { project } = await saved.json();
+    expect(project.revision).toMatchObject({ requirements, actual: requirements, scene: {
+      size: spec.size, dimensionSources: { width: 'confirmed', height: 'confirmed', depth: 'calculated' },
+    } });
+    expect(project.revision).not.toHaveProperty('changes');
+    expect((await request('approval3d/turn', cookie, { ...body, requirements: { depth: 480 } }, key)).status).toBe(409);
+    expect(invoke).not.toHaveBeenCalled();
+    const path = 'approval3d/projects/' + project.id;
+    const { token } = await (await request(path + '/share', cookie, { revisionId: project.currentId })).json();
+    const guest = await fetch(origin + '/api/web/approval3d/guest', { headers: { 'X-Pero-Approval-Token': token } });
+    expect(guest.status).toBe(200);
+    expect(await guest.text()).not.toMatch(/_approval|requirements|"actual"|"changes"/u);
+  });
+
+  it('сливает заданные поля выбранной версии и сравнивает с ней, сохраняя ранние редакции', async () => {
+    const cookie = await login();
+    const requirements = { width: 600, height: 750, drawers: 2 };
+    const { project } = await (await request('approval3d/turn', cookie, {
+      instruction: '', importSpec: spec, requirements,
+    }, randomUUID())).json();
+    const base = { projectId: project.id, baseRevisionId: project.currentId };
+    const changed = { ...spec, size: [800, 750, 450] };
+    const body = { ...base, instruction: 'Ширина 800 мм', importSpec: changed };
+    for (const fields of [undefined, {}, { drawers: 2 }]) {
+      expect((await request('approval3d/turn', cookie, { ...body, requirements: fields }, randomUUID())).status).toBe(422);
+    }
+    const second = await request('approval3d/turn', cookie, { ...body, requirements: { width: 800 } }, randomUUID());
+    expect(second.status).toBe(200);
+    const { project: wider } = await second.json();
+    expect(wider.revision.requirements).toEqual({ ...requirements, width: 800 });
+    expect(wider.revision.changes.geometry).toBeGreaterThan(0);
+    const altered = await request('approval3d/turn', cookie, {
+      ...body, requirements: { width: 800 }, importSpec: {
+        ...changed, cabinets: [{ ...spec.cabinets[0], handle: 'bar' }],
+      },
+    }, randomUUID());
+    expect(altered.status).toBe(422);
+    const branch = await request('approval3d/turn', cookie, {
+      ...base, instruction: '', importSpec: { ...spec, cabinets: [{ ...spec.cabinets[0], front: 'black' }] },
+    }, randomUUID());
+    expect(branch.status).toBe(200);
+    const { project: painted } = await branch.json();
+    expect(painted.revisions).toHaveLength(3);
+    expect(painted.revision.requirements).toEqual(requirements);
+    expect(painted.revision.changes).toEqual({ added: 0, removed: 0, geometry: 0, finish: 2, motions: 0 });
+    const read = await request('approval3d/projects/' + project.id + '?revisionId=' + wider.currentId, cookie);
+    expect((await read.json()).project.revision).toEqual(wider.revision);
+    expect(JSON.stringify(painted)).not.toMatch(/_approval|baseScene|"spec"/u);
+  });
+
+  it('применяет изменение одного замера из формы без повторного фото или дублирования параметров в сообщении', async () => {
+    const cookie = await login();
+    invoke.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify(recipe) });
+    const start = await request('approval3d/turn', cookie, {
+      instruction: '', quick: true, images: [await photo('png')], requirements: { width: 720, drawers: 3 },
+    }, randomUUID());
+    expect(start.status).toBe(200);
+    const { project } = await start.json();
+    const response = await request('approval3d/turn', cookie, {
+      projectId: project.id, baseRevisionId: project.currentId, instruction: '', quick: true,
+      requirements: { width: 800, drawers: 3 },
+    }, randomUUID());
+    expect(response.status).toBe(200);
+    const { project: edited } = await response.json();
+    expect(edited.revision).toMatchObject({
+      note: 'Ширина 800 мм', actual: { width: 800, drawers: 3 }, requirements: { width: 800, drawers: 3 },
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('блокирует конфликт выдвижения и потерю второго замера при правке из формы в обоих режимах', async () => {
+    const cookie = await login();
+    const cabinet = { ...spec, size: [800, 720, 440], cabinets: [{ ...spec.cabinets[0], handle: 'bar' }] };
+    const start = await request('approval3d/turn', cookie, {
+      instruction: '', requirements: { drawerDirection: 'front', depth: 470 },
+      importSpec: { ...cabinet, confirmedFrontDepth: 440, confirmedOverallDepth: 470, dimensionSources: { depth: 'confirmed' } },
+    }, randomUUID());
+    const { project } = await start.json();
+    const base = { projectId: project.id, baseRevisionId: project.currentId };
+    for (const quick of [false, true]) {
+      for (const instruction of ['Пусть ящики выезжают влево', 'Ящики не должны выдвигаться вперёд']) {
+        const reply = await request('approval3d/turn', cookie, { ...base, instruction, quick }, randomUUID());
+        expect(reply.status).toBe(422);
+        expect(await reply.text()).toMatch(/текст/iu);
+      }
+    }
+    expect(invoke).not.toHaveBeenCalled();
+    invoke.mockResolvedValue({ role: 'assistant', content: JSON.stringify({ spec: { ...cabinet, size: [800, 720, 470] } }) });
+    for (const quick of [false, true]) {
+      const reply = await request('approval3d/turn', cookie, {
+        ...base, instruction: '', requirements: { depth: 500 }, quick,
+      }, randomUUID());
+      expect(reply.status).toBe(422);
+      expect(await reply.text()).toMatch(/фасад.+440.+470/iu);
+    }
+    expect(await (await request('approval3d/projects/' + project.id, cookie)).json()).toEqual({ project });
+  });
+
+  it('разрешает изменение ящиков через форму с комментарием и не дублирует совпадающую команду', async () => {
+    const cookie = await login();
+    const first = await request('approval3d/turn', cookie, {
+      instruction: '', importSpec: spec, requirements: { drawers: 2 },
+    }, randomUUID());
+    const { project } = await first.json();
+    const base = { projectId: project.id, baseRevisionId: project.currentId, requirements: { drawers: 3 } };
+    const changed = { ...spec, cabinets: [{ id: 'unit', sections: [{ rows: [{ kind: 'drawer', count: 3 }] }] }] };
+    invoke.mockResolvedValue({ role: 'assistant', content: JSON.stringify({ spec: changed }) });
+    for (const quick of [false, true]) {
+      for (const instruction of ['Остальное сохрани', 'Добавь один ящик', 'Число ящиков 3', 'Сделай три ящика']) {
+        invoke.mockClear();
+        const reply = await request('approval3d/turn', cookie, { ...base, instruction, quick }, randomUUID());
+        expect(reply.status).toBe(200);
+        expect(invoke).toHaveBeenCalledTimes(1);
+        expect((await reply.json()).project.revision).toMatchObject({
+          note: instruction, actual: { drawers: 3 }, requirements: { drawers: 3 },
+        });
+      }
+      invoke.mockClear();
+      for (const instruction of ['Добавь два ящика', 'Не меняй число ящиков']) {
+        const invalid = await request('approval3d/turn', cookie, { ...base, instruction, quick }, randomUUID());
+        expect(invalid.status).toBe(422);
+      }
+      const imported = await request('approval3d/turn', cookie, {
+        ...base, instruction: 'Остальное сохрани', importSpec: changed, quick,
+      }, randomUUID());
+      expect(imported.status).toBe(200);
+      expect(invoke).not.toHaveBeenCalled();
+    }
+  });
+
+  it('объясняет расхождения с текстом до вызова ИИ и проверяет ответы обоих режимов', async () => {
+    const cookie = await login();
+    const images = [await photo('png')];
+    for (const instruction of ['Ширина 700 мм', 'Три ящика', 'Ящики выдвигаются вправо']) {
+      const response = await request('approval3d/turn', cookie, {
+        images, instruction, requirements: { width: 600, drawers: 2, drawerDirection: 'front' },
+      }, randomUUID());
+      expect(response.status).toBe(422);
+      expect(await response.text()).toMatch(/текст/iu);
+    }
+    expect(invoke).not.toHaveBeenCalled();
+    invoke.mockImplementation(async call => ({
+      role: 'assistant', content: JSON.stringify(call.outputValidator?.operation === 'approval3d_perceive' ? recipe : { spec }),
+    }));
+    for (const quick of [false, true]) {
+      const response = await request('approval3d/turn', cookie, {
+        images, instruction: 'Построй тумбу', quick, requirements: { drawers: 4, drawerDirection: 'front' },
+      }, randomUUID());
+      expect(response.status).toBe(422);
+      expect(await response.text()).toMatch(/задано 4.+по модели/iu);
+    }
+    expect(JSON.stringify(invoke.mock.calls[0][0].messages)).toContain('ящиков 4');
+    expect(await (await request('approval3d/projects', cookie)).json()).toEqual({ projects: [] });
   });
 
   it('правит выбранную раннюю редакцию и сохраняет все предыдущие сцены', async () => {
@@ -319,7 +495,11 @@ describe.skipIf(!database)('3D-модель для согласования че
     expect(start.status).toBe(200);
     const { project } = await start.json();
     expect(project.revision.note).toBe('Создать черновик по фото');
-    const edit = { projectId: project.id, baseRevisionId: project.currentId, instruction: 'Поменять цвет' };
+    const edit = { projectId: project.id, baseRevisionId: project.currentId, instruction: 'Измени отделку первой детали' };
+    const partId = project.revision.scene.parts[0].id;
+    for (const material of ['black', 'white', 'black']) {
+      invoke.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify({ overrides: { [partId]: { material } } }) });
+    }
     const withPhoto = await request('approval3d/turn', cookie, { ...edit, images: [await photo('webp')] }, randomUUID());
     expect(withPhoto.status).toBe(200);
     const { project: second } = await withPhoto.json();
@@ -449,6 +629,91 @@ describe.skipIf(!database)('3D-модель для согласования че
     expect((await request('approval3d/turn', cookie, { ...edit, baseRevisionId: undefined }, randomUUID())).status).toBe(400);
     expect(invoke).not.toHaveBeenCalled();
     expect(await (await request(path, cookie)).json()).toEqual({ project: first });
+  });
+
+  it('сверяет первый импорт с заданием и сохраняет все подтверждённые замеры до следующей загрузки', async () => {
+    const cookie = await login();
+    const importSpec = { ...spec, cabinets: [{ ...spec.cabinets[0], handle: 'bar' }] };
+    const submit = (instruction: string) => request('approval3d/turn', cookie, { importSpec, instruction }, randomUUID());
+    for (const instruction of [
+      'Ширина 1200 мм, три ящика', 'Три ящика', 'Две створки', 'Ящики выезжают влево',
+      'Ширина 600 мм, ширина 800 мм', 'Глубина с ручками 450 мм', 'Глубина до фасада 480 мм',
+    ]) expect((await submit(instruction)).status).toBe(422);
+    expect(await (await request('approval3d/projects', cookie)).json()).toEqual({ projects: [] });
+    const result = await submit('Ширина 600 мм, высота 750 мм, глубина до фасада 450 мм, с ручками 480 мм. Два ящика');
+    expect(result.status).toBe(200);
+    const { project } = await result.json();
+    const base = { projectId: project.id, baseRevisionId: project.currentId, instruction: '' };
+    const loaded = await request('approval3d/turn', cookie, { ...base, importSpec }, randomUUID());
+    expect(loaded.status).toBe(200);
+    const { project: second } = await loaded.json();
+    for (const revision of [project.revision, second.revision]) {
+      expect(revision.scene.dimensionSources).toEqual({ width: 'confirmed', height: 'confirmed', depth: 'calculated' });
+      expect(revision.answer).toContain('Глубина до фасадов 450 мм');
+    }
+    const wrongDepth = await request('approval3d/turn', cookie, {
+      ...base, baseRevisionId: second.currentId, importSpec: spec,
+    }, randomUUID());
+    expect(wrongDepth.status).toBe(422);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('переносит замеры из чата при повторном импорте и отклоняет несовместимые файлы', async () => {
+    const cookie = await login();
+    const cabinet = { ...spec, cabinets: [{ ...spec.cabinets[0], handle: 'bar' }] };
+    invoke.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify({ spec: cabinet }) });
+    const start = await request('approval3d/turn', cookie, {
+      instruction: 'Ширина 600 мм, высота 750 мм, глубина до фасада 450 мм, с ручками 480 мм',
+      images: [await photo('png')],
+    }, randomUUID());
+    expect(start.status).toBe(200);
+    const { project } = await start.json();
+    const submit = (baseRevisionId: string, instruction: string, importSpec: object, requirements?: object) =>
+      request('approval3d/turn', cookie, { projectId: project.id, baseRevisionId, instruction, importSpec, requirements }, randomUUID());
+    const painted = { ...cabinet, cabinets: [{ ...cabinet.cabinets[0], front: 'black' }] };
+    for (const note of ['', 'Рабочая версия']) {
+      const saved = await submit(project.currentId, note, painted);
+      expect(saved.status).toBe(200);
+      const { project: updated } = await saved.json();
+      expect(updated.revision.scene.dimensionSources).toEqual({ width: 'confirmed', height: 'confirmed', depth: 'calculated' });
+      expect(updated.revision.answer).toContain('Глубина до фасадов 450 мм');
+      expect(updated.revision.changes.finish).toBe(2);
+      for (const bad of [
+        { ...painted, size: [800, 750, 450], dimensionSources: { width: 'confirmed' } },
+        { ...painted, size: [600, 800, 450] }, { ...painted, size: [600, 750, 460] },
+        { ...painted, cabinets: [{ ...painted.cabinets[0], handle: 'none' }] },
+      ]) expect((await submit(updated.currentId, note, bad)).status).toBe(422);
+    }
+    const wider = { ...cabinet, size: [800, 750, 450] };
+    for (const response of [
+      await submit(project.currentId, 'Ширина 800 мм', wider),
+      await submit(project.currentId, '', wider, { width: 800 }),
+    ]) {
+      expect(response.status).toBe(200);
+      expect((await response.json()).project.revision.actual).toMatchObject({ width: 800, height: 750, depth: 480 });
+    }
+    expect((await submit(project.currentId, 'Ширина 700 мм', wider, { width: 800 })).status).toBe(422);
+    const latest = await request('approval3d/projects/' + project.id, cookie);
+    expect((await latest.json()).project.revisions).toHaveLength(5);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('защищает отдельную глубину корпуса старой редакции даже без замера до фасада', async () => {
+    const cookie = await login();
+    const start = await request('approval3d/turn', cookie, {
+      instruction: '', importSpec: { ...spec, dimensionSources: { depth: 'confirmed' } },
+    }, randomUUID());
+    const { project } = await start.json();
+    const edit = { projectId: project.id, baseRevisionId: project.currentId, instruction: '' };
+    const invalid = await request('approval3d/turn', cookie, {
+      ...edit, importSpec: { ...spec, size: [600, 750, 500] },
+    }, randomUUID());
+    expect(invalid.status).toBe(422);
+    const valid = await request('approval3d/turn', cookie, {
+      ...edit, importSpec: { ...spec, size: [700, 750, 450] },
+    }, randomUUID());
+    expect(valid.status).toBe(200);
+    expect((await valid.json()).project.revision.scene.dimensionSources.depth).toBe('confirmed');
   });
 
   it('сохраняет обе одновременные правки из локальных файлов в одном проекте', async () => {

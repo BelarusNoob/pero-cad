@@ -5,6 +5,12 @@ import { WebError } from './types.js';
 
 type Depths = { frontDepth?: number; overallDepth?: number; bodyDepth?: number };
 const front = /до\s+(?:(?:(?:наружн\p{L}*|лицев\p{L}*)\s+)?плоскости\s+)?(?:закрыт\p{L}*\s+)?фасад(?:ов|а)(?!\p{L})/iu;
+const protrusions = /(?:по\s+(?:выступающим\s+)?ручкам|со?\s+(?:всеми\s+)?выступами|с\s+уч[её]том\s+(?:всех\s+)?выступов)(?!\p{L})/iu;
+
+export function explicitOverallDepth(text: string) {
+  return /(?:полн|общ|габаритн)(?:ая|ую|ой)\s+глубин[ауыойе]*/iu.test(text)
+    || (/глубин/iu.test(text) && protrusions.test(text));
+}
 const conflict = () => new WebError(422, 'Уточните глубину до фасадов, без ручек и по крайним точкам с ручками. Замеры расходятся.');
 
 const axis = String.raw`(?:ширин|высот|глубин|размер|габарит)\p{L}*`;
@@ -90,7 +96,7 @@ export function compactDepths(text: string, fallback?: number) {
   const phrases = text.split(/[;!?\n]|[.,](?!\d)|\s+(?:и|а)\s+(?=(?:до|с|без|глубин|полн|общ|\d))/iu);
   for (const phrase of phrases) {
     const toFront = front.test(phrase);
-    let normalized = phrase.trim().replace(front, 'без учёта ручек')
+    let normalized = phrase.trim().replace(front, 'без учёта ручек').replace(protrusions, 'с ручками')
       .replace(/без\s+(?:выступающ\p{L}*\s+)?ручек/giu, 'без учёта ручек');
     if (toFront || /глубин/iu.test(text)) {
       normalized = normalized.replace(/^(?:полная|общая)\s*(?=[:=—-]?\s*\d)/iu, 'Глубина ');

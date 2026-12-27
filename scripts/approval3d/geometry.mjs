@@ -1,5 +1,5 @@
 import { parseSpec, sceneErrors, maxParts } from './geometry-schema.mjs'
-export { inspect } from './geometry-inspect.mjs'
+export { inspect, overallSize } from './geometry-inspect.mjs'
 
 function split(items, field, total) {
   const flexible = items.filter(item => item[field] === undefined).length

@@ -1,15 +1,18 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import sharp from 'sharp';
 import { canonicalHash } from '@bazis/contracts';
-import { checkApproval, generateApproval } from './approval3d-ai.js';
+import { checkApproval, checkFileRequirements, checkImportedRevision, generateApproval } from './approval3d-ai.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
+import {
+  assertRequirements, checkRequirementText, mergeRequirements, parseRequirements, requirementNote,
+} from './approval3d-requirements.js';
 import type { Approval3dStore, ApprovalImage } from './approval3d-store.js';
 import type { WebOptions } from './config.js';
 import { digest } from './storage.js';
 import { WebError } from './types.js';
 import { id, requestKey, stringValue } from './web-input.js';
 
-const turnFields = new Set(['instruction', 'importSpec', 'images', 'projectId', 'baseRevisionId', 'quick']);
+const turnFields = new Set(['instruction', 'importSpec', 'images', 'projectId', 'baseRevisionId', 'quick', 'requirements']);
 const maxImages = 4;
 const maxImageBytes = 5 * 1024 * 1024;
 const invalidPhoto = () => new WebError(400, 'Прикрепите исправное статичное фото JPEG, PNG или WebP до 40 Мп.');
@@ -76,6 +79,7 @@ export function registerApproval3dRoutes(
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(field => !turnFields.has(field)))
       throw new WebError(400, 'Проверьте поля задания для 3D-модели.');
     const { instruction, importSpec, projectId, baseRevisionId, quick } = body;
+    const changedRequirements = parseRequirements(body.requirements);
     if (quick !== undefined && typeof quick !== 'boolean') throw new WebError(400, 'Проверьте режим быстрого черновика.');
     const base = projectId === undefined && baseRevisionId === undefined ? undefined : {
       projectId: id(stringValue(projectId, 'проект', 36), 'Проект не найден.'),
@@ -84,29 +88,46 @@ export function registerApproval3dRoutes(
     const added = references(body.images);
     if (importSpec !== undefined) {
       checkImportLimits(importSpec);
-      if (importSpec && typeof importSpec === 'object' && ('_approvalQuick' in importSpec || '_approvalRecipe' in importSpec))
+      if (importSpec && typeof importSpec === 'object' && Object.keys(importSpec).some(key => key.startsWith('_approval')))
         throw new WebError(422, 'В импортируемой модели есть служебные поля. Уберите их из spec.json.');
     }
     else if (!base && !added.length) throw new WebError(400, 'Для первого задания прикрепите фото или spec.json.');
     const fallback = importSpec !== undefined ? 'Импорт модели' : added.length ? 'Создать черновик по фото' : undefined;
-    const note = instruction === '' && fallback ? fallback : stringValue(instruction, 'задание', 8_000);
+    const formOnly = base && !fallback && changedRequirements && Object.keys(changedRequirements).length > 0;
+    const note = (instruction === '' || instruction === undefined) && (fallback || formOnly)
+      ? fallback ?? '' : stringValue(instruction, 'задание', 8_000);
     const hash = canonicalHash({
       base, note, importSpec, ...(quick !== undefined && { quick }),
+      ...(changedRequirements && { requirements: changedRequirements }),
       images: added.map(({ name, mime, bytes }) => ({ name, mime, hash: digest(bytes) })),
     });
     const project = await store.turn(owner, key, hash, async () => {
       const source = base && await store.source(owner, base);
+      const requirements = mergeRequirements(source?.requirements, changedRequirements);
+      checkRequirementText(note, requirements, source?.scene);
+      const task = source && changedRequirements ? requirementNote(changedRequirements, source.scene, note) : note;
       const images = source?.images.slice(Math.max(0, source.images.length + added.length - maxImages)) ?? [];
       for (const image of added) images.push(await decodePhoto(image));
-      const model = importSpec !== undefined ? checkApproval(importSpec) : await generateApproval({
-        instruction: note, previous: source?.spec, signal: AbortSignal.timeout(300_000), invoke,
-        recipe: source?.recipe, hasNewImages: added.length > 0,
-        compact: quick,
-        profile: quick === true ? { model: 'glm-5.3-flash', effort: 'low' } : undefined,
-        images: images.map(({ name, mime, bytes }) => ({ name, mime, data: bytes.toString('base64') })),
-      });
+      let model;
+      if (importSpec !== undefined) {
+        model = checkImportedRevision(source?.spec, checkApproval(importSpec), task, requirements, changedRequirements);
+      } else if (!task && source) {
+        model = { ...checkFileRequirements(checkApproval(source.spec), requirements), recipe: source.recipe };
+      } else {
+        model = await generateApproval({
+          instruction: task, previous: source?.spec, signal: AbortSignal.timeout(300_000), invoke,
+          recipe: source?.recipe, hasNewImages: added.length > 0,
+          compact: quick, requirements, changedRequirements,
+          profile: quick === true ? { model: 'glm-5.3-flash', effort: 'low' } : undefined,
+          images: images.map(({ name, mime, bytes }) => ({ name, mime, data: bytes.toString('base64') })),
+        });
+        assertRequirements(model.scene, requirements);
+      }
       if (await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
-      return { note, model, images, base, quick: quick === true && importSpec === undefined };
+      return {
+        note: note || task || 'Подтверждение параметров модели', model, images, base, requirements,
+        quick: quick === true && importSpec === undefined,
+      };
     });
     return { project };
   });

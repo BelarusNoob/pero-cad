@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
+import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { actualMeasurements, revisionChanges, type ApprovalRequirements } from './approval3d-requirements.js';
 import { WebError } from './types.js';
 
 const projectFields = 'p.id, p.name, p.updated_at AS "updatedAt", p.current_id AS "currentId"';
 type Summary = { id: string; name: string; updatedAt: Date; currentId: string };
 type Revision = { id: string; number: number; note: string; answer: string; createdAt: Date; quick: boolean };
-type Approval = { spec: object; scene: { name: string }; answer: string; recipe?: unknown };
+type Approval = { spec: object; scene: ApprovalScene; answer: string; recipe?: unknown };
 type Base = { projectId: string; revisionId: string };
 export type ApprovalImage = { id?: string; name: string; mime: string; bytes: Buffer };
-type Prepared = { note: string; model: Approval; images: ApprovalImage[]; base?: Base; quick: boolean };
+type Prepared = { note: string; model: Approval; images: ApprovalImage[]; base?: Base; quick: boolean; requirements?: ApprovalRequirements };
 
 export class Approval3dStore {
   constructor(private readonly pool: Pool) {}
@@ -22,35 +24,47 @@ export class Approval3dStore {
   }
 
   async read(owner: string, projectId: string, revisionId?: string) {
-    const { rows } = await this.pool.query<Summary & Omit<Revision, 'id'> & { revisionId: string; scene: unknown }>(`
+    const { rows } = await this.pool.query<Summary & Omit<Revision, 'id'> & {
+      revisionId: string; scene: ApprovalScene | null; baseScene: ApprovalScene | null; requirements: ApprovalRequirements | null;
+    }>(`
       SELECT ${projectFields}, r.id AS "revisionId", r.number, r.note, r.answer, r.created_at AS "createdAt",
              r.spec @> '{"_approvalQuick":true}'::jsonb AS quick,
+             CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.spec -> '_approvalRequirements' END AS requirements,
+             b.scene AS "baseScene",
              CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.scene END AS scene
       FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
+      LEFT JOIN cad_approval3d_revisions b ON r.id=COALESCE($3::uuid,p.current_id) AND b.project_id=p.id AND b.id=r.base_id
       WHERE p.owner_key=$1 AND p.id=$2 ORDER BY r.number
     `, [owner, projectId, revisionId]);
     const selected = rows.findIndex(row => row.scene !== null);
-    if (selected < 0) throw new WebError(404, 'Проект или редакция не найдены.');
-    const { id, name, updatedAt, currentId, scene } = rows[selected];
+    if (!rows[selected]?.scene) throw new WebError(404, 'Проект или редакция не найдены.');
+    const { id, name, updatedAt, currentId, scene, baseScene, requirements } = rows[selected];
     const revisions = rows.map(({ revisionId, number, note, answer, createdAt, quick }) =>
       ({ id: revisionId, number, note, answer, createdAt, ...(quick && { quick }) }));
-    return { id, name, updatedAt, currentId, revisions, revision: { ...revisions[selected], scene } };
+    const revision = {
+      ...revisions[selected], scene, actual: actualMeasurements(scene),
+      ...(requirements && { requirements }), ...(baseScene && { changes: revisionChanges(baseScene, scene) }),
+    };
+    return { id, name, updatedAt, currentId, revisions, revision };
   }
 
   async source(owner: string, base: Base) {
-    const { rows } = await this.pool.query<{ spec: unknown; recipe: unknown; image_ids: string[] }>(`
-      SELECT r.spec - '_approvalQuick' - '_approvalRecipe' AS spec, r.image_ids,
+    const { rows } = await this.pool.query<{
+      spec: unknown; recipe: unknown; image_ids: string[]; requirements: ApprovalRequirements | null; scene: ApprovalScene;
+    }>(`
+      SELECT r.spec - '_approvalQuick' - '_approvalRecipe' - '_approvalRequirements' AS spec, r.image_ids,
+             r.spec -> '_approvalRequirements' AS requirements, r.scene,
              CASE WHEN r.spec @> '{"_approvalQuick":true}'::jsonb THEN r.spec -> '_approvalRecipe' END AS recipe
       FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
       WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
     `, [owner, base.projectId, base.revisionId]);
     if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
-    const { spec, recipe, image_ids } = rows[0];
+    const { spec, recipe, image_ids, requirements, scene } = rows[0];
     const images = image_ids.length ? (await this.pool.query<ApprovalImage>(`
       SELECT id,name,mime,bytes FROM cad_approval3d_images
       WHERE project_id=$1 AND id=ANY($2::uuid[]) ORDER BY array_position($2,id)
     `, [base.projectId, image_ids])).rows : [];
-    return { spec, recipe, images };
+    return { spec, recipe, images, scene, requirements: requirements ?? undefined };
   }
 
   async turn(owner: string, key: string, hash: string, prepare: () => Promise<Prepared>) {
@@ -84,7 +98,7 @@ export class Approval3dStore {
     }
   }
 
-  private async save(owner: string, key: string, revisionId: string, { note, model, images, base, quick }: Prepared) {
+  private async save(owner: string, key: string, revisionId: string, { note, model, images, base, quick, requirements }: Prepared) {
     const projectId = base?.projectId ?? randomUUID();
     const client = await this.pool.connect();
     try {
@@ -115,8 +129,11 @@ export class Approval3dStore {
           imageIds.push(inserted.rows[0].id);
         }
       }
-      // Признак режима и рецепт доступны только серверу. source исключает оба ключа из spec.
-      const storedSpec = quick ? { ...model.spec, _approvalQuick: true, _approvalRecipe: model.recipe } : model.spec;
+      // Служебные поля исключаются из spec перед следующей правкой и не входят в гостевую сцену.
+      const storedSpec = {
+        ...model.spec, ...(quick && { _approvalQuick: true, _approvalRecipe: model.recipe }),
+        ...(requirements && { _approvalRequirements: requirements }),
+      };
       await client.query(`
         INSERT INTO cad_approval3d_revisions (id,project_id,number,base_id,note,answer,spec,scene,image_ids)
         SELECT $1,$2,COALESCE(max(number),0)+1,$3,$4,$5,$6,$7,$8 FROM cad_approval3d_revisions WHERE project_id=$2
