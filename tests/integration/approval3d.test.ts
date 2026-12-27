@@ -145,6 +145,7 @@ describe.skipIf(!database)('3D-модель для согласования че
       { quick: 1 }, { quick: 'true' }, { quick: null }, { quick: {} }, { quick: [] },
       { quick: true, model: 'glm-5.3-flash' }, { profile: { model: 'glm-5.4', effort: 'low' } },
       { quick: false, url: 'https://other.invalid' }, { apiKey: 'fixture' }, { compact: true },
+      { recipe }, { _approvalRecipe: recipe }, { hasNewImages: false },
     ]) {
       expect((await request('approval3d/turn', cookie, { ...body, ...extra }, randomUUID())).status).toBe(400);
     }
@@ -204,7 +205,7 @@ describe.skipIf(!database)('3D-модель для согласования че
       const prompt = JSON.stringify(call.messages);
       expect(prompt).toContain('435 мм');
       expect(prompt).toContain('465 мм');
-      expect(prompt).not.toMatch(/_approvalQuick|"quick"/u);
+      expect(prompt).not.toMatch(/_approvalQuick|_approvalRecipe|"quick"|"bands"/u);
     }
     const path = 'approval3d/projects/' + first.id;
     const history = (await (await request(path + '?revisionId=' + first.currentId, cookie)).json()).project;
@@ -215,7 +216,48 @@ describe.skipIf(!database)('3D-модель для согласования че
     const { token } = await publish.json();
     const guest = await fetch(origin + '/api/web/approval3d/guest', { headers: { 'X-Pero-Approval-Token': token } });
     expect(guest.status).toBe(200);
-    expect(await guest.text()).not.toMatch(/_approvalQuick|"quick"/u);
+    expect(await guest.text()).not.toMatch(/_approvalQuick|_approvalRecipe|"quick"|"bands"/u);
+  });
+
+  it('использует рецепт выбранной редакции через перекраску и передаёт новые фото модели', async () => {
+    const cookie = await login();
+    const desk = {
+      ...recipe, kind: 'desk', name: 'Стол с тумбой', size: [1450, 765, 710],
+      desk: { pedestal: 'right', support: 'panel' }, pedestalWidth: 400,
+    };
+    invoke.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify(desk) });
+    const first = await request('approval3d/turn', cookie, {
+      quick: true, instruction: 'Письменный стол с тумбой. Высота 770 мм', images: [await photo('png')],
+    }, randomUUID());
+    expect(first.status).toBe(200);
+    const { project } = await first.json();
+    async function edit(baseRevisionId: string, instruction: string, images?: object[]) {
+      const response = await request('approval3d/turn', cookie, {
+        quick: true, projectId: project.id, baseRevisionId, instruction, images,
+      }, randomUUID());
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(JSON.stringify(body)).not.toMatch(/_approvalRecipe|pedestalWidth|"bands"/u);
+      return body.project.revision;
+    }
+    const painted = await edit(project.currentId, 'Перекрась фасад верхнего ящика в #ff9900');
+    const moved = await edit(painted.id, 'Перенеси тумбу налево и смени цвет только столешницы на #123456');
+    const wider = await edit(moved.id, 'Измени только ширину до 1800 мм');
+    expect(wider.scene.size).toEqual([1800, 770, 710]);
+    expect(wider.scene.motions).toHaveLength(3);
+    const face = wider.scene.parts.find((p: { id: string }) => p.id === 'left.b1.s1.r3.face');
+    expect(face.center[0]).toBe(200);
+    expect(wider.scene.materials[face.material]).toMatchObject({ color: '#ff9900', texture: 'wood' });
+    const side = await edit(project.currentId, 'Ширина 1600 мм');
+    expect(side.scene.parts.find((p: { id: string }) => p.id === 'right.b1.s1.r3.face').center[0]).toBe(1400);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    invoke.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify({ overrides: { top: { material: 'black' } } }) });
+    await edit(side.id, 'Перекрась только столешницу в #000000', [await photo('jpeg')]);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    const prompt = JSON.stringify(invoke.mock.calls[1][0].messages);
+    expect(prompt).not.toMatch(/_approvalRecipe|pedestalWidth|"bands"/u);
+    expect(prompt).toContain('data:image/jpeg;base64,');
+    expect(prompt).toContain('data:image/png;base64,');
   });
 
   it('импортирует проверенный spec.json без ИИ и открывает сохранённую сцену по идентификатору', async () => {
@@ -234,6 +276,10 @@ describe.skipIf(!database)('3D-модель для согласования че
     const imported = await request('approval3d/turn', cookie, { instruction: '', quick: true, importSpec: spec }, randomUUID());
     expect(imported.status).toBe(200);
     expect((await imported.json()).project.revision).not.toHaveProperty('quick');
+    const forged = await request('approval3d/turn', cookie, {
+      instruction: '', quick: true, importSpec: { ...spec, _approvalRecipe: recipe },
+    }, randomUUID());
+    expect(forged.status).toBe(422);
     expect(invoke).not.toHaveBeenCalled();
   });
 

@@ -82,7 +82,11 @@ export function registerApproval3dRoutes(
       revisionId: id(stringValue(baseRevisionId, 'редакцию', 36), 'Редакция не найдена.'),
     };
     const added = references(body.images);
-    if (importSpec !== undefined) checkImportLimits(importSpec);
+    if (importSpec !== undefined) {
+      checkImportLimits(importSpec);
+      if (importSpec && typeof importSpec === 'object' && ('_approvalQuick' in importSpec || '_approvalRecipe' in importSpec))
+        throw new WebError(422, 'В импортируемой модели есть служебные поля. Уберите их из spec.json.');
+    }
     else if (!base && !added.length) throw new WebError(400, 'Для первого задания прикрепите фото или spec.json.');
     const fallback = importSpec !== undefined ? 'Импорт модели' : added.length ? 'Создать черновик по фото' : undefined;
     const note = instruction === '' && fallback ? fallback : stringValue(instruction, 'задание', 8_000);
@@ -96,6 +100,7 @@ export function registerApproval3dRoutes(
       for (const image of added) images.push(await decodePhoto(image));
       const model = importSpec !== undefined ? checkApproval(importSpec) : await generateApproval({
         instruction: note, previous: source?.spec, signal: AbortSignal.timeout(300_000), invoke,
+        recipe: source?.recipe, hasNewImages: added.length > 0,
         compact: quick,
         profile: quick === true ? { model: 'glm-5.3-flash', effort: 'low' } : undefined,
         images: images.map(({ name, mime, bytes }) => ({ name, mime, data: bytes.toString('base64') })),

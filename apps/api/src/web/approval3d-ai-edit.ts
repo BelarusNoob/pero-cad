@@ -87,9 +87,9 @@ export function exactTint(scene: ApprovalScene, targets: Part[], instruction: st
 
 export function changeMaterials(
   previous: { spec: ApprovalSpec; scene: ApprovalScene }, value: unknown,
-  { targets, recolor, includeDecor }: { targets?: Part[]; recolor: boolean; includeDecor: boolean },
+  { targets, recolor, strict, includeDecor }: { targets?: Part[]; recolor: boolean; strict: boolean; includeDecor: boolean },
 ) {
-  const patch = (includeDecor && targets ? compactPatch : patchSchema).safeParse(value);
+  const patch = (strict && targets ? compactPatch : patchSchema).safeParse(value);
   if (!patch.success) throw new Error('В overrides передай только id деталей и их новый material.');
   const changes = new Map(Object.entries(patch.data.overrides));
   if (!changes.size) throw new Error('Не указаны детали для смены материала.');
@@ -97,7 +97,7 @@ export function changeMaterials(
     const front = targets.find(p => changes.has(p.id));
     if (!front) throw new Error('Выбери один существующий фасад из списка.');
     const allowed = new Set([front.id]);
-    const prefix = front.motion ?? (includeDecor ? front.id.slice(0, -'.face'.length) : undefined);
+    const prefix = front.motion ?? (strict ? front.id.slice(0, -'.face'.length) : undefined);
     for (const part of previous.scene.parts) {
       if (!prefix || part.motion !== front.motion || part.role) continue;
       const inlay = includeDecor && part.id === prefix + '.diamond' && part.material === front.material;

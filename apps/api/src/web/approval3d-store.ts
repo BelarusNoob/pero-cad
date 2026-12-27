@@ -5,7 +5,7 @@ import { WebError } from './types.js';
 const projectFields = 'p.id, p.name, p.updated_at AS "updatedAt", p.current_id AS "currentId"';
 type Summary = { id: string; name: string; updatedAt: Date; currentId: string };
 type Revision = { id: string; number: number; note: string; answer: string; createdAt: Date; quick: boolean };
-type Approval = { spec: object; scene: { name: string }; answer: string };
+type Approval = { spec: object; scene: { name: string }; answer: string; recipe?: unknown };
 type Base = { projectId: string; revisionId: string };
 export type ApprovalImage = { id?: string; name: string; mime: string; bytes: Buffer };
 type Prepared = { note: string; model: Approval; images: ApprovalImage[]; base?: Base; quick: boolean };
@@ -38,18 +38,19 @@ export class Approval3dStore {
   }
 
   async source(owner: string, base: Base) {
-    const { rows } = await this.pool.query<{ spec: unknown; image_ids: string[] }>(`
-      SELECT r.spec - '_approvalQuick' AS spec, r.image_ids
+    const { rows } = await this.pool.query<{ spec: unknown; recipe: unknown; image_ids: string[] }>(`
+      SELECT r.spec - '_approvalQuick' - '_approvalRecipe' AS spec, r.image_ids,
+             CASE WHEN r.spec @> '{"_approvalQuick":true}'::jsonb THEN r.spec -> '_approvalRecipe' END AS recipe
       FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
       WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
     `, [owner, base.projectId, base.revisionId]);
     if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
-    const { spec, image_ids } = rows[0];
+    const { spec, recipe, image_ids } = rows[0];
     const images = image_ids.length ? (await this.pool.query<ApprovalImage>(`
       SELECT id,name,mime,bytes FROM cad_approval3d_images
       WHERE project_id=$1 AND id=ANY($2::uuid[]) ORDER BY array_position($2,id)
     `, [base.projectId, image_ids])).rows : [];
-    return { spec, images };
+    return { spec, recipe, images };
   }
 
   async turn(owner: string, key: string, hash: string, prepare: () => Promise<Prepared>) {
@@ -114,8 +115,8 @@ export class Approval3dStore {
           imageIds.push(inserted.rows[0].id);
         }
       }
-      // Признак режима хранится только у редакции. При чтении исходной модели исключаем его из spec.
-      const storedSpec = quick ? { ...model.spec, _approvalQuick: true } : model.spec;
+      // Признак режима и рецепт доступны только серверу. source исключает оба ключа из spec.
+      const storedSpec = quick ? { ...model.spec, _approvalQuick: true, _approvalRecipe: model.recipe } : model.spec;
       await client.query(`
         INSERT INTO cad_approval3d_revisions (id,project_id,number,base_id,note,answer,spec,scene,image_ids)
         SELECT $1,$2,COALESCE(max(number),0)+1,$3,$4,$5,$6,$7,$8 FROM cad_approval3d_revisions WHERE project_id=$2

@@ -15,11 +15,14 @@ import { correctionFor, normalizeObservation } from './approval3d-ai-correction.
 import { applyDeskMeasurements, compactDepths, frontPlane, measurementText } from './approval3d-ai-depth.js';
 import { changeMaterials, checkResizeMotions, exactTint, finishInstructions, finishTargets, recolorOnly } from './approval3d-ai-edit.js';
 import { checkImportLimits, checkSceneLimits, maxSpecBytes } from './approval3d-ai-limits.js';
+import { reviseRecipe } from './approval3d-ai-revision.js';
 
 type Request = {
   instruction: string;
   images: Array<{ name: string; mime: string; data: string }>;
   previous?: unknown;
+  recipe?: unknown;
+  hasNewImages?: boolean;
   signal: AbortSignal;
   invoke?: typeof callModel;
   profile?: CadProfile;
@@ -210,7 +213,18 @@ export async function generateApproval(request: Request) {
   }
 }
 
-async function runApproval({ instruction, images, signal, invoke: provider = callModel, previous, profile, compact: compactMode }: Request, deadline: number) {
+type Generated = ReturnType<typeof checkApproval> & { recipe?: unknown };
+
+// Служебные данные доступны хранилищу и не входят в JSON результата, spec или сцену.
+function withRecipe(model: Generated, recipe: unknown): Generated {
+  if (recipe != null) Object.defineProperty(model, 'recipe', { value: recipe });
+  return model;
+}
+
+async function runApproval({
+  instruction, images, signal, invoke: provider = callModel, previous, profile, compact: compactMode,
+  recipe, hasNewImages = images.length > 0,
+}: Request, deadline: number): Promise<Generated> {
   const assertActive = () => {
     if (signal.aborted || Date.now() >= deadline) throw cancellation(signal, deadline);
   };
@@ -234,13 +248,27 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
   if (compact || (fast && current)) checkSupportedShape(instruction);
   const measurements = measuredSizes(instruction, prior, fast);
   const { sizes, overallDepth, frontDepth, hasMeasurement } = measurements;
+  if (fast && current && recipe && !hasNewImages) {
+    const revision = reviseRecipe(recipe, instruction, current, measurements);
+    if (revision) {
+      const next = checkApproval(annotate(revision.spec, { ...measurements, frontDepth: revision.frontDepth }, prior));
+      checkResizeMotions(current.scene, next.scene, instruction);
+      checkFeatures(next.scene, instruction, current.scene);
+      return withRecipe(next, revision.recipe);
+    }
+  }
   const strictFinish = fast && !!current?.scene.parts.some(p => p.id.endsWith('.face') && !p.role);
   const targets = current && !hasMeasurement ? finishTargets(current.scene, instruction, strictFinish) : undefined;
   if (strictFinish && targets?.length === 0)
     throw new WebError(422, 'Уточните, какой фасад перекрасить. Укажите его положение среди дверей или ящиков.');
-  const recolor = !!targets && recolorOnly(instruction, strictFinish);
+  const preserveDecor = strictFinish && instruction.split(/[.;!?\n]/u).some(phrase =>
+    /декор|орнамент|украшени|ромб/iu.test(phrase)
+    && /сохран|не\s+(?:меня|изменя|трог|перекраш|крас)|остав|без\s+изменен/iu.test(phrase));
+  const recolor = !!targets && recolorOnly(preserveDecor ? instruction.replace(/декор\p{L}*/giu, '') : instruction, strictFinish);
   const finish = (source: ReturnType<typeof checkApproval>, patch: unknown) => {
-    const changed = checkApproval(changeMaterials(source, patch, { targets, recolor, includeDecor: strictFinish }));
+    const changed = checkApproval(changeMaterials(source, patch, {
+      targets, recolor, strict: strictFinish, includeDecor: strictFinish && !preserveDecor,
+    }));
     if (strictFinish && targets) {
       const front = targets[0];
       const updated = changed.scene.parts.find(p => p.id === front.id)!;
@@ -251,9 +279,9 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
       if (hex?.length === 1 && hex[0] !== color)
         throw new WebError(422, 'Цвет фасада не соответствует заданному оттенку.');
     }
-    return changed;
+    return withRecipe(changed, fast ? recipe : undefined);
   };
-  if (current && targets && recolor) {
+  if (current && targets && recolor && !(recipe && hasNewImages)) {
     const tint = exactTint(current.scene, targets, instruction);
     if (tint) return finish(current, tint);
   }
@@ -290,7 +318,7 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
     let response: ProviderMessage | undefined;
     let candidate: string | undefined;
     failure = '';
-    let result: ReturnType<typeof checkApproval> | undefined;
+    let result: Generated | undefined;
     const validate = (message: ProviderMessage) => {
       if (signal.aborted || Date.now() >= deadline) return false;
       let observation: unknown;
@@ -306,7 +334,7 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
           const measured = applyDeskMeasurements(observation, instruction);
           const next = checkApproval(annotate(compactSpec(measured, instruction, sizes, overallDepth, frontDepth), measurements));
           checkFeatures(next.scene, instruction);
-          result = next;
+          result = withRecipe(next, measured);
           return true;
         }
         if (value && typeof value === 'object' && message.content.length < 64_000) candidate = JSON.stringify(value);
