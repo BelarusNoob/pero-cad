@@ -53,10 +53,14 @@ export function finishTargets(scene: ApprovalScene, instruction: string, strict 
 }
 
 const key = z.string().trim().min(1).max(160);
+const assignment = z.object({ material: key }).strict();
 const patchSchema = z.object({
-  overrides: z.record(key, z.object({ material: key }).strict()),
+  overrides: z.record(key, assignment),
   materials: z.record(key, z.unknown()).optional(),
 }).strict();
+const compactPatch = patchSchema.extend({
+  overrides: z.record(key, z.union([assignment, key.transform(material => ({ material }))])),
+});
 
 export function recolorOnly(instruction: string, strict = false) {
   let request = instruction.toLowerCase().replace(/ё/g, 'е');
@@ -85,7 +89,7 @@ export function changeMaterials(
   previous: { spec: ApprovalSpec; scene: ApprovalScene }, value: unknown,
   { targets, recolor, includeDecor }: { targets?: Part[]; recolor: boolean; includeDecor: boolean },
 ) {
-  const patch = patchSchema.safeParse(value);
+  const patch = (includeDecor && targets ? compactPatch : patchSchema).safeParse(value);
   if (!patch.success) throw new Error('В overrides передай только id деталей и их новый material.');
   const changes = new Map(Object.entries(patch.data.overrides));
   if (!changes.size) throw new Error('Не указаны детали для смены материала.');

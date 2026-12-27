@@ -14,7 +14,7 @@ export const compactInstructions = [
   'handle (none нет ручки, knob кнопка, bar скоба, edge захват за кромку, inset врезная). handleAt top у верхнего края фасада, center посередине высоты. frame и sideFrame равны true только при видимой наружной рамке на фасадах и боковинах соответственно. Простая кромка или шов рамкой не считаются.',
   'Ромбы обозначь diamond, их отсутствие none. ornament на фасадах, sideOrnament на боковинах, cornerOrnament на угловых стойках. В зоне можно переопределить handle, handleAt, frame, ornament.',
   'base (none, plinth цоколь, feet ножки, tapered суженные ножки), baseHeight в мм, top (flush вровень, overhang свес, none).',
-  'Объект desk добавь только при kind="desk". У case пропусти его целиком. В desk задай pedestal (тумба left, right, both, none), wing (возврат left, right, none), support (опора none, panel, legs, metal), rail (царга true или false). В bands только тумба, без неё []. pedestalWidth и толщина столешницы thickness в мм.',
+  'Объект desk добавь только при kind="desk". У case пропусти его целиком. Внутри desk задай pedestal (тумба left, right, both, none), wing (возврат left, right, none), support (опора none, panel, legs, metal), rail (царга true или false). В bands только секции тумбы, без тумбы []. Свободное место для стула и ног не является полкой или ячейкой open. Все размеры стола кроме size, включая ширину тумбы pedestalWidth и толщину столешницы thickness в мм, пиши внутри desk.',
   'Только при возврате задай его ширину wingWidth и глубину основной столешницы topDepth в мм. Внутренний скос bevel и внешний outerBevel — длины в мм, только числа. Без скоса 0, со скосом оцени длину. Не используй true или false.',
   'colors — объект с цветами #RRGGBB по ключам body, front, top, inside, handle, base. Сохрани контрасты. wood — массив ключей colors с древесной фактурой. Одна строка на один ключ, например ["inside","front"]. Без дерева []. Никогда не объединяй ключи в строку. Породу, цвет и направление волокон в wood не записывай.',
   'В view задай azimuth и elevation в радианах, плюс показывает правый бок и верх. Для сомнений о скрытом наполнении и спорных деталях используй assumptions и questions, короткие массивы русских строк.',
@@ -32,6 +32,15 @@ export function compactSpec(value: unknown, instruction: string, sizes: Envelope
     throw new Error('Проверьте габариты изделия.');
   const [width, height, depth] = value.size;
   const desk = 'desk' in value && value.desk;
+  const expected = requestedKind(instruction);
+  if (expected && (!('kind' in value) || value.kind !== expected)) throw new Error('product_mismatch');
+  if (expected === 'desk' && desk && typeof desk === 'object') {
+    const text = requirements(instruction);
+    if (/(?:с|и)\s+(?:(?:левой|правой|выкатной|встроенной)\s+)?тумбой/u.test(text)
+        && (!('pedestal' in desk) || desk.pedestal === 'none')) throw new Error('product_mismatch');
+    if (/опор\p{L}*\s+из\s+плиты/u.test(text) && (!('support' in desk) || desk.support !== 'panel'))
+      throw new Error('product_mismatch');
+  }
   const wing = desk && typeof desk === 'object' && 'wing' in desk && desk.wing !== 'none';
   const depthToFront = frontDepth !== undefined && overallDepth === undefined && sizes.depth === undefined && !wing;
   const depthToBody = sizes.depth !== undefined && overallDepth === undefined;
@@ -102,10 +111,23 @@ const features: [RegExp, keyof ReturnType<typeof featureCounts>][] = [
 // Сомнения и вопросы не превращаем в обязательные признаки. Явное требование из соседней фразы остаётся.
 function requirements(instruction: string) {
   return instruction.toLowerCase().replace(/ё/g, 'е')
+    .replace(/(?:^|(?<=[.!?;\n]))\s*если\s+[^,.;!?\n]*видн\p{L}*[^,.;!?\n]*,\s*[^,.;!?\n]*/gu, '')
+    .replace(/(?:^|(?<=[,.;!?\n]))[^,.;!?\n]*?(?:,\s*)?если\s+[^,.;!?\n]*видн\p{L}*[^,.;!?\n]*/gu, '')
     .replace(/(возможно|наверное|похоже|кажется|неясно|непонятно|не видно)\s*,/gu, '$1 ')
     .split(/[,;.!\n]|(?<=\?)|\s+(?:но|однако)\s+/u)
     .filter(text => !/\?|(?:^|\s)(?:ли|возможно|наверное|похоже|кажется|неясно|непонятно|неизвестно|не видно|не уверен\p{L}*)(?:\s|$)/u.test(text))
     .join(', ');
+}
+
+// В описании общего вида стола может быть отдельная просьба выделить только тумбу.
+export function requestedKind(instruction: string) {
+  const text = requirements(instruction);
+  const subject = /(?<!\p{L})(стол(?:ик)?|тумб[ау]|комод|шкаф|стеллаж|пенал|буфет|сервант|консоль)(?!\p{L})/u;
+  const focus = [...text.matchAll(/(?:выдели|смоделируй|построй|воссоздай|покажи|повтори|нарисуй|сделай|только|отдельно)\s+([^,]*)/gu)]
+    .reverse().find(match => subject.test(match[1]));
+  const name = subject.exec(focus?.[1] ?? text)?.[1];
+  if (name) return name.startsWith('стол') ? 'desk' : 'case';
+  if (/(?:ширин|высот|глубин|размер|габарит)\p{L}*\s+стола(?!\p{L})/u.test(text)) return 'desk';
 }
 
 export function checkSupportedShape(instruction: string) {

@@ -635,3 +635,129 @@ test.each([{ wood: ['SECRET_VALUE'] }, { wood: ['front'], size: [800, 700, 500] 
     expect(error).toMatchObject({ statusCode: 502, message: expect.stringMatching(/фактур|материал/iu) });
     expect(String(error)).not.toMatch(/SECRET_VALUE|wood|desk|bands|JSON/u);
   });
+
+test('коррекция не превращает стол с тумбой в самостоятельный корпус', async () => {
+  const calls: ModelCall[] = [];
+  const input = { ...recipe, desk: { pedestal: 'none', wing: 'none', support: 'panel', rail: false } };
+  const error = await generateApproval({
+    instruction: 'Стол 1400x760x590 мм с тумбой и опорой из плиты', images, signal, invoke: async call => {
+      calls.push(call);
+      return reply(calls.length === 1 ? input : { desk: {} });
+    },
+  }).catch((e: unknown) => e);
+  expect(error).toMatchObject({ statusCode: 502, message: expect.stringMatching(/стол/iu) });
+  expect(calls).toHaveLength(1);
+});
+
+test.each([
+  ['Сделай прямой письменный стол', recipe],
+  ['Повтори по фотографии тумбу с широкой столешницей', straightDesk],
+  ['Комод с полкой для настольной лампы', straightDesk],
+  ['На фото стол с тумбой. Выдели только левую тумбу стола', straightDesk],
+  ['Покажи отдельно тумбу под столом', straightDesk],
+  ['Стол с тумбой и опорой из плиты', { ...straightDesk, bands: [], desk: { pedestal: 'none', support: 'panel' } }],
+] as const)('вид изделия из задания «%s» проверяем до попытки скорректировать ответ', async (instruction, input) => {
+  const invoke = vi.fn(async () => reply({ ...input, wood: ['дуб'] }));
+  await expect(generateApproval({ instruction, images, signal, invoke }))
+    .rejects.toMatchObject({ statusCode: 502, message: expect.stringMatching(/стол|корпус|тумб/iu) });
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  ['Выдели только тумбу стола. Ширина тумбы 425 мм', recipe, 425],
+  ['На фото стол с тумбой. Смоделируй только тумбу', recipe, 720],
+  ['Тумба с широкой столешницей', recipe, 720],
+  ['Тумба под письменным столом', recipe, 720],
+  ['Стол с тумбой и опорой из плиты', straightDesk, 1430],
+] as const)('отделяем запрошенный объект от соседних деталей в задании «%s»', async (instruction, input, width) => {
+  const result = await generateApproval({ instruction, images, signal, invoke: async () => reply(input) });
+  expect(result.scene.size[0]).toBe(width);
+});
+
+test.each([
+  ['Дверцы и ящики, если видны на фото', doors],
+  ['Дверцы и ящики, если видны на фото', recipe],
+  ['Если видны на снимке, добавь ящики', doors],
+  ['Шкаф с двумя дверцами, ящики только если видны', doors],
+] as const)('условная видимость не требует скрытых узлов «%s»', async (instruction, input) => {
+  const result = await generateApproval({ instruction, images, signal, invoke: async () => reply(input) });
+  expect(result.scene.motions.length).toBeGreaterThan(0);
+});
+
+test('условная видимость ящиков не отменяет требование двух дверей', async () => {
+  await expect(generateApproval({ instruction: 'Шкаф с двумя дверцами, ящики только если видны', images, signal,
+    invoke: async () => reply(recipe) })).rejects.toMatchObject({ statusCode: 502 });
+});
+
+const wingDesk = {
+  ...straightDesk, name: 'Письменный стол', size: [1775, 816, 1120], handle: 'none',
+  desk: { pedestal: 'left', support: 'metal', wing: 'left', rail: true },
+};
+const deskMeasures = { pedestalWidth: 395, thickness: 41, wingWidth: 515, topDepth: 552, bevel: 27, outerBevel: 43 };
+
+test('вынесенные наружу размеры и совпадающие дубли однозначно относятся к столу', async () => {
+  const request = { instruction: 'Письменный стол с тумбой и левым возвратом', images, signal };
+  const expected = await generateApproval({ ...request,
+    invoke: async () => reply({ ...wingDesk, desk: { ...wingDesk.desk, ...deskMeasures } }),
+  });
+  const calls: ModelCall[] = [];
+  const result = await generateApproval({ ...request, invoke: async call => {
+    calls.push(call);
+    return reply({ ...wingDesk, ...deskMeasures, desk: { ...wingDesk.desk, thickness: deskMeasures.thickness } });
+  } });
+  expect(result).toEqual(expected);
+  expect(calls).toHaveLength(1);
+  expect(JSON.stringify(calls[0].messages)).toMatch(/свободн.*(?:стул|ног)/iu);
+});
+
+test.each([
+  { ...wingDesk, ...deskMeasures, desk: { ...wingDesk.desk, thickness: 28 } },
+  { ...wingDesk, pedestalWidth: '395' },
+  { ...recipe, topDepth: 401 },
+])('конфликт, подмена типа или параметр чужого изделия не переносятся в стол', async input => {
+  const invoke = vi.fn(async () => reply(input));
+  await expect(generateApproval({ instruction: 'По фото', images, signal, invoke })).rejects.toMatchObject({ statusCode: 502 });
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+test('строковое назначение оттенка сохраняет фактуру и не позволяет перекрасить соседнюю дверь', async () => {
+  const { spec, scene } = await generateApproval({ instruction: 'Шкаф с двумя дверьми', images, signal,
+    invoke: async () => reply({ ...doors, frame: true, handle: 'knob' }) });
+  const [left, right] = scene.parts.filter(p => p.id.endsWith('.face')).sort((a, b) => a.center[0] - b.center[0]);
+  const request = { previous: spec, instruction: 'Перекрась правую дверцу в розовый', images: [], signal };
+  const palette = { petal: { color: '#c06887', texture: 'plain' } };
+  const run = (overrides: Record<string, string>) => generateApproval({ ...request, invoke: async () => reply({ overrides, materials: palette }) });
+  const result = await run({ [right.id]: 'petal' });
+  expect(result.scene.materials.petal).toMatchObject({ color: '#c06887', texture: 'wood' });
+  expect(result.scene.parts.filter(p => p.material === 'petal').every(p => p.motion === right.motion && !p.role)).toBe(true);
+  expect(result.scene.parts.find(p => p.id === left.id)).toEqual(left);
+  await expect(run({ [right.id]: 'petal', [left.id]: 'petal' })).rejects.toMatchObject({ statusCode: 502 });
+  await expect(run({ [right.id]: 'missing' })).rejects.toMatchObject({ statusCode: 502 });
+  vi.stubEnv('PERO_APPROVAL3D_COMPACT', '0');
+  await expect(run({ [right.id]: 'petal' })).rejects.toMatchObject({ statusCode: 502 });
+});
+
+test('единственное лишнее текстовое поле требует новой полной выдачи без пересылки посторонних данных', async () => {
+  const calls: ModelCall[] = [];
+  const result = await generateApproval({ instruction: 'Тумба', images, signal, invoke: async call => {
+    calls.push(call);
+    return reply(calls.length === 1 ? { ...recipe, alternateFinish: 'SECRET_MARKER' } : recipe);
+  } });
+  expect(calls).toHaveLength(2);
+  expect(calls[1].deadline).toBe(calls[0].deadline);
+  const retry = JSON.stringify(calls[1].messages);
+  expect(retry).toContain('bands');
+  expect(retry).toMatch(/лишн|посторонн|неизвестн/iu);
+  expect(retry).not.toMatch(/SECRET_MARKER|alternateFinish/u);
+  expect(result.scene.motions).toHaveLength(3);
+});
+
+test.each([
+  [{ otherFinish: 'неизвестно' }, 2], [{ command: 'не выполнять' }, 1],
+  [{ otherFinish: 'неизвестно', extraType: 'другое' }, 1], [{ extraType: { action: 'не выполнять' } }, 1],
+  [{ handle: 'неизвестно' }, 1],
+] as const)('лишние и недопустимые поля не игнорируются при ошибке %j', async (invalid, attempts) => {
+  const invoke = vi.fn(async () => reply({ ...recipe, ...invalid }));
+  await expect(generateApproval({ instruction: 'По фото', images, signal, invoke })).rejects.toMatchObject({ statusCode: 502 });
+  expect(invoke).toHaveBeenCalledTimes(attempts);
+});

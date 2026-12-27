@@ -10,7 +10,7 @@ import { parseSpec, type ApprovalSpec } from '../../../../scripts/approval3d/geo
 import { sizeLabels } from '../../../../scripts/approval3d/viewer-dimensions.mjs';
 import { WebError } from './types.js';
 import { analogs } from './approval3d-ai-analogs.js';
-import { compactInstructions, compactSpec, checkFeatures, checkSupportedShape } from './approval3d-ai-compact.js';
+import { compactInstructions, compactSpec, checkFeatures, checkSupportedShape, requestedKind } from './approval3d-ai-compact.js';
 import { correctionFor, normalizeObservation } from './approval3d-ai-correction.js';
 import { compactDepths, frontPlane, measurementText } from './approval3d-ai-depth.js';
 import { changeMaterials, checkResizeMotions, exactTint, finishInstructions, finishTargets, recolorOnly } from './approval3d-ai-edit.js';
@@ -93,7 +93,7 @@ const axes = ['width', 'height', 'depth'] as const;
 const captions = { width: 'ширина', height: 'высота', depth: 'глубина' };
 
 function measuredSizes(instruction: string, previous?: WebApprovalSpec, fast = false) {
-  if (fast) instruction = measurementText(instruction, previous?.name);
+  if (fast && requestedKind(instruction) !== 'case') instruction = measurementText(instruction, previous?.name);
   const sizes = userEnvelope(instruction);
   const depths = fast ? compactDepths(instruction, sizes.depth) : {};
   const newDepth = Object.keys(depths).length > 0;
@@ -161,6 +161,8 @@ function invalidModel(reason: string, singleFront: boolean, compact: boolean) {
   if (singleFront) return 'Не удалось изменить отделку одного фасада. Уточните, какой фасад выбрать.';
   if (reason === 'features_mismatch') return 'Проверьте число и открывание ящиков и створок, наличие ручек и опор.';
   if (reason === 'worktop_mismatch') return 'Форма столешницы не соответствует заданию. Уточните положение возврата.';
+  if (reason === 'product_mismatch') return 'Тип изделия или состав опор не совпадает с заданием. Уточните, нужен ли стол целиком или только корпус тумбы.';
+  if (reason === 'desk_measurement_conflict') return 'Размеры частей стола расходятся. Уточните размеры столешницы и тумбы в миллиметрах.';
   if (reason === 'front_color_mismatch') return 'Не удалось назначить заданный цвет всем фасадам.';
   if (compact && (reason === 'wood_invalid' || /Проверьте поле (?:wood|colors)/u.test(reason)))
     return 'Не удалось определить отделку. Уточните, на каких деталях видна фактура дерева.';
@@ -337,7 +339,8 @@ async function runApproval({ instruction, images, signal, invoke: provider = cal
     assertActive();
     if (result) return result;
     if (compact && attempt === 1 && correction) {
-      messages = [{ role: 'system', content: correction.prompt }, { role: 'user', content }];
+      const prompt = correction.full ? system + '\n' + correction.prompt : correction.prompt;
+      messages = [{ role: 'system', content: prompt }, { role: 'user', content }];
       continue;
     }
     if (compact || (fast && targets)) break;

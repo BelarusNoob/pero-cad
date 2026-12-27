@@ -5,6 +5,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 const bevels = ['bevel', 'outerBevel'] as const;
+const deskSizes = ['pedestalWidth', 'thickness', 'topDepth', 'wingWidth', ...bevels];
 const inactive: Record<string, unknown> = {
   pedestal: 'none', wing: 'none', support: 'none', rail: false, bevel: 0, outerBevel: 0,
 };
@@ -18,21 +19,52 @@ export function normalizeObservation(value: unknown) {
   checkImportLimits(value);
   if (!record(value) || !record(value.desk)) return value;
   const desk = { ...value.desk };
+  const result: Record<string, unknown> = { ...value, desk };
   for (const key of bevels) if (desk[key] === false) desk[key] = 0;
-  if (value.kind === 'case' && emptyDesk(desk)) {
-    const { desk: _unused, ...rest } = value;
-    return rest;
+  if (value.kind === 'desk') {
+    for (const key of deskSizes) {
+      if (!Object.hasOwn(value, key)) continue;
+      const measure = value[key];
+      if (typeof measure !== 'number' || !Number.isFinite(measure)
+          || (Object.hasOwn(desk, key) && desk[key] !== measure)) throw new Error('desk_measurement_conflict');
+      desk[key] = measure;
+      delete result[key];
+    }
   }
-  return { ...value, desk };
+  if (value.kind === 'case' && emptyDesk(desk)) {
+    delete result.desk;
+  }
+  return result;
 }
 
 function exactKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
   return record(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
-// Только известные ошибки формата. Не пересылаем значения из отклонённого ответа и не запрашиваем всю модель повторно.
+const recipeFields = new Set([
+  'name', 'kind', 'size', 'colors', 'wood', 'base', 'baseHeight', 'top', 'handle', 'handleAt', 'frame', 'sideFrame',
+  'ornament', 'sideOrnament', 'cornerOrnament', 'bands', 'desk', 'view', 'assumptions', 'questions',
+  'dimensionSources', 'depthToFront', 'depthToBody', 'frontDepth', ...deskSizes,
+]);
+
+// Не присваиваем неизвестному полю смысл. При одной лишней строке отбрасываем весь ответ и один раз запрашиваем новый.
+function extraText(value: Record<string, unknown>, failure: string) {
+  const keys = Object.keys(value).filter(key => !recipeFields.has(key));
+  if (keys.length !== 1) return false;
+  const [key] = keys;
+  return failure === 'Проверьте поле ' + key && /^[a-z][a-z0-9_]{0,39}$/iu.test(key)
+    && !/command|action|tool|function|script|prompt|instruction|execute|code|url|token|password|constructor|prototype/iu.test(key)
+    && typeof value[key] === 'string' && value[key].length <= 120;
+}
+
+// В запросе на исправление нет значений из отклонённого ответа.
 export function correctionFor(value: unknown, failure: string) {
   if (!record(value)) return;
+  if (extraText(value, failure)) return {
+    full: true,
+    prompt: 'Предыдущий ответ содержал лишнее поле. Заново верни полный JSON по тем же фото строго по описанной схеме. Не добавляй других полей.',
+    apply: normalizeObservation,
+  };
   const errors = failure.split('\n');
   const desk = record(value.desk) ? value.desk : {};
   const confirmDesk = value.kind === 'case' && desk.support === 'panel' && emptyDesk({ ...desk, support: 'none' });
@@ -56,7 +88,7 @@ export function correctionFor(value: unknown, failure: string) {
     prompt.push('В объекте desk уточни поле desk.' + key + ' (' + (key === 'bevel' ? 'внутренний' : 'внешний') + ' скос). Верни длину в мм числом, 0 при отсутствии скоса.');
   const reason = wood ? 'wood_invalid' : confirmDesk ? 'desk_conflict' : 'bevel_invalid';
   return {
-    prompt: prompt.join('\n'), reason,
+    full: false, prompt: prompt.join('\n'),
     apply(patch: unknown) {
       checkImportLimits(patch);
       if (!exactKeys(patch, keys)) throw new Error(reason);
