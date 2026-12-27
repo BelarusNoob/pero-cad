@@ -12,6 +12,8 @@ import { accountPassword, canonicalEmail, createAuthThrottle, hashAccountPasswor
 import { AccountStore, accountOwnerKey } from './account-store.js';
 import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
+import { registerApproval3dEngineeringRoutes } from './approval3d-engineering-routes.js';
+import { Approval3dEngineeringStore } from './approval3d-engineering-store.js';
 import { registerApproval3dRoutes } from './approval3d-routes.js';
 import { registerApproval3dShareRoutes } from './approval3d-share-routes.js';
 import { Approval3dShareStore } from './approval3d-share-store.js';
@@ -380,6 +382,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     if (cookie(request, DEMO_COOKIE)) sessionCookie(reply, DEMO_COOKIE, '', 0, options.secureCookies);
   }
 
+  registerApproval3dEngineeringRoutes(app, new Approval3dEngineeringStore(pool), request => requireSession(request, 'write'));
   registerApproval3dRoutes(app, new Approval3dStore(pool), request => requireSession(request, 'write'), options.callPlannerModel);
   registerApproval3dShareRoutes(app, new Approval3dShareStore(pool), request => requireSession(request, 'write'));
 
