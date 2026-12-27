@@ -8,6 +8,8 @@ import {
 import type { Frame, Scene, ScenePanel, Segment, Solid } from '../../../../packages/web-model/src/spec.js';
 import { verifyB3dParts } from '../../../../packages/web-model/src/verify-b3d.js';
 import { overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { measureControlDimensions } from '../../../../scripts/approval3d/geometry-controls.mjs';
+import { WebError } from './types.js';
 
 function ensure(valid: unknown): asserts valid {
   if (!valid) throw new Error('Содержимое эскиза B3D расходится с редакцией.');
@@ -160,12 +162,14 @@ export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene)
   });
 
   const originals = new Map(source.parts.map(p => [p.id, p]));
+  const bounds = new Map<string, ReturnType<typeof measure>>();
+  ensure(originals.size === source.parts.length);
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
   const bodyMin = [...min], bodyMax = [...max];
   parts.forEach((part, i) => {
     const member = members.get(101 + i);
     const original = originals.get(part.id);
-    ensure(member?.world && original && part.frame);
+    ensure(member?.world && original && part.frame && !bounds.has(original.id));
     const group = original.motion ? 'motion.' + original.motion : 'fixed';
     ensure(member.parent !== undefined && member.parent === groupIds.get(group));
     const { node, world } = member;
@@ -185,6 +189,7 @@ export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene)
     checkPose(node, part.frame);
     const actual = measure(node, part, world);
     ensure(same(actual.min, part.min) && same(actual.max, part.max));
+    bounds.set(original.id, actual);
     for (let axis = 0; axis < 3; axis++) {
       min[axis] = Math.min(min[axis], actual.min[axis]);
       max[axis] = Math.max(max[axis], actual.max[axis]);
@@ -207,7 +212,15 @@ export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene)
       ensure(near(bodyMin[i], 0, 0.001) && near(bodyMax[i], source.size[i], 0.001) && near(body[i], source.size[i], 0.001));
     }
   });
+  // Для контрольных отрезков нужны считанные границы до округления габарита.
+  let controlDimensions;
+  try {
+    controlDimensions = measureControlDimensions(source, bounds);
+  } catch (error) {
+    throw new WebError(422, 'Проверьте контрольные размеры эскиза B3D. ' + (error instanceof Error ? error.message : ''));
+  }
   // Убираем шум вычисления поворотов за пределами миллионной доли миллиметра.
   const [width, height, depth] = size.map(v => Number(v.toFixed(9)));
-  return { dimensions: { width, height, depth }, bodyDepth: body[2], min, max };
+  return { dimensions: { width, height, depth }, bodyDepth: body[2], min, max,
+    ...(controlDimensions.length && { controlDimensions }) };
 }

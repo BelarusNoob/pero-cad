@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { controlDimensionsSchema } from './geometry-controls.mjs'
 
 const number = z.number().finite()
 const length = number.positive()
@@ -41,6 +42,7 @@ const desk = z.object({
 }).strict()
 
 const recipe = z.object({
+  controlDimensions: controlDimensionsSchema.optional(),
   name: text, kind: z.enum(['case', 'desk']), size: z.tuple([length, length, length]),
   depthToBody: z.boolean().optional(), depthToFront: z.boolean().optional(), frontDepth: length.optional(),
   confirmedBodyDepth: length.optional(), confirmedFrontDepth: length.optional(), confirmedOverallDepth: length.optional(),
@@ -60,6 +62,7 @@ const recipe = z.object({
 export function parseRecipe(value) {
   const result = recipe.safeParse(value)
   if (!result.success) throw new Error(result.error.issues.map(issue => {
+    if (issue.path[0] === 'controlDimensions') return 'Проверьте контрольные размеры в ' + issue.path.join('.')
     const field = issue.code === 'unrecognized_keys' ? [...issue.path, ...issue.keys] : issue.path
     return 'Проверьте поле ' + (field.join('.') || 'изделия')
   }).join('\n'))

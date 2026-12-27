@@ -144,7 +144,8 @@ export function registerApproval3dRoutes(
       }
       if (await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
       return {
-        note: note || task || 'Подтверждение параметров модели', model, images, base, requirements,
+        note: note || task || 'Подтверждение параметров модели', model, images, requirements,
+        base: base && source ? { ...base, scene: source.scene } : undefined,
         quick: quick === true && importSpec === undefined && importRecipe === undefined,
       };
     });

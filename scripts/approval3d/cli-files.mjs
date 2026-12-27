@@ -1,6 +1,24 @@
+import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
 import { join, parse, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { assertControlDimensionsPreserved } from './geometry-controls.mjs'
+
+export const jsonHash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex')
+
+// Сцена содержит нормализованные определения. Отпечаток обнаружит потерю
+// замеров даже при одновременной замене spec.json и scene.json.
+export function checkSavedControls(metadata, scene, recipe) {
+  const hash = metadata.controlDimensionsSha256
+  if (hash !== undefined && (!scene?.controlDimensions || jsonHash(scene.controlDimensions) !== hash))
+    throw new Error('В исходной редакции изменились контрольные размеры.')
+  if (metadata.recipeSha256 && (!recipe || jsonHash(recipe) !== metadata.recipeSha256))
+    throw new Error('Рецепт не совпадает с сохранённым в исходной редакции.')
+  if (recipe !== undefined && (scene?.controlDimensions !== undefined || recipe?.controlDimensions !== undefined)) {
+    assertControlDimensionsPreserved(scene, recipe)
+    assertControlDimensionsPreserved(recipe, scene)
+  }
+}
 
 // Сверяем именно те данные, которые можно сохранить в JSON. В памяти бывают -0 и поля со значением undefined.
 export const sameJson = (saved, computed) => isDeepStrictEqual(saved, JSON.parse(JSON.stringify(computed)))

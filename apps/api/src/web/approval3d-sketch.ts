@@ -102,7 +102,8 @@ export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebR
   let measured;
   try {
     measured = verifySketch(bytes, scene, source);
-  } catch {
+  } catch (error) {
+    if (error instanceof WebError) throw error;
     throw invalidFile();
   }
   const { dimensions, bodyDepth, min, max } = measured;
@@ -122,6 +123,7 @@ export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebR
     physicalDrillingVerified: false as const, connectionsVerified: false as const,
     sha256: createHash('sha256').update(bytes).digest('hex'),
     parts: source.parts.length, motions: source.motions.length, dimensions, details, warnings: limitations(details, incompleteSize),
+    ...(measured.controlDimensions && { controlDimensions: measured.controlDimensions }),
   };
   return { bytes, report, incompleteSize };
 }

@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:f
 import { basename, dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual as same } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
-import { localPath, readLocalJson, sameJson } from './cli-files.mjs'
+import { checkSavedControls, jsonHash, localPath, readLocalJson, sameJson } from './cli-files.mjs'
+import { assertControlDimensionsPreserved, measureControlDimensions } from './geometry-controls.mjs'
 import { searchConstructions } from '../../packages/web-model/src/construction-search.ts'
 
 const parseJson = source => JSON.parse(source.replace(/^\uFEFF/, ''))
@@ -51,7 +52,6 @@ async function search(file, query, ...dimensions) {
 }
 
 const json = value => JSON.stringify(value, null, 2) + '\n'
-const recipeHash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex')
 const ordinal = version => Number(version.slice(1))
 const versionName = n => 'v' + String(n).padStart(3, '0')
 
@@ -159,9 +159,9 @@ async function resize(directory, parameters, ...args) {
   const hasRecipe = (await readdir(base)).includes('recipe.json')
   if (!hasRecipe && !file) throw new Error('Нет recipe.json. После перекраски укажите исходный рецепт через --recipe.')
   const recipe = await readLocalJson(hasRecipe ? join(base, 'recipe.json') : file, 'recipe.json')
-  if ((metadata.recipeSha256 && recipeHash(recipe) !== metadata.recipeSha256) ||
-      (hasRecipe && file && !same(recipe, await readLocalJson(file, 'base-recipe.json'))))
+  if (hasRecipe && file && !same(recipe, await readLocalJson(file, 'base-recipe.json')))
     throw new Error('Рецепт не совпадает с сохранённым в исходной редакции.')
+  checkSavedControls(metadata, before, recipe)
   const {checkApproval, resizeApprovalRecipe} = await import('../../apps/api/src/web/approval3d-ai.ts')
   const {parseRequirements} = await import('../../apps/api/src/web/approval3d-requirements.ts')
   const {inspect} = await import('./geometry.mjs')
@@ -185,9 +185,22 @@ async function publish(draft, directory) {
   }
 }
 
+async function previousScene(directory, metadata) {
+  const scene = await readLocalJson(join(directory, 'scene.json'), 'scene.json')
+  if (metadata.controlDimensionsSha256 !== undefined || scene?.controlDimensions !== undefined) {
+    const {compile} = await import('./geometry.mjs')
+    const spec = await readLocalJson(join(directory, 'spec.json'), 'spec.json')
+    const recipe = metadata.recipeSha256 ? await readLocalJson(join(directory, 'recipe.json'), 'recipe.json') : undefined
+    checkSavedControls(metadata, scene, recipe)
+    if (!sameJson(scene, compile(spec)))
+      throw new Error('Сохранённая сцена расходится со спецификацией исходной редакции.')
+    measureControlDimensions(scene)
+  }
+  return scene
+}
+
 async function save(folder, {spec, scene, checks, recipeSource}, {note = '', inputs = [], parent}) {
-  const {makeHtml} = await import('./viewer.mjs')
-  const html = await makeHtml(scene)
+  if (!checks.ok) throw new Error(checks.errors.join('\n'))
   if (!parent) await mkdir(folder, {recursive: true})
   const revisions = await versions(folder)
   const latest = revisions.at(-1)
@@ -198,7 +211,10 @@ async function save(folder, {spec, scene, checks, recipeSource}, {note = '', inp
     if (latest !== previous) await readMetadata(folder, latest)
   }
   const last = parent ? parent.metadata : previous && await readMetadata(folder, previous)
-  const before = parent ? parent.before : previous && await readJson(join(folder, previous, 'scene.json'))
+  const before = parent ? parent.before : previous && await previousScene(join(folder, previous), last)
+  if (previous) assertControlDimensionsPreserved(before, scene)
+  const {makeHtml} = await import('./viewer.mjs')
+  const html = await makeHtml(scene)
   const sources = [...(last?.sources ?? [])]
   for (const input of inputs) {
     if (!sources.some(s => s.sha256 === input.sha256)) sources.push(input)
@@ -206,7 +222,8 @@ async function save(folder, {spec, scene, checks, recipeSource}, {note = '', inp
   const version = versionName(latest ? ordinal(latest) + 1 : 1)
   const directory = resolve(folder, version)
   const metadata = {version, previous: previous ?? null, name: scene.name, createdAt: new Date().toISOString(), note, sources}
-  if (recipeSource) metadata.recipeSha256 = recipeHash(parseJson(recipeSource))
+  if (recipeSource) metadata.recipeSha256 = jsonHash(parseJson(recipeSource))
+  if (scene.controlDimensions) metadata.controlDimensionsSha256 = jsonHash(scene.controlDimensions)
   const changes = changesSince(before, scene)
   // Каталог редакции становится видимым целиком, на том же диске, что и проект.
   const draft = await mkdtemp(join(folder, '.draft-'))
