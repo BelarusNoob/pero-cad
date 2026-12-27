@@ -21,18 +21,22 @@ function rectangle(part) {
 function movingFront(motion, group) {
   const fronts = group.filter(p => p.id.endsWith('.face'))
   if (fronts.length !== 1 || fronts[0].role || fronts[0].id !== motion.id + '.face') return
-  const face = rectangle(fronts[0])
+  return frontRectangle(motion, fronts[0])
+}
+
+function frontRectangle(motion, part) {
+  const face = rectangle(part)
   if (!face) return
-  const [width, height, thickness] = fronts[0].size
+  const [width, height, thickness] = part.size
   if (thickness >= Math.min(width, height)) return
-  if (motion.kind === 'slide') {
+  if (motion?.kind === 'slide') {
     const [x, y, z] = local(motion.delta, face.turn)
     if (x || y || z <= 0) return
   }
   return face
 }
 
-function rowCounts(fronts) {
+function orderedRows(fronts) {
   if (fronts.some(f => !f)) return
   fronts.sort((a, b) => b.y - a.y)
   const rows = []
@@ -58,7 +62,19 @@ function rowCounts(fronts) {
     row.sort((a, b) => a.left - b.left)
     if (row.some((face, i) => i && face.left < row[i - 1].right - 1e-10)) return
   }
-  return rows.map(row => row.length)
+  return rows
+}
+
+// Для выбора фасада и для отчёта о разбивке действуют одни допуски и проверка хода.
+// В произвольной сборке имя движения может отличаться от префикса детали.
+export function frontRows(scene, parts) {
+  const motions = new Map(scene.motions.map(m => [m.id, m]))
+  const fronts = parts.map(part => {
+    const rect = frontRectangle(motions.get(part.motion), part)
+    return rect && {...rect, part}
+  })
+  if (new Set(fronts.map(f => f?.turn)).size !== 1) return
+  return orderedRows(fronts)?.map(row => row.map(f => f.part))
 }
 
 function handleCount(parts, fronts) {
@@ -290,7 +306,7 @@ export function measureLayout(scene) {
   const turns = new Set([...fronts.values()].filter(Boolean).map(f => f.turn))
   const rows = kind => {
     const faces = motions.filter(m => m.kind === kind).map(m => fronts.get(m.id))
-    if (!faces.length || turns.size <= 1) return rowCounts(faces)
+    if (!faces.length || turns.size <= 1) return orderedRows(faces)?.map(row => row.length)
   }
   const result = {drawerRows: rows('slide'), doorRows: rows('hinge'), handles: handleCount(parts, fronts),
     ...openLayout(parts, fronts)}

@@ -9,3 +9,4 @@ export interface ApprovalLayout {
 }
 
 export function measureLayout(scene: ApprovalScene): ApprovalLayout;
+export function frontRows(scene: ApprovalScene, parts: ApprovalScene['parts']): ApprovalScene['parts'][] | undefined;
