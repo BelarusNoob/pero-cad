@@ -101,8 +101,14 @@ export function partFactory(materials) {
     const metal = texture === 'metal', glass = texture === 'glass';
     const mapped = texture === 'wood' || texture === 'stone';
     if (mapped && !maps.has(texture)) maps.set(texture, surface(texture));
+    const tint = new T.Color(color).multiplyScalar(mapped ? 1.32 : 1);
+    // В линейном RGB оставляем запас под освещение белых матовых поверхностей.
+    const neutral = Math.min(tint.r, tint.g, tint.b);
+    if ((!texture || texture === 'plain') && neutral > 0.65) {
+      tint.multiplyScalar((0.65 + (neutral - 0.65) * 0.35) / neutral);
+    }
     const material = new T.MeshStandardMaterial({
-      color: new T.Color(color).multiplyScalar(mapped ? 1.32 : 1),
+      color: tint,
       map: maps.get(texture) ?? null,
       roughness: roughness ?? (metal ? 0.27 : glass ? 0.12 : 0.62),
       metalness: metal ? 0.83 : 0,
@@ -139,6 +145,21 @@ export function partFactory(materials) {
   };
 }
 
+export function floorFootprint(mesh) {
+  const prism = mesh.geometry.type === 'ExtrudeGeometry';
+  const bounds = new T.Box3().setFromObject(mesh, prism);
+  if (!prism || bounds.min.y > 5) return bounds;
+
+  // У наклонной стойки на полу видна тень нижнего среза, а не всего пролёта.
+  const foot = new T.Box3(), point = new T.Vector3();
+  const vertices = mesh.geometry.attributes.position;
+  for (let i = 0; i < vertices.count; i++) {
+    point.fromBufferAttribute(vertices, i).applyMatrix4(mesh.matrixWorld);
+    if (point.y <= bounds.min.y + 0.01) foot.expandByPoint(point);
+  }
+  return foot;
+}
+
 function floorShade(model, [w, h, d]) {
   const pad = Math.max(w, d) * 0.35;
   const factor = 800 / (Math.max(w, d) + 2 * pad);
@@ -157,7 +178,7 @@ function floorShade(model, [w, h, d]) {
   shadow(0, 0, w, d, pad * 0.47, 0.14);
   model.traverse(mesh => {
     if (!mesh.isMesh || mesh.userData.motion) return;
-    const { min, max } = new T.Box3().setFromObject(mesh);
+    const { min, max } = floorFootprint(mesh);
     if (min.y > h * 0.22) return;
     const blur = Math.max(4, min.y * 0.55);
     shadow(min.x, min.z, max.x - min.x, max.z - min.z, blur + pad * 0.08, 0.11);
