@@ -39,10 +39,11 @@ type CompactAccountMenu = {
 };
 type MobilePane = 'workspace' | 'chat';
 type ShellMode = 'home' | 'cad' | 'planner' | 'assemblers';
-type Route = { project?: string; cad?: string; planner?: string; assemblers?: boolean;
+type Route = { project?: string; cad?: string; planner?: string; assemblers?: boolean; approval3d?: boolean;
   assignment?: string; revision?: string; label?: string; part?: string; sketch?: string; sketchProject?: string; help?: boolean };
 type Recovery = { send?: UnconfirmedSend; retry?: FailedTurn };
 const ApprovalSketches = lazy(() => import('./ApprovalSketches').then(module => ({ default: module.ApprovalSketches })));
+const Approval3d = lazy(() => import('./Approval3d'));
 
 function matchesSubmission(project: Project, key: string) {
   return project.messages.some(message => message.role === 'user' && message.requestKey === key);
@@ -103,6 +104,7 @@ function readRoute(): Route {
   const cad = params.get('cad') || undefined;
   if (cad) return { cad, revision, part };
   if (params.get('assemblers') === '1') return { assemblers: true };
+  if (params.get('approval3d') === '1') return { approval3d: true };
   const project = params.get('project') || undefined;
   if (project) return { project, revision };
   return params.get('archive') === '1' ? { cad: 'list' } : {};
@@ -161,7 +163,7 @@ export function ShellNavigation({ current, master, sysadmin, compact, account, o
       {links.map(({ id, title, href, icon: Icon }) => {
         const icon = <Icon size={16} aria-hidden="true" />;
         if (!sysadmin && id === 'planner') return <Menu.Item key={id} disabled leftSection={icon}>
-          Конструктор · В разработке
+          Конструктор в разработке
         </Menu.Item>;
         return <Menu.Item key={id} component="a" href={href} leftSection={icon} aria-label={title}
           aria-current={current === id ? 'page' : undefined}
@@ -193,8 +195,8 @@ export function ShellNavigation({ current, master, sysadmin, compact, account, o
   return <nav className="pero-shell-nav" aria-label="Основная навигация">
     {links.map(({ id, title, label, href, icon: Icon }) => {
       if (!sysadmin && id === 'planner') return <NavLink key={id} component="button" type="button" disabled aria-disabled="true" tabIndex={-1} className="pero-shell-link"
-        aria-label="Конструктор · В разработке" leftSection={<Icon size={16} aria-hidden="true" />}
-        label={<><span className="pero-shell-link-full">Конструктор · В разработке</span>
+        aria-label="Конструктор в разработке" leftSection={<Icon size={16} aria-hidden="true" />}
+        label={<><span className="pero-shell-link-full">Конструктор в разработке</span>
           <span className="pero-shell-link-compact">Конструктор<span className="pero-shell-link-status">В разработке</span></span></>} />;
       return <NavLink key={id} href={href} className="pero-shell-link"
         aria-label={title} aria-describedby={id === 'planner' ? 'planner-nav-status' : undefined}
@@ -260,7 +262,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     active?.revisions.find(item => item.id === active.activeRevisionId) ?? active?.revisions[0];
   const readOnly = !sysadmin;
   const activeRecovery = active ? recoveries.get(active.id) : undefined;
-  const cadOpen = route.cad !== undefined || route.planner !== undefined || route.sketch !== undefined;
+  const cadOpen = route.cad !== undefined || route.planner !== undefined || route.sketch !== undefined || route.approval3d;
   const assignmentOpen = route.assignment !== undefined;
   const labelOpen = route.label !== undefined;
   const helpOpen = route.help === true;
@@ -270,7 +272,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const compactHeader = confirming || assembler || starting && !session;
   const compactWorkspace = useCompactWorkspace();
   const narrowNavigation = useMediaQuery('(max-width: 60em)', undefined, { getInitialValueInEffect: false });
-  const mobileMenu = !compactHeader && compactWorkspace && signedIn && (master || sysadmin);
+  const mobileMenu = !compactHeader && compactWorkspace && signedIn && (master || sysadmin || route.approval3d === true);
   const compactModelHeader = !mobileMenu && !compactHeader && narrowNavigation && signedIn && (master || sysadmin) &&
     route.cad !== undefined && route.cad !== 'list';
 
@@ -291,6 +293,8 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     else location.searchParams.delete('planner');
     if (next.assemblers) location.searchParams.set('assemblers', '1');
     else location.searchParams.delete('assemblers');
+    if (next.approval3d) location.searchParams.set('approval3d', '1');
+    else location.searchParams.delete('approval3d');
     if (next.assignment !== undefined) location.searchParams.set('assignment', next.assignment);
     else location.searchParams.delete('assignment');
     if (next.revision) location.searchParams.set('revision', next.revision);
@@ -794,7 +798,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   }
 
   const selectedRevision = (id: string) => navigate({ project: route.project, revision: id === active?.activeRevisionId ? undefined : id });
-  const shellMode: ShellMode | undefined = helpOpen || legacyRequested ? undefined : route.planner ? 'planner'
+  const shellMode: ShellMode | undefined = helpOpen || legacyRequested || route.approval3d ? undefined : route.planner ? 'planner'
     : route.cad || route.sketch ? 'cad' : route.assemblers ? 'assemblers' : 'home';
   function navigateShell(mode: ShellMode) {
     if (switchingAccount || assembler) return;
@@ -857,7 +861,8 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     content = <ConfirmEmail key={confirmationToken} token={confirmationToken}
       onHome={() => closeConfirmation(false)} onSignIn={() => closeConfirmation(true)} />;
   } else if (homeOpen) {
-    content = <CadHome onMode={openCad} onHelp={openHelp} plannerDisabled={!sysadmin} />;
+    content = <CadHome onMode={openCad} onHelp={openHelp} plannerDisabled={!sysadmin}
+      onApproval3d={signedIn ? () => openEntry({ approval3d: true }) : undefined} />;
   } else if (teamLogin) {
     content = <main className="pero-access-layout">
       <Card component="section" className="pero-access-card" withBorder aria-label="Вход в PERO">
@@ -865,7 +870,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
         <Text size="sm" className="pero-access-context">
           {labelOpen ? 'Открыть бирку' : assignmentOpen ? 'Просмотр назначения' : route.sketch ? 'Эскизы согласования'
             : route.cad ? 'Загрузить модель' : route.planner ? 'Создать проект'
-            : route.assemblers ? 'Сборщики' : 'Открыть проект'}
+            : route.assemblers ? 'Сборщики' : route.approval3d ? 'Мебель по фото' : 'Открыть проект'}
         </Text>
         {authForm}
         <Button type="button" variant="default" disabled={accountBusy} onClick={goHome}>На главную</Button>
@@ -885,6 +890,10 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       account={null} dark={dark} onExpired={failRead} onHome={goHome}
       trackReviewRequest={trackOwnerReviewRequest}
       onLibrary={() => navigate({ planner: 'list' })} onProject={id => navigate({ planner: id })} />;
+  } else if (route.approval3d && signedIn) {
+    content = <Suspense fallback={<div className="pero-access-loading" role="status"><Loader size="sm" />Загружаем проекты…</div>}>
+      <Approval3d key={session?.organization?.id} onExpired={failRead} />
+    </Suspense>;
   } else if (route.sketch && signedIn) {
     const sketchId = route.sketch === 'list' ? undefined : route.sketch;
     content = <Suspense fallback={<div className="pero-access-loading" role="status"><Loader size="sm" />Загружаем эскизы…</div>}>

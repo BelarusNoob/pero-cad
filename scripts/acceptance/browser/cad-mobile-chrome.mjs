@@ -868,7 +868,7 @@ try {
   const menu = page.getByRole('menu').and(page.locator('.pero-shell-menu'));
   await menu.getByRole('menuitem', { name: 'Просмотр', exact: true }).waitFor();
   await menu.getByRole('menuitem', { name: 'Сборщики', exact: true }).waitFor();
-  assert.equal(await menu.getByRole('menuitem', { name: 'Конструктор · В разработке', exact: true }).isDisabled(), true);
+  assert.equal(await menu.getByRole('menuitem', { name: 'Конструктор в разработке', exact: true }).isDisabled(), true);
   assert.equal(await menu.getByRole('menuitem', { name: 'Справка и установка', exact: true }).getAttribute('href'), '/?help=1');
   assert.ok(await menu.getByRole('menuitem', { name: 'Выйти', exact: true }).isEnabled());
   assert.equal(await menu.getByRole('menuitemradio', { name: 'Светлая', exact: true }).getAttribute('aria-checked'), 'true');

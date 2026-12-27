@@ -20,6 +20,8 @@
 !crates/skp-import/**
 !scripts/
 !scripts/web-live-check.mjs
+!scripts/approval3d/
+!scripts/approval3d/**
 !scripts/cad-pack-bazis.mjs
 !scripts/acceptance/
 !scripts/acceptance/**

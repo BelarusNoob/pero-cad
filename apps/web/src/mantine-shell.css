@@ -106,6 +106,10 @@
 }
 
 .pero-home-content { width: min(840px, 100%); margin-inline: auto; }
+@media (min-width: 48em) {
+  .pero-home-content[data-photo] { width: min(1100px, 100%); }
+  .pero-home-content[data-photo] .pero-home-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 .pero-home-content > h1 { font-size: clamp(38px, 6vw, 68px); font-weight: 650; line-height: 1; letter-spacing: -.055em; }
 .pero-home-actions {
   display: grid;
