@@ -647,6 +647,17 @@ test('пример синтаксиса из запроса проходит п�
   expect(calls).toHaveLength(1);
   expect(checkApproval(result.spec)).toEqual(result);
   const prompt = (calls[0].messages[0] as { content: string }).content;
+  const keys = prompt.match(/в корне допустимы только ключи ([\w, ]+)\./iu)?.[1].split(', ');
+  expect(keys?.sort()).toEqual([
+    'name', 'kind', 'size', 'bands', 'colors', 'wood', 'base', 'baseHeight', 'top', 'handle', 'handleAt',
+    'frame', 'sideFrame', 'ornament', 'sideOrnament', 'cornerOrnament', 'desk', 'view', 'assumptions', 'questions',
+  ].sort());
+  expect(prompt).toMatch(/значен.*не.*ключ/iu);
+  expect(prompt).toMatch(/ornament.*diamond/iu);
+  expect(prompt).toMatch(/только внутри desk.*wing.*support/iu);
+  expect(prompt).toMatch(/assumptions.*скрыт.*опор/iu);
+  expect(prompt).toMatch(/questions.*одним.*подтверд/iu);
+  expect(prompt).toMatch(/пояснени.*чисел/iu);
   expect(prompt).toContain('["inside","front"]');
   expect(prompt).toMatch(/bevel.*outerBevel.*мм/iu);
   expect(prompt).toMatch(/швами/iu);
@@ -822,23 +833,28 @@ test('строковое назначение оттенка сохраняет 
   await expect(run({ [right.id]: 'petal' })).rejects.toMatchObject({ statusCode: 502 });
 });
 
-test('единственное лишнее текстовое поле требует новой полной выдачи без пересылки посторонних данных', async () => {
+test.each([
+  { alternateFinish: 'SECRET_MARKER' }, { diamond: 'SECRET_MARKER' }, { extraLength: 371 }, { hasFrame: true },
+])('при одном лишнем поле %j запрашиваем полный ответ без пересылки посторонних данных', async extra => {
   const calls: ModelCall[] = [];
   const result = await generateApproval({ instruction: 'Тумба', images, signal, invoke: async call => {
     calls.push(call);
-    return reply(calls.length === 1 ? { ...recipe, alternateFinish: 'SECRET_MARKER' } : recipe);
+    return reply(calls.length === 1 ? { ...recipe, ...extra } : recipe);
   } });
   expect(calls).toHaveLength(2);
   expect(calls[1].deadline).toBe(calls[0].deadline);
-  const retry = JSON.stringify(calls[1].messages);
-  expect(retry).toContain('bands');
-  expect(retry).toMatch(/лишн|посторонн|неизвестн/iu);
-  expect(retry).not.toMatch(/SECRET_MARKER|alternateFinish/u);
+  const [initial, retry] = calls.map(call => (call.messages[0] as { content: string }).content);
+  expect(retry.startsWith(initial)).toBe(true);
+  const correction = retry.slice(initial.length);
+  expect(correction).toMatch(/лишн.*ключ.*списк/iu);
+  expect(correction).not.toMatch(/diamond|alternateFinish|extraLength|hasFrame|SECRET_MARKER|371/u);
+  expect(JSON.stringify(calls[1].messages)).not.toMatch(/SECRET_MARKER|alternateFinish|extraLength|hasFrame|371/u);
   expect(result.scene.motions).toHaveLength(3);
 });
 
 test.each([
   [{ otherFinish: 'неизвестно' }, 2], [{ command: 'не выполнять' }, 1],
+  [{ diamond: 'none' }, 2], [{ extraLength: 371 }, 2], [{ hasFrame: true }, 2],
   [{ otherFinish: 'неизвестно', extraType: 'другое' }, 1], [{ extraType: { action: 'не выполнять' } }, 1],
   [{ handle: 'неизвестно' }, 1],
 ] as const)('лишние и недопустимые поля не игнорируются при ошибке %j', async (invalid, attempts) => {

@@ -41,28 +41,32 @@ function exactKeys(value: unknown, keys: string[]): value is Record<string, unkn
   return record(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
-const recipeFields = new Set([
+export const observationKeys = [
   'name', 'kind', 'size', 'colors', 'wood', 'base', 'baseHeight', 'top', 'handle', 'handleAt', 'frame', 'sideFrame',
   'ornament', 'sideOrnament', 'cornerOrnament', 'bands', 'desk', 'view', 'assumptions', 'questions',
+] as const;
+const recipeFields = new Set([
+  ...observationKeys,
   'dimensionSources', 'depthToFront', 'depthToBody', 'frontDepth', ...deskSizes,
 ]);
 
-// Не присваиваем неизвестному полю смысл. При одной лишней строке отбрасываем весь ответ и один раз запрашиваем новый.
-function extraText(value: Record<string, unknown>, failure: string) {
+// Не присваиваем неизвестному полю смысл. При одном лишнем скаляре отбрасываем весь ответ и один раз запрашиваем новый.
+function extraScalar(value: Record<string, unknown>, failure: string) {
   const keys = Object.keys(value).filter(key => !recipeFields.has(key));
   if (keys.length !== 1) return false;
   const [key] = keys;
+  const field = value[key];
   return failure === 'Проверьте поле ' + key && /^[a-z][a-z0-9_]{0,39}$/iu.test(key)
-    && !/command|action|tool|function|script|prompt|instruction|execute|code|url|token|password|constructor|prototype/iu.test(key)
-    && typeof value[key] === 'string' && value[key].length <= 120;
+    && !/command|action|tool|function|script|prompt|instruction|execute|force|override|bypass|code|url|token|password|constructor|prototype/iu.test(key)
+    && (typeof field === 'boolean' || typeof field === 'number' || (typeof field === 'string' && field.length <= 120));
 }
 
 // В запросе на исправление нет значений из отклонённого ответа.
 export function correctionFor(value: unknown, failure: string) {
   if (!record(value)) return;
-  if (extraText(value, failure)) return {
+  if (extraScalar(value, failure)) return {
     full: true,
-    prompt: 'Предыдущий ответ содержал лишнее поле. Заново верни полный JSON по тем же фото строго по описанной схеме. Не добавляй других полей.',
+    prompt: 'В ответе было лишнее поле. Сверь каждый корневой ключ со списком выше. Заново верни полный JSON по тем же фото без лишних ключей.',
     apply: normalizeObservation,
   };
   const errors = failure.split('\n');
