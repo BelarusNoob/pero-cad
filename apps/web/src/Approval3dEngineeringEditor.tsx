@@ -1,6 +1,7 @@
 import { FileBox, FolderOpen, ListChecks } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ReferenceFileError, referenceHash } from './approval3d-engineering-files';
+import { decimal } from './Approval3dEngineeringSizes';
 import type { Decision, DecisionInput, Details, Measurements } from './approval3d-engineering-api';
 
 const fields = [
@@ -10,14 +11,13 @@ const fields = [
   ['drilling', 'Схема присадки', 'Привязки, диаметры, глубины'],
 ] as const;
 const directions = { front: 'К зрителю', left: 'Влево', right: 'Вправо', mixed: 'Разное' };
-const dimensions = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3, useGrouping: false });
-const mm = (value: number) => dimensions.format(value) + ' мм';
+const mm = (value: number) => decimal(value) + ' мм';
 
 function Measures({ value }: { value: Measurements }) {
   return <dl className="engineering-measures">
     <div><dt>Ширина</dt><dd>{mm(value.width)}</dd></div>
-    <div><dt>Высота</dt><dd>{mm(value.height)}</dd></div>
     <div><dt>Глубина с ручками</dt><dd>{mm(value.depth)}</dd></div>
+    <div><dt>Высота</dt><dd>{mm(value.height)}</dd></div>
     <div><dt>Створки</dt><dd>{value.doors}</dd></div>
     <div><dt>Ящики</dt><dd>{value.drawers}</dd></div>
     <div><dt>Выдвижение</dt><dd>{!value.drawers ? 'Нет ящиков' :
@@ -118,6 +118,8 @@ export function DecisionEditor({ actual, current, restored, onDraftChange, onSav
     <section className="engineering-section">
       <h3>Размеры закрытой модели</h3>
       {actual && <Measures value={actual} />}
+      {reference && <p>Перед подтверждением эталона сверьте закрытую модель в БАЗИСе с этой редакцией.
+        Проверьте ширину по X, глубину с выступами и ручками по Z и высоту по Y.</p>}
       {canAccept ? <label className="engineering-check">
         <input type="checkbox" checked={accepted} onChange={event => setAccepted(event.target.checked)} />
         Подтверждаю размеры и открывание

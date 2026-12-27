@@ -1,6 +1,7 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { limit, readApproval, type Finding } from './approval-b3d-model.js';
 import { nativeChild, nativeValue, type NativeNode } from './native-artifact.js';
+export { measureApprovalB3d, measureApprovalGeometry, measureApprovalPanels } from './approval-b3d-bounds.js';
 
 type Options = { reference: Buffer; candidate: Buffer; revisionId?: string; material?: { uid: number; expected: string } };
 

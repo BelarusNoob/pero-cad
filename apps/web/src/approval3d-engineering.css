@@ -103,6 +103,39 @@
 .engineering-questions { border-left: 3px solid var(--warning); padding-left: 11px; }
 .engineering-local { border-block: 1px solid var(--line); padding: 14px 0; gap: 8px; }
 .engineering-local .engineering-actions { justify-content: flex-start; }
+.engineering-sizes { margin-block: 14px 10px; }
+.engineering-sizes p { margin-block: 4px; }
+.engineering-axes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-block: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+.engineering-axes > div + div { border-left: 1px solid var(--line); }
+.engineering-axes strong { display: block; padding: 6px 10px; background: var(--wash); color: var(--ink); }
+.engineering-axes dl { margin: 0; padding: 4px 10px; }
+.engineering-axes dl > div { display: flex; justify-content: space-between; gap: 6px; padding-block: 3px; }
+.engineering-axes dt { flex-shrink: 0; }
+.engineering-axes dd { margin: 0; text-align: right; font-weight: 550; }
+.engineering-axes span { display: block; }
+.engineering-delta, .engineering-different { color: var(--error); font-weight: 650; }
+.engineering-unknown, .engineering-incomplete { color: var(--warning); }
+.engineering-panels { margin-block: 10px; border-left: 3px solid var(--warning); padding-left: 10px; }
+.engineering-panels > div { margin-top: 6px; font-size: 13px; }
+.engineering-panels strong { margin-right: 6px; }
+.engineering-panels dl { display: flex; flex-wrap: wrap; column-gap: 16px; row-gap: 4px; margin: 4px 0; }
+.engineering-panels dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (min-width: 701px) {
+  .engineering-axes > div { display: grid; grid-row: span 4; grid-template-rows: subgrid; }
+  .engineering-axes dl { display: grid; grid-row: span 3; grid-template-rows: subgrid; }
+}
+@media (max-width: 700px) {
+  .engineering-axes { grid-template-columns: minmax(0, 1fr); }
+  .engineering-axes > div + div { border-left: none; border-top: 1px solid var(--line); }
+}
 .engineering-totals { display: flex; flex-wrap: wrap; column-gap: 18px; row-gap: 4px; font-size: 13px; margin: 8px 0; }
 .engineering-totals div { display: flex; align-items: baseline; gap: 5px; }
 .engineering-totals dd { margin: 0; font-weight: 650; }

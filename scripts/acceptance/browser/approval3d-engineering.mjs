@@ -17,7 +17,8 @@ if (output) await mkdir(output, { recursive: true });
 const revisions = [1, 2].map(number => ({ id: randomUUID(), number, note: 'Проверить комод', answer: 'Проверьте размеры' }));
 const project = { id: randomUUID(), name: 'Комод с тремя ящиками', currentId: revisions[1].id, updatedAt: '2026-12-27T09:00:00Z' };
 const endpoint = '/api/web/approval3d/projects/' + project.id;
-const measurements = { width: 1200, depth: 490, height: 780, drawers: 3, doors: 1, drawerDirection: 'front' };
+const expected = { width: 1200, depth: 490.1254, height: 780 };
+const measurements = { ...expected, drawers: 3, doors: 1, drawerDirection: 'front' };
 function model(revision) {
   const width = revision.number === 1 ? 1200 : 1300;
   const scene = compile({
@@ -49,6 +50,7 @@ const history = [];
 const posts = [];
 const keys = [];
 let jobs = 0;
+let jobDimensions = expected;
 let forbidden = false;
 let failOnce = false;
 let loseReply = false;
@@ -122,7 +124,7 @@ try {
     if (current?.confirmed && req.method() === 'GET' && pathname === engineering + '/' + current.id + '/job') {
       jobs++;
       return route.fulfill({ json: { version: 1, confirmed: true, revisionId, decisionId: current.id,
-        referenceSha256: current.referenceSha256, material: current.material } });
+        referenceSha256: current.referenceSha256, material: current.material, dimensions: jobDimensions } });
     }
     errors.push('Неожиданный запрос ' + pathname);
     return route.fulfill({ status: 404, json: { error: 'Неизвестный запрос' } });
@@ -171,6 +173,7 @@ try {
   assert.match(await dialog.innerText(), /Неотправленные правки/);
   assert.match(await dialog.innerText(), /Редакция 1/);
   assert.match(await dialog.innerText(), /1200 мм/);
+  assert.match(await dialog.innerText(), /490,1254 мм/);
   assert.ok(!(await checked.isChecked()));
   assert.ok(await confirm.isDisabled());
   assert.equal(await download.count(), 0);
@@ -224,12 +227,15 @@ try {
   const binding = { revisionId, decisionId: confirmed.id, referenceSha256 };
   const [job] = await Promise.all([page.waitForEvent('download'), download.click()]);
   assert.equal(jobs, 1);
-  assert.deepEqual(JSON.parse(await readFile(await job.path(), 'utf8')), { version: 1, confirmed: true, ...binding, material });
+  assert.deepEqual(JSON.parse(await readFile(await job.path(), 'utf8')), {
+    version: 1, confirmed: true, ...binding, material, dimensions: expected,
+  });
 
   // Синтетические счётчики для одной панели и одной установки из контрольного B3D.
   const counts = { objects: 4, panels: 1, butts: 0, cuts: 0, holes: 1, holeOwners: 1 };
   const check = { before: counts, after: counts, differences: 0, issues: 0, findings: [] };
-  const report = { ...binding, candidateSha256, status: 'matched', releaseAllowed: false,
+  const dimensions = { expected, reference: expected, candidate: expected, toleranceMm: 0.001, status: 'matched' };
+  const report = { ...binding, candidateSha256, status: 'matched', dimensions, releaseAllowed: false,
     physicalDrillingVerified: false, connectionsVerified: false, file: check, native: check, message: privateMessage };
   const readReport = data => dialog.getByLabel('Открыть локальный отчёт').setInputFiles({
     name: reportName, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)),
@@ -243,12 +249,87 @@ try {
   await dialog.getByText('В отчёте указаны расхождения.').waitFor();
   await readReport({ ...report, status: 'incomplete', native: undefined });
   await dialog.getByText('По отчёту проверка неполная.').waitFor();
+  await dialog.getByText(/Нет протоколов повторного открытия/).waitFor();
+  await readReport({ ...report, dimensions: undefined });
+  await dialog.getByText(/Скачайте новое задание/).waitFor();
+  assert.equal(await matched.count(), 0);
+  const wrong = { ...expected, depth: 478.1254 };
+  await readReport({ ...report, dimensions: { ...dimensions, candidate: wrong } });
+  await dialog.getByText(/Проверьте формат отчёта/).waitFor();
+  assert.equal(await matched.count(), 0);
+  const partialCounts = { ...counts, objects: 9, panels: 5 };
+  await readReport({ ...report, status: 'incomplete', file: { ...check, before: partialCounts, after: partialCounts },
+    native: undefined, dimensions: { ...dimensions, candidate: undefined, status: 'incomplete',
+      candidatePanels: { width: 1184.5, depth: 460.125, height: 780, measured: 3, total: 5 },
+    } });
+  await dialog.getByText('По отчёту проверка неполная.').waitFor();
+  const sizes = dialog.getByRole('region', { name: 'Габариты, мм' });
+  assert.equal(await sizes.getByText('Нет данных', { exact: true }).count(), 3);
+  const panels = dialog.getByRole('region', { name: 'По контурам панелей' });
+  assert.match(await panels.innerText(), /Копия.+3 из 5/s);
+  assert.match(await panels.innerText(), /1184,5.+460,125.+780/s);
+  assert.match(await panels.innerText(), /Без учёта кромок, выборок и фурнитуры/);
+  assert.equal(await dialog.locator('.engineering-delta').count(), 0);
+  assert.equal(await matched.count(), 0);
+  for (const scheme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, scheme);
+    for (const width of [320, 390, 1440]) {
+      await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
+      await panels.evaluate(el => el.scrollIntoView({ block: 'center' }));
+      await verifyLayout('incomplete-' + scheme);
+    }
+  }
+  await readReport({ ...report, status: 'different', dimensions: {
+    ...dimensions, status: 'different', reference: wrong, candidate: { ...wrong, width: 1201.2345678901234 },
+  } });
+  await dialog.getByText('В отчёте указаны расхождения.').waitFor();
+  assert.equal(await matched.count(), 0);
+  assert.equal(await panels.count(), 0);
+  assert.equal(await sizes.getByText('490,1254', { exact: true }).count(), 1);
+  assert.equal(await sizes.getByText('478,1254', { exact: true }).count(), 2);
+  assert.equal(await sizes.getByText('−12', { exact: true }).count(), 2);
+  assert.equal(await sizes.getByText('1201,234568', { exact: true }).getAttribute('title'),
+    String(1201.2345678901234).replace('.', ','));
+  assert.equal(await sizes.getByText('+1,234568', { exact: true }).count(), 1);
+  assert.ok(!(await dialog.innerText()).includes(privateMessage));
+  for (const scheme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, scheme);
+    for (const width of [320, 390, 1440]) {
+      await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
+      await sizes.evaluate(el => el.parentElement.scrollIntoView({ block: 'start' }));
+      await dialog.evaluate(el => el.scrollBy(0, -68));
+      assert.ok(await sizes.evaluate(el => [...el.querySelectorAll('dt, dd, span')].every(cell =>
+        cell.scrollWidth <= cell.clientWidth)), 'Обрезан размер на ' + width);
+      if (width === 1440) {
+        const offsets = await sizes.getByText('Копия', { exact: true })
+          .evaluateAll(rows => rows.map(row => row.getBoundingClientRect().top));
+        assert.equal(new Set(offsets).size, 1, 'Строки замеров копии выровнены между осями');
+      }
+      await verifyLayout('different-' + scheme);
+    }
+  }
   await readReport(report);
   await matched.waitFor();
   assert.match(await dialog.innerText(), /Физическая присадка не подтверждена/);
+  assert.match(await sizes.innerText(), /0,001 мм/);
+  assert.match(await dialog.innerText(), /Выпуск в цех заблокирован/);
   assert.ok(!(await dialog.innerText()).includes(privateMessage));
   assert.equal(posts.length, 2);
   await verifyLayout('report');
+
+  jobDimensions = { ...expected, depth: 490.125 };
+  page.once('download', () => errors.push('Скачано задание с округлённым замером'));
+  await download.click();
+  await dialog.getByText(/Решение изменилось/).waitFor();
+  assert.equal(await matched.count(), 0);
+  assert.equal(await download.count(), 0);
+  jobDimensions = expected;
+  await button('Обновить').click();
+  await download.waitFor();
+  await readReport(report);
+  await matched.waitFor();
 
   // Между чтением и отзывом другой сотрудник сохранил ещё одно решение.
   const concurrent = addDecision({ ...input, comment: 'Изменено в другом окне' });
@@ -428,7 +509,7 @@ try {
   assert.equal(posts.length, 14);
   assert.equal(new Set(keys).size, posts.length - 2);
   for (const key of keys) assert.match(key, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
-  assert.equal(jobs, 1);
+  assert.equal(jobs, 2);
   assert.deepEqual(errors, []);
   console.log('Проверены редакции, черновик, эталон, задание, локальный отчёт, отзыв и восстановление ввода после сбоя.');
 } finally {

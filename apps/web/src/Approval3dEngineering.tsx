@@ -5,7 +5,8 @@ import { ApiError, errorText, unconfirmedResponse } from './api';
 import type { PhotoModel } from './approval3d-api';
 import { decisions, readJob } from './approval3d-engineering-api';
 import type { Decision, DecisionInput, Decisions } from './approval3d-engineering-api';
-import { localReport } from './approval3d-engineering-files';
+import { localReport, MissingDimensionsError } from './approval3d-engineering-files';
+import { ReportSizes } from './Approval3dEngineeringSizes';
 import type { Report } from './approval3d-engineering-files';
 import { DecisionEditor, DecisionSummary } from './Approval3dEngineeringEditor';
 import type { EditorDraft } from './Approval3dEngineeringEditor';
@@ -79,15 +80,17 @@ function LocalCheck({ current, onDownload }: { current: Decision; onDownload: ()
       if (!file.name.toLowerCase().endsWith('.json') || !file.size || file.size > 2 * 1024 ** 2) throw new Error();
       const raw = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
       setReport(localReport(raw, current));
-    } catch {
-      setFailure('Проверьте формат отчёта, редакцию, решение и хеш эталона.');
+    } catch (reason) {
+      setFailure(reason instanceof MissingDimensionsError ? reason.message :
+        'Проверьте формат отчёта, редакцию, решение, размеры и хеш эталона.');
     } finally {
       setReading(false);
     }
   }
   return <section className="engineering-local">
     <h3>Локальная сверка</h3>
-    <p>Передайте задание и обе модели локальному агенту. Скачанную копию задания нельзя отозвать.</p>
+    <p>Передайте задание, эталон и копию локальному агенту. Створки и ящики должны быть закрыты.
+      Скачанную копию задания нельзя отозвать.</p>
     <div className="engineering-actions">
       <button type="button" className="button primary" onClick={onDownload}><Download size={16} />Скачать задание</button>
       <label className="button secondary engineering-file"><FileSearch size={16} />Открыть локальный отчёт
@@ -98,19 +101,22 @@ function LocalCheck({ current, onDownload }: { current: Decision; onDownload: ()
         }} />
       </label>
     </div>
-    <p>Выберите JSON команды compare до 2 МиБ. Отчёт остаётся на устройстве.</p>
+    <p>Выберите JSON команды compare или отчёт о расхождении размеров из prepare.
+      Файл до 2 МиБ останется на устройстве.</p>
     {reading && <p role="status">Читаем отчёт…</p>}
     {failure && <p role="alert">{failure}</p>}
     {report && <div role="status">
       <strong>Локальный отчёт</strong>
-      <p>{statements[report.status]} Физическая присадка не подтверждена.</p>
+      <p><strong className={'engineering-' + report.status}>{statements[report.status]}</strong> Выпуск в цех заблокирован.</p>
+      {!report.hasNative && <p>Нет протоколов повторного открытия в БАЗИСе. Сверьте обе модели после открытия.</p>}
+      <ReportSizes sizes={report.dimensions} />
       <dl className="engineering-totals">
         <div><dt>Панелей</dt><dd>{report.panels ?? 'неизвестно'}</dd></div>
         <div><dt>Определений отверстий</dt><dd>{report.holes ?? 'неизвестно'}</dd></div>
-        <div><dt>Расхождений</dt><dd>{report.differences}</dd></div>
-        <div><dt>Пропусков</dt><dd>{report.issues}</dd></div>
+        {report.differences > 0 && <div><dt>Расхождений в файлах и снимках</dt><dd>{report.differences}</dd></div>}
+        {report.issues > 0 && <div><dt>Пропусков в файлах и снимках</dt><dd>{report.issues}</dd></div>}
       </dl>
-      <p>Происхождение данных не проверено. Решение не изменилось.</p>
+      <p>Физическая присадка не подтверждена. Происхождение данных не проверено. Решение не изменилось.</p>
       <p>SHA-256 проверяемой модели</p>
       <code>{report.candidateSha256}</code>
     </div>}
