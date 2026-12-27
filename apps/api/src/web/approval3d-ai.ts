@@ -10,7 +10,7 @@ import { parseSpec, type ApprovalSpec } from '../../../../scripts/approval3d/geo
 import { sizeLabels } from '../../../../scripts/approval3d/viewer-dimensions.mjs';
 import { WebError } from './types.js';
 import { analogs } from './approval3d-ai-analogs.js';
-import { compactInstructions, compactSpec, checkFeatures, checkSupportedShape, requestedKind } from './approval3d-ai-compact.js';
+import { compactInstructions, compactSpec, checkFeatures, checkSupportedShape, requestedKind, UnclearLayout } from './approval3d-ai-compact.js';
 import { correctionFor, normalizeObservation } from './approval3d-ai-correction.js';
 import { applyDeskMeasurements, compactDepths, explicitOverallDepth, frontPlane, measurementText } from './approval3d-ai-depth.js';
 import { changeMaterials, checkResizeMotions, exactTint, finishInstructions } from './approval3d-ai-edit.js';
@@ -19,7 +19,7 @@ import { reviseRecipe } from './approval3d-ai-revision.js';
 import { checkMeasurementText, checkRecipe, checkRevision, finishScope, resizeReference } from './approval3d-ai-preserve.js';
 import { structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
 import {
-  applyRequirements, assertRequirements, checkImportedMotions, requirementPrompt, RequirementMismatch, type ApprovalRequirements,
+  applyRequirements, assertRequirements, checkModelMotions, requirementPrompt, LayoutMismatch, RequirementMismatch, type ApprovalRequirements,
 } from './approval3d-requirements.js';
 
 type Request = {
@@ -110,8 +110,11 @@ const instructions = [
   'Пример структуры cabinets [{"id":"unit","sections":[{"rows":[{"kind":"drawer","count":2}]},{"rows":[{"kind":"door","hinge":"right","shelves":2}]}]}]. Не копируй разбивку примера.',
   'Для каждого корпуса обязательны id и sections. Укажи origin [x,y,z] и size для встроенной тумбы, иначе он займёт всё изделие. Глубина считается до наружной поверхности фасада. Плиты thickness 18, back 4, frontThickness 18, plinth 0, gap 3 по умолчанию. Материалы body, inside, front.',
   'Секции sections слева направо, в каждой rows снизу вверх. width секции и height ряда идут до осей разделителей. Пропущенные делят остаток поровну. Высоты после вычета цоколя. count повторяет ряд.',
+  'Сначала сверь каждый ряд сверху вниз. Четыре ящика рядом требуют четырёх sections, count повторяет ящики по вертикали. У пары дверей две створки. Полки внутри не относятся к открытым ячейкам.',
+  'Сверь открытые ячейки по столбцам слева направо. Для каждого столбца задай отдельную section. Например, три ячейки одна над другой в одной нише — {"kind":"open","shelves":2}.',
   'Для выдвижного ящика используй kind drawer, короб появится сам. Необязательны boxDepth, boxHeight, travel. Для створки kind door и hinge left, right или pair. Ниша open, неподвижная панель panel. Для door, open, panel укажи число полок shelves. Не заменяй подвижные фасады плитами.',
   'Для корпуса, двери или ящика handle равен none, knob, bar или {"type":"bar","width":128,"material":"steel","vertical":false}. Для фасада можно задать material, grain, radius.',
+  'Считай ручки на каждом фасаде. Для двух кнопок на одном ящике задай handle none и две явные детали в parts с role handle и общей motion ящика. Их id оканчиваются на .handle и .handle.second после id движения.',
   'Каждая деталь parts имеет id, name, material, size и одну точку min или center как [x,y,z]. Необязательны rotation [x,y,z] в радианах вокруг центра и shape box, cylinder по Y, sphere или prism. Для box скругление radius не больше половины толщины. Для prism задай простой контур outline из пар [x,z] относительно центра без повтора первой точки, точно охвати половины ширины и глубины. Толщина по Y.',
   'Для накладки на фасад укажи motion по id ряда, например unit.s1.r2. Для пары дверей добавь .left или .right. Суффикс детали фасада .face. Нумерация с 1. Свои motions содержат id, name, kind slide с delta [x,y,z] или hinge вокруг Y с pivot [x,y,z] и знаковым angle в радианах.',
   'Материалы oak, walnut, white, black, steel, glass, stone. Новые задай в materials по ключу, например {"sage":{"color":"#879988","texture":"plain","roughness":0.6}}. Фактуры wood, plain, metal, glass, stone. Волокна grain по x, y или z.',
@@ -199,11 +202,11 @@ export function checkImportedRevision(previous: unknown, next: ReturnType<typeof
   const current = previous === undefined ? undefined : checkApproval(previous);
   const text = measurementText(instruction, current?.spec.name ?? next.spec.name);
   checkMeasurementText(text, current?.scene ?? next.scene);
-  checkImportedMotions(instruction, next.scene, current?.scene);
   const measurements = applyRequirements(measuredSizes(text, current?.spec), requirements, changedRequirements,
     current?.scene, false, text);
-  if (!current) return checkFileRequirements(next, requirements, measurements);
   const updated = checkFileRequirements(next, requirements, measurements);
+  checkModelMotions(instruction, updated.scene, current?.scene);
+  if (!current) return updated;
   const structure = structuralEdit(instruction, current.scene);
   const scope = structure ? undefined : finishScope(current.scene, instruction, false, measurements.hasMeasurement);
   // При загрузке нового файла сотрудник может оставить свободную заметку.
@@ -233,7 +236,7 @@ function unavailable(error: unknown) {
 // Диагностику с идентификаторами получает модель для исправления, пользователю показываем только безопасную причину.
 function invalidModel(reason: string, singleFront: boolean, compact: boolean) {
   if (singleFront) return 'Не удалось изменить отделку одного фасада. Уточните, какой фасад выбрать.';
-  if (reason === 'features_mismatch') return 'Проверьте число и открывание ящиков и створок, наличие ручек и опор.';
+  if (reason === 'features_mismatch') return 'Проверьте число и открывание ящиков и створок, наличие ручек и опор. Сверьте распределение фасадов по рядам и число открытых ячеек.';
   if (reason === 'worktop_mismatch') return 'Форма столешницы не соответствует заданию. Уточните положение возврата.';
   if (reason === 'product_mismatch') return 'Тип изделия или состав опор не совпадает с заданием. Уточните, нужен ли стол целиком или только корпус тумбы.';
   if (reason === 'desk_measurement_conflict') return 'Размеры частей стола расходятся. Уточните размеры столешницы и тумбы в миллиметрах.';
@@ -276,7 +279,9 @@ export async function generateApproval(request: Request) {
     signal.addEventListener('abort', cancel, { once: true });
   });
   try {
-    return await Promise.race([runApproval({ ...request, signal }, deadline), stopped]);
+    const model = await Promise.race([runApproval({ ...request, signal }, deadline), stopped]);
+    assertRequirements(model.scene, request.requirements);
+    return model;
   } finally {
     clearTimeout(handle);
     signal.removeEventListener('abort', cancel);
@@ -414,6 +419,7 @@ async function runApproval({
           if (current) checkMeasurementText(measurementText(instruction, prior?.name), current.scene);
           if (requirements) assertRequirements(compile(parsed), requirements, measurements);
           const next = checkApproval(annotate(parsed, measurements, prior));
+          if (!current) checkModelMotions(instruction, next.scene);
           if (current && hasMeasurement) checkResizeMotions(current.scene, next.scene, instruction);
           if (current && fast && !targets)
             checkFeatures(next.scene, instruction.replace(/без (?:замены|изменения|перестройки|переделки|удаления) /giu, ''), current.scene);
@@ -429,11 +435,16 @@ async function runApproval({
         return true;
       } catch (error) {
         result = undefined;
-        if (error instanceof RevisionMismatch || error instanceof RequirementMismatch) mismatch = error;
+        if (error instanceof RevisionMismatch || error instanceof RequirementMismatch || error instanceof UnclearLayout) mismatch = error;
         failure = error instanceof Error && !(error instanceof SyntaxError)
           ? error.message.slice(0, 500) : 'Ожидается один корректный объект JSON.';
-        if (compact && attempt === 1 && (message.content?.length ?? 0) < 16_000)
-          correction = correctionFor(observation, failure);
+        if (compact && attempt === 1 && (message.content?.length ?? 0) < 16_000) {
+          // Только серверные замеры. Не включаем текст отклонённого ответа в системное задание.
+          correction = error instanceof LayoutMismatch ? {
+            full: true, apply: normalizeObservation,
+            prompt: 'Сверь ряды, ручки и столбцы открытых ячеек по тем же фото и обязательным параметрам. Исправь расхождения и верни полный JSON.\n' + failure,
+          } : correctionFor(observation, failure);
+        }
         return false;
       }
     };

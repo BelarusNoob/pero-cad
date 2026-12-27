@@ -1,7 +1,8 @@
 ﻿import { readFile } from 'node:fs/promises'
+import { measureLayout } from './geometry-layout.mjs'
 import { checkApproval, checkImportedRevision } from '../../apps/api/src/web/approval3d-ai.ts'
 import {
-  actualMeasurements, assertRequirements, checkRequirementText, parseRequirements, revisionChanges,
+  actualMeasurements, assertRequirements, checkRequirementText, hasLayout, parseRequirements, revisionChanges,
 } from '../../apps/api/src/web/approval3d-requirements.ts'
 
 async function readJson(path, label) {
@@ -22,13 +23,14 @@ try {
   const model = checkApproval(await readJson(file, 'spec.json'))
   result.actual = actualMeasurements(model.scene)
   const requirements = parseRequirements(await readJson(parameters, 'requirements.json'))
-  if (base) {
-    const source = checkApproval(await readJson(base, 'base-spec.json'))
+  if (hasLayout(requirements)) result.layout = measureLayout(model.scene)
+  const source = base && checkApproval(await readJson(base, 'base-spec.json'))
+  if (source) {
     result.changes = revisionChanges(source.scene, model.scene)
     checkRequirementText(instruction, requirements, source.scene)
-    checkImportedRevision(source.spec, model, instruction, undefined, undefined, 'verify')
   }
   assertRequirements(model.scene, requirements)
+  if (source) checkImportedRevision(source.spec, model, instruction, undefined, undefined, 'verify')
   result.ok = true
 } catch (error) {
   result.error = error.message

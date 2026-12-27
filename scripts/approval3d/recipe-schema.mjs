@@ -16,6 +16,7 @@ const style = {
 }
 const column = z.object({
   weight: length.default(1),
+  across: number.int().min(1).max(32).optional(),
   type: z.enum(['drawers', 'open', 'left', 'right', 'pair', 'panel']),
   count: number.int().nonnegative().max(100).optional(),
   ...style
@@ -91,6 +92,13 @@ export function parseRecipe(value) {
     throw new Error('Для орнамента требуется корпус')
   }
   if (!copies && bands.length) throw new Error('Укажите сторону тумбы для заданных секций bands')
+  // Ограничиваем ширину развёртки до копирования. У каждой секции свой вес и свои настройки.
+  for (const [i, band] of bands.entries()) {
+    if (band.columns.reduce((sum, c) => sum + (c.across ?? 1), 0) > 100) {
+      throw new Error('С учётом across в bands.' + i + '.columns допускается до 100 секций')
+    }
+    band.columns = band.columns.flatMap(({across = 1, ...column}) => Array.from({length: across}, () => ({...column})))
+  }
   // Без рамок и ручек. Полный состав проверяем ещё раз после добавления отделки и опор.
   let parts = 4 * bands.length
   let moves = 0

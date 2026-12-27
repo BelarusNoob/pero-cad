@@ -1,19 +1,22 @@
 import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
+import type { ApprovalLayout } from '../../../scripts/approval3d/geometry-layout.mjs';
 import { ApiError, json, request } from './api';
 
 export type PhotoProject = { id: string; name: string; updatedAt: string; currentId: string };
 export type PhotoRevision = { id: string; number: number; note: string; answer: string; createdAt: string; quick?: boolean };
-export type PhotoRequirements = {
+type PhotoMeasurements = {
   width?: number; depth?: number; height?: number;
   drawers?: number; doors?: number; drawerDirection?: 'front' | 'left' | 'right';
 };
+export type PhotoRequirements = PhotoMeasurements & ApprovalLayout;
 export type PhotoModel = PhotoProject & {
   revisions: PhotoRevision[];
   revision: PhotoRevision & {
     scene: ApprovalScene;
     requirements?: PhotoRequirements;
-    actual?: Required<Omit<PhotoRequirements, 'drawerDirection'>> & {
-      drawerDirection?: PhotoRequirements['drawerDirection'] | 'mixed';
+    layout?: ApprovalLayout;
+    actual?: Required<Omit<PhotoMeasurements, 'drawerDirection'>> & {
+      drawerDirection?: PhotoMeasurements['drawerDirection'] | 'mixed';
     };
     changes?: { added: number; removed: number; geometry: number; finish: number; motions: number };
   };

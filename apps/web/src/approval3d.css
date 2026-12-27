@@ -69,7 +69,11 @@
 .photo-chat { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-left: 1px solid var(--line); }
 .photo-chat-header { display: flex; align-items: center; justify-content: space-between; padding: 16px var(--gutter); }
 .photo-chat h2 { font-size: 18px; font-weight: 650; }
-.photo-parameters { display: grid; gap: 12px; font-size: 14px; }
+.photo-parameters { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; font-size: 14px; }
+.photo-parameters details { border-block: 1px solid var(--line); }
+.photo-parameters summary { cursor: pointer; font-weight: 650; padding-block: 12px; }
+.photo-parameters details > :not(summary) { margin-bottom: 10px; }
+.photo-parameters small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
 .photo-parameters p { color: var(--muted); line-height: 1.45; }
 .photo-form .photo-parameters-pending { overflow-wrap: anywhere; color: var(--text); }
 .photo-parameters-pending strong { display: block; }

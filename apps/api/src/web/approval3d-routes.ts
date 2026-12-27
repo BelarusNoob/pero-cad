@@ -4,7 +4,7 @@ import { canonicalHash } from '@bazis/contracts';
 import { checkApproval, checkFileRequirements, checkImportedRevision, generateApproval } from './approval3d-ai.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
 import {
-  assertRequirements, checkRequirementText, mergeRequirements, parseRequirements, requirementNote,
+  checkRequirementText, LayoutMismatch, mergeRequirements, parseRequirements, requirementNote,
 } from './approval3d-requirements.js';
 import type { Approval3dStore, ApprovalImage } from './approval3d-store.js';
 import type { WebOptions } from './config.js';
@@ -112,7 +112,13 @@ export function registerApproval3dRoutes(
       if (importSpec !== undefined) {
         model = checkImportedRevision(source?.spec, checkApproval(importSpec), task, requirements, changedRequirements);
       } else if (!task && source) {
-        model = { ...checkFileRequirements(checkApproval(source.spec), requirements), recipe: source.recipe };
+        try {
+          model = { ...checkFileRequirements(checkApproval(source.spec), requirements), recipe: source.recipe };
+        } catch (error) {
+          if (error instanceof LayoutMismatch)
+            throw new WebError(422, error.message + '\nУточните в чате, какие секции изменить.');
+          throw error;
+        }
       } else {
         model = await generateApproval({
           instruction: task, previous: source?.spec, signal: AbortSignal.timeout(300_000), invoke,
@@ -121,7 +127,6 @@ export function registerApproval3dRoutes(
           profile: quick === true ? { model: 'glm-5.3-flash', effort: 'low' } : undefined,
           images: images.map(({ name, mime, bytes }) => ({ name, mime, data: bytes.toString('base64') })),
         });
-        assertRequirements(model.scene, requirements);
       }
       if (await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
       return {

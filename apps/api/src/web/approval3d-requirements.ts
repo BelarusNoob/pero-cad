@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Envelope } from '../../../../packages/web-model/src/dimensions.js';
 import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
 import { overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { measureLayout, type ApprovalLayout } from '../../../../scripts/approval3d/geometry-layout.mjs';
 import { checkStatedCounts } from './approval3d-ai-compact.js';
 import { compactDepths, frontPlane, measurementText } from './approval3d-ai-depth.js';
 import { checkSceneLimits } from './approval3d-ai-limits.js';
@@ -11,30 +12,73 @@ import { WebError } from './types.js';
 
 const mm = z.number().finite().positive();
 const count = z.number().int().min(0).max(32);
+const sum = (rows: number[]) => rows.reduce((total, n) => total + n, 0);
+const rows = z.array(count.min(1)).max(32).refine(values => sum(values) <= 32);
+const quantity = z.number().int().min(0).max(1000);
+const columns = z.array(quantity.min(1)).max(100).refine(values => sum(values) <= 1000);
 const fields = z.object({
   width: mm, height: mm, depth: mm, drawers: count, doors: count,
+  drawerRows: rows, doorRows: rows, handles: quantity, openCells: quantity, openColumns: columns,
   drawerDirection: z.enum(['front', 'left', 'right']),
 }).partial().strict();
 
 export type ApprovalRequirements = z.infer<typeof fields>;
 type Direction = NonNullable<ApprovalRequirements['drawerDirection']>;
 const axes = ['width', 'height', 'depth'] as const;
+const breakdowns = [['drawerRows', 'drawers'], ['doorRows', 'doors'], ['openColumns', 'openCells']] as const;
+const layoutFields = ['drawerRows', 'doorRows', 'handles', 'openCells', 'openColumns'] as const;
 const labels = {
   width: 'Ширина', height: 'Высота', depth: 'Полная глубина', drawers: 'Число ящиков',
   doors: 'Число створок', drawerDirection: 'Выдвижение ящиков',
+  drawerRows: 'Число ящиков по рядам сверху вниз', doorRows: 'Число створок по рядам сверху вниз',
+  handles: 'Число ручек', openCells: 'Число открытых ячеек',
+  openColumns: 'Число открытых ячеек по столбцам слева направо',
 };
 const directions = { front: 'вперёд', left: 'влево', right: 'вправо', mixed: 'разные направления или наклонный ход' };
 
 export function parseRequirements(input: unknown) {
   if (input === undefined) return;
   const parsed = fields.safeParse(input);
-  if (!parsed.success) throw new WebError(400, 'Проверьте габариты, количество ящиков и створок и направление выдвижения.');
+  if (!parsed.success) {
+    const key = parsed.error.issues[0]?.path[0];
+    if (key === 'drawerRows' || key === 'doorRows')
+      throw new WebError(400, labels[key] + ' задайте целыми числами от 1 до 32 с суммой до 32. Для отсутствующих фасадов передайте пустой список.');
+    if (key === 'openColumns')
+      throw new WebError(400, 'Укажите до 100 столбцов с целым числом открытых ячеек от 1 до 1000 в каждом и суммой до 1000. Если ячеек нет, передайте пустой список.');
+    if (key === 'handles' || key === 'openCells')
+      throw new WebError(400, labels[key] + ' задайте целым числом от 0 до 1000.');
+    throw new WebError(400, 'Проверьте габариты, количество ящиков и створок и направление выдвижения.');
+  }
   return parsed.data;
+}
+
+// Не добавляем вычисленное число в сохранённую форму. Отдельно заданный итог остаётся обязательным.
+function withTotals(values: ApprovalRequirements) {
+  const result = { ...values };
+  for (const [key, total] of breakdowns) {
+    const ordered = values[key];
+    if (!ordered) continue;
+    const n = sum(ordered);
+    if (values[total] !== undefined && values[total] !== n) {
+      const source = key === 'openColumns' ? 'столбцов' : 'рядов';
+      throw new WebError(422, labels[total] + ' — задано ' + values[total] + ', по сумме ' + source + ' ' + n + '. Уточните разбивку или итог.');
+    }
+    result[total] = n;
+  }
+  return result;
+}
+
+export function hasLayout(values?: ApprovalLayout) {
+  return layoutFields.some(key => values?.[key] !== undefined);
+}
+
+function display(value: number | number[]) {
+  return Array.isArray(value) ? value.join(', ') || '0' : String(value);
 }
 
 export function mergeRequirements(previous?: ApprovalRequirements, patch?: ApprovalRequirements) {
   const values = { ...previous, ...patch };
-  if (values.drawers === 0) {
+  if (withTotals(values).drawers === 0) {
     if (patch?.drawerDirection) throw new WebError(422, 'Без ящиков нельзя задать направление выдвижения.');
     delete values.drawerDirection;
   }
@@ -57,6 +101,7 @@ export function actualMeasurements(scene: ApprovalScene) {
 }
 
 export class RequirementMismatch extends WebError {}
+export class LayoutMismatch extends RequirementMismatch {}
 
 export function assertRequirements(scene: ApprovalScene, values?: ApprovalRequirements, measurements?: Measurements) {
   if (!values) return;
@@ -77,13 +122,25 @@ export function assertRequirements(scene: ApprovalScene, values?: ApprovalRequir
     if (target !== undefined && Math.abs(target - actual[key]) > 0.001)
       errors.push(labels[key] + ' — задано ' + target + ' мм, по модели ' + Number(actual[key].toFixed(4)) + ' мм.');
   }
+  const totals = withTotals(values);
   for (const key of ['drawers', 'doors'] as const) {
-    if (values[key] !== undefined && values[key] !== actual[key])
-      errors.push(labels[key] + ' — задано ' + values[key] + ', по модели ' + actual[key] + '.');
+    if (totals[key] !== undefined && totals[key] !== actual[key])
+      errors.push(labels[key] + ' — задано ' + totals[key] + ', по модели ' + actual[key] + '.');
   }
   if (values.drawerDirection && values.drawerDirection !== actual.drawerDirection) {
     const measured = actual.drawerDirection ? directions[actual.drawerDirection] : 'нет ящиков';
     errors.push(labels.drawerDirection + ' — задано ' + directions[values.drawerDirection] + ', по модели ' + measured + '.');
+  }
+  if (hasLayout(values)) {
+    const measured = measureLayout(scene);
+    const before = errors.length;
+    for (const key of layoutFields) {
+      const target = totals[key], observed = measured[key];
+      if (target === undefined || isDeepStrictEqual(target, observed)) continue;
+      const fact = observed === undefined ? 'не удалось определить однозначно' : display(observed);
+      errors.push(labels[key] + ' — задано ' + display(target) + ', по модели ' + fact + '.');
+    }
+    if (errors.length > before) throw new LayoutMismatch(422, errors.join('\n'));
   }
   if (errors.length) throw new RequirementMismatch(422, errors.join('\n'));
 }
@@ -91,7 +148,11 @@ export function assertRequirements(scene: ApprovalScene, values?: ApprovalRequir
 export function requirementPrompt(values: ApprovalRequirements) {
   const lines = ['Обязательные параметры сотрудника. Замеры по крайним точкам закрытого изделия со всеми выступами и ручками.'];
   for (const key of axes) if (values[key] !== undefined) lines.push(labels[key] + ' ' + values[key] + ' мм.');
-  for (const key of ['drawers', 'doors'] as const) if (values[key] !== undefined) lines.push(labels[key] + ' ' + values[key] + '.');
+  const totals = withTotals(values);
+  for (const key of ['drawers', 'doors', ...layoutFields] as const) {
+    const target = totals[key];
+    if (target !== undefined) lines.push(labels[key] + ' ' + display(target) + '.');
+  }
   const way = values.drawerDirection;
   if (way) lines.push('Все ящики выдвигаются ' + directions[way] + ' по оси ' + { front: '+Z', left: '-X', right: '+X' }[way] + '.');
   return lines.join('\n');
@@ -123,7 +184,7 @@ export function requirementNote(values: ApprovalRequirements, previous: Approval
 }
 
 function conflict() {
-  return new WebError(422, 'Текст задания и заданные параметры расходятся. Уточните замеры, количество и направление открывания.');
+  return new WebError(422, 'Текст задания и заданные параметры расходятся. Уточните замеры, разбивку, количество и направление открывания.');
 }
 
 export function checkRequirementText(instruction: string, values?: ApprovalRequirements, previous?: ApprovalScene) {
@@ -141,30 +202,33 @@ export function checkRequirementText(instruction: string, values?: ApprovalRequi
         || (bodyDepth ?? 0) > values.depth || (frontDepth ?? 0) > values.depth) throw conflict();
     }
   }
-  checkTextMotions(instruction, values, previous);
+  checkTextMotions(instruction, withTotals(values), previous);
 }
 
-export function checkImportedMotions(instruction: string, scene: ApprovalScene, previous?: ApprovalScene) {
+export function checkModelMotions(instruction: string, scene: ApprovalScene, previous?: ApprovalScene) {
   const actual = actualMeasurements(scene);
-  checkTextMotions(instruction, actual, previous, true);
+  checkTextMotions(instruction, { ...actual, ...measureLayout(scene) }, previous, true);
 }
 
 function checkTextMotions(
-  instruction: string, values: Pick<ReturnType<typeof actualMeasurements>, 'drawerDirection'> & Pick<ApprovalRequirements, 'doors' | 'drawers'>,
-  previous?: ApprovalScene, imported = false,
+  instruction: string, values: Pick<ReturnType<typeof actualMeasurements>, 'drawerDirection'> &
+    Pick<ApprovalRequirements, 'doors' | 'drawers'> & ApprovalLayout,
+  previous?: ApprovalScene, measured = false,
 ) {
-  const mismatch = () => imported
-    ? new WebError(422, 'Проверьте число и открывание ящиков и створок. По модели ящиков ' + values.drawers
-      + ', створок ' + values.doors + (values.drawerDirection ? ', выдвижение ' + directions[values.drawerDirection] : '') + '.')
+  const mismatch = () => measured
+    ? new RequirementMismatch(422, 'Проверьте число и открывание ящиков и створок. По модели ящиков ' + values.drawers
+      + ', створок ' + values.doors + (values.drawerDirection ? ', выдвижение ' + directions[values.drawerDirection] : '') + '. '
+      + layoutFields.flatMap(key => values[key] === undefined ? [] : [labels[key] + ' ' + display(values[key]) + '.']).join(' '))
     : conflict();
   try {
-    checkStatedCounts(instruction, values, previous);
+    checkStatedCounts(instruction, values, previous, measured);
   } catch (error) {
     if (error instanceof Error && error.message === 'features_mismatch') throw mismatch();
     throw error;
   }
-  if (!imported && !values.drawerDirection) return;
-  for (const phrase of instruction.toLowerCase().replaceAll('ё', 'е').split(/[;,.!\n]|\s+и\s+/u)) {
+  if (!measured && !values.drawerDirection) return;
+  const openingText = instruction.toLowerCase().replaceAll('ё', 'е').replace(/по\s+рядам\s+сверху\s+вниз/gu, '');
+  for (const phrase of openingText.split(/[;,.!\n]|\s+и\s+/u)) {
     // В «перенеси тумбу с ящиками налево» названо положение тумбы, а не вектор хода.
     const opening = /выдви(?:жени|г|н)|выезж|вые[дх]|ящи[кч]\p{L}*[^,]*откры|откры\p{L}*\s+ящи[кч]|^\s*ящики\s+/u;
     if (!opening.test(phrase) || phrase.includes('?')) continue;

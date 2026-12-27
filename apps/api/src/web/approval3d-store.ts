@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { measureLayout } from '../../../../scripts/approval3d/geometry-layout.mjs';
 import { actualMeasurements, revisionChanges, type ApprovalRequirements } from './approval3d-requirements.js';
 import { WebError } from './types.js';
 
@@ -42,7 +43,7 @@ export class Approval3dStore {
     const revisions = rows.map(({ revisionId, number, note, answer, createdAt, quick }) =>
       ({ id: revisionId, number, note, answer, createdAt, ...(quick && { quick }) }));
     const revision = {
-      ...revisions[selected], scene, actual: actualMeasurements(scene),
+      ...revisions[selected], scene, actual: actualMeasurements(scene), layout: measureLayout(scene),
       ...(requirements && { requirements }), ...(baseScene && { changes: revisionChanges(baseScene, scene) }),
     };
     return { id, name, updatedAt, currentId, revisions, revision };

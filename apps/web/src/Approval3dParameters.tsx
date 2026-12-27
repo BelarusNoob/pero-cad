@@ -8,6 +8,27 @@ const fields = [
   ['width', 'Ширина'], ['depth', 'Глубина с ручками'], ['height', 'Высота'],
   ['drawers', 'Число ящиков'], ['doors', 'Число створок'],
 ] as const;
+const layoutFields = [
+  ['drawerRows', 'Ящики по рядам'], ['doorRows', 'Створки по рядам'],
+  ['handles', 'Ручки'], ['openCells', 'Открытые ячейки'], ['openColumns', 'Ячейки по столбцам'],
+] as const;
+const groups = {
+  drawerRows: { count: 'drawers', order: 'сверху вниз', by: 'по рядам' },
+  doorRows: { count: 'doors', order: 'сверху вниз', by: 'по рядам' },
+  openColumns: { count: 'openCells', order: 'слева направо', by: 'по столбцам' },
+} as const;
+const isSeries = (key: string): key is keyof typeof groups => Object.hasOwn(groups, key);
+const showLayout = (value?: number[] | number) => Array.isArray(value) ? value.join(', ') || '0' : value?.toString();
+const total = (rows: number[]) => rows.reduce((sum, n) => sum + n, 0);
+
+function parseSeries(key: keyof typeof groups, raw: string) {
+  if (raw === '0') return [];
+  if (!/^\d+(?:(?:\s*,\s*|\s+)\d+)*$/.test(raw)) return;
+  const counts = raw.split(/[\s,]+/).map(Number);
+  if (counts.length > 100 || counts.some(n => n <= 0)) return;
+  if (total(counts) <= (key === 'openColumns' ? 1000 : 32)) return counts;
+}
+
 const directions = { front: 'К зрителю', left: 'Влево', right: 'Вправо' };
 const dimension = (key: string) => key !== 'drawers' && key !== 'doors';
 const format = (n: number) => String(n).replace('.', ',');
@@ -18,6 +39,12 @@ export function changedParameters(value: PhotoRequirements, saved?: PhotoRequire
     ? [`${label} ${describe(key, value[key])}`] : []);
   if (value.drawerDirection && value.drawerDirection !== saved?.drawerDirection) {
     changes.push('Выдвижение ' + directions[value.drawerDirection].toLowerCase());
+  }
+  for (const [key, label] of layoutFields) {
+    const text = showLayout(value[key]);
+    if (text && text !== showLayout(saved?.[key])) {
+      changes.push(label + (isSeries(key) ? ' ' + groups[key].order : '') + ' ' + text);
+    }
   }
   return changes.join('. ');
 }
@@ -30,8 +57,19 @@ type Props = {
 };
 
 function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
-  const { actual, requirements, changes } = revision;
+  const { actual, requirements, changes, layout } = revision;
   const direction = actual?.drawerDirection;
+  const visibleLayout = layoutFields.filter(([key]) => key === 'openColumns'
+    ? layout?.openColumns != null || requirements?.openColumns != null : layout != null);
+  function requested(key: typeof fields[number][0] | typeof layoutFields[number][0]) {
+    if (key === 'openCells' && requirements?.openColumns && requirements.openCells == null) {
+      return <>{total(requirements.openColumns)}<small>по столбцам</small></>;
+    }
+    if (isSeries(key) || key === 'handles' || key === 'openCells') return showLayout(requirements?.[key]) ?? 'Не задано';
+    const rows = key === 'drawers' ? requirements?.drawerRows : key === 'doors' ? requirements?.doorRows : undefined;
+    if (rows && requirements?.[key] == null) return <>{total(rows)}<small>по рядам</small></>;
+    return describe(key, requirements?.[key]);
+  }
   return <>
     <h3>Редакция {revision.number}</h3>
     {actual ? <table>
@@ -39,7 +77,7 @@ function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
       <tbody>
         {fields.map(([key, label]) => <tr key={key}>
           <th scope="row">{label}</th>
-          <td>{describe(key, requirements?.[key])}</td>
+          <td>{requested(key)}</td>
           <td>{describe(key, actual[key])}</td>
         </tr>)}
         <tr>
@@ -47,8 +85,15 @@ function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
           <td>{requirements?.drawerDirection ? directions[requirements.drawerDirection] : 'Не задано'}</td>
           <td>{direction === 'mixed' ? 'Разные' : direction ? directions[direction] : actual.drawers ? 'Неизвестно' : 'Нет ящиков'}</td>
         </tr>
+        {visibleLayout.map(([key, label]) => <tr key={key}>
+          <th scope="row">{label}{isSeries(key) && <small>{groups[key].order}</small>}</th>
+          <td>{requested(key)}</td>
+          <td>{showLayout(layout?.[key]) ?? 'Неясно'}</td>
+        </tr>)}
       </tbody>
     </table> : <p>Для этой редакции нет расчёта параметров.</p>}
+    {visibleLayout.some(([key]) => layout?.[key] == null) &&
+      <p>«Неясно» означает, что по модели нельзя однозначно определить значение. Сверьте его с фото.</p>}
     {changes && <section>
       <h3>Что изменилось в этой редакции</h3>
       <dl>
@@ -65,7 +110,9 @@ function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
 
 function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disabled'> & { onClose: () => void }) {
   const [error, setError] = useState<{ key: string; message: string }>();
-  const [noDrawers, setNoDrawers] = useState(value.drawers === 0);
+  const [zeroDrawers, setZeroDrawers] = useState(value.drawers === 0);
+  const [series, setSeries] = useState({ drawerRows: value.drawerRows, doorRows: value.doorRows, openColumns: value.openColumns });
+  const noDrawers = zeroDrawers || series.drawerRows?.length === 0;
   const saved = revision?.requirements;
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -74,7 +121,10 @@ function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disabled'> &
     const next: PhotoRequirements = {};
     function invalid(key: string, message: string) {
       setError({ key, message });
-      form.querySelector<HTMLElement>(`[name="${key}"]`)?.focus();
+      const input = form.querySelector<HTMLElement>(`[name="${key}"]`);
+      input?.closest('details')?.setAttribute('open', '');
+      input?.focus({ preventScroll: true });
+      requestAnimationFrame(() => input?.closest('label')?.scrollIntoView({ block: 'center' }));
     }
     for (const [key, label] of fields) {
       const raw = String(data.get(key) ?? '').trim();
@@ -91,6 +141,28 @@ function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disabled'> &
       }
       next[key] = n;
     }
+    for (const [key] of layoutFields) {
+      const raw = String(data.get(key) ?? '').trim();
+      if (!raw) {
+        const previous = showLayout(saved?.[key]);
+        if (previous) return invalid(key, `Укажите новое значение или верните прежнее (${previous}).`);
+        continue;
+      }
+      if (isSeries(key)) {
+        const parts = parseSeries(key, raw);
+        if (!parts) return invalid(key, key === 'openColumns'
+          ? 'Введите до 100 целых положительных чисел с суммой до 1000 или один 0.'
+          : 'Введите целые числа от 1 до 32 с суммой до 32 или один 0.');
+        const count = next[groups[key].count];
+        if (count != null && total(parts) !== count) {
+          return invalid(key, `Сумма ${groups[key].by} равна ${total(parts)}, а указано ${count}. Исправьте разбивку или общее число.`);
+        }
+        next[key] = parts;
+      } else {
+        if (!/^\d+$/.test(raw) || Number(raw) > 1000) return invalid(key, 'Введите целое число от 0 до 1000.');
+        next[key] = Number(raw);
+      }
+    }
     const direction = data.get('drawerDirection');
     if (direction === 'front' || direction === 'left' || direction === 'right') next.drawerDirection = direction;
     onApply(next);
@@ -104,7 +176,7 @@ function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disabled'> &
       {label}{dimension(key) && ', мм'}
       <input name={key} inputMode={dimension(key) ? 'decimal' : 'numeric'} autoFocus={key === 'width'}
         defaultValue={value[key] == null ? '' : format(value[key])}
-        onChange={key === 'drawers' ? event => setNoDrawers(/^0+$/.test(event.target.value.trim())) : undefined}
+        onChange={key === 'drawers' ? event => setZeroDrawers(/^0+$/.test(event.target.value.trim())) : undefined}
         aria-invalid={error?.key === key} aria-describedby={error?.key === key ? 'parameter-error' : undefined} />
       {error?.key === key && <span id="parameter-error" role="alert">{error.message}</span>}
     </label>)}
@@ -116,6 +188,24 @@ function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disabled'> &
     </label>
     <p>{noDrawers ? 'При нуле ящиков направление не сохраняется.'
       : 'Для обычной тумбы выберите «К зрителю». Для боковой тумбы стола укажите направление вдоль стола с места сидящего.'}</p>
+    <details open={layoutFields.some(([key]) => value[key] != null)}>
+      <summary>Ряды, ручки и ячейки</summary>
+      <p id="rows-hint">Перечислите ряды сверху вниз через пробел или запятую. Если сверху три ящика, а снизу два, введите <strong>3&nbsp;2</strong>.</p>
+      <p id="columns-hint">Укажите число ячеек в каждом открытом столбце слева направо. Закрытые секции пропустите. Если ячеек нет, введите 0.</p>
+      {layoutFields.map(([key, label]) => {
+        const parts = isSeries(key) ? series[key] : undefined;
+        const hint = key === 'openColumns' ? 'columns-hint' : isSeries(key) ? 'rows-hint' : undefined;
+        return <label key={key}>
+          <span>{label}{parts && <small>Всего {total(parts)}</small>}</span>
+          <input name={key} aria-label={label} inputMode={isSeries(key) ? 'text' : 'numeric'}
+            defaultValue={showLayout(value[key]) ?? ''}
+            onChange={isSeries(key) ? event => setSeries({ ...series, [key]: parseSeries(key, event.target.value.trim()) }) : undefined}
+            aria-invalid={error?.key === key}
+            aria-describedby={error?.key === key ? 'parameter-error' : hint} />
+          {error?.key === key && <span id="parameter-error" role="alert">{error.message}</span>}
+        </label>;
+      })}
+    </details>
     <div className="photo-parameters-actions">
       <button type="button" className="button secondary" onClick={onClose}>Отмена</button>
       <button type="submit" className="button primary">Применить</button>
