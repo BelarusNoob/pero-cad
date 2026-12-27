@@ -157,6 +157,14 @@
   .photo-model .p3d h1 { font-size: 22px; }
   .photo-model .p3d header { gap: 4px; padding-inline: 12px; }
 }
+@container viewer (width < 700px) and (height >= 520px) {
+  .photo-model .p3d header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; row-gap: 0; }
+  .photo-model .p3d header > div, .photo-model .p3d-summary { display: contents; }
+  .photo-model .p3d-summary span { grid-area: 1 / 1; }
+  .photo-model .p3d [data-tool=draft] { grid-area: 1 / 2; }
+  .photo-model .p3d h1, .photo-model .p3d header p { grid-column: 1 / -1; }
+  .photo-model .p3d h1 { margin-top: 6px; }
+}
 @media (max-height: 480px) {
   .photo-bar { padding-block: 4px; }
   .photo-bar button, .photo-bar select { min-height: 34px; }

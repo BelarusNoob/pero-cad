@@ -45,7 +45,9 @@ export function renderViewer(scene, element, { guest = false } = {}) {
   // Только постоянная разметка. Любые пользовательские значения назначаются через textContent.
   root.innerHTML = `
     <header>
-      <div><strong>PERO</strong><h1></h1><p></p></div>
+      <div><strong>PERO</strong><h1></h1>
+        <div class="p3d-summary"><span>Эскиз для согласования</span><p></p></div>
+      </div>
       ${button('draft', 'Черновик')}
     </header>
     <div class="p3d-stage">
@@ -65,7 +67,8 @@ export function renderViewer(scene, element, { guest = false } = {}) {
     </footer>
     <dialog aria-label="Черновик модели">
       ${button('close', 'Закрыть', true)}
-      <h2>Черновик</h2><p>Модель для согласования внешнего вида и габаритов.</p>
+      <h2>Черновик</h2><p>Эскиз показывает внешний вид и габариты изделия.</p>
+      <p>Перед изготовлением отдельно проверьте конструкцию, детали и фурнитуру.</p>
     </dialog>`;
   element.replaceChildren(root);
   const get = selector => root.querySelector(selector);

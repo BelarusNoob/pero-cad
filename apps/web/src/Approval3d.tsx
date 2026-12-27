@@ -180,7 +180,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
           {!project && <div className="photo-guide">
             <h3>Какой предмет смоделировать?</h3>
             <p>Если в кадре несколько предметов, укажите нужный. Добавьте известные размеры в миллиметрах.</p>
-            <p>Без замеров я оценю пропорции по фото, покажу черновик и предложу наполнение.</p>
+            <p>По фото я подготовлю эскиз для согласования. Без замеров размеры будут примерными.</p>
           </div>}
           {project?.revisions.filter(item => item.number <= project.revision.number).map(item =>
             <article key={item.id} className="photo-turn">
@@ -192,7 +192,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
             {busy ? 'Строим 3D-модель…' : 'Загрузка…'}</p>}
         </div>
         {!spec && <Switch className="photo-quick" label={quickLabel} aria-label={quickLabel} labelPosition="left"
-          description={quick ? 'GLM-5.3-Flash. Проверьте форму, фасады и ручки.' : undefined}
+          description={quick ? 'GLM-5.3-Flash. Сверьте конструкцию и размеры с исходником.' : undefined}
           checked={quick} disabled={pending} onChange={event => setQuick(event.currentTarget.checked)} />}
         <form className="photo-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
           {project && project.currentId !== project.revision.id && <p>Правка создаст новую редакцию на основе выбранной.</p>}

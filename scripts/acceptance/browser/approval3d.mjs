@@ -14,7 +14,7 @@ if (output) await mkdir(output, { recursive: true });
 
 const question = 'Подтвердите глубину 460 мм и три ящика справа.';
 const spec = {
-  name: 'Комод с дубовыми фасадами', size: [1200, 780, 460],
+  name: 'Комод с дубовыми фасадами, тремя ящиками и распашной дверцей для гостиной', size: [1200, 780, 460],
   dimensionSources: { width: 'confirmed', depth: 'assumed', height: 'assumed' },
   materials: { oak: { color: '#b98352', texture: 'wood' }, moss: { color: '#536955', texture: 'plain' } },
   cabinets: [{ id: 'cab', body: 'oak', front: 'oak', plinth: 80, handle: 'bar',
@@ -94,6 +94,13 @@ try {
     throw error;
   });
   assert.equal(submissions.length, 1);
+  assert.ok(await page.getByText('Эскиз для согласования', { exact: true }).isVisible(),
+    'Назначение модели видно сотруднику без открытия дополнительных окон');
+  await button('Черновик').click();
+  await page.getByRole('dialog', { name: 'Черновик модели' })
+    .getByText('Перед изготовлением отдельно проверьте конструкцию, детали и фурнитуру.').waitFor();
+  await shot('draft');
+  await page.keyboard.press('Escape');
   assert.match(submissions[0].key, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
   assert.equal(submissions[0].instruction, first.note);
   assert.ok(!Object.hasOwn(submissions[0], 'quick'), 'Обычное задание сохраняет прежний формат');
@@ -108,7 +115,7 @@ try {
   await quick.focus();
   await page.keyboard.press('Space');
   assert.ok(await quick.isChecked());
-  await page.getByText('GLM-5.3-Flash. Проверьте форму, фасады и ручки.').waitFor();
+  await page.getByText('GLM-5.3-Flash. Сверьте конструкцию и размеры с исходником.').waitFor();
   await shot('quick-desktop');
   await button('Отправить').click();
   await page.getByText(second.answer).waitFor();
@@ -128,6 +135,8 @@ try {
   await page.getByText(/^1300 × ≈490 × ≈780 мм/).waitFor();
   assert.ok(await quick.isChecked(), 'При открытии из истории восстанавливается режим текущей редакции');
   const canvas = page.getByLabel('Трёхмерная модель');
+  await button('Размеры').click();
+  await page.getByText('Ширина 1300 мм').waitFor();
   for (const [width, height] of [[390, 844], [320, 844], [844, 390], [1440, 900]]) {
     await page.setViewportSize({ width, height });
     await canvas.waitFor();
@@ -135,6 +144,17 @@ try {
     assert.ok((await canvas.boundingBox()).width >= width * 0.64);
     assert.ok((await canvas.boundingBox()).height >= height * 0.36);
     assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+    const heading = page.getByRole('heading', { name: spec.name, exact: true });
+    assert.ok(await heading.evaluate(node => node.scrollHeight <= node.clientHeight + 1), 'Заголовок обрезан на ' + width);
+    const scope = await page.getByText('Эскиз для согласования', { exact: true }).boundingBox();
+    assert.ok(scope.y + scope.height <= (await canvas.boundingBox()).y + 1);
+    const sizes = await page.getByLabel('Габариты').locator('text').evaluateAll(nodes =>
+      nodes.map(node => node.getBoundingClientRect().toJSON()));
+    assert.equal(sizes.length, 3);
+    for (const [i, a] of sizes.entries()) for (const b of sizes.slice(i + 1)) {
+      assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top,
+        'Подписи размеров перекрываются на ' + width);
+    }
     await shot('model-' + width);
     if (width <= 844) {
       await button('Чат').click();

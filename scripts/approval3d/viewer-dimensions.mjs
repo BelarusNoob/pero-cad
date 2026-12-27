@@ -58,7 +58,7 @@ export function drawDimensions(svg, camera, labels, width, height) {
   });
   const narrow = width < 600;
   let hidden = 0;
-  labels.forEach(({ label }, axis) => {
+  const layout = labels.map(({ label }, axis) => {
     const bit = 1 << axis;
     const edge = corners[bit].clone().sub(corners[0]);
     const length = edge.length();
@@ -66,8 +66,7 @@ export function drawDimensions(svg, camera, labels, width, height) {
     if (length < 14) {
       // В боковой проекции верхняя строка занята размером глубины.
       const y = axis === 0 && length < 1e-6 ? height - 17 : 17 + hidden++ * 18;
-      add('text', { x: width / 2, y }).textContent = label;
-      return;
+      return { label, y };
     }
     const tangent = edge.clone().normalize();
     if (tangent.x < -0.001) tangent.negate();
@@ -83,6 +82,25 @@ export function drawDimensions(svg, camera, labels, width, height) {
     const insetY = Math.min(height / 2, Math.abs(tangent.y) * label.length * (narrow ? 3 : 3.8) + 10);
     mid.x = Math.min(width - insetX, Math.max(insetX, mid.x));
     mid.y = Math.min(height - insetY, Math.max(insetY, mid.y));
+    return { label, a, b, tangent, normal, center, mid, insetX, insetY, preferred };
+  });
+  // На низком холсте длинная подпись глубины может пересечь высоту.
+  // Используем свободное место слева и переносим подпись вместе с её размерной линией.
+  const vertical = layout[1];
+  if (width > height && vertical.mid && vertical.normal.x < -0.999) {
+    for (const other of [layout[0], layout[2]]) {
+      if (!other.mid || Math.abs(vertical.mid.y - other.mid.y) >= vertical.insetY + other.insetY ||
+        Math.abs(vertical.mid.x - other.mid.x) >= vertical.insetX + other.insetX) continue;
+      const left = Math.max(vertical.insetX, other.mid.x - other.insetX - vertical.insetX - 12);
+      vertical.preferred += vertical.mid.x - left;
+      vertical.mid.x = left;
+    }
+  }
+  for (const { label, a, b, tangent, normal, center, mid, preferred, y } of layout) {
+    if (!mid) {
+      add('text', { x: width / 2, y }).textContent = label;
+      continue;
+    }
     // У края экрана длинная подпись смещается внутрь. Оставляем место и для самой линии.
     const room = mid.clone().sub(center).dot(normal);
     const offset = Math.max(9, Math.min(preferred, room - 12));
@@ -95,5 +113,5 @@ export function drawDimensions(svg, camera, labels, width, height) {
     }
     const angle = Math.atan2(tangent.y, tangent.x) * 180 / Math.PI;
     add('text', { transform: `translate(${mid.x} ${mid.y}) rotate(${angle})` }).textContent = label;
-  });
+  }
 }
