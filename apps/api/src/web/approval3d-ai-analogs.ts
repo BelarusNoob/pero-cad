@@ -33,13 +33,26 @@ function summary({ family, width, height, depth, boxes, coverage }: Construction
 export async function analogs(input: {
   instruction: string; sizes: Envelope; previous?: ApprovalSpec;
   invoke: typeof callModel; session: string; signal: AbortSignal; deadline: number;
-  content: unknown[]; withImages: boolean;
+  content: unknown[]; withImages: boolean; compact?: boolean;
 }) {
   if (!process.env.PERO_CONSTRUCTION_INDEX) return;
   const cards = await constructionIndex().catch(() => []);
   if (!cards.length) return;
   const { previous, instruction, content, signal, session, deadline } = input;
   let family = familyOf(instruction) ?? familyOf(previous?.name ?? '');
+  if (input.compact) {
+    // Без отдельного распознавания фото даём по одной короткой подсказке для возможной категории.
+    const groups = new Set(family ? [family] : ['Стол', 'Комод', 'Шкаф', 'Тумба', 'Стеллаж', 'Пенал', 'Консоль']);
+    const options = cards.filter(c => c.completed && groups.has(c.family));
+    const examples = [];
+    for (const card of searchConstructions(options, input.sizes)) {
+      if (!groups.delete(card.family)) continue;
+      const { family, size, parts } = summary(card);
+      examples.push({ family, size, parts: parts.slice(0, 4).map(p => [p.role, p.count, p.thickness]) });
+      if (!groups.size) break;
+    }
+    return examples.length ? { examples } : undefined;
+  }
   let seen: z.infer<typeof observation> | undefined;
   if (!family && !previous && input.withImages) {
     const message = await input.invoke({

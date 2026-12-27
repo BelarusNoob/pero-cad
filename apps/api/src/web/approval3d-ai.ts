@@ -10,6 +10,8 @@ import { parseSpec, type ApprovalSpec } from '../../../../scripts/approval3d/geo
 import { sizeLabels } from '../../../../scripts/approval3d/viewer-dimensions.mjs';
 import { WebError } from './types.js';
 import { analogs } from './approval3d-ai-analogs.js';
+import { compactInstructions, compactSpec, checkFeatures } from './approval3d-ai-compact.js';
+import { compactDepths, frontPlane } from './approval3d-ai-depth.js';
 import { changeMaterials, checkResizeMotions, exactTint, finishInstructions, finishTargets, recolorOnly } from './approval3d-ai-edit.js';
 import { checkImportLimits, checkSceneLimits, maxSpecBytes } from './approval3d-ai-limits.js';
 
@@ -22,20 +24,25 @@ type Request = {
   profile?: CadProfile;
 };
 
-// Движок хранит габарит до фасадов. Отдельный замер по ручкам относится к редакции на сайте.
-type WebApprovalSpec = ApprovalSpec & { confirmedOverallDepth?: number };
+// Размер сцены исключает ручки. Край крышки может выступать за плоскость фасадов.
+type WebApprovalSpec = ApprovalSpec & { confirmedOverallDepth?: number; confirmedFrontDepth?: number };
 const formatMm = (value: number) => String(Math.round(value * 100) / 100).replace('.', ',') + ' мм';
 
 export function checkApproval(input: unknown) {
   checkImportLimits(input);
   try {
-    const { confirmedOverallDepth, ...data } = input as Record<string, unknown>;
+    const { confirmedOverallDepth, confirmedFrontDepth, ...data } = input as Record<string, unknown>;
     const spec: WebApprovalSpec = parseSpec(data);
     const scene = compile(spec);
     checkSceneLimits(scene);
     const report = inspect(scene);
     if (!report.ok) throw new Error(report.errors.slice(0, 3).join('\n'));
     const body = report.bodySize![2], overall = report.overallSize![2];
+    if (confirmedFrontDepth !== undefined) {
+      if (typeof confirmedFrontDepth !== 'number' || Math.abs(confirmedFrontDepth - frontPlane(scene)) > 0.01)
+        throw new Error('Глубина до фасада расходится с замером. Уточните плоскость измерения.');
+      spec.confirmedFrontDepth = confirmedFrontDepth;
+    }
     if (confirmedOverallDepth !== undefined) {
       if (typeof confirmedOverallDepth !== 'number' || Math.abs(confirmedOverallDepth - overall) > 0.01
           || Math.abs(scene.size[2] - body) > 0.01)
@@ -47,6 +54,7 @@ export function checkApproval(input: unknown) {
     const dimensions = [0, 2, 1].map(i => labels[i].value).join(' × ') + ' мм (Ш × Г × В).';
     const answer = [
       (draft ? 'Черновик' : 'Модель') + ' для согласования. ' + dimensions,
+      ...(spec.confirmedFrontDepth === undefined ? [] : ['Глубина до фасадов ' + formatMm(spec.confirmedFrontDepth) + '.']),
       ...(overall > body + 0.01 ? ['Глубина без ручек ' + formatMm(body) + ', с ручками ' + formatMm(overall) + '.'] : []),
       ...scene.assumptions, ...report.warnings.slice(0, 3), ...scene.questions,
     ].join('\n');
@@ -83,35 +91,51 @@ const instructions = [
 const axes = ['width', 'height', 'depth'] as const;
 const captions = { width: 'ширина', height: 'высота', depth: 'глубина' };
 
-function measuredSizes(instruction: string, previous?: WebApprovalSpec) {
+function measuredSizes(instruction: string, previous?: WebApprovalSpec, fast = false) {
   const sizes = userEnvelope(instruction);
-  const hasMeasurement = Object.keys(sizes).length > 0;
-  const withHandles = statedCaseworkDepthDatum(instruction) === 'including-hardware';
-  const overallDepth = sizes.depth === undefined ? previous?.confirmedOverallDepth : withHandles ? sizes.depth : undefined;
-  if (withHandles) delete sizes.depth;
+  const depths = fast ? compactDepths(instruction, sizes.depth) : {};
+  const newDepth = Object.keys(depths).length > 0;
+  const hasMeasurement = newDepth || Object.keys(sizes).length > 0;
+  let overallDepth = previous?.confirmedOverallDepth;
+  let frontDepth = previous?.confirmedFrontDepth;
+  if (newDepth) {
+    overallDepth = depths.overallDepth;
+    frontDepth = depths.frontDepth;
+    if (depths.bodyDepth !== undefined) sizes.depth = depths.bodyDepth;
+    else delete sizes.depth;
+  } else if (sizes.depth !== undefined) {
+    frontDepth = undefined;
+    const withHandles = statedCaseworkDepthDatum(instruction) === 'including-hardware';
+    overallDepth = withHandles ? sizes.depth : undefined;
+    if (withHandles) delete sizes.depth;
+  }
   axes.forEach((axis, i) => {
+    if (axis === 'depth' && newDepth) return;
     if (previous?.dimensionSources?.[axis] === 'confirmed') sizes[axis] ??= previous.size[i];
   });
-  return { sizes, overallDepth, hasMeasurement };
+  return { sizes, overallDepth, frontDepth, hasMeasurement };
 }
 
-function annotate(spec: ApprovalSpec, { sizes, overallDepth }: ReturnType<typeof measuredSizes>, previous?: ApprovalSpec) {
+function annotate(spec: WebApprovalSpec, { sizes, overallDepth, frontDepth }: ReturnType<typeof measuredSizes>, previous?: ApprovalSpec) {
   const missing: string[] = [];
   spec.dimensionSources ??= {};
   axes.forEach((axis, i) => {
     const mm = sizes[axis];
     if (mm !== undefined && Math.abs(spec.size[i] - mm) > 0.001)
       throw new WebError(422, 'Подтверждена ' + captions[axis] + ' ' + mm + ' мм. Исправьте габарит и зависимые детали.');
-    const calculated = (axis === 'depth' && overallDepth !== undefined)
+    const calculated = (axis === 'depth' && (overallDepth !== undefined || frontDepth !== undefined))
       || (previous?.size[i] === spec.size[i] && previous.dimensionSources?.[axis] === 'calculated');
-    spec.dimensionSources![axis] = mm !== undefined ? 'confirmed' : calculated ? 'calculated' : 'assumed';
+    const measured = mm !== undefined || (axis === 'depth' && frontDepth === spec.size[i]);
+    spec.dimensionSources![axis] = measured ? 'confirmed' : calculated ? 'calculated' : 'assumed';
     if (spec.dimensionSources![axis] === 'assumed') missing.push(captions[axis]);
   });
   if (missing.length) {
     if (!spec.assumptions?.length) spec.assumptions = ['По внешнему виду оценены размеры (' + missing.join(', ') + ') и наполнение.'];
     if (!spec.questions?.length) spec.questions = ['Верны ли предложенные размеры (' + missing.join(', ') + ') и внутреннее наполнение?'];
   }
-  return overallDepth === undefined ? spec : { ...spec, confirmedOverallDepth: overallDepth };
+  if (frontDepth !== undefined) spec.confirmedFrontDepth = frontDepth;
+  if (overallDepth !== undefined) spec.confirmedOverallDepth = overallDepth;
+  return spec;
 }
 
 function unavailable(error: unknown) {
@@ -131,23 +155,49 @@ function unavailable(error: unknown) {
 }
 
 // Диагностику с идентификаторами получает модель для исправления, пользователю показываем только безопасную причину.
-function invalidModel(reason: string, singleFront: boolean) {
+function invalidModel(reason: string, singleFront: boolean, compact: boolean) {
   if (singleFront) return 'Не удалось изменить отделку одного фасада. Уточните, какой фасад выбрать.';
+  if (compact && reason === 'features_mismatch') return 'Проверьте число и открывание ящиков и створок, наличие ручек и опор.';
+  if (compact && /глубин|фасад.*замер/iu.test(reason)) return 'Уточните глубину до фасадов и полную глубину с ручками. Замеры расходятся с моделью.';
   if (/движения исходной модели/iu.test(reason)) return 'При изменении габаритов не удалось сохранить открывание ящиков и створок.';
   if (/пересечен/iu.test(reason)) return 'В модели остались пересечения деталей. Проверьте размеры и расположение фасадов.';
   if (/габарит|сумму размер|подтвержден/iu.test(reason)) return 'ИИ не смог соблюсти габариты изделия. Уточните, между какими точками задан размер.';
   if (/лимит|превышает|допускается до|512 КиБ/iu.test(reason)) return 'Ответ ИИ превышает лимит размера или сложности модели.';
   if (/материал/iu.test(reason)) return 'Не удалось назначить материал. Уточните деталь и желаемую отделку.';
   if (/JSON|команд/iu.test(reason)) return 'ИИ не вернул данные 3D-модели в формате JSON. Повторите попытку.';
+  if (compact) return 'Описание по фото не прошло проверку 3D-модели. Уточните форму и размеры.';
   return 'Данные изделия не прошли проверку 3D-модели за три попытки. Уточните форму и размеры.';
 }
 
-export async function generateApproval({ instruction, images, signal, invoke: provider = callModel, previous, profile }: Request) {
-  const deadline = Date.now() + 300_000;
+function cancellation(signal: AbortSignal, deadline: number) {
+  const timeout = Date.now() >= deadline || signal.reason?.name === 'TimeoutError';
+  return new WebError(503, timeout ? 'Время ожидания ответа ИИ истекло.' : 'Построение модели отменено.');
+}
+
+// Провайдер может не отреагировать на отмену чтения потока. Независимо закрываем ожидание самого запроса.
+export async function generateApproval(request: Request) {
+  const duration = 300_000;
+  const deadline = Date.now() + duration;
+  const timer = new AbortController();
+  const signal = AbortSignal.any([request.signal, timer.signal]);
+  if (signal.aborted) throw cancellation(signal, deadline);
+  const handle = setTimeout(() => timer.abort(new DOMException('Таймаут', 'TimeoutError')), duration);
+  let cancel!: () => void;
+  const stopped = new Promise<never>((_, reject) => {
+    cancel = () => reject(cancellation(signal, deadline));
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+  try {
+    return await Promise.race([runApproval({ ...request, signal }, deadline), stopped]);
+  } finally {
+    clearTimeout(handle);
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+async function runApproval({ instruction, images, signal, invoke: provider = callModel, previous, profile }: Request, deadline: number) {
   const assertActive = () => {
-    if (Date.now() >= deadline || (signal.aborted && signal.reason?.name === 'TimeoutError'))
-      throw new WebError(503, 'Время ожидания ответа ИИ истекло.');
-    if (signal.aborted) throw new WebError(503, 'Построение модели отменено.');
+    if (signal.aborted || Date.now() >= deadline) throw cancellation(signal, deadline);
   };
   assertActive();
   const goProfile = parseCadProfile(profile);
@@ -164,17 +214,36 @@ export async function generateApproval({ instruction, images, signal, invoke: pr
   };
   const current = previous == null ? undefined : checkApproval(previous);
   const prior = current?.spec;
-  const measurements = measuredSizes(instruction, prior);
-  const { sizes, overallDepth, hasMeasurement } = measurements;
-  const targets = current && !hasMeasurement ? finishTargets(current.scene, instruction) : undefined;
-  const recolor = !!targets && recolorOnly(instruction);
+  const fast = process.env.PERO_APPROVAL3D_COMPACT === '1';
+  const compact = fast && !current && images.length > 0;
+  const measurements = measuredSizes(instruction, prior, fast);
+  const { sizes, overallDepth, frontDepth, hasMeasurement } = measurements;
+  const strictFinish = fast && !!current?.scene.parts.some(p => p.id.endsWith('.face') && !p.role);
+  const targets = current && !hasMeasurement ? finishTargets(current.scene, instruction, strictFinish) : undefined;
+  if (strictFinish && targets?.length === 0)
+    throw new WebError(422, 'Уточните, какой фасад перекрасить. Укажите его положение среди дверей или ящиков.');
+  const recolor = !!targets && recolorOnly(instruction, strictFinish);
+  const finish = (source: ReturnType<typeof checkApproval>, patch: unknown) => {
+    const changed = checkApproval(changeMaterials(source, patch, { targets, recolor, includeDecor: strictFinish }));
+    if (strictFinish && targets && recolor) {
+      const front = targets[0];
+      const updated = changed.scene.parts.find(p => p.id === front.id)!;
+      const color = changed.scene.materials[updated.material].color.toLowerCase();
+      const hex = instruction.toLowerCase().match(/#[a-f0-9]{6}(?![\p{L}\d])/gu);
+      if (color === source.scene.materials[front.material].color.toLowerCase())
+        throw new WebError(422, 'Цвет фасада остался прежним. Уточните новый оттенок.');
+      if (hex?.length === 1 && hex[0] !== color)
+        throw new WebError(422, 'Цвет фасада не соответствует заданному оттенку.');
+    }
+    return changed;
+  };
   if (current && targets && recolor) {
     const tint = exactTint(current.scene, targets, instruction);
-    if (tint) return checkApproval(changeMaterials(current, tint, targets, true));
+    if (tint) return finish(current, tint);
   }
   const content: unknown[] = [{ type: 'text', text: instruction }];
   if (current) {
-    const { confirmedOverallDepth: _measurement, ...shape } = current.spec;
+    const { confirmedOverallDepth: _measurement, confirmedFrontDepth: _front, ...shape } = current.spec;
     const fronts = targets ?? current.scene.parts.filter(p => p.id.endsWith('.face'));
     content.push(targets ? { type: 'text', text: 'Палитра\n' + JSON.stringify(current.scene.materials) }
       : { type: 'text', text: 'Текущая редакция изделия\n' + JSON.stringify(shape) });
@@ -182,18 +251,23 @@ export async function generateApproval({ instruction, images, signal, invoke: pr
       + JSON.stringify(fronts.map(p => [p.id, p.name, p.material, p.center])) });
   }
   if (Object.keys(sizes).length) content.push({ type: 'text', text: 'Подтверждённые габариты, мм\n' + JSON.stringify(sizes) });
+  if (frontDepth !== undefined) content.push({ type: 'text', text: 'Замер до наружной плоскости закрытых фасадов ' + formatMm(frontDepth) + '. Крышка и ручки могут выступать.' });
   if (current && hasMeasurement) content.push({ type: 'text', text: 'Есть новый замер. Верни полный spec с учётом всех правок, включая отделку и зависимые детали.' });
-  if (overallDepth !== undefined) content.push({ type: 'text', text: 'Полная глубина с выступающими ручками ' + formatMm(overallDepth) + '. Учитывай вылет ручек отдельно от size.' });
+  if (overallDepth !== undefined) content.push({ type: 'text', text: 'Полная глубина с выступающими ручками ' + formatMm(overallDepth)
+    + (compact ? '. Включи её в size без пересчёта.' : '. Учитывай вылет ручек отдельно от size.') });
   for (const { name, mime, data } of images) {
     content.push({ type: 'text', text: JSON.stringify({ name }) },
       { type: 'image_url', image_url: { url: 'data:' + mime + ';base64,' + data } });
   }
   const session = randomUUID();
   const examples = !targets && await analogs({
-    instruction, previous: prior, sizes, signal, invoke, session, deadline, content: [...content], withImages: !!images.length,
+    instruction, previous: prior, sizes: compact && overallDepth ? { ...sizes, depth: overallDepth } : sizes,
+    signal, invoke, session, deadline, content: [...content], withImages: !!images.length, compact,
   });
   if (examples) content.push({ type: 'text', text: 'Аналоги PERO для гипотез о скрытом наполнении. Не копируй их размеры, проверь видимые детали по фото.\n' + JSON.stringify(examples) });
-  const messages: unknown[] = [{ role: 'system', content: targets ? finishInstructions : instructions }, { role: 'user', content }];
+  const system = targets ? finishInstructions : compact ? compactInstructions : instructions;
+  const operation = targets ? 'approval3d_finish' : compact ? 'approval3d_perceive' : 'approval3d_design';
+  const messages: unknown[] = [{ role: 'system', content: system }, { role: 'user', content }];
   let failure = '';
   for (let attempt = 1; attempt <= 3; attempt++) {
     let response: ProviderMessage | undefined;
@@ -201,6 +275,7 @@ export async function generateApproval({ instruction, images, signal, invoke: pr
     failure = '';
     let result: ReturnType<typeof checkApproval> | undefined;
     const validate = (message: ProviderMessage) => {
+      if (signal.aborted || Date.now() >= deadline) return false;
       response = message;
       candidate = undefined;
       result = undefined;
@@ -208,13 +283,19 @@ export async function generateApproval({ instruction, images, signal, invoke: pr
         if (message.tool_calls?.length || typeof message.content !== 'string') throw new Error('Ожидается JSON без команд.');
         if (Buffer.byteLength(message.content) > maxSpecBytes) throw new Error('Ответ превышает лимит 512 КиБ.');
         const value = parseProviderJson(message.content);
+        if (compact) {
+          const next = checkApproval(annotate(compactSpec(value, sizes, overallDepth, frontDepth), measurements));
+          checkFeatures(next.scene, instruction);
+          result = next;
+          return true;
+        }
         if (value && typeof value === 'object' && message.content.length < 64_000) candidate = JSON.stringify(value);
         if (!targets && value && typeof value === 'object' && 'spec' in value && Object.keys(value).length === 1) {
           const next = checkApproval(annotate(parseSpec(value.spec), measurements, prior));
           if (current && hasMeasurement) checkResizeMotions(current.scene, next.scene, instruction);
           result = next;
         } else if (current && hasMeasurement) throw new Error('Для проверки нового габарита нужен полный spec. Пересчитай все зависимые детали.');
-        else if (current) result = checkApproval(changeMaterials(current, value, targets, recolor));
+        else if (current) result = finish(current, value);
         else throw new Error('Ожидается объект с единственным полем spec.');
         return true;
       } catch (error) {
@@ -226,16 +307,18 @@ export async function generateApproval({ instruction, images, signal, invoke: pr
     try {
       const reply = await invoke({
         session, tools: [], deadline, signal, stage: 'planning', jsonObject: true, messages: [...messages],
-        outputValidator: { operation: targets ? 'approval3d_finish' : 'approval3d_design', validate },
+        outputValidator: { operation, validate },
       });
       if (response !== reply) validate(reply);
     } catch (error) {
       assertActive();
       if (!failure) throw error;
     }
+    assertActive();
     if (result) return result;
+    if (compact || (fast && targets)) break;
     if (candidate) messages.push({ role: 'assistant', content: candidate });
     messages.push({ role: 'user', content: 'Проверка модели выявила ошибки. Исправь их, сохрани остальные детали и верни JSON.\n' + failure });
   }
-  throw new WebError(502, invalidModel(failure, !!targets));
+  throw new WebError(502, invalidModel(failure, !!targets, compact));
 }
