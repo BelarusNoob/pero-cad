@@ -12,3 +12,4 @@ export interface ApprovalSpec {
   overrides?: Record<string, { material?: string; grain?: string; radius?: number }>;
 }
 export function parseSpec(input: unknown): ApprovalSpec;
+export function sceneErrors(value: unknown): string[];

@@ -107,10 +107,11 @@ function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlo
   return { root, offset, largestBlob, modelChildren, oversized };
 }
 
-function readHeader(bytes: SectionBytes, budget: NodeBudget | undefined, preview: boolean, check?: SectionCheck) {
+function readHeader(bytes: SectionBytes, budget: NodeBudget | undefined, preview: boolean, check?: SectionCheck, sketchHeader = false) {
   if (!bytes.subarray(0, prefix.length).equals(prefix)) badNative('неверный заголовок BZ85.');
-  // Для сверки нужны все имена свойств заголовка, но сами вложения не загружаем.
-  const header = section(bytes, prefix.length, budget, Infinity, check ? 'headerNames' : 'header');
+  // Только для нового эскиза проверяем текст и штатное изображение заголовка.
+  const header = section(bytes, prefix.length, budget, sketchHeader ? modernPreviewBlobBytes : Infinity,
+    sketchHeader ? 'full' : check ? 'headerNames' : 'header');
   check?.(header.root);
   const version = nativeValue(header.root, 'Version');
   const profile = profiles.find(candidate => candidate.minor === version && (preview || !candidate.previewOnly));
@@ -147,10 +148,10 @@ function readDocument(uncompressed: Buffer, profile: Profile, budget?: NodeBudge
     ...(camera && { camera }) };
 }
 
-function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean, check?: SectionCheck):
+function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean, check?: SectionCheck, sketchHeader = false):
     NativePreviewModel & { trailing?: Buffer } {
   const budget = maxNodes === undefined ? undefined : { remaining: maxNodes };
-  const { profile, dataOffset } = readHeader(bytes, budget, preview, check);
+  const { profile, dataOffset } = readHeader(bytes, budget, preview, check, sketchHeader);
   const maxOutputLength = profile.previewOnly ? modernPreviewInflatedBytes : legacyInflatedBytes;
   const input = bytes.subarray(dataOffset);
   let uncompressed: Buffer, consumed = input.length;
@@ -181,9 +182,9 @@ export function readNativePreviewModel(bytes: Buffer): NativePreviewModel {
 }
 
 // Дополнительные ограничения сверки не меняют режимы просмотра и импорта.
-export function readNativeApprovalModel(bytes: Buffer, check: SectionCheck) {
+export function readNativeApprovalModel(bytes: Buffer, check: SectionCheck, sketchHeader = false) {
   if (bytes.length > maxNativeFileBytes) badNative('превышен размер файла.');
-  return readModel(bytes, legacyPreviewNodes, true, check);
+  return readModel(bytes, legacyPreviewNodes, true, check, sketchHeader);
 }
 
 function readFileSpan(descriptor: number, start: number, length: number): Buffer<ArrayBuffer> {

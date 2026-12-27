@@ -14,11 +14,21 @@ export interface ApprovalScene {
     material: string;
     grain?: 'x' | 'y' | 'z';
     motion?: string;
+    rotation?: Vector;
+    shape?: 'box' | 'sphere' | 'cylinder' | 'prism';
+    radius?: number;
     outline?: Array<[number, number]>;
     role?: 'handle';
   }>;
-  motions: Array<{ id: string; name: string; kind: 'hinge' | 'slide'; delta?: Vector }>;
-  materials: Record<string, { color: string }>;
+  motions: Array<{ id: string; name: string } & (
+    { kind: 'slide'; delta: Vector } | { kind: 'hinge'; pivot: Vector; angle: number }
+  )>;
+  materials: Record<string, {
+    color: string;
+    name?: string;
+    texture?: 'wood' | 'plain' | 'metal' | 'glass' | 'stone';
+    roughness?: number;
+  }>;
 }
 export function compile(spec: unknown): ApprovalScene;
 export function overallSize(scene: ApprovalScene): Vector;

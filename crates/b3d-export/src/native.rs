@@ -83,7 +83,14 @@ pub fn build(scene: &Scene) -> Result<File, String> {
                 .map(|(key, value)| (key.as_str(), value.as_str())),
         );
         let id = next_id + group_index as i32 + 1;
-        let object = list_node(id, &group.name, group.translation, &entries, group_children);
+        let object = list_node(
+            id,
+            &group.name,
+            group.translation,
+            scene.explicit_group_frames,
+            &entries,
+            group_children,
+        );
         children[ownership.parent].push(object);
     }
     next_id += scene.groups.len() as i32;
@@ -98,6 +105,7 @@ pub fn build(scene: &Scene) -> Result<File, String> {
                 next_id,
                 &module.name,
                 [0.0; 3],
+                scene.explicit_group_frames,
                 &[("PERO_MODULE_ID", &module.id)],
                 panels,
             )
@@ -258,6 +266,7 @@ fn list_node(
     id: i32,
     name: &str,
     translation: [f64; 3],
+    explicit_frame: bool,
     metadata: &[(&str, &str)],
     children: Vec<Node>,
 ) -> Node {
@@ -266,7 +275,7 @@ fn list_node(
         string("Name", name),
         number("ID", id),
     ];
-    if translation != [0.0; 3] {
+    if explicit_frame || translation != [0.0; 3] {
         fields.push(trans(translation, IDENTITY));
     }
     fields.extend([user_params(metadata), obj("Objs", children)]);
@@ -674,7 +683,8 @@ fn turned_bounds(segments: &[Seg], origin: [f64; 3], rotation: [f64; 4]) -> ([f6
 
 fn projection_bounds(segments: &[Seg], u: f64, v: f64) -> (f64, f64) {
     let scale = u.hypot(v);
-    if scale <= EPS {
+    // Даже малый наклон длинного профиля может дать смещение больше допуска в мм.
+    if scale == 0.0 {
         return (0.0, 0.0);
     }
     let [a, b] = [u / scale, v / scale];
