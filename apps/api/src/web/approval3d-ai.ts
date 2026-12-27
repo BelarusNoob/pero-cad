@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { parseCadProfile, type CadProfile } from '../../../../packages/web-model/src/cad-profile.js';
 import { callModel, type ProviderMessage } from '../../../../packages/web-model/src/go.js';
 import { isProviderError } from '../../../../packages/web-model/src/model-limit.js';
@@ -19,7 +20,8 @@ import { checkImportLimits, checkSceneLimits, maxSpecBytes } from './approval3d-
 import { exactDimensions, exactTopTint, reviseRecipe, resizeInput } from './approval3d-ai-revision.js';
 import { readRecipeSpec, recordRecipeMeasurements, type MeasuredSpec as WebApprovalSpec, type Recipe } from './approval3d-ai-recipe.js';
 import {
-  checkControlRevision, checkMeasurementText, checkRecipe, checkRevision, finishScope, hasControlDimensions, resizeReference,
+  checkControlRevision, checkMeasurementText, checkRecipe, checkRevision, checkTintPalette, drawerTint, finishScope,
+  hasControlDimensions, resizeReference,
 } from './approval3d-ai-preserve.js';
 import { structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
 import {
@@ -208,7 +210,8 @@ export function checkFileRequirements(next: ReturnType<typeof checkApproval>, re
 
 function revisionStructure(instruction: string, scene: ApprovalScene) {
   const change = structuralEdit(instruction, scene);
-  if (change && /фасад|ящик|двер|створк/iu.test(instruction) && /#|перекра|покрас|измени цвет/iu.test(instruction))
+  if (change && (drawerTint(instruction)
+    || (/фасад|ящик|двер|створк/iu.test(instruction) && /#|перекра|покрас|измени цвет/iu.test(instruction))))
     throw new RevisionMismatch('Уточните изменение конструкции и перекраску фасада отдельными командами.');
   return change;
 }
@@ -220,12 +223,28 @@ export function checkImportedRevision(previous: unknown, next: ReturnType<typeof
   checkMeasurementText(text, current?.scene ?? next.scene);
   const measurements = applyRequirements(measuredSizes(text, current?.spec), requirements, changedRequirements,
     current?.scene, false, text);
-  const updated = checkFileRequirements(next, requirements, measurements);
+  let updated = checkFileRequirements(next, requirements, measurements);
   checkModelMotions(instruction, updated.scene, current?.scene);
   if (!current) return updated;
   checkControlRevision(current.scene, updated.scene);
   const structure = revisionStructure(instruction, current.scene);
   const scope = structure ? undefined : finishScope(current.scene, instruction, false, measurements.hasMeasurement);
+  if (scope && drawerTint(instruction)) {
+    checkTintPalette(current.scene, updated.scene);
+    // Геометрия и привязки проверяются отдельно. Одни и те же размеры могут
+    // соответствовать разным источникам и точкам отсчёта глубины.
+    const metadata = ({ scene, spec }: ReturnType<typeof checkApproval>) => {
+      const { parts, motions, materials, controlDimensions, ...rest } = scene;
+      const { confirmedBodyDepth, confirmedFrontDepth, confirmedOverallDepth } = spec;
+      return { ...rest, controlCount: controlDimensions?.length ?? 0, confirmedBodyDepth, confirmedFrontDepth, confirmedOverallDepth };
+    };
+    // У старых файлов при известной полной глубине корпус мог оставаться
+    // оценочным. Когда пометки уже совпадают, не меняем их при переносе замеров.
+    const original = metadata(current);
+    if (isDeepStrictEqual(original, metadata(next))) updated = next;
+    else if (!isDeepStrictEqual(original, metadata(updated)))
+      throw new RevisionMismatch('При перекраске сохраните исходные данные модели, замеры и их источники.');
+  }
   // При загрузке нового файла сотрудник может оставить свободную заметку.
   // Для явного задания и проверки относительно базы такое исключение неприменимо.
   const command = /сохран|не\s+|без\s+изменен|только|сдела[йт]|измен[ия]|поменя|замени|исправ|добав|убер|перенес|перекра|передел|разверн|увелич|уменьш|обнови/iu;

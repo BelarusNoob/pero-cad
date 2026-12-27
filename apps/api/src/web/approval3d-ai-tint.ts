@@ -26,6 +26,18 @@ export function withFrame(text: string) {
   return frame.test(text.toLowerCase().replace(/ё/gu, 'е'));
 }
 
+const pedestal = /(?<!\p{L})ящик[ау]?\s+(?:тумбы|в\s+тумбе)(?!\p{L})/u;
+const desk = /(?<!\p{L})(?:подстольн(?:ый|ого|ому|ым|ом)|под\s+столешницей)(?!\p{L})/u;
+
+export function drawerScope(instruction: string) {
+  const text = instruction.toLowerCase();
+  if (!/ящик|фасад/u.test(text)) return;
+  const stack = pedestal.test(text), row = desk.test(text);
+  if (!stack && !row) return;
+  if ((stack && row) || /двер|створк/u.test(text)) return 'invalid';
+  return stack ? 'pedestal' : 'desk';
+}
+
 export function tintPhrase(instruction: string) {
   const colors = instruction.match(/#[a-f0-9]{6}(?![\p{L}\d])/giu);
   if (colors && colors.length !== 1) return;
@@ -34,9 +46,13 @@ export function tintPhrase(instruction: string) {
   const framed = frame.test(text);
   if (!color && !shade.test(text)) return;
   let command = text.replace(/(?:,\s*|\s+)(?:рамку оставь как есть|кроме рамки)(?=[,.!]|$|\s+(?:в|на)\s+)/u, ' ');
-  if (framed || !color) {
+  const scope = drawerScope(text);
+  if (scope === 'invalid' || (scope && color && shade.test(text))) return;
+  if (framed || !color || scope) {
     // Отделяем только перечисление защищённых свойств, без произвольного хвоста.
-    const clauses = text.split(/[.!;]\s*/u).flatMap(sentence => preservation(sentence) ? [sentence]
+    // Удалять исключение можно лишь при отсутствии просьбы покрасить саму рамку.
+    const source = scope && !framed ? command : text;
+    const clauses = source.split(/[.!;]\s*/u).flatMap(sentence => preservation(sentence) ? [sentence]
       : sentence.split(/(?:,\s*| и )(?=сохрани |оставь |не |(?:фактуру|текстуру|рисунок|ручк[иу]|остальное|все остальное) (?:сохрани|оставь|не ))/u));
     const paint = clauses.filter(part => part && !preservation(part));
     if (paint.length !== 1 || (framed && !frame.test(paint[0]))) return;
@@ -46,7 +62,8 @@ export function tintPhrase(instruction: string) {
   const selection = command;
   if (color) command = command.replace(color.toLowerCase(), '');
   command = command.replace(shade, '').replace(/^(?:во второй|в (?:новой|следующей)) (?:версии|редакции)[ ,]+/u, '')
-    .replace(/(ящик[ау]?|дверц[ауы]|створк[ауи]) тумбы(?= |$)/u, '$1')
+    .replace(pedestal, part => part.split(' ')[0]).replace(desk, '')
+    .replace(/(дверц[ауы]|створк[ауи]) тумбы(?= |$)/u, '$1')
     .replace(/^сделай (?:еще (?:один )?|новый )?вариант с +(?=фасадом)/u, 'сделай ')
     .replace(/деревянн(?:ый|ого|ую) (?=фасад|двер|ящик|створк)/u, '');
   return { framed, selection, command, color };

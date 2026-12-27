@@ -9,4 +9,5 @@ export interface ApprovalLayout {
 }
 
 export function measureLayout(scene: ApprovalScene): ApprovalLayout;
+export function scopedDrawers(scene: ApprovalScene, scope: 'pedestal' | 'desk'): ApprovalScene['parts'];
 export function frontRows(scene: ApprovalScene, parts: ApprovalScene['parts']): ApprovalScene['parts'][] | undefined;
