@@ -85,6 +85,9 @@
 .photo-turn h3 { margin: 22px 0 10px; font-size: 14px; }
 .photo-turn h3 span { color: var(--muted); font-size: 13px; font-weight: 450; margin-left: auto; }
 .photo-wait { margin-top: 22px; color: var(--muted); }
+.photo-quick { margin-inline: var(--gutter); }
+.photo-quick .mantine-Switch-body { min-height: 44px; align-items: center; justify-content: space-between; cursor: pointer; }
+.photo-quick .mantine-Switch-description { color: var(--muted); font-size: 13px; line-height: 1.4; }
 .photo-form {
   margin: 8px clamp(14px, 1.3vw, 24px) max(env(safe-area-inset-bottom), 20px);
   border-radius: 18px;
@@ -153,6 +156,14 @@
   .photo-model .p3d [data-tool=draft] { position: static; flex-shrink: 0; }
   .photo-model .p3d h1 { font-size: 22px; }
   .photo-model .p3d header { gap: 4px; padding-inline: 12px; }
+}
+@container viewer (width < 700px) and (height >= 520px) {
+  .photo-model .p3d header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; row-gap: 0; }
+  .photo-model .p3d header > div, .photo-model .p3d-summary { display: contents; }
+  .photo-model .p3d-summary span { grid-area: 1 / 1; }
+  .photo-model .p3d [data-tool=draft] { grid-area: 1 / 2; }
+  .photo-model .p3d h1, .photo-model .p3d header p { grid-column: 1 / -1; }
+  .photo-model .p3d h1 { margin-top: 6px; }
 }
 @media (max-height: 480px) {
   .photo-bar { padding-block: 4px; }

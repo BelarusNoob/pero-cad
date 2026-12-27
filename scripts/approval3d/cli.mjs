@@ -5,7 +5,8 @@ import { basename, join, resolve } from 'node:path'
 import { isDeepStrictEqual as same } from 'node:util'
 import { searchConstructions } from '../../packages/web-model/src/construction-search.ts'
 
-const readJson = async file => JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''))
+const parseJson = source => JSON.parse(source.replace(/^\uFEFF/, ''))
+const readJson = async file => parseJson(await readFile(file, 'utf8'))
 
 function counts(values) {
   const grouped = Object.groupBy(values, value => value)
@@ -108,14 +109,18 @@ function changesSince(previous, scene) {
   return {...parts, materials, palette, motions}
 }
 
-async function build(file, folder, ...args) {
+async function build(command, file, folder, ...args) {
   if (!file || !folder || folder.startsWith('--')) throw new Error('Укажите файл JSON и папку проекта.')
   const { compile, inspect } = await import('./geometry.mjs')
   const { makeHtml } = await import('./viewer.mjs')
-  const spec = await readJson(file)
+  const source = await readFile(file, 'utf8')
+  const input = parseJson(source)
+  const recipe = command === 'recipe' ? await import('./cli-recipe.mjs') : undefined
+  const spec = recipe ? recipe.toSpec(input) : input
   const scene = compile(spec)
   const checks = inspect(scene)
   if (!checks.ok) throw new Error(checks.errors.join('\n'))
+  recipe?.checkSizes(input, scene, checks)
   const inputs = []
   let note = ''
   for (let i = 0; i < args.length; i += 2) {
@@ -143,6 +148,7 @@ async function build(file, folder, ...args) {
   // Каталог редакции становится видимым целиком, на том же диске, что и проект.
   const draft = await mkdtemp(join(folder, '.draft-'))
   try {
+    if (recipe) await writeFile(join(draft, 'recipe.json'), source)
     for (const [name, data] of Object.entries({spec, scene, checks, changes, metadata})) {
       await writeFile(join(draft, name + '.json'), JSON.stringify(data, null, 2) + '\n')
     }
@@ -159,9 +165,9 @@ async function build(file, folder, ...args) {
 
 async function main(command, ...args) {
   if (command === 'search') return search(...args)
-  if (command === 'build') return build(...args)
+  if (command === 'build' || command === 'recipe') return build(command, ...args)
   if (command === 'history' && args.length === 1) return history(...args)
-  throw new Error('Укажите команду search <index.json> <слово> [W H D], build <spec.json> <проект> [--source <фото>] [--note <текст>] или history <проект>.')
+  throw new Error('Укажите команду search <index.json> <слово> [W H D], build <spec.json> <проект>, recipe <recipe.json> <проект> или history <проект>. Для build и recipe доступны --source <фото> и --note <текст>.')
 }
 
 try {

@@ -1,9 +1,35 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { lightStudio, partFactory } from './viewer-materials.mjs';
-import { drawDimensions, sizeLabels } from './viewer-dimensions.mjs';
+import { drawDimensions } from './viewer-dimensions.mjs';
 
-export function createStage(scene, canvas, svg, onToggle, onOrbit) {
+// Смотрим сбоку только при едином направлении всех подвижных фасадов.
+// У ящика проверяем крайнюю панель по ходу выдвижения, у двери — саму створку.
+export function frontAzimuth({ motions, parts }) {
+  let side = 0;
+  for (const motion of motions) {
+    const slide = motion.kind === 'slide';
+    if (slide && (motion.delta[1] || motion.delta[2])) return 0;
+    let face, best = -Infinity;
+    for (const part of parts) {
+      if (part.motion !== motion.id || part.role === 'handle') continue;
+      const score = slide ? part.center[0] * motion.delta[0] : Math.abs(part.center[2] - motion.pivot[2]);
+      if (score > best) { face = part; best = score; }
+    }
+    if (!face) return 0;
+    const axis = face.size.indexOf(Math.min(...face.size));
+    const normal = new T.Vector3().setComponent(axis, 1);
+    if (face.rotation) normal.applyEuler(new T.Euler(...face.rotation));
+    if (Math.abs(normal.x) < 1 - 1e-6) return 0;
+    // Начальное смещение X при вращении вокруг Y зависит от плеча по Z.
+    const sign = Math.sign(slide ? motion.delta[0] : (face.center[2] - motion.pivot[2]) * motion.angle);
+    if (!sign || (side && side !== sign)) return 0;
+    side = sign;
+  }
+  return side * Math.PI / 2;
+}
+
+export function createStage(scene, labels, canvas, svg, onToggle, onOrbit) {
   const context = canvas.getContext('webgl2', { alpha: true, antialias: true });
   if (!context) return null;
   const renderer = new T.WebGLRenderer({ canvas, context, alpha: true, antialias: true });
@@ -35,7 +61,8 @@ export function createStage(scene, canvas, svg, onToggle, onOrbit) {
   controls.maxPolarAngle = Math.PI - 0.01;
   controls.zoomSpeed = 1.1;
   controls.rotateSpeed = 0.76;
-  const labels = sizeLabels(scene);
+  const measureStart = new T.Vector3(...labels.map(label => label.start));
+  const measureEnd = new T.Vector3(...labels.map(label => label.end));
   let width, height, measures = false, frame = 0, animation = 0;
 
   function redraw() {
@@ -43,7 +70,7 @@ export function createStage(scene, canvas, svg, onToggle, onOrbit) {
     frame = requestAnimationFrame(() => {
       frame = 0;
       renderer.render(world, camera);
-      if (measures) drawDimensions(svg, camera, scene.size, labels, width, height);
+      if (measures) drawDimensions(svg, camera, labels, width, height);
     });
   }
   controls.addEventListener('change', redraw);
@@ -66,9 +93,9 @@ export function createStage(scene, canvas, svg, onToggle, onOrbit) {
       const { min, max } = mesh.geometry.boundingBox;
       include(min, max, mesh.matrixWorld);
     }
-    if (measures) include(new T.Vector3(), new T.Vector3(...scene.size));
+    if (measures) include(measureStart, measureEnd);
     const extent = bounds.getSize(new T.Vector3());
-    const pad = measures ? (width < 600 ? 52 : 70) : 0;
+    const pad = measures ? (width < 600 ? 52 : 70) + (labels[2].note ? 6 : 0) : 0;
     const space = (n, factor) => Math.min(n * factor, Math.max(n * 0.36, n - 2 * pad));
     const zoom = Math.min(space(width, width < 600 ? 0.88 : 0.82) / extent.x, space(height, 0.91) / extent.y);
     controls.minZoom = zoom * 0.32;
@@ -82,8 +109,8 @@ export function createStage(scene, canvas, svg, onToggle, onOrbit) {
   }
   function preset(front) {
     const elevated = scene.view?.elevation ?? (scene.size[0] > scene.size[1] * 1.75 ? 0.39 : 0.29);
-    const azimuth = scene.view?.azimuth ?? 0.55;
-    camera.position.setFromSphericalCoords(span * 5, Math.PI / 2 - (front ? 0 : elevated), front ? 0 : azimuth);
+    const azimuth = front ? frontAzimuth(scene) : (scene.view?.azimuth ?? 0.55);
+    camera.position.setFromSphericalCoords(span * 5, Math.PI / 2 - (front ? 0 : elevated), azimuth);
     camera.lookAt(0, 0, 0);
     fit();
   }

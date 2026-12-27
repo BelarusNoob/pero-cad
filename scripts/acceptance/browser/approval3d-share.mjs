@@ -14,7 +14,7 @@ const output = values['screenshots-dir'];
 if (output) await mkdir(output, { recursive: true });
 
 const scene = compile({
-  name: 'Комод с дубовыми фасадами', size: [1200, 780, 460],
+  name: 'Комод с дубовыми фасадами, тремя ящиками и распашной дверцей для гостиной', size: [1200, 780, 460],
   dimensionSources: { width: 'confirmed', depth: 'assumed', height: 'assumed' },
   materials: { oak: { color: '#b98352', texture: 'wood' }, moss: { color: '#536955', texture: 'plain' } },
   cabinets: [{ id: 'cab', body: 'oak', front: 'oak', plinth: 80, handle: 'bar',
@@ -128,7 +128,9 @@ try {
   const canvas = guest.getByLabel('Трёхмерная модель');
   await canvas.waitFor();
   await guest.getByText('Редакция 1', { exact: true }).waitFor();
-  assert.doesNotMatch(await guest.locator('body').textContent(), /Черновик|задание|сотрудник|Проекты|Войти/iu);
+  assert.ok(await guest.getByText('Эскиз для согласования', { exact: true }).isVisible(),
+    'Назначение модели видно клиенту сразу после открытия ссылки');
+  assert.doesNotMatch(await guest.locator('body').textContent(), /Черновик|задание|сотрудник|Проекты|Войти|Допущения|Перед изготовлением/iu);
   await button(guest, 'Размеры').click();
   await guest.getByText('Ширина 1200 мм').waitFor();
   await button(guest, 'Открыть всё').click();
@@ -165,6 +167,10 @@ try {
     assert.ok((await canvas.boundingBox()).width >= width * 0.64);
     assert.ok((await canvas.boundingBox()).height >= height * 0.36);
     assert.equal(await guest.evaluate(() => document.body.scrollWidth), width);
+    const title = guest.getByRole('heading', { name: scene.name, exact: true });
+    assert.ok(await title.evaluate(node => node.scrollHeight <= node.clientHeight + 1), 'Заголовок обрезан на ' + width);
+    const scope = await guest.getByText('Эскиз для согласования', { exact: true }).boundingBox();
+    assert.ok(scope.y + scope.height <= (await canvas.boundingBox()).y + 1);
     await shot(guest, 'model-' + width);
     if (width <= 844) {
       await button(guest, 'Комментарии').click();

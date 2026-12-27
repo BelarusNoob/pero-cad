@@ -14,7 +14,7 @@ if (output) await mkdir(output, { recursive: true });
 
 const question = 'Подтвердите глубину 460 мм и три ящика справа.';
 const spec = {
-  name: 'Комод с дубовыми фасадами', size: [1200, 780, 460],
+  name: 'Комод с дубовыми фасадами, тремя ящиками и распашной дверцей для гостиной', size: [1200, 780, 460],
   dimensionSources: { width: 'confirmed', depth: 'assumed', height: 'assumed' },
   materials: { oak: { color: '#b98352', texture: 'wood' }, moss: { color: '#536955', texture: 'plain' } },
   cabinets: [{ id: 'cab', body: 'oak', front: 'oak', plinth: 80, handle: 'bar',
@@ -22,13 +22,14 @@ const spec = {
   questions: [question], assumptions: ['За дверью одна полка.'],
 };
 const first = { id: 'r1', number: 1, note: 'Сделай комод шириной 1200 мм.', answer: 'За дверью одна полка.\n' + question };
-const second = { id: 'r2', number: 2, note: 'Увеличь только ширину до 1300 мм.', answer: 'Увеличил ширину, глубину и высоту сохранил.' };
+const second = { id: 'r2', number: 2, quick: true, note: 'Увеличь только ширину до 1300 мм.', answer: 'Увеличил ширину, глубину и высоту сохранил.' };
+const fast = { ...first, id: 'fast', quick: true };
+const normalEdit = { ...second, id: 'normal', number: 2, quick: undefined };
 const submissions = [];
-function project(revisionId) {
-  const revisions = submissions.length > 1 ? [first, second] : [first];
+function project(revisionId, revisions = submissions.length > 1 ? [first, second] : [first], id = 'p1') {
   const revision = revisions.find(item => item.id === revisionId) ?? revisions.at(-1);
-  const scene = compile(revision === second ? { ...spec, size: [1300, 780, 460] } : spec);
-  return { id: 'p1', name: spec.name, currentId: revisions.at(-1).id, updatedAt: '2026-12-27T09:00:00Z',
+  const scene = compile(revision.number === 2 ? { ...spec, size: [1300, 780, 460] } : spec);
+  return { id, name: spec.name, currentId: revisions.at(-1).id, updatedAt: '2026-12-27T09:00:00Z',
     revisions, revision: { ...revision, scene } };
 }
 
@@ -40,7 +41,7 @@ try {
   const errors = [];
   let failOnce = false;
   page.on('pageerror', error => errors.push(error.message));
-  const shot = async name => output && page.screenshot({ path: join(output, name + '.png') });
+  const shot = async name => output && page.screenshot({ path: join(output, name + '.png'), animations: 'disabled' });
   const button = name => page.getByRole('button', { name, exact: true });
   await page.route('**/api/web/**', async route => {
     const req = route.request();
@@ -56,6 +57,10 @@ try {
         failOnce = false;
         return route.fulfill({ status: 503, json: { error: 'Сервис временно недоступен.' } });
       }
+      const { importSpec, projectId, quick } = submissions.at(-1);
+      if (importSpec) return route.fulfill({ json: { project: project(null, [{ ...first, note: 'Импорт модели' }], 'imported') } });
+      if (projectId === 'fast-project') return route.fulfill({ json: { project: project(null, [fast, normalEdit], projectId) } });
+      if (!projectId && quick) return route.fulfill({ json: { project: project(null, [fast], 'fast-project') } });
       return route.fulfill({ json: { project: project() } });
     }
     if (pathname === '/api/web/approval3d/projects/p1') {
@@ -71,6 +76,9 @@ try {
   await page.waitForURL('**/?approval3d=1');
   await button('Добавить фото').waitFor();
   assert.ok(await button('Модель').isVisible(), 'Для открытия готового файла есть кнопка «Модель»');
+  const quick = page.getByRole('switch', { name: 'Быстрый черновик', exact: true });
+  assert.ok(await quick.isVisible(), 'Сотруднику доступен выбор быстрого черновика до отправки задания');
+  assert.equal(await quick.isChecked(), false, 'По умолчанию выбран обычный режим');
   await shot('start');
 
   const photo = { name: 'комод.png', mimeType: 'image/png', buffer: await page.screenshot() };
@@ -79,36 +87,56 @@ try {
   await photos.setInputFiles([photo, { ...photo, name: 'вид сбоку.png' }]);
   await message.fill(first.note);
   await button('Отправить').click();
-  await page.getByText(question, { exact: false }).first().waitFor();
+  await page.getByRole('log').getByText(question, { exact: false }).waitFor();
   await page.getByLabel('Трёхмерная модель').waitFor().catch(async error => {
     await shot('failed');
     console.log(await page.locator('body').innerText(), errors);
     throw error;
   });
   assert.equal(submissions.length, 1);
+  assert.ok(await page.getByText('Эскиз для согласования', { exact: true }).isVisible(),
+    'Назначение модели видно сотруднику без открытия дополнительных окон');
+  await button('Черновик').click();
+  await page.getByRole('dialog', { name: 'Черновик модели' })
+    .getByText('Перед изготовлением отдельно проверьте конструкцию, детали и фурнитуру.').waitFor();
+  await shot('draft');
+  await page.keyboard.press('Escape');
   assert.match(submissions[0].key, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
   assert.equal(submissions[0].instruction, first.note);
+  assert.ok(!Object.hasOwn(submissions[0], 'quick'), 'Обычное задание сохраняет прежний формат');
   assert.equal(submissions[0].images.length, 2);
   assert.deepEqual(submissions[0].images[0], { name: photo.name, mime: 'image/png', data: photo.buffer.toString('base64') });
   await button('Размеры').click();
   await page.getByText('Ширина 1200 мм', { exact: true }).waitFor();
+  await page.getByText('Глубина без ручек ≈460 мм, с ручками ≈490 мм').waitFor();
   await shot('model');
 
   await message.fill(second.note);
+  await quick.focus();
+  await page.keyboard.press('Space');
+  assert.ok(await quick.isChecked());
+  await page.getByText('GLM-5.3-Flash. Сверьте конструкцию и размеры с исходником.').waitFor();
+  await shot('quick-desktop');
   await button('Отправить').click();
   await page.getByText(second.answer).waitFor();
-  await page.getByText(/^1300 × ≈460 × ≈780 мм/).waitFor();
+  await page.getByText(/^1300 × ≈490 × ≈780 мм/).waitFor();
   assert.equal(submissions[1].projectId, 'p1');
   assert.equal(submissions[1].baseRevisionId, 'r1');
+  assert.equal(submissions[1].quick, true);
+  assert.ok(await quick.isChecked(), 'Следующая правка сохраняет выбранный режим');
   assert.notEqual(submissions[1].key, submissions[0].key);
   await page.getByRole('combobox', { name: 'Редакция модели' }).selectOption('r1');
-  await page.getByText(/^1200 × ≈460 × ≈780 мм/).waitFor();
+  await page.getByText(/^1200 × ≈490 × ≈780 мм/).waitFor();
+  assert.equal(await quick.isChecked(), false, 'Ранняя редакция без признака quick использует обычный режим');
   assert.equal(await page.getByLabel('Трёхмерная модель').count(), 1);
   await button('Новое изделие').click();
   await button('Проекты').click();
   await page.getByRole('button', { name: /Комод с дубовыми фасадами/ }).click();
-  await page.getByText(/^1300 × ≈460 × ≈780 мм/).waitFor();
+  await page.getByText(/^1300 × ≈490 × ≈780 мм/).waitFor();
+  assert.ok(await quick.isChecked(), 'При открытии из истории восстанавливается режим текущей редакции');
   const canvas = page.getByLabel('Трёхмерная модель');
+  await button('Размеры').click();
+  await page.getByText('Ширина 1300 мм').waitFor();
   for (const [width, height] of [[390, 844], [320, 844], [844, 390], [1440, 900]]) {
     await page.setViewportSize({ width, height });
     await canvas.waitFor();
@@ -116,39 +144,81 @@ try {
     assert.ok((await canvas.boundingBox()).width >= width * 0.64);
     assert.ok((await canvas.boundingBox()).height >= height * 0.36);
     assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+    const heading = page.getByRole('heading', { name: spec.name, exact: true });
+    assert.ok(await heading.evaluate(node => node.scrollHeight <= node.clientHeight + 1), 'Заголовок обрезан на ' + width);
+    const scope = await page.getByText('Эскиз для согласования', { exact: true }).boundingBox();
+    assert.ok(scope.y + scope.height <= (await canvas.boundingBox()).y + 1);
+    const sizes = await page.getByLabel('Габариты').locator('text').evaluateAll(nodes =>
+      nodes.map(node => node.getBoundingClientRect().toJSON()));
+    assert.equal(sizes.length, 3);
+    for (const [i, a] of sizes.entries()) for (const b of sizes.slice(i + 1)) {
+      assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top,
+        'Подписи размеров перекрываются на ' + width);
+    }
     await shot('model-' + width);
     if (width <= 844) {
       await button('Чат').click();
+      assert.ok(await quick.isChecked());
       await message.fill('Измени только левый фасад');
+      if (width === 320) {
+        await quick.click();
+        assert.equal(await quick.isChecked(), false);
+        await quick.click();
+        assert.ok(await quick.isChecked());
+      }
       await shot('chat-' + width);
       await button('3D').click();
     }
   }
   assert.equal(await message.inputValue(), 'Измени только левый фасад');
   await page.getByRole('combobox', { name: 'Редакция модели' }).selectOption('r1');
-  await page.getByText(/^1200 × ≈460 × ≈780 мм/).waitFor();
+  await page.getByText(/^1200 × ≈490 × ≈780 мм/).waitFor();
   await message.fill(second.note);
+  await quick.press('Space');
   failOnce = true;
   await button('Отправить').click();
   await page.getByText('Сервис временно недоступен.').waitFor();
   assert.equal(await message.inputValue(), second.note);
+  assert.ok(await quick.isChecked(), 'При ошибке не теряется режим задания');
   await button('Отправить').click();
-  await page.getByText(/^1300 × ≈460 × ≈780 мм/).waitFor();
+  await page.getByText(/^1300 × ≈490 × ≈780 мм/).waitFor();
   assert.equal(submissions[2].baseRevisionId, 'r1');
+  assert.equal(submissions[2].quick, true);
   assert.deepEqual(submissions[3], submissions[2]);
   await button('Новое изделие').click();
+  assert.equal(await quick.isChecked(), false, 'Новое изделие всегда начинается в обычном режиме');
   await photos.setInputFiles(Array(5).fill(photo));
   await page.getByText(/не более четырёх изображений/).waitFor();
   assert.ok(await button('Отправить').isDisabled());
+  await quick.press('Space');
   await page.getByLabel('Файл модели').setInputFiles({
     name: 'spec.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(spec)),
   });
+  assert.equal(await quick.count(), 0, 'У импорта нет переключателя режима');
   await button('Отправить').click();
   await canvas.waitFor();
   assert.deepEqual(submissions[4].importSpec, spec);
   assert.equal(submissions[4].instruction, '');
+  assert.ok(!Object.hasOwn(submissions[4], 'quick'));
+  assert.equal(await quick.isChecked(), false, 'После импорта режим не наследуется от несохранённого задания');
+  await button('Новое изделие').click();
+  await quick.press('Space');
+  await photos.setInputFiles(photo);
+  await message.fill(first.note);
+  await shot('quick-create');
+  await button('Отправить').click();
+  await canvas.waitFor();
+  assert.equal(submissions[5].quick, true);
+  assert.ok(await quick.isChecked());
+  await quick.press('Space');
+  await message.fill(second.note);
+  await button('Отправить').click();
+  await page.getByText(/^1300 × ≈490 × ≈780 мм/).waitFor();
+  assert.equal(submissions[6].baseRevisionId, 'fast');
+  assert.ok(!Object.hasOwn(submissions[6], 'quick'), 'Явное отключение возвращает прежний формат правки');
+  assert.equal(await quick.isChecked(), false);
   assert.deepEqual(errors, []);
-  console.log('Проверены фото, модель, история, изменение ранней редакции, повтор после ошибки, малые экраны и импорт.');
+  console.log('Проверены обычный режим и быстрый черновик, фото, история редакций, повтор после ошибки, малые экраны и импорт.');
 } finally {
   await browser.close();
 }
