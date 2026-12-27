@@ -36,6 +36,7 @@ jobs:
           node --test --test-concurrency=1 infra/deploy/test_archive_v1.mjs infra/deploy/test_migration_db.mjs infra/deploy/test_migration_cli.mjs infra/deploy/test_backup_web.mjs
           node --test --test-concurrency=1 infra/deploy/test_cad_backup_cli.mjs infra/deploy/test_cad_backup_db.mjs infra/deploy/test_cad_backup_files.mjs
           node --test scripts/acceptance/browser/cad-b3d-matrix.test.mjs
+          node --test --test-concurrency=1 tests/unit/approval3d-*.test.mjs
           for script in infra/deploy/*.sh; do
             bash -n "$script"
           done
