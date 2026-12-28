@@ -88,6 +88,26 @@ function withLid() {
 }
 
 describe.skipIf(!hasB3dExporter)('Проверочная сборка из редакции', () => {
+  it('проверяет неполный габарит и допускает ручку, заполняющую подтверждённую глубину', async () => {
+    const { spec, requirements } = withLid();
+    for (const [width, depth] of [[680, 470], [680, 500], [700, 470]]) {
+      const source = { ...spec, size: [width, 810, depth], cabinets: [{ ...spec.cabinets[0],
+        handle: 'bar', sections: [{ rows: [{ kind: 'drawer', count: 3 }] }] }] };
+      const input = { spec: source, scene: compile(source), requirements: { ...requirements, depth: 500 } };
+      const sketch = await exportApprovalSketch(input, rust);
+      assert.equal(sketch.incompleteSize, width > 680 || depth > 470);
+      const query = { ...initial, sketchSha256: hash(sketch.bytes), sample: assemblySample, offsets: { startMm: 84 },
+        targets: [{ cabinetId: 'cab', faceId: 'cab.left', edgeId: 'cab.top' }] };
+      const preview = previewApprovalAssembly(input, reference, query, rust);
+      if (width > 680) await assert.rejects(preview, { statusCode: 422, message: /габарит/iu });
+      else {
+        const report = await preview;
+        assert.equal(report.status, 'review');
+        assert.equal(report.motions, 3);
+      }
+    }
+  });
+
   it('объясняет отказ при неподдержанном обозначении каталога без вывода записи образца', async () => {
     const data = makeAssemblyFixture({ edit(_model, catalog) {
       nativeChild(catalog.children[0], 'Name')!.value = 'private/build.json';

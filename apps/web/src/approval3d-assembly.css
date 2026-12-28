@@ -1,0 +1,97 @@
+@import './approval3d-assembly-map.css';
+
+.approval-assembly, .assembly-block {
+  border: 1px solid var(--line);
+  padding: 0 12px;
+  min-width: 0;
+  border-radius: 10px;
+}
+.approval-assembly[open] { border-color: var(--line-strong); }
+.approval-assembly summary { cursor: pointer; color: var(--ink); font-weight: 600; }
+.approval-assembly > summary { padding-block: 11px; }
+.assembly-block { padding-block: 10px; }
+.assembly-block strong { display: block; color: var(--ink); margin-bottom: 4px; }
+.assembly-form, .assembly-stage, .assembly-sample, .assembly-options, .assembly-pairs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.assembly-form { padding-bottom: 12px; font-variant-numeric: tabular-nums; }
+.assembly-form > section, .assembly-stage { border-top: 1px solid var(--line); padding-top: 12px; }
+.assembly-form [tabindex="-1"] { scroll-margin-block-start: 78px; outline: none; }
+.assembly-form .button { max-width: 100%; justify-self: start; }
+.assembly-form .engineering-actions { justify-content: flex-start; }
+.assembly-form p.assembly-filename, .assembly-form p.assembly-privacy { color: var(--text); }
+.assembly-form p.assembly-note { color: var(--warning); border-left: 3px solid currentColor; padding-left: 10px; }
+.assembly-form [role="status"]:focus { color: var(--ink); background: var(--wash); padding: 10px; border-radius: 8px; }
+.assembly-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.assembly-toolbar > :first-child { margin-right: auto; }
+.assembly-link {
+  min-height: 36px;
+  padding: 4px 2px;
+  color: var(--ink);
+  background: transparent;
+  border: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+.assembly-link:not(:disabled):hover { text-decoration: underline; }
+.assembly-link:disabled { opacity: .55; }
+.assembly-pairs, .assembly-positions, .assembly-options, .assembly-problems ul, .assembly-table {
+  overflow: auto;
+  max-height: min(40vh, 295px);
+  scrollbar-width: thin;
+}
+.assembly-options:has(> :only-child) { max-height: none; overflow: visible; }
+.assembly-sample { gap: 7px; padding: 12px; background: var(--wash); border-radius: 9px; }
+.assembly-options { gap: 8px; }
+.assembly-stats, .assembly-pairs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin: 0; }
+.assembly-stats dd { margin: 0; font-weight: 600; }
+.assembly-pairs label, .assembly-positions label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  min-height: 45px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.assembly-positions label + label { margin-top: 5px; }
+.assembly-pairs label:has(:checked), .assembly-positions label:has(:checked) {
+  border-color: var(--ink);
+  color: var(--ink);
+  background: var(--wash);
+}
+.assembly-form input[type=radio] { width: 18px; height: 18px; margin: 0; accent-color: var(--ink); flex-shrink: 0; }
+.assembly-form small { display: block; color: var(--muted); font-weight: 400; font-size: 13px; margin-top: 3px; }
+.assembly-problems p { color: inherit; margin-top: 5px; }
+.assembly-problems ul { margin: 8px 0 0; padding-left: 20px; }
+.assembly-problems li + li { margin-top: 7px; }
+.assembly-points { border-block: 1px solid var(--line); font-size: 13px; }
+.assembly-points > summary { padding-block: 11px; }
+.assembly-points p { margin-bottom: 5px; }
+.assembly-table table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.assembly-table th, .assembly-table td { text-align: left; vertical-align: top; padding: 7px; border-top: 1px solid var(--line); }
+.assembly-table th { font-weight: 600; }
+.assembly-table th:first-child { width: 40%; }
+.assembly-table thead th { position: sticky; top: 0; background: var(--surface); }
+.assembly-confirm { padding-top: 10px; border-top: 1px solid var(--line); }
+@media (max-width: 560px) {
+  .assembly-form .button, .assembly-toolbar > :first-child { width: 100%; }
+  .assembly-link { min-height: 44px; }
+  .assembly-pairs, .assembly-stats { grid-template-columns: minmax(0, 1fr); }
+  .assembly-sample { padding: 9px; }
+  .assembly-table th, .assembly-table td { padding-inline: 3px; }
+  .assembly-table thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .assembly-table tr { display: grid; grid-template-columns: minmax(0, 1fr); padding-bottom: 8px; }
+  .assembly-table th:first-child { width: auto; }
+  .assembly-table td { border: 0; padding-block: 3px; }
+  .assembly-table td::before { content: 'Вход, мм'; display: block; color: var(--muted); }
+  .assembly-table td + td::before { content: 'Направление'; }
+}
+@media (max-height: 510px) {
+  .assembly-pairs, .assembly-positions, .assembly-options, .assembly-problems ul, .assembly-table { max-height: 225px; }
+}

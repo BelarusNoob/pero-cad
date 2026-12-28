@@ -8,6 +8,7 @@ import type { Decision, DecisionInput, Decisions } from './approval3d-engineerin
 import { localReport, MissingDimensionsError } from './approval3d-engineering-files';
 import { ReportSizes } from './Approval3dEngineeringSizes';
 import { Approval3dSketch } from './Approval3dSketch';
+import { Approval3dAssembly } from './Approval3dAssembly';
 import type { Report } from './approval3d-engineering-files';
 import { DecisionEditor, DecisionSummary } from './Approval3dEngineeringEditor';
 import type { EditorDraft } from './Approval3dEngineeringEditor';
@@ -15,6 +16,7 @@ import { Dialog } from './Dialog';
 import { useCadMutation } from './use-cad-mutation';
 import type { SessionExpired } from './use-cad-read';
 import './approval3d-engineering.css';
+import './approval3d-assembly.css';
 
 type Attempt = { draft?: EditorDraft };
 type Props = { project: PhotoModel; hasChanges: boolean; onExpired: SessionExpired };
@@ -240,6 +242,12 @@ function Engineering({ project, hasChanges, onExpired, pending, recovery, setRec
       {hasChanges && <p>Проверяем сохранённую редакцию {revision.number}. Неотправленные правки в чате и параметрах в неё не входят.</p>}
       <Approval3dSketch project={project} disabled={busy} onExpired={onExpired} />
       <fieldset key={current?.id} disabled={busy} aria-busy={busy}>
+        {!edit && !review && !busy && <Approval3dAssembly project={project}
+          current={data.current} onUnavailable={reason => {
+            failed(reason);
+            // При сборке 409 также означает, что предыдущая проверка ещё выполняется.
+            if (reason.status === 409) setError(reason.message);
+          }} />}
         {review ? <>
           <h3>Последняя запись на сервере</h3>
           {current ? <DecisionSummary current={current} /> : <p>Для этой редакции ещё нет решений.</p>}

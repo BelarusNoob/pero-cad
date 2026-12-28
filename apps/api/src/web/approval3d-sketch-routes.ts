@@ -1,20 +1,20 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { exportApprovalSketch } from './approval3d-sketch.js';
+import type { createApprovalExportGate } from './approval3d-export-gate.js';
 import type { Approval3dStore } from './approval3d-store.js';
 import { WebError, type WebRuntime } from './types.js';
 import { id } from './web-input.js';
 
 type Params = { id: string; revisionId: string };
 const path = '/approval3d/projects/:id/revisions/:revisionId/sketch.b3d';
-const maxExports = 2;
 
 export function registerApproval3dSketchRoutes(
   app: FastifyInstance,
   store: Approval3dStore,
   requireOwner: (request: FastifyRequest) => Promise<string>,
   exportB3d: WebRuntime['exportB3d'],
+  claimExport: ReturnType<typeof createApprovalExportGate>,
 ) {
-  const active = new Set<string>();
   app.get<{ Params: Params; Querystring: Record<string, unknown> }>(path, { exposeHeadRoute: false }, async (request, reply) => {
     const owner = await requireOwner(request);
     const projectId = id(request.params.id, 'Проект не найден.');
@@ -24,16 +24,14 @@ export function registerApproval3dSketchRoutes(
       throw new WebError(400, 'Для скачивания эскиза выберите сохранённую редакцию без дополнительных параметров.');
     const selected = { projectId, revisionId };
     const source = await store.sketchSource(owner, selected);
-    if (active.has(owner)) throw new WebError(409, 'Эскиз B3D уже готовится. Дождитесь окончания выгрузки.');
-    if (active.size >= maxExports) throw new WebError(503, 'Сейчас готовятся другие выгрузки. Повторите скачивание позже.');
-    active.add(owner);
+    const release = claimExport(owner, 'sketch');
     let result;
     try {
       result = await exportApprovalSketch(source, exportB3d);
       if (await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
       await store.assertSketchOwner(owner, selected);
     } finally {
-      active.delete(owner);
+      release();
     }
     const { bytes, report, incompleteSize } = result;
     const { visualOnlyRadii, extrudedBoxes, turnedProfiles } = report.details;

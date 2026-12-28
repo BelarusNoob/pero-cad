@@ -17,15 +17,15 @@ async function sketchFailure(response: Response) {
   return new ApiError(status, 'Сервис временно недоступен.');
 }
 
-async function checkedFile(response: Response, name: string) {
-  const invalid = new ApiError(422, 'Не удалось проверить размер, формат BZ85 или SHA-256 эскиза. Повторите скачивание.');
-  const oversized = new ApiError(413, 'Размер эскиза превышает 32 МиБ.');
+export async function boundedBody(response: Response, maxBytes: number, invalid: ApiError, oversized: ApiError) {
   // При сжатии Content-Length относится к передаче, а fetch уже распаковал тело.
   const encoding = response.headers.get('Content-Encoding')?.toLowerCase();
   const length = encoding && encoding !== 'identity' ? null : response.headers.get('Content-Length');
-  const hash = response.headers.get('X-Pero-Sketch-Sha256');
-  if (!response.body || !hash || !/^[a-f0-9]{64}$/u.test(hash)) throw invalid;
-  if (Number(length) > limit) throw oversized;
+  if (!response.body) throw invalid;
+  if (Number(length) > maxBytes) {
+    void response.body.cancel().catch(() => {});
+    throw oversized;
+  }
 
   const reader = response.body.getReader();
   const chunks: BlobPart[] = [];
@@ -35,7 +35,7 @@ async function checkedFile(response: Response, name: string) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > limit) {
+      if (size > maxBytes) {
         void reader.cancel().catch(() => {});
         throw oversized;
       }
@@ -45,6 +45,15 @@ async function checkedFile(response: Response, name: string) {
     reader.releaseLock();
   }
   if (length !== null && String(size) !== length) throw invalid;
+  return chunks;
+}
+
+async function checkedFile(response: Response, name: string) {
+  const invalid = new ApiError(422, 'Не удалось проверить размер, формат BZ85 или SHA-256 эскиза. Повторите скачивание.');
+  const oversized = new ApiError(413, 'Размер эскиза превышает 32 МиБ.');
+  const hash = response.headers.get('X-Pero-Sketch-Sha256');
+  if (!hash || !/^[a-f0-9]{64}$/u.test(hash)) throw invalid;
+  const chunks = await boundedBody(response, limit, invalid, oversized);
   const file = new File(chunks, name, { type: 'application/octet-stream' });
   if (await referenceHash(file).catch(() => null) !== hash) throw invalid;
   return file;

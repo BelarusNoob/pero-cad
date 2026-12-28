@@ -1,7 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
 import { canonicalHash } from '@bazis/contracts';
 import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
-import { prepareDecision, type EngineeringDecision, type EngineeringInput } from './approval3d-engineering-input.js';
+import { parseEngineering, prepareDecision, type EngineeringDecision, type EngineeringInput } from './approval3d-engineering-input.js';
+import { parseRequirements } from './approval3d-requirements.js';
+import { sketchFields, sketchFromRow, type SketchRow } from './approval3d-store.js';
 import { WebError } from './types.js';
 
 type Selection = { owner: string; projectId: string; revisionId: string };
@@ -9,9 +12,57 @@ type Row = { id: string; number: number; createdAt: Date; decision: EngineeringD
 const ownerRevision = 'p.owner_key=$1 AND p.id=$2 AND r.id=$3';
 const missing = () => new WebError(404, 'Редакция не найдена.');
 const keyConflict = () => new WebError(409, 'Ключ повтора уже использован для другого решения.');
+const changed = () => new WebError(409, 'Проверьте последнее решение для этой редакции. Обновите историю и подтвердите данные.');
+
+type AssemblyRow = SketchRow & {
+  decisionId: string | null; decisionNumber: number; decision: EngineeringDecision;
+  requestHash: string; expectedDecisionId: string | null;
+};
+
+function verifiedDecision(row: AssemblyRow, { projectId, revisionId }: Selection) {
+  try {
+    // Восстанавливаем тот же ввод, по которому save записал отпечаток, включая предыдущее решение.
+    const { questions, ...fields } = row.decision;
+    const { expectedDecisionId } = row;
+    if ((row.decisionNumber === 1) !== (expectedDecisionId === null)) throw changed();
+    const input = parseEngineering(JSON.stringify({ ...fields, expectedDecisionId }));
+    if (!input.confirmed || canonicalHash({ projectId, revisionId, input }) !== row.requestHash ||
+        !isDeepStrictEqual(prepareDecision(input, row.scene), row.decision)) throw changed();
+    return input;
+  } catch {
+    throw changed();
+  }
+}
 
 export class Approval3dEngineeringStore {
   constructor(private readonly pool: Pool) {}
+
+  async assemblySource(selection: Selection, decisionId: string) {
+    const { owner, projectId, revisionId } = selection;
+    // Один снимок редакции и последнего решения. Отзыв не должен открывать доступ к предыдущему подтверждению.
+    const { rows: [row] } = await this.pool.query<AssemblyRow>(`
+      SELECT ${sketchFields}, d.id AS "decisionId", d.number AS "decisionNumber", d.decision,
+             d.request_hash AS "requestHash", prior.id AS "expectedDecisionId"
+      FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
+      LEFT JOIN LATERAL (
+        SELECT id, number, owner_key, decision, request_hash FROM cad_approval3d_engineering
+        WHERE revision_id=r.id ORDER BY number DESC LIMIT 1
+      ) d ON d.owner_key=p.owner_key
+      LEFT JOIN cad_approval3d_engineering prior
+        ON prior.revision_id=r.id AND prior.owner_key=p.owner_key AND prior.number=d.number-1
+      WHERE ${ownerRevision}
+    `, [owner, projectId, revisionId]);
+    if (!row) throw missing();
+    if (row.decisionId !== decisionId) throw changed();
+    const input = verifiedDecision(row, selection);
+    if (input.mode === 'reference' && input.material)
+      throw new WebError(422, 'В решении указана замена материала эталона. Проверьте её в БАЗИСе и согласуйте материал в самой модели.');
+    const values = row.hasRequirements ? parseRequirements(row.requirements) : undefined;
+    if (!values?.width || !values.height || !values.depth || !values.carcassThicknessMm)
+      throw new WebError(422, 'Подтвердите в форме ширину, высоту, глубину с ручками и толщину плит корпуса.');
+    const { number, ...source } = sketchFromRow(row);
+    return { number, revision: { ...source, revisionId, decisionId, requestHash: row.requestHash } };
+  }
 
   async state({ owner, projectId, revisionId }: Selection, db: Pool | PoolClient = this.pool) {
     const { rows } = await db.query<Row>(`
