@@ -83,7 +83,7 @@ function limitations(details: ReturnType<typeof sketchGeometry>['details'], inco
 }
 
 const tooLarge = () => new WebError(413, 'Размер эскиза B3D превышает 32 МиБ.');
-const invalidFile = () => new WebError(422, 'Эскиз B3D не прошёл обратную проверку состава, геометрии, материалов и групп открывания.');
+const invalidFile = () => new WebError(422, 'Эскиз B3D не прошёл обратную проверку состава, геометрии, материалов, групп открывания и ракурса.');
 
 export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebRuntime['exportB3d']) {
   const { source, requirements, spec, incompleteSize } = checkedRevision(input);

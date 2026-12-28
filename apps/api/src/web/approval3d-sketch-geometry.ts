@@ -2,10 +2,12 @@ import { Box3, Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import type { Frame, Group, Material, Scene, ScenePanel, Segment, Solid, Vec2, Vec3 } from '../../../../packages/web-model/src/spec.js';
 import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { sceneErrors } from '../../../../scripts/approval3d/geometry-schema.mjs';
+import { initialView } from '../../../../scripts/approval3d/initial-view.mjs';
 import { WebError } from './types.js';
 
 type Part = ApprovalScene['parts'][number];
 type SketchPart = ScenePanel | Solid;
+type SketchScene = Scene & { explicitGroupFrames: true; sketchView: ReturnType<typeof initialView> };
 type Identity = Pick<SketchPart, 'id' | 'sourcePartId' | 'moduleId' | 'groupId' | 'name' | 'materialId'>;
 type Details = {
   panels: number; solids: number; groups: number; roundedContours: number; visualOnlyRadii: number;
@@ -155,7 +157,7 @@ function roundPart(p: Part, base: Identity, turn: Quaternion, details: Details):
     : { kind: 'turned', profile: ring(points) } };
 }
 
-export function sketchGeometry(source: ApprovalScene): { scene: Scene & { explicitGroupFrames: true }; details: Details } {
+export function sketchGeometry(source: ApprovalScene): { scene: SketchScene; details: Details } {
   if (sceneErrors(source).length) throw new WebError(422, 'Проверьте форму, радиус, материал и движение деталей эскиза.');
   const groups = groupsFor(source);
   const details: Details = { panels: 0, solids: 0, groups: groups.size, roundedContours: 0, visualOnlyRadii: 0,
@@ -197,6 +199,6 @@ export function sketchGeometry(source: ApprovalScene): { scene: Scene & { explic
   }
   details.panels = panels.length;
   details.solids = solids.length;
-  return { scene: { name, units: 'mm', explicitGroupFrames: true, modules: [{ id: moduleId, name }],
+  return { scene: { name, units: 'mm', explicitGroupFrames: true, sketchView: initialView(source), modules: [{ id: moduleId, name }],
     groups: [...groups.values()], materials: [...materials.values()], panels, solids, bounds: bounds(total) }, details };
 }

@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { initialView, minPolarAngle } from './initial-view.mjs';
 import { lightStudio, partFactory } from './viewer-materials.mjs';
 import { drawDimensions } from './viewer-dimensions.mjs';
 import { drawControlDimension } from './viewer-control-lines.mjs';
@@ -58,8 +59,8 @@ export function createStage(scene, labels, canvas, svg, onToggle, onOrbit) {
   const span = Math.max(...scene.size);
   const camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, span * 30);
   const controls = new OrbitControls(camera, canvas);
-  controls.minPolarAngle = 0.01;
-  controls.maxPolarAngle = Math.PI - 0.01;
+  controls.minPolarAngle = minPolarAngle;
+  controls.maxPolarAngle = Math.PI - minPolarAngle;
   controls.zoomSpeed = 1.1;
   controls.rotateSpeed = 0.76;
   const measureStart = new T.Vector3(...labels.map(label => label.start));
@@ -114,9 +115,8 @@ export function createStage(scene, labels, canvas, svg, onToggle, onOrbit) {
     redraw();
   }
   function preset(front) {
-    const elevated = scene.view?.elevation ?? (scene.size[0] > scene.size[1] * 1.75 ? 0.39 : 0.29);
-    const azimuth = front ? frontAzimuth(scene) : (scene.view?.azimuth ?? 0.55);
-    camera.position.setFromSphericalCoords(span * 5, Math.PI / 2 - (front ? 0 : elevated), azimuth);
+    const { azimuth, elevation } = front ? { azimuth: frontAzimuth(scene), elevation: 0 } : initialView(scene);
+    camera.position.setFromSphericalCoords(span * 5, Math.PI / 2 - elevation, azimuth);
     camera.lookAt(0, 0, 0);
     fit();
   }

@@ -5,6 +5,7 @@ export type Sources = Record<'width' | 'height' | 'depth', 'assumed' | 'confirme
 export interface ApprovalScene {
   name: string;
   size: Vector;
+  view?: { azimuth: number; elevation: number };
   dimensionSources: Sources;
   controlDimensions?: ControlDimension[];
   assumptions: string[];

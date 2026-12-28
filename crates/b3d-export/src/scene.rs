@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +15,8 @@ pub struct Scene {
     pub groups: Vec<Group>,
     #[serde(default, rename = "explicitGroupFrames")]
     pub explicit_group_frames: bool,
+    #[serde(default, rename = "sketchView", deserialize_with = "sketch_view")]
+    pub sketch_view: Option<SketchView>,
     #[serde(default)]
     pub solids: Vec<Solid>,
     #[serde(rename = "bounds")]
@@ -22,6 +25,31 @@ pub struct Scene {
     pub _motions: Vec<serde_json::Value>,
     #[serde(default, rename = "motionWarnings")]
     pub _motion_warnings: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SketchView {
+    pub azimuth: f64,
+    pub elevation: f64,
+}
+
+// Пропущенное поле допустимо. Для заданного поля требуем объект, поскольку
+// serde умеет читать структуру и из массива, а Option принимает null.
+fn sketch_view<'de, D: Deserializer<'de>>(input: D) -> Result<Option<SketchView>, D::Error> {
+    struct ViewObject;
+    impl<'de> Visitor<'de> for ViewObject {
+        type Value = SketchView;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a sketchView object with azimuth and elevation")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<SketchView, A::Error> {
+            SketchView::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+    input.deserialize_map(ViewObject).map(Some)
 }
 
 #[derive(Debug, Deserialize)]

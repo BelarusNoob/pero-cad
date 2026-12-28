@@ -4,6 +4,7 @@ export { controlDimensionsSchema } from './geometry-controls.mjs';
 export interface ApprovalSpec {
   name: string;
   size: ApprovalScene['size'];
+  view?: ApprovalScene['view'];
   dimensionSources?: Partial<ApprovalScene['dimensionSources']>;
   controlDimensions?: ApprovalScene['controlDimensions'];
   assumptions?: string[];

@@ -65,6 +65,105 @@ fn editable_panel_uses_native_10_13_fields() {
 }
 
 #[test]
+fn sketch_view_changes_only_the_initial_camera_rotation() {
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    let mut scene: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/panel.json")).unwrap();
+    let legacy = export(&scene.to_string());
+    scene["explicitGroupFrames"] = json!(true);
+    let baseline = export(&scene.to_string());
+    let camera = baseline.section("Document").unwrap().get("Camera").unwrap();
+    assert_eq!(
+        legacy.section("Document").unwrap().get("Camera"),
+        Some(camera)
+    );
+    assert_eq!(camera.f64("AngleX"), Some(18.0));
+    assert_eq!(camera.f64("AngleY"), Some(152.0));
+
+    let limit = FRAC_PI_2 - 0.01;
+    for (azimuth, elevation, pitch) in [
+        (0.0, 0.0, 0.0),
+        (0.55, 0.29, 0.29),
+        (-0.7, -0.39, -0.39),
+        (2.9, 0.1, 0.1),
+        (PI, FRAC_PI_2, limit),
+        (-PI, -FRAC_PI_2, -limit),
+        (0.3, FRAC_PI_2 - 0.005, limit),
+        (-0.3, -FRAC_PI_2 + 0.005, -limit),
+    ] {
+        scene["sketchView"] = json!({"azimuth": azimuth, "elevation": elevation});
+        let mut file = export(&scene.to_string());
+        let view = file
+            .sections
+            .iter_mut()
+            .find(|s| s.name == "Document")
+            .unwrap()
+            .children
+            .iter_mut()
+            .find(|n| n.name == "Camera")
+            .unwrap();
+        let check = |node: &Node, field: &str, expected: f64| {
+            let actual = node.f64(field).unwrap();
+            assert!(
+                (actual - expected).abs() <= 1e-12,
+                "{field} {actual} != {expected}"
+            );
+        };
+        check(view, "AngleX", pitch.to_degrees());
+        check(view, "AngleY", -azimuth.to_degrees());
+        let rot = view.get("NavRot").unwrap();
+        let (sx, cx) = (pitch / 2.0).sin_cos();
+        let (sy, cy) = (azimuth / 2.0).sin_cos();
+        check(rot, "x", sx * cy);
+        check(rot, "y", -cx * sy);
+        check(rot, "z", -sx * sy);
+        check(rot, "q", cx * cy);
+        for field in &mut view.children {
+            if matches!(field.name.as_str(), "AngleX" | "AngleY" | "NavRot") {
+                *field = camera.get(&field.name).unwrap().clone();
+            }
+        }
+        assert_eq!(file, baseline);
+    }
+}
+
+#[test]
+fn sketch_view_requires_explicit_frames_and_a_strict_pair_of_angles() {
+    let panel = include_str!("../fixtures/panel.json");
+    let rejects = |fields: &str| {
+        let input = panel.replacen('{', &format!("{{{fields},"), 1);
+        if let Ok(scene) = serde_json::from_str::<Scene>(&input) {
+            assert!(native::build(&scene).is_err(), "{fields}");
+        }
+    };
+    rejects(r#""sketchView":{"azimuth":0,"elevation":0}"#);
+    rejects(r#""explicitGroupFrames":false,"sketchView":{"azimuth":0,"elevation":0}"#);
+    for view in [
+        "null",
+        "false",
+        "0",
+        "{}",
+        "[0,0]",
+        r#"{"azimuth":0}"#,
+        r#"{"elevation":0}"#,
+        r#"{"azimuth":0,"elevation":0,"roll":0}"#,
+        r#"{"azimuth":0,"azimuth":1,"elevation":0}"#,
+        r#"{"azimuth":"0","elevation":0}"#,
+        r#"{"azimuth":0,"elevation":null}"#,
+        r#"{"azimuth":1e999,"elevation":0}"#,
+        r#"{"azimuth":3.141592653589794,"elevation":0}"#,
+        r#"{"azimuth":-3.141592653589794,"elevation":0}"#,
+        r#"{"azimuth":0,"elevation":1.570796326794897}"#,
+        r#"{"azimuth":0,"elevation":-1.570796326794897}"#,
+    ] {
+        rejects(&format!(
+            r#""explicitGroupFrames":true,"sketchView":{view}"#
+        ));
+    }
+}
+
+#[test]
 fn identified_material_keeps_the_native_catalog_label_and_provenance() {
     let mut scene: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/panel.json")).unwrap();
