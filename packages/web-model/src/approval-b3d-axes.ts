@@ -89,7 +89,11 @@ function validPanelProperties(node: NativeNode) {
     (angle === undefined || coordinate(angle)) && (width === undefined || (coordinate(width) && width >= 0));
 }
 
-function collect({ members, catalog, summary, tree }: ReturnType<typeof readApproval>) {
+// Только для проверки стыков. Дополнительные формы подтверждаются по исходному дереву
+// до расчёта отрезков. Обычная и нативная карты работают без этих дополнений.
+type JointShapes = { rounded: ReadonlyMap<number, Stock>; obstacles: ReadonlySet<number> };
+
+function collect({ members, catalog, summary, tree }: ReturnType<typeof readApproval>, shapes?: JointShapes) {
   if (!tree.valid || summary.duplicates || summary.misplaced || summary.objects !== members.size)
     throw new Error('Неоднозначное дерево объектов B3D.');
   const warnings = new Set<string>();
@@ -110,6 +114,7 @@ function collect({ members, catalog, summary, tree }: ReturnType<typeof readAppr
     if (parent !== undefined && !groups.has(parent)) continue;
     const type = nativeValue(node, 'Type');
     if (typeof type !== 'number') continue;
+    if ((type === 2001 || type === 2004) && shapes?.obstacles.has(uid)) continue;
     // Проверяем знакомую структуру объекта отдельно от определений и обработки.
     const base = { ...node, children: node.children.filter(c => c.name !== 'Holes' && !(type === 4002 && treatments.includes(c.name))) };
     if (!supported(base, type)) warnings.add('Есть скрытые объекты или неподдержанные свойства модели.');
@@ -121,7 +126,8 @@ function collect({ members, catalog, summary, tree }: ReturnType<typeof readAppr
     if (groupTypes.has(type)) groups.add(uid);
     if (type === 4002) {
       if (!validPanelProperties(node)) warnings.add('Есть неверные параметры текстуры или размера материала панели.');
-      const stock = blank(uid, node, world);
+      const stock = shapes?.rounded.get(uid) ?? blank(uid, node, world);
+      if (shapes && stock?.adjusted.length) throw new Error('Требуется уточнить прямоугольный контур панели ' + uid + '.');
       if (stock) blanks.push(stock);
     }
     if (!validHoles(node)) continue;
@@ -144,6 +150,9 @@ function collect({ members, catalog, summary, tree }: ReturnType<typeof readAppr
   if (tree.panels > panels.length) warnings.add('Пропущено панелей без надёжной прямоугольной геометрии или положения — ' + (tree.panels - panels.length) + '.');
   if (summary.holes > axes.length) warnings.add('Пропущено осей без надёжных определений или положения — ' + (summary.holes - axes.length) + '.');
   if (!panels.length) warnings.add('Нет доступных прямоугольных панелей.');
+  // Для стыка можно вернуть пустой эскиз или отдельное спорное попадание,
+  // но не частично прочитанные объекты.
+  if (shapes && warnings.size) throw new Error('Геометрия сборки прочитана не полностью.');
   if (!axes.length) warnings.add('Нет доступных осей.');
   if (panels.some(panel => panel.processed)) warnings.add('Показана исходная форма панелей без учёта кромок, выборок и накладок.');
   return { panels, blanks, axes, warnings, summary };
@@ -172,8 +181,12 @@ export function projectNativeApprovalAxes(bytes: Buffer, snapshot: unknown, iden
   return { projection, confirmedGroups: native.groups.size, original };
 }
 
-function project(model: ReturnType<typeof readApproval>, native?: ReturnType<typeof confirmNativeFrames>, prior?: string[]) {
-  const { panels, blanks, axes, warnings, summary } = collect(model);
+export function projectClassifiedJointAxes(model: ReturnType<typeof readApproval>, shapes: JointShapes) {
+  return project(model, undefined, undefined, shapes);
+}
+
+function project(model: ReturnType<typeof readApproval>, native?: ReturnType<typeof confirmNativeFrames>, prior?: string[], shapes?: JointShapes) {
+  const { panels, blanks, axes, warnings, summary } = collect(model, shapes);
   if (panels.length * axes.length > 2_000_000) throw new Error('Превышен предел числа пар осей и панелей.');
   const hits: Hit[] = [];
   const counts = { panels: summary.panels, usedPanels: panels.length, axes: summary.holes, usedAxes: axes.length,

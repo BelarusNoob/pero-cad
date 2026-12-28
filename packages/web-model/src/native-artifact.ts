@@ -12,7 +12,7 @@ export type NativePart = { node: NativeNode; world: Matrix4; properties: Readonl
 export type B3dImportProfile = '10.13' | '23.15' | '25.17';
 type NativePreviewModel = { model: NativeNode; profile: B3dImportProfile; furnitureList?: NativeNode; camera?: NativeNode };
 type SectionBytes = { length: number; subarray(start: number, end: number): Buffer };
-type NodeBudget = { remaining: number };
+type NodeBudget = { remaining: number; valueTypes?: WeakMap<NativeNode, number> };
 type SectionMode = 'full' | 'header' | 'headerNames' | 'camera' | 'inventory';
 type SectionCheck = (root: NativeNode) => void;
 
@@ -101,7 +101,13 @@ function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlo
       const child = readNode(depth + 1, inCamera);
       if (child) children?.push(child);
     }
-    if (children) return { name, value, children };
+    if (children) {
+      const node = { name, value, children };
+      // Несколько бинарных типов декодируются в одно значение JavaScript.
+      // Для точной сверки каталога сохраняем код отдельно от обычного дерева.
+      budget?.valueTypes?.set(node, type);
+      return node;
+    }
   }
   const root = readNode(0)!;
   return { root, offset, largestBlob, modelChildren, oversized };
@@ -148,9 +154,10 @@ function readDocument(uncompressed: Buffer, profile: Profile, budget?: NodeBudge
     ...(camera && { camera }) };
 }
 
-function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean, check?: SectionCheck, sketchHeader = false):
+function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean, check?: SectionCheck, sketchHeader = false,
+  valueTypes?: WeakMap<NativeNode, number>):
     NativePreviewModel & { trailing?: Buffer } {
-  const budget = maxNodes === undefined ? undefined : { remaining: maxNodes };
+  const budget = maxNodes === undefined ? undefined : { remaining: maxNodes, valueTypes };
   const { profile, dataOffset } = readHeader(bytes, budget, preview, check, sketchHeader);
   const maxOutputLength = profile.previewOnly ? modernPreviewInflatedBytes : legacyInflatedBytes;
   const input = bytes.subarray(dataOffset);
@@ -182,9 +189,10 @@ export function readNativePreviewModel(bytes: Buffer): NativePreviewModel {
 }
 
 // Дополнительные ограничения сверки не меняют режимы просмотра и импорта.
-export function readNativeApprovalModel(bytes: Buffer, check: SectionCheck, sketchHeader = false) {
+export function readNativeApprovalModel(bytes: Buffer, check: SectionCheck, sketchHeader = false,
+  valueTypes?: WeakMap<NativeNode, number>) {
   if (bytes.length > maxNativeFileBytes) badNative('превышен размер файла.');
-  return readModel(bytes, legacyPreviewNodes, true, check, sketchHeader);
+  return readModel(bytes, legacyPreviewNodes, true, check, sketchHeader, valueTypes);
 }
 
 function readFileSpan(descriptor: number, start: number, length: number): Buffer<ArrayBuffer> {

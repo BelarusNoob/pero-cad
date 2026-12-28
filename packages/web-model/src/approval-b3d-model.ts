@@ -70,7 +70,7 @@ function knownList(path: string, node: NativeNode) {
 }
 
 export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement' | 'projection' = 'comparison',
-  groupFrames?: ReadonlyMap<number, Frame>) {
+  groupFrames?: ReadonlyMap<number, Frame>, valueTypes?: WeakMap<NativeNode, number>) {
   let duplicates = 0, misplaced = 0;
   const tree = { valid: true, panels: 0 };
   function checkSection(node: NativeNode, parent = '') {
@@ -101,7 +101,7 @@ export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement
     }
     if (repeats && !knownList(path, node)) duplicates += repeats;
   }
-  const { model, profile, furnitureList, trailing } = readNativeApprovalModel(bytes, checkSection);
+  const { model, profile, furnitureList, trailing } = readNativeApprovalModel(bytes, checkSection, false, valueTypes);
   const members = new Map<number, Member>(), catalog = new Map<number, NativeNode>();
   const drills = new Map<number, NativeNode[]>(), ambiguous = new Set<number>();
   const findings: Finding[] = [], rows: [number, ...unknown[]][] = [];
