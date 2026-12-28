@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Envelope } from '../../../../packages/web-model/src/dimensions.js';
 import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
 import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
@@ -15,11 +16,16 @@ function resizeTop(recipe: Recipe, depth: number) {
     recipe.desk = { ...desk, topDepth: depth };
 }
 
-export function resizeInput(value: Recipe, current: Current, fields: Envelope, measured: Measurements) {
+export function resizeInput(value: Recipe, current: Current, fields: Envelope & { carcassThicknessMm?: number }, measured: Measurements) {
   const { spec, scene } = current;
   const recipe = structuredClone(value);
+  if (fields.carcassThicknessMm !== undefined) recipe.carcassThicknessMm = fields.carcassThicknessMm;
   const { width, height, depth } = fields;
   const sources = scene.dimensionSources;
+  if (width === undefined && height === undefined && depth === undefined) {
+    recipe.dimensionSources = { ...sources };
+    return recipe;
+  }
   recipe.size = [width ?? spec.size[0], height ?? spec.size[1], value.size[2]];
   if (depth !== undefined) {
     const delta = depth - overallSize(scene)[2];
@@ -57,6 +63,29 @@ export function resizeInput(value: Recipe, current: Current, fields: Envelope, m
   recipe.assumptions = filter(scene.assumptions);
   recipe.questions = filter(scene.questions);
   return recipe;
+}
+
+// В полной схеме у дополнительных деталей нет привязки к проёму.
+// Планки встроенного цоколя используют ту же толщину, что и корпус.
+export function resizeCabinets(spec: MeasuredSpec, thickness: number, current?: ApprovalScene, fields: Envelope = {}) {
+  const [width, height, depth] = spec.size;
+  const delta = !current || fields.depth === undefined ? 0 : fields.depth - overallSize(current)[2];
+  if (delta && (spec.confirmedFrontDepth !== undefined || spec.dimensionSources?.depth === 'confirmed'))
+    throw new WebError(422, 'Полная глубина расходится с замером корпуса. Уточните оба замера.');
+  const size: ApprovalScene['size'] = [fields.width ?? width, fields.height ?? height, depth + delta];
+  const resize = !isDeepStrictEqual(size, spec.size);
+  const source = spec.cabinets;
+  if (!source?.length || spec.parts?.length || ('motions' in spec && Array.isArray(spec.motions) && spec.motions.length))
+    throw new WebError(422, 'Для смены толщины корпуса нужна схема без отдельных деталей и движений. Уточните конструкцию или создайте быстрый черновик.');
+  const cabinets = source.map(value => {
+    const c = value as { size?: number[]; plinth?: number; thickness?: number };
+    if (c.plinth && (c.thickness ?? 18) !== thickness)
+      throw new WebError(422, 'Толщина планок цоколя связана с толщиной корпуса. Уточните конструкцию основания.');
+    if (resize && (source.length !== 1 || (c.size && !isDeepStrictEqual(c.size, spec.size))))
+      throw new WebError(422, 'Менять габариты вместе с толщиной можно у одного полноразмерного корпуса. Уточните размеры секций.');
+    return { ...c, ...(c.size && resize && { size }), thickness };
+  });
+  return { ...spec, size, cabinets };
 }
 
 function opposite(id: string) {

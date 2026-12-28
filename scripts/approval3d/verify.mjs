@@ -1,10 +1,29 @@
-import { readLocalJson as readJson, sameJson } from './cli-files.mjs'
+import { basename, dirname, join, resolve } from 'node:path'
+import { checkSavedControls, readLocalJson as readJson, sameJson, savedRecipePath } from './cli-files.mjs'
 import { measureLayout } from './geometry-layout.mjs'
 import { assertControlDimensionsPreserved, measureControlDimensions } from './geometry-controls.mjs'
 import { checkApproval, checkImportedRevision, resizeApprovalRecipe } from '../../apps/api/src/web/approval3d-ai.ts'
+import { assembleCarcass, recipeThickness } from '../../apps/api/src/web/approval3d-carcass.ts'
 import {
   actualMeasurements, assertRequirements, checkRequirementText, hasLayout, parseRequirements, revisionChanges,
 } from '../../apps/api/src/web/approval3d-requirements.ts'
+
+// Только у сохранённой редакции есть привязка плоского списка деталей к рецепту.
+async function savedRevision(file, model) {
+  const folder = dirname(resolve(file))
+  const version = basename(folder).toLowerCase()
+  if (basename(file).toLowerCase() !== 'spec.json' || !/^v\d{3,}$/u.test(version)) return
+  const metadata = await readJson(join(folder, 'metadata.json'), 'metadata.json')
+  if (metadata?.version !== version || metadata.name !== model.scene.name || !Array.isArray(metadata.sources) ||
+      typeof metadata.createdAt !== 'string' || !Number.isFinite(Date.parse(metadata.createdAt)))
+    throw new Error('Проверьте номер редакции и metadata.json.')
+  const recipeFile = await savedRecipePath(folder, metadata)
+  const recipe = recipeFile ? await readJson(recipeFile, 'recipe.json') : undefined
+  const scene = await readJson(join(folder, 'scene.json'), 'scene.json')
+  checkSavedControls(metadata, scene, recipe)
+  if (!sameJson(scene, model.scene)) throw new Error('Сохранённая сцена расходится со спецификацией редакции.')
+  return {recipe}
+}
 
 const args = process.argv.slice(2)
 const result = { ok: false }
@@ -24,17 +43,37 @@ try {
   const requirements = parseRequirements(await readJson(parameters, 'requirements.json'))
   if (hasLayout(requirements)) result.layout = measureLayout(model.scene)
   const source = base && checkApproval(await readJson(base, 'base-spec.json'))
+  const original = source && (await savedRevision(base, source))?.recipe
+  const target = await savedRevision(file, model)
+  let construction = target?.recipe
+  let requested = requirements?.carcassThicknessMm
   if (source) {
+    if (recipeThickness(original) !== undefined) assembleCarcass({...source, recipe: original})
     assertControlDimensionsPreserved(source.scene, model.scene)
     result.changes = revisionChanges(source.scene, model.scene)
     if (!resize) checkRequirementText(instruction, requirements, source.scene)
   }
   assertRequirements(model.scene, requirements)
   if (resize) {
-    const expected = resizeApprovalRecipe(source.spec, await readJson(recipe, 'base-recipe.json'), requirements)
+    const input = await readJson(recipe, 'base-recipe.json')
+    if (original !== undefined && !sameJson(input, original))
+      throw new Error('Рецепт не совпадает с сохранённым в исходной редакции.')
+    const expected = resizeApprovalRecipe(source.spec, input, requirements)
     if (!sameJson(candidate, expected.spec) || !sameJson(model.scene, expected.scene))
       throw new Error('Редакция отличается от пересчёта по исходному рецепту и указанным замерам.')
-  } else if (source) checkImportedRevision(source.spec, model, instruction, undefined, undefined, 'verify')
+    requested ??= recipeThickness(expected.recipe)
+    if (target && requested !== undefined && recipeThickness(construction) !== requested)
+      throw new Error('Сохраните выбранную толщину корпуса в рецепте новой редакции.')
+    if (!target) construction = expected.recipe
+  } else if (source) {
+    requested ??= recipeThickness(original)
+    if (recipeThickness(original) !== undefined) construction ??= original
+    checkImportedRevision(source.spec, model, instruction, undefined, undefined, 'verify', construction)
+  }
+  if (requested !== undefined || recipeThickness(construction) !== undefined) {
+    const {thicknessMm, panelCount} = assembleCarcass({...model, recipe: construction}, requested)
+    result.carcass = {thicknessMm, panelCount}
+  }
   result.ok = true
 } catch (error) {
   result.error = error.message

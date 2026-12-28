@@ -1,6 +1,6 @@
 import { Box3, Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import type { Frame, Group, Material, Scene, ScenePanel, Segment, Solid, Vec2, Vec3 } from '../../../../packages/web-model/src/spec.js';
-import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import type { ApprovalScene, CarcassMember } from '../../../../scripts/approval3d/geometry.mjs';
 import { sceneErrors } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { initialView } from '../../../../scripts/approval3d/initial-view.mjs';
 import { WebError } from './types.js';
@@ -66,10 +66,13 @@ function frame(center: Vec3, rotation: Quaternion, offset: Vec3): Frame {
     rotation: rotation.toArray() };
 }
 
-function boxPart(p: Part, base: Identity, turn: Quaternion, grain: number, details: Details): SketchPart {
+function boxPart(p: Part, base: Identity, turn: Quaternion, grain: number, details: Details, member?: CarcassMember): SketchPart {
   const { size, center, radius = 0 } = p;
   const shortest = Math.min(...size);
-  const normal = axes.find(i => i !== grain && size[i] === shortest);
+  // У узкой полки ширина может быть меньше толщины плиты.
+  if (member?.axis === grain)
+    throw new WebError(422, 'Волокна направлены по толщине плиты корпуса. Уточните направление текстуры детали ' + p.id + '.');
+  const normal = member?.axis ?? axes.find(i => i !== grain && size[i] === shortest);
   const handle = p.role === 'handle';
   const extrusion = handle || normal === undefined;
   if (!handle && extrusion) details.extrudedBoxes++;
@@ -157,9 +160,10 @@ function roundPart(p: Part, base: Identity, turn: Quaternion, details: Details):
     : { kind: 'turned', profile: ring(points) } };
 }
 
-export function sketchGeometry(source: ApprovalScene): { scene: SketchScene; details: Details } {
+export function sketchGeometry(source: ApprovalScene, members?: CarcassMember[]): { scene: SketchScene; details: Details } {
   if (sceneErrors(source).length) throw new WebError(422, 'Проверьте форму, радиус, материал и движение деталей эскиза.');
   const groups = groupsFor(source);
+  const carcass = new Map(members?.map(member => [member.partId, member]));
   const details: Details = { panels: 0, solids: 0, groups: groups.size, roundedContours: 0, visualOnlyRadii: 0,
     maxRadiusMm: 0, turnedProfiles: 0, profileErrorMm: 0, extrudedBoxes: 0 };
   const materials = new Map<string, Material>();
@@ -184,7 +188,7 @@ export function sketchGeometry(source: ApprovalScene): { scene: SketchScene; det
     const turn = new Quaternion().setFromEuler(new Euler(...(p.rotation ?? [0, 0, 0]), 'XYZ'));
     const part = p.shape === 'prism' ? prism(p, base, turn)
       : p.shape === 'cylinder' || p.shape === 'sphere' ? roundPart(p, base, turn, details)
-      : boxPart(p, base, turn, grain, details);
+      : boxPart(p, base, turn, grain, details, carcass.get(p.id));
     if ('geometry' in part) {
       const shape = part.geometry;
       segments += shape.kind === 'turned' ? shape.profile.length : shape.kind === 'extrusion' ? shape.contours[0].length : 4;

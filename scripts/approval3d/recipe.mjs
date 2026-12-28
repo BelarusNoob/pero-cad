@@ -178,16 +178,16 @@ function hingeTravel(spec, motion, x, width, desk) {
   }
 }
 
-function cabinet(spec, input, id, x, w, height, depth) {
+function cabinet(spec, input, id, x, w, height, depth, members) {
   const y = foundation(spec, input, id + '.base', x, w, depth)
   const h = height - y
-  const {bands, sideFrame} = input
+  const {bands, sideFrame, carcassThicknessMm: thickness = 18} = input
   const post = input.cornerOrnament === 'diamond' ? Math.min(48, w * 0.08) : 0
   const badge = input.sideOrnament === 'diamond' ? 3 : 0
   const trim = sideFrame ? relief : 0
   const side = post + badge + trim
   const heights = split(bands, h)
-  if (input.desk?.pedestalHeight !== undefined && heights.some(height => height <= 36)) {
+  if (input.desk?.pedestalHeight !== undefined && heights.some(height => height <= 2 * thickness)) {
     throw new Error('В desk.pedestalHeight недостаточно места для корпуса и основания тумбы')
   }
   const cols = new Map()
@@ -205,16 +205,19 @@ function cabinet(spec, input, id, x, w, height, depth) {
     }
     return {
       id: key, origin: [x + side, bottom, 0], size: [w - 2 * side, heights[i], depth],
-      body: 'body', front, inside: 'inside', gap: clearance(columns, widths),
+      body: 'body', front, inside: 'inside', thickness, gap: clearance(columns, widths),
       sections: columns.map((col, j) => {
         cols.set(key + '.s' + (j + 1), col)
         return {width: widths[j], rows: [cell(col)]}
       })
     }
   })
-  const scene = compile({name: spec.name, size: spec.size, materials: spec.materials, cabinets})
+  const scene = compile({name: spec.name, size: spec.size, materials: spec.materials, cabinets}, members)
+  const roles = new Map(members.map(m => [m.partId, m.role]))
   for (const part of scene.parts) {
-    spec.parts.push({...part, radius: 1})
+    // У тонкой плиты или узкого проёма скругление ограничено размером детали.
+    const radius = input.carcassThicknessMm !== undefined && roles.has(part.id) ? Math.min(1, Math.min(...part.size) / 2) : 1
+    spec.parts.push({...part, radius})
     if (part.id.endsWith('.face')) decorate(spec, part, cols.get(part.id.replace(/\.r\d+\..*$/, '')), scene.motions.find(m => m.id === part.motion))
   }
   for (const motion of scene.motions) {
@@ -225,7 +228,7 @@ function cabinet(spec, input, id, x, w, height, depth) {
     spec.motions.push(motion)
   }
   if (!side) return y
-  const sideDepth = post ? depth - 7 : Math.min(...scene.parts.filter(p => p.name === 'Левая боковина').map(p => p.size[2]))
+  const sideDepth = post ? depth - 7 : Math.min(...scene.parts.filter(p => roles.get(p.id) === 'left').map(p => p.size[2]))
   for (const label of ['left', 'right']) {
     const prefix = id + '.' + label
     const sx = (offset, thickness) => label === 'left' ? x + offset : x + w - offset - thickness
@@ -303,7 +306,7 @@ function worktop(spec, desk, y, thickness, oppositePedestal) {
   }
 }
 
-function perpendicularDesk(spec, input, height, thickness, width, raised) {
+function perpendicularDesk(spec, input, height, thickness, width, raised, members) {
   const {desk, size: [w, , d]} = input
   const {pedestal, pedestalHeight = height * 0.85, topDepth = d * 0.55, topInset = 0, rail} = desk
   const left = pedestal === 'left'
@@ -318,7 +321,7 @@ function perpendicularDesk(spec, input, height, thickness, width, raised) {
   const rear = rail ? 18 : 0
   const x = left ? 0 : w - width
   const unit = {...spec, parts: [], motions: []}
-  const base = cabinet(unit, input, pedestal, 0, d - rear, pedestalHeight - 18, width - raised)
+  const base = cabinet(unit, input, pedestal, 0, d - rear, pedestalHeight - 18, width - raised, members)
   turnCabinet(spec, unit, left, rear)
   if (rail) {
     add(spec, pedestal + '.end', 'Торцевая планка', 'body', [x, base, 0], [width, pedestalHeight - 18 - base, rear], 'y')
@@ -336,7 +339,7 @@ function perpendicularDesk(spec, input, height, thickness, width, raised) {
   spec.view ??= {azimuth: left ? 0.7 : -0.7, elevation: 0.31}
 }
 
-function deskSpec(spec, input, total, raised) {
+function deskSpec(spec, input, total, raised, members) {
   const {desk, size: [w, h]} = input
   const {pedestal, support: type, rail} = desk
   const wall = pedestal === 'none' && type === 'none'
@@ -348,7 +351,7 @@ function deskSpec(spec, input, total, raised) {
   const height = h - thickness
   if (height < 0 || (wall && !rail && height !== 0)) throw new Error('Проверьте высоту и толщину столешницы')
   const width = desk.pedestalWidth ?? Math.min(440, w * 0.3)
-  if (desk.perpendicular) return perpendicularDesk(spec, input, height, thickness, width, raised)
+  if (desk.perpendicular) return perpendicularDesk(spec, input, height, thickness, width, raised, members)
   const pedestalHeight = desk.pedestalHeight ?? height
   const gap = height - pedestalHeight
   if (gap !== 0 && gap < 4) throw new Error('Проверьте desk.pedestalHeight, для проставки нужен зазор от 4 мм')
@@ -377,7 +380,7 @@ function deskSpec(spec, input, total, raised) {
         if (front + reach > spec.size[2] + 0.001) throw new Error('Проверьте глубину тумбы с ручками')
       }
       const lid = gap ? 18 : 0
-      cabinet(spec, input, side, x, width, pedestalHeight - lid, front - raised)
+      cabinet(spec, input, side, x, width, pedestalHeight - lid, front - raised, members)
       if (gap) {
         add(spec, side + '.cap', 'Крышка тумбы', 'body', [x, pedestalHeight - lid, 0], [width, lid, front], 'x')
         add(spec, side + '.spacer', 'Проставка под столешницей', 'base',
@@ -393,8 +396,9 @@ function deskSpec(spec, input, total, raised) {
   }
 }
 
-export function recipeSpec(value) {
+export function recipeSpec(value, carcass) {
   const input = parseRecipe(value)
+  const members = []
   const {name, size, dimensionSources, assumptions, questions, view, top} = input
   const spec = {name, size, dimensionSources, assumptions, questions, view, materials: materials(input), parts: [], motions: []}
   if (input.controlDimensions) spec.controlDimensions = input.controlDimensions
@@ -402,7 +406,7 @@ export function recipeSpec(value) {
   const raised = Math.max(0, ...styles.map(style => style.raised))
   const total = Math.max(0, ...styles.map(style => style.raised + style.reach))
   if (input.kind === 'desk') {
-    deskSpec(spec, input, total, raised)
+    deskSpec(spec, input, total, raised, members)
   } else {
     const [w, h, d] = size
     const lid = top === 'none' ? 0 : 24
@@ -422,7 +426,7 @@ export function recipeSpec(value) {
       spec.dimensionSources = {...dimensionSources, depth: 'calculated'}
     }
     if (lid) add(spec, 'top', 'Крышка', 'top', [0, h - lid, 0], [w, lid, spec.size[2]], 'x')
-    cabinet(spec, input, 'unit', lip, w - 2 * lip, h - lid, front - raised)
+    cabinet(spec, input, 'unit', lip, w - 2 * lip, h - lid, front - raised, members)
   }
   const target = input.depthToFront ? size[2] : input.frontDepth
   if (target !== undefined) {
@@ -431,5 +435,6 @@ export function recipeSpec(value) {
     if (Math.abs(plane - target) > 0.001) throw new Error('Проверьте глубину до фасада')
   }
   if (spec.parts.length > 512) throw new Error('Для просмотра допускается до 512 деталей')
+  if (Array.isArray(carcass)) carcass.push(...members)
   return spec
 }

@@ -44,6 +44,7 @@ const desk = z.object({
 const recipe = z.object({
   controlDimensions: controlDimensionsSchema.optional(),
   name: text, kind: z.enum(['case', 'desk']), size: z.tuple([length, length, length]),
+  carcassThicknessMm: length.max(1_000_000).optional(),
   depthToBody: z.boolean().optional(), depthToFront: z.boolean().optional(), frontDepth: length.optional(),
   confirmedBodyDepth: length.optional(), confirmedFrontDepth: length.optional(), confirmedOverallDepth: length.optional(),
   colors: z.record(finish, color).default({}),
@@ -101,6 +102,7 @@ export function parseRecipe(value) {
     throw new Error('Для отдельной опоры (desk.support) нужна свободная сторона стола. При двух тумбах (desk.pedestal = both) укажите desk.support = none')
   }
   const copies = desk?.pedestal === 'none' ? 0 : desk?.pedestal === 'both' ? 2 : 1
+  if (!copies && input.carcassThicknessMm !== undefined) throw new Error('Для толщины корпуса нужна тумба')
   if (copies && !bands.length) throw new Error('Опишите секции корпуса в bands')
   if (!copies && [input.sideOrnament, input.cornerOrnament, input.ornament].includes('diamond')) {
     throw new Error('Для орнамента требуется корпус')

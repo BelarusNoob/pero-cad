@@ -4,6 +4,35 @@ import { userEnvelope } from '../../../../packages/web-model/src/product-paramet
 import { WebError } from './types.js';
 
 type Depths = { frontDepth?: number; overallDepth?: number; bodyDepth?: number };
+export const formatMm = (value: number) => String(Math.round(value * 100) / 100).replace('.', ',') + ' мм';
+
+export class DepthMismatch extends Error {}
+
+// Данные служебных замеров не входят в parseSpec. Сверяем каждую точку
+// с геометрией до переноса отметок в модель или подтверждения её корпуса.
+export function checkedDepths(input: Record<string, unknown>, scene: ApprovalScene, body: number, overall: number) {
+  const { confirmedBodyDepth, confirmedFrontDepth, confirmedOverallDepth } = input;
+  const result: { confirmedBodyDepth?: number; confirmedFrontDepth?: number; confirmedOverallDepth?: number } = {};
+  if (confirmedBodyDepth !== undefined) {
+    if (typeof confirmedBodyDepth !== 'number' || Math.abs(confirmedBodyDepth - body) > 0.01
+        || scene.dimensionSources.depth !== 'confirmed' || Math.abs(scene.size[2] - body) > 0.01)
+      throw new DepthMismatch('Глубина без ручек расходится с замером. Уточните размер с учётом свеса.');
+    result.confirmedBodyDepth = confirmedBodyDepth;
+  }
+  if (confirmedFrontDepth !== undefined) {
+    if (typeof confirmedFrontDepth !== 'number' || Math.abs(confirmedFrontDepth - frontPlane(scene)) > 0.01)
+      throw new DepthMismatch('Глубина до фасада расходится с замером. Уточните плоскость измерения.');
+    result.confirmedFrontDepth = confirmedFrontDepth;
+  }
+  if (confirmedOverallDepth !== undefined) {
+    if (typeof confirmedOverallDepth !== 'number' || Math.abs(confirmedOverallDepth - overall) > 0.01
+        || Math.abs(scene.size[2] - body) > 0.01)
+      throw new DepthMismatch('Габарит по ручкам расходится с замером. По модели до фасадов ' + formatMm(body) + ', с ручками ' + formatMm(overall) + '.');
+    result.confirmedOverallDepth = confirmedOverallDepth;
+  }
+  return result;
+}
+
 const front = /до\s+(?:(?:(?:наружн\p{L}*|лицев\p{L}*)\s+)?плоскости\s+)?(?:закрыт\p{L}*\s+)?фасад(?:ов|а)(?!\p{L})/iu;
 const protrusions = /(?:по\s+(?:выступающим\s+)?ручкам|со?\s+(?:всеми\s+)?выступами|с\s+уч[её]том\s+(?:всех\s+)?выступов)(?!\p{L})/iu;
 

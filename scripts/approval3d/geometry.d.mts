@@ -34,7 +34,14 @@ export interface ApprovalScene {
     roughness?: number;
   }>;
 }
+export interface CarcassMember {
+  cabinetId: string;
+  partId: string;
+  role: 'left' | 'right' | 'top' | 'base' | 'divider' | 'horizontal' | 'shelf';
+  axis: 0 | 1;
+}
 export function compile(spec: unknown): ApprovalScene;
+export function compile(spec: unknown, carcass?: CarcassMember[]): ApprovalScene;
 export function overallSize(scene: ApprovalScene): Vector;
 export function inspect(scene: ApprovalScene): {
   ok: boolean;
