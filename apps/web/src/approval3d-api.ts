@@ -1,6 +1,7 @@
 import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
 import type { ApprovalLayout } from '../../../scripts/approval3d/geometry-layout.mjs';
 import { ApiError, json, request } from './api';
+import { changedSupport } from './approval3d-support';
 
 export type PhotoProject = { id: string; name: string; updatedAt: string; currentId: string };
 export type PhotoRevision = { id: string; number: number; note: string; answer: string; createdAt: string; quick?: boolean };
@@ -8,13 +9,21 @@ type PhotoMeasurements = {
   width?: number; depth?: number; height?: number;
   drawers?: number; doors?: number; drawerDirection?: 'front' | 'left' | 'right';
 };
-export type PhotoRequirements = PhotoMeasurements & ApprovalLayout & { carcassThicknessMm?: number };
+type DeskSide = 'left' | 'right' | 'both';
+export type DeskSupport = { kind: 'panel' | 'legs' | 'metal' | 'splayed' | 'pedestals' | 'wall'; side?: DeskSide };
+export type DeskSupportReport = {
+  status: 'unresolved' | 'proposed' | 'confirmed'; kind?: DeskSupport['kind']; side: DeskSide;
+  pedestal: DeskSide | 'none'; question?: string;
+};
+export type PhotoRequirements = PhotoMeasurements & ApprovalLayout & { carcassThicknessMm?: number; deskSupport?: DeskSupport };
 export type PhotoModel = PhotoProject & {
   revisions: PhotoRevision[];
   revision: PhotoRevision & {
     scene: ApprovalScene;
     canResize?: true;
     requirements?: PhotoRequirements;
+    deskSupport?: DeskSupportReport;
+    deskSupportBlocked?: true;
     carcass?: { thicknessMm: number; panelCount: number };
     layout?: ApprovalLayout;
     actual?: Required<Omit<PhotoMeasurements, 'drawerDirection'>> & {
@@ -69,6 +78,11 @@ async function readImport(file: File) {
 export async function makeTurn(project: PhotoModel | undefined, text: string, photos: File[], model?: File,
   quick = false, requirements?: PhotoRequirements) {
   const instruction = text.trim();
+  // Не дублируем прежний выбор при замене опоры командой в чате.
+  if (requirements?.deskSupport && !changedSupport(requirements.deskSupport, project?.revision.requirements?.deskSupport)) {
+    const { deskSupport, ...measurements } = requirements;
+    requirements = measurements;
+  }
   const task = requirements && Object.keys(requirements).length ? { instruction, requirements } : { instruction };
   if (model) {
     if (project || photos.length) throw new ApiError(400, 'Откройте модель для нового изделия без фото.');

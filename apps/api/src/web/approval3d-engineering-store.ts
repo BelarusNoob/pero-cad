@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
 import { canonicalHash } from '@bazis/contracts';
-import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { parseEngineering, prepareDecision, type EngineeringDecision, type EngineeringInput } from './approval3d-engineering-input.js';
+import { checkDeskSupport } from './approval3d-support-model.js';
 import { parseRequirements } from './approval3d-requirements.js';
 import { sketchFields, sketchFromRow, type SketchRow } from './approval3d-store.js';
 import { WebError } from './types.js';
@@ -19,14 +19,23 @@ type AssemblyRow = SketchRow & {
   requestHash: string; expectedDecisionId: string | null;
 };
 
-function verifiedDecision(row: AssemblyRow, { projectId, revisionId }: Selection) {
+function decisionHash({ projectId, revisionId }: Selection, input: EngineeringInput, row: SketchRow) {
+  // При совпадающих габаритах и движениях под столешницей могут стоять
+  // совершенно разные опоры. Фиксируем вместе с решением проверяемый исходник.
+  const desk = row.requirements?.deskSupport && {
+    spec: row.spec, scene: row.scene, recipe: row.recipe, requirements: row.requirements,
+  };
+  return canonicalHash({ projectId, revisionId, input, ...(desk && { desk }) });
+}
+
+function verifiedDecision(row: AssemblyRow, selection: Selection) {
   try {
     // Восстанавливаем тот же ввод, по которому save записал отпечаток, включая предыдущее решение.
     const { questions, ...fields } = row.decision;
     const { expectedDecisionId } = row;
     if ((row.decisionNumber === 1) !== (expectedDecisionId === null)) throw changed();
     const input = parseEngineering(JSON.stringify({ ...fields, expectedDecisionId }));
-    if (!input.confirmed || canonicalHash({ projectId, revisionId, input }) !== row.requestHash ||
+    if (!input.confirmed || decisionHash(selection, input, row) !== row.requestHash ||
         !isDeepStrictEqual(prepareDecision(input, row.scene), row.decision)) throw changed();
     return input;
   } catch {
@@ -61,6 +70,12 @@ export class Approval3dEngineeringStore {
     if (!values?.width || !values.height || !values.depth || !values.carcassThicknessMm)
       throw new WebError(422, 'Подтвердите в форме ширину, высоту, глубину с ручками и толщину плит корпуса.');
     const { number, ...source } = sketchFromRow(row);
+    // Один и тот же барьер до приёма образца и перед каждой выдачей preview или B3D.
+    const support = checkDeskSupport(source, values.deskSupport, true);
+    if (support?.kind === 'wall')
+      throw new WebError(422, 'Для сборки проверьте узел крепления столешницы к стене. Пока доступен эскиз.');
+    if (support && (support.status !== 'confirmed' || !values.deskSupport?.side))
+      throw new WebError(422, 'Подтвердите опирание столешницы в параметрах редакции перед проверочной сборкой.');
     return { number, revision: { ...source, revisionId, decisionId, requestHash: row.requestHash } };
   }
 
@@ -92,7 +107,6 @@ export class Approval3dEngineeringStore {
 
   async save(selection: Selection, key: string, input: EngineeringInput) {
     const { owner, projectId, revisionId } = selection;
-    const hash = canonicalHash({ projectId, revisionId, input });
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -101,11 +115,12 @@ export class Approval3dEngineeringStore {
       );
       if (!gate || gate.paused) throw new WebError(503, 'Сайт обновляется. Повторите сохранение через минуту.');
       // Блокируем редакцию до проверки последнего решения, в том числе при первом сохранении.
-      const revision = await client.query<{ scene: ApprovalScene }>(`
-        SELECT r.scene FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
+      const revision = await client.query<SketchRow>(`
+        SELECT ${sketchFields} FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
         WHERE ${ownerRevision} FOR UPDATE OF r
       `, [owner, projectId, revisionId]);
       if (!revision.rowCount) throw missing();
+      const hash = decisionHash(selection, input, revision.rows[0]);
       const { rows: [prior] } = await client.query<{ request_hash: string }>(
         'SELECT request_hash FROM cad_approval3d_engineering WHERE owner_key=$1 AND request_key=$2', [owner, key],
       );

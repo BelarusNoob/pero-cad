@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { ApiError, errorText, unconfirmedResponse } from './api';
 import type { PhotoModel } from './approval3d-api';
+import { supportWarning } from './approval3d-support';
 import { decisions, readJob } from './approval3d-engineering-api';
 import type { Decision, DecisionInput, Decisions } from './approval3d-engineering-api';
 import { localReport, MissingDimensionsError } from './approval3d-engineering-files';
@@ -239,6 +240,7 @@ function Engineering({ project, hasChanges, onExpired, pending, recovery, setRec
     </fieldset>}
     {data && <>
       <p className="engineering-warning"><ShieldAlert size={17} />Нужна проверка в БАЗИСе. Выпуск в цех заблокирован.</p>
+      {supportWarning(revision) && <p>Подтверждение решения и сверка файлов не проверяют опору столешницы и её прочность.</p>}
       {hasChanges && <p>Проверяем сохранённую редакцию {revision.number}. Неотправленные правки в чате и параметрах в неё не входят.</p>}
       <Approval3dSketch project={project} disabled={busy} onExpired={onExpired} />
       <fieldset key={current?.id} disabled={busy} aria-busy={busy}>

@@ -210,7 +210,8 @@ export function resizeReference(current: Current, recipe: unknown, instruction: 
 
 export function checkRevision(current: Current, next: ApprovalScene, instruction: string, measurements: Measures,
   finish?: Finish, recalculated?: ApprovalSpec,
-  carcass?: { fields: Measures['sizes'] & { carcassThicknessMm: number }; recipe?: Recipe }) {
+  rebuild?: { fields: Measures['sizes'] & { carcassThicknessMm?: number }; recipe: Recipe }
+    | { fields: Measures['sizes'] & { carcassThicknessMm: number }; recipe?: undefined }) {
   const edit = !finish && structuralEdit(instruction, current.scene);
   const { sizes, overallDepth, frontDepth, hasMeasurement } = measurements;
   const { spec, scene } = current;
@@ -219,19 +220,20 @@ export function checkRevision(current: Current, next: ApprovalScene, instruction
     || (!depthChanged && next.size[2] !== (sizes.depth ?? scene.size[2])))
     throw new RevisionMismatch('Изменились незапрошенные габариты. Уточните итоговые размеры изделия.');
   const resize = !same(scene.size, next.size);
-  if (!resize && !edit && !carcass) return checkScene(scene, next, finish);
+  if (!resize && !edit && !rebuild) return checkScene(scene, next, finish);
   if (resize && !hasMeasurement) throw new RevisionMismatch();
   let expected: ApprovalScene;
   try {
     // Только для локального пересчёта по проверенной базе. Кандидат и его
     // рецепт не участвуют в получении эталона даже при прежних габаритах.
-    if (carcass) {
+    if (rebuild) {
       checkControlRevision(scene, next);
-      const { fields, recipe } = carcass;
+      const { fields, recipe } = rebuild;
       const reference = recipe
         ? readRecipeSpec(resizeInput(recipe, current, fields, measurements))
         : resizeCabinets(spec, fields.carcassThicknessMm, scene, fields);
-      return checkScene(compile({ ...reference, materials: spec.materials, overrides: spec.overrides }), next);
+      const materials = { ...reference.materials, ...spec.materials };
+      return checkScene(compile({ ...reference, materials, overrides: spec.overrides }), next);
     }
     // Только полноразмерный корпус имеет однозначную зависимость от габаритов изделия.
     // Отдельные детали и движения произвольной старой сборки не растягиваем по догадке.

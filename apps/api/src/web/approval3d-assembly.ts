@@ -203,6 +203,9 @@ async function assemble(input: AssemblyRevision, reference: Buffer, request: Ass
   try {
     const prepared = await prepare(input, reference, request, exportB3d);
     const bytes = checkCandidate(prepared, request);
+    // Пояснение к выдаче не меняет отпечаток плана прежних локальных сборок.
+    if (prepared.sketch.report.deskSupport)
+      prepared.report.limitations.push('Опирание столешницы, прочность опор и крепление к стене требуют отдельной проверки.');
     return { report: bounded(prepared.report), bytes };
   } catch (error) {
     if (error instanceof WebError) throw error;

@@ -2,6 +2,7 @@ import type { MeasuredControlDimension } from '../../../scripts/approval3d/geome
 import type { PhotoModel } from './approval3d-api';
 import type { Decision } from './approval3d-engineering-api';
 import { ApiError } from './api';
+import { supportWarning } from './approval3d-support';
 import { referenceHash, ReferenceFileError } from './approval3d-engineering-files';
 import { boundedBody } from './approval3d-sketch';
 import { checkedAssemblyReport } from './approval3d-assembly-verify';
@@ -52,7 +53,8 @@ export type AssemblyReport = Safety & {
     mounts: (Box & { uid: number; fastId: number; frame: { origin: Vec3; rotation: [number, number, number, number] } })[];
   };
 };
-type Revision = Pick<PhotoModel['revision'], 'id' | 'number' | 'scene' | 'actual' | 'requirements' | 'carcass'>;
+type Revision = Pick<PhotoModel['revision'],
+  'id' | 'number' | 'scene' | 'actual' | 'requirements' | 'carcass' | 'deskSupport' | 'deskSupportBlocked'>;
 export type AssemblyContext = { projectId: string; revision: Revision; decision: Decision };
 export type AssemblySource = { file: File; hash: string };
 export type AssemblySelection = {
@@ -69,6 +71,10 @@ export function assemblyBlock(revision: Revision, current?: Decision | null) {
   const labels = { width: 'ширину', height: 'высоту', depth: 'глубину с ручками', carcassThicknessMm: 'толщину корпуса' };
   const missing = [...axes, 'carcassThicknessMm' as const].filter(key => !(Number(requirements?.[key]) > 0));
   const steps: string[] = [];
+  const warning = supportWarning(revision);
+  if (revision.deskSupportBlocked) return warning + ' Проверочная сборка с крепежом недоступна.';
+  if (warning) steps.push(warning + (revision.deskSupport?.kind === 'wall' && revision.deskSupport.status === 'confirmed'
+    ? 'Для этой редакции доступен только эскиз B3D.' : 'Уточните опору в «Параметрах» и отправьте правку.'));
   if (missing.length) steps.push('В «Параметрах» укажите ' + missing.map(key => labels[key]).join(', ') +
     ' и сохраните редакцию.');
   if (actual && axes.some((key, i) => scene.size[i] > actual[key] + .001))

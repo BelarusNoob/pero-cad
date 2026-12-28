@@ -1,11 +1,12 @@
 import { Switch } from '@mantine/core';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Box, FileJson, History, ImagePlus, LoaderCircle, MessageSquare, Plus, X } from 'lucide-react';
+import { ArrowUp, Box, ChevronRight, FileJson, History, ImagePlus, LoaderCircle, MessageSquare, Plus, X } from 'lucide-react';
 import { ApiError, errorText } from './api';
 import { listModels, makeTurn, photoTypes, readModel, sendTurn } from './approval3d-api';
-import type { PhotoModel, PhotoRequirements } from './approval3d-api';
+import type { PhotoModel, PhotoRequirements, PhotoRevision } from './approval3d-api';
+import { supportWarning } from './approval3d-support';
 import { Approval3dEngineering } from './Approval3dEngineering';
-import { Approval3dParameters, changedParameters } from './Approval3dParameters';
+import { Approval3dParameters, changedParameters, type ParameterView } from './Approval3dParameters';
 import { Dialog } from './Dialog';
 import { Approval3dShare } from './Approval3dShare';
 import { Approval3dViewer } from './Approval3dViewer';
@@ -68,6 +69,14 @@ function Start({ onAdd, disabled }: { onAdd: () => void; disabled: boolean }) {
   </section>;
 }
 
+function Turn({ item }: { item: PhotoRevision }) {
+  return <article className="photo-turn">
+    <p>{item.note}</p>
+    <h3><Box size={16} />PERO <span>Редакция {item.number}</span></h3>
+    <p>{item.answer}</p>
+  </article>;
+}
+
 export default function Approval3d({ onExpired }: { onExpired: SessionExpired }) {
   const [project, setProject] = useState<PhotoModel>();
   const [history, setHistory] = useState(false);
@@ -76,6 +85,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   const [modelFile, setModelFile] = useState<File>();
   const [quick, setQuick] = useState(false);
   const [requirements, setRequirements] = useState<PhotoRequirements>({});
+  const [parameterView, setParameterView] = useState<ParameterView>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [pane, setPane] = useState<'model' | 'chat'>('model');
@@ -86,6 +96,9 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   const { busy, save } = useCadMutation(onExpired);
   const pending = busy || loading;
   const revision = project?.revision;
+  const warning = revision && supportWarning(revision);
+  const earlier = project?.revisions.filter(item => item.number < project.revision.number)
+    .map(item => <Turn key={item.id} item={item} />);
   useEffect(() => () => read.current?.abort(), []);
   useEffect(() => {
     if (chat.current) chat.current.scrollTop = chat.current.scrollHeight;
@@ -95,6 +108,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     setProject(next);
     setQuick(next?.revision.quick === true);
     setRequirements(next?.revision.requirements ?? {});
+    setParameterView(undefined);
     setText('');
     setFiles([]);
     setModelFile(undefined);
@@ -179,6 +193,9 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     {error && <div role="alert" className="photo-error">{error}
       <button type="button" aria-label="Закрыть сообщение" onClick={() => setError('')}><X size={18} /></button>
     </div>}
+    {pane === 'model' && warning && <button className="photo-support-link" type="button" onClick={() => setPane('chat')}>
+      {warning}<ChevronRight size={17} aria-hidden="true" />
+    </button>}
     <div className="photo-body">
       {revision ? <Approval3dViewer scene={revision.scene} /> : <Start disabled={pending || !!modelFile} onAdd={() => picker.current?.click()} />}
       <aside className="photo-chat" aria-label="Чат по изделию">
@@ -186,7 +203,8 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
           <h2><MessageSquare size={18} />{project ? 'Обсуждение' : 'Задание'}</h2>
           {project && <Approval3dEngineering key={project.id + project.revision.id} project={project} hasChanges={ready}
             disabled={pending} onExpired={onExpired} />}
-          <Approval3dParameters revision={revision} value={requirements} disabled={pending} onApply={setRequirements} />
+          <Approval3dParameters revision={revision} value={requirements} disabled={pending} onApply={setRequirements}
+            view={parameterView} setView={setParameterView} />
         </div>
         <div className="photo-log scrollable" ref={chat} role="log">
           {!project && <div className="photo-guide">
@@ -195,12 +213,15 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
             <p>По фото я подготовлю эскиз для согласования. Сверьте размеры, конструкцию и внутреннее наполнение.</p>
             {!files.length && !modelFile && <p>Есть готовый эскиз? Нажмите «Модель» и выберите файл spec.json или recipe.json.</p>}
           </div>}
-          {project?.revisions.filter(item => item.number <= project.revision.number).map(item =>
-            <article key={item.id} className="photo-turn">
-              <p>{item.note}</p>
-              <h3><Box size={16} />PERO <span>Редакция {item.number}</span></h3>
-              <p>{item.answer}</p>
-            </article>)}
+          {revision?.deskSupport && earlier?.length ? <details key={revision.id} className="photo-past">
+            <summary>Предыдущие сообщения</summary>{earlier}
+          </details> : earlier}
+          {revision && <Turn item={revision} />}
+          {revision && warning && !revision.answer.includes(warning) &&
+            <p className="photo-support-warning">{warning}</p>}
+          {revision?.deskSupport && revision.deskSupport.status !== 'confirmed' &&
+            <button type="button" className="button secondary photo-support-edit" disabled={pending} aria-haspopup="dialog"
+              onClick={() => setParameterView('edit')}>Уточнить опору<ChevronRight size={16} aria-hidden="true" /></button>}
           {pending && <p role="status" className="photo-wait"><LoaderCircle className="spin" size={18} />
             {busy ? 'Строим 3D-модель…' : 'Загрузка…'}</p>}
         </div>

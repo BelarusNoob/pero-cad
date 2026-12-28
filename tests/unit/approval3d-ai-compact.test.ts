@@ -464,7 +464,9 @@ test.each([
   const run = (input: unknown) => generateApproval({ instruction, images, signal, invoke: async () => reply(input) });
   const result = await run({ ...straightDesk, desk: { pedestal, support }, bands: pedestal === 'none' ? [] : recipe.bands });
   expect(result.scene.motions).toHaveLength(pedestal === 'none' ? 0 : pedestal === 'both' ? 6 : 3);
-  await expect(run(straightDesk)).rejects.toMatchObject({ statusCode: 502, message: expect.stringMatching(/тумб/iu) });
+  await expect(run(straightDesk)).rejects.toMatchObject({
+    statusCode: pedestal === 'both' ? 422 : 502, message: expect.stringMatching(/тумб/iu),
+  });
 });
 
 test.each([['left', 1], ['both', 2]] as const)(

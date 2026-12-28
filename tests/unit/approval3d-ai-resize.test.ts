@@ -100,7 +100,7 @@ test.each(['depthToBody', 'depthToFront'])('уточнение полного г
     const deeper = resizeApprovalRecipe(same.spec, same.recipe, { depth: depth + 50, width: 1800 });
     expect(deeper.spec.size[2]).toBe(base.spec.size[2] + 50);
     expect(deeper.spec.confirmedOverallDepth).toBe(depth + 50);
-    expect(deeper.scene.questions).toEqual(base.scene.questions);
+    expect(deeper.scene.questions).toEqual([...base.scene.questions, 'Подходит ли опора слева с места сидящего (плита)?']);
     expect(deeper.scene.assumptions).toEqual(['Тумба шириной 450 мм предложена по аналогу.']);
   }
 });
