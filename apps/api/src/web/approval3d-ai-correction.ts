@@ -14,14 +14,34 @@ function emptyDesk(desk: Record<string, unknown>) {
   return Object.entries(desk).every(([key, value]) => Object.hasOwn(inactive, key) && inactive[key] === value);
 }
 
-// Признак отсутствия скоса равнозначен нулевой длине. Положительный признак длину не задаёт.
+function color(value: unknown): value is string {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/iu.test(value);
+}
+
+function normalizeBandColors(value: Record<string, unknown>) {
+  const { colors, bands } = value;
+  if (!Array.isArray(bands) || !record(colors) || !Object.hasOwn(colors, 'inside') || !color(colors.inside)) return value;
+  return { ...value, bands: bands.map((band: unknown) => {
+    if (!record(band) || !exactKeys(band.colors, ['inside', 'front'])
+        || band.colors.inside !== colors.inside || !color(band.colors.front)) return band;
+    return { ...band, colors: { front: band.colors.front } };
+  }) };
+}
+
 export function normalizeObservation(value: unknown) {
   checkImportLimits(value);
-  if (!record(value) || !record(value.desk)) return value;
+  if (!record(value)) return value;
+  const normalized = normalizeBandColors(value);
+  if (!record(value.desk)) return normalized;
   const desk = { ...value.desk };
-  const result: Record<string, unknown> = { ...value, desk };
+  const result: Record<string, unknown> = { ...normalized, desk };
+  // Признак отсутствия скоса равнозначен нулевой длине. Положительный признак длину не задаёт.
   for (const key of bevels) if (desk[key] === false) desk[key] = 0;
   if (value.kind === 'desk') {
+    if (Object.hasOwn(value, 'top') && Object.hasOwn(desk, 'top') && Object.keys(desk).length > 1
+        && desk.top === value.top && (value.top === 'none' || value.top === 'flush' || value.top === 'overhang')) {
+      delete desk.top;
+    }
     for (const key of deskSizes) {
       if (!Object.hasOwn(value, key)) continue;
       const measure = value[key];

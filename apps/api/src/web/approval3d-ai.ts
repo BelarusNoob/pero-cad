@@ -269,6 +269,38 @@ function unavailable(error: unknown) {
   return new WebError(503, reasons.get(code) ?? 'Модель OpenCode Go временно недоступна. Повторите попытку позже.');
 }
 
+function compactFieldMessage(reason: string, value: unknown) {
+  const record = (data: unknown): data is Record<string, unknown> =>
+    !!data && typeof data === 'object' && !Array.isArray(data);
+  if (!record(value)) return;
+  const { desk, top, bands, colors } = value;
+  const topError = /^Проверьте поле desk\.top$/mu.test(reason);
+  if (topError || reason === 'product_mismatch') {
+    if (record(desk) && Object.hasOwn(desk, 'top')) {
+      if (topError && value.kind === 'case')
+        return 'В описании корпуса есть лишние параметры стола. Повторите попытку.';
+      if (value.kind === 'desk' && (top === 'none' || top === 'flush' || top === 'overhang')) {
+        if (desk.top === top && Object.keys(desk).length === 1)
+          return 'Не удалось определить конструкцию стола. Уточните расположение тумб и опор.';
+        if (topError && desk.top !== top)
+          return 'Не удалось определить свес столешницы. Уточните, должна ли она выступать за край корпуса.';
+      }
+    }
+    if (topError) return 'Описание столешницы не прошло проверку. Повторите попытку.';
+  }
+  const inside = /^Проверьте поле bands\.(\d+)\.colors\.inside$/mu.exec(reason);
+  if (!inside) return;
+  const band: unknown = Array.isArray(bands) ? bands[Number(inside[1])] : undefined;
+  const color = (code: unknown) => typeof code === 'string' && /^#[0-9a-f]{6}$/iu.test(code);
+  if (record(band) && record(band.colors) && record(colors) && color(colors.inside)) {
+    if (band.colors.inside === colors.inside && !color(band.colors.front))
+      return 'Не удалось определить цвет фасада. Укажите его в описании секции.';
+    if (color(band.colors.inside) && band.colors.inside !== colors.inside)
+      return 'Не удалось определить цвет внутри секции. Уточните, какой цвет использовать внутри изделия.';
+  }
+  return 'Описание отделки секции не прошло проверку. Повторите попытку.';
+}
+
 // Диагностику с идентификаторами получает модель для исправления, пользователю показываем только безопасную причину.
 function invalidModel(reason: string, singleFront: boolean, compact: boolean) {
   if (singleFront) return 'Не удалось изменить отделку одного фасада. Уточните, какой фасад выбрать.';
@@ -417,14 +449,13 @@ async function runApproval({
   const goProfile = parseCadProfile(profile);
   const invoke: typeof callModel = async call => {
     assertActive();
-    let reply: ProviderMessage;
-    try { reply = await provider({ ...call, goProfile }); }
-    catch (error) {
-      assertActive();
-      throw unavailable(error);
-    }
+    const reply = await provider({ ...call, goProfile });
     assertActive();
     return reply;
+  };
+  const providerFailure = (error: unknown): never => {
+    assertActive();
+    throw unavailable(error);
   };
   const current = previous == null ? undefined : checkBasis(previous, recipe);
   const prior = current?.spec;
@@ -511,19 +542,17 @@ async function runApproval({
   const session = randomUUID();
   const examples = !targets && await analogs({
     instruction, previous: prior, sizes: compact && overallDepth ? { ...sizes, depth: overallDepth } : sizes,
-    signal, invoke, session, deadline, content: [...content], withImages: !!images.length, compact,
+    signal, invoke: call => invoke(call).catch(providerFailure), session, deadline, content: [...content], withImages: !!images.length, compact,
   });
   if (examples) content.push({ type: 'text', text: 'Аналоги PERO для гипотез о скрытом наполнении. Не копируй их размеры, проверь видимые детали по фото.\n' + JSON.stringify(examples) });
   const system = targets ? finishInstructions : compact ? compactInstructions : instructions;
   const operation = targets ? 'approval3d_finish' : compact ? 'approval3d_perceive' : 'approval3d_design';
   let messages: unknown[] = [{ role: 'system', content: system }, { role: 'user', content }];
   let correction: ReturnType<typeof correctionFor>;
-  let mismatch: WebError | undefined;
-  let failure = '';
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; ; attempt++) {
     let response: ProviderMessage | undefined;
     let candidate: string | undefined;
-    failure = '';
+    let failure: { reason: string; message?: string; mismatch?: WebError; retry?: ReturnType<typeof correctionFor> } | undefined;
     let result: Generated | undefined;
     const validate = (message: ProviderMessage) => {
       if (signal.aborted || Date.now() >= deadline) return false;
@@ -531,6 +560,7 @@ async function runApproval({
       response = message;
       candidate = undefined;
       result = undefined;
+      failure = undefined;
       try {
         if (message.tool_calls?.length || typeof message.content !== 'string') throw new Error('Ожидается JSON без команд.');
         if (Buffer.byteLength(message.content) > maxSpecBytes) throw new Error('Ответ превышает лимит 512 КиБ.');
@@ -570,21 +600,23 @@ async function runApproval({
         return true;
       } catch (error) {
         result = undefined;
-        if (error instanceof RevisionMismatch || error instanceof RequirementMismatch || error instanceof UnclearLayout) mismatch = error;
-        failure = error instanceof Error && !(error instanceof SyntaxError)
-          ? error.message.slice(0, 500) : 'Ожидается один корректный объект JSON.';
+        failure = { reason: error instanceof Error && !(error instanceof SyntaxError)
+          ? error.message.slice(0, 500) : 'Ожидается один корректный объект JSON.' };
+        if (error instanceof RevisionMismatch || error instanceof RequirementMismatch || error instanceof UnclearLayout)
+          failure.mismatch = error;
         // Диагностика замера может содержать личную подпись и точки привязки сотрудника.
         if (prior?.controlDimensions && error instanceof WebError) {
-          mismatch = error;
-          failure = 'Сохрани исходные размеры деталей, зазоры и расположение швов.';
+          failure.mismatch = error;
+          failure.reason = 'Сохрани исходные размеры деталей, зазоры и расположение швов.';
         }
         if (compact && attempt === 1 && (message.content?.length ?? 0) < 16_000) {
           // Только серверные замеры. Не включаем текст отклонённого ответа в системное задание.
-          correction = error instanceof LayoutMismatch ? {
+          failure.retry = error instanceof LayoutMismatch ? {
             full: true, apply: normalizeObservation,
-            prompt: 'Сверь ряды, ручки и столбцы открытых ячеек по тем же фото и обязательным параметрам. Исправь расхождения и верни полный JSON.\n' + failure,
-          } : correctionFor(observation, failure);
+            prompt: 'Сверь ряды, ручки и столбцы открытых ячеек по тем же фото и обязательным параметрам. Исправь расхождения и верни полный JSON.\n' + failure.reason,
+          } : correctionFor(observation, failure.reason);
         }
+        if (compact && !failure.retry) failure.message = compactFieldMessage(failure.reason, observation);
         return false;
       }
     };
@@ -595,20 +627,23 @@ async function runApproval({
       });
       if (response !== reply) validate(reply);
     } catch (error) {
-      assertActive();
-      if (!failure) throw error;
+      // Только MODEL_INVALID подтверждает отказ валидатора. Лимиты и сбои провайдера сохраняют свою причину.
+      if (!failure || !isProviderError(error) || error.code !== 'MODEL_INVALID') providerFailure(error);
     }
     assertActive();
     if (result) return result;
-    if (compact && attempt === 1 && correction) {
+    if (failure?.retry) {
+      correction = failure.retry;
       const prompt = correction.full ? system + '\n' + correction.prompt : correction.prompt;
       messages = [{ role: 'system', content: prompt }, { role: 'user', content }];
       continue;
     }
-    if (compact || (fast && targets)) break;
+    const reason = failure?.reason ?? '';
+    if (compact || (fast && targets) || attempt === 3) {
+      if (failure?.mismatch) throw failure.mismatch;
+      throw new WebError(502, failure?.message ?? invalidModel(reason, !!targets, compact));
+    }
     if (candidate) messages.push({ role: 'assistant', content: candidate });
-    messages.push({ role: 'user', content: 'Проверка модели выявила ошибки. Исправь их, сохрани остальные детали и верни JSON.\n' + failure });
+    messages.push({ role: 'user', content: 'Проверка модели выявила ошибки. Исправь их, сохрани остальные детали и верни JSON.\n' + reason });
   }
-  if (mismatch) throw mismatch;
-  throw new WebError(502, invalidModel(failure, !!targets, compact));
 }
