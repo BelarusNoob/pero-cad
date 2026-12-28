@@ -7,6 +7,7 @@ import { checkApproval } from './approval3d-ai.js';
 import { assembleCarcass, recipeThickness } from './approval3d-carcass.js';
 import { maxSpecBytes } from './approval3d-ai-limits.js';
 import { assertRequirements, parseRequirements } from './approval3d-requirements.js';
+import { checkDeskSupport, deskSupportReport } from './approval3d-support-model.js';
 import { B3dOutputError } from './export.js';
 import { WebError, type WebRuntime } from './types.js';
 
@@ -69,7 +70,9 @@ function checkedRevision(input: SavedRevision) {
   const carcass = requested === undefined ? undefined : assembleCarcass({
     ...model, recipe: input.recipe === undefined ? undefined : document(input.recipe, maxSpecBytes, 'рецепта'),
   }, requested);
-  return { source: model.scene, requirements, spec: model.spec, incompleteSize: warnings.length > 0, carcass };
+  const saved = { ...model, recipe: input.recipe };
+  const deskSupport = requirements?.deskSupport ? checkDeskSupport(saved, requirements.deskSupport) : deskSupportReport(saved);
+  return { source: model.scene, requirements, spec: model.spec, incompleteSize: warnings.length > 0, carcass, deskSupport };
 }
 
 function limitations(details: ReturnType<typeof sketchGeometry>['details'], incompleteSize: boolean) {
@@ -92,7 +95,7 @@ const tooLarge = () => new WebError(413, 'Размер эскиза B3D прев
 const invalidFile = () => new WebError(422, 'Эскиз B3D не прошёл обратную проверку состава, геометрии, материалов, групп открывания и ракурса.');
 
 export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebRuntime['exportB3d']) {
-  const { source, requirements, spec, incompleteSize, carcass } = checkedRevision(input);
+  const { source, requirements, spec, incompleteSize, carcass, deskSupport } = checkedRevision(input);
   const { scene, details } = sketchGeometry(source, carcass?.members);
   let result: Buffer;
   try {
@@ -124,11 +127,17 @@ export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebR
     if (target !== undefined && !matches(i, target))
       throw new WebError(422, 'Габариты закрытого эскиза B3D с ручками расходятся с заданием.');
   });
+  const warnings = limitations(details, incompleteSize);
+  if (deskSupport && deskSupport.status !== 'confirmed')
+    warnings.push('Опирание столешницы не подтверждено. Уточните конструкцию до проверки крепежа.');
+  if (deskSupport?.kind === 'wall')
+    warnings.push('Крепление столешницы к стене требует отдельной проверки.');
   const report = {
     version: 1 as const, kind: 'approval-sketch' as const, releaseAllowed: false as const,
     physicalDrillingVerified: false as const, connectionsVerified: false as const,
     sha256: createHash('sha256').update(bytes).digest('hex'),
-    parts: source.parts.length, motions: source.motions.length, dimensions, details, warnings: limitations(details, incompleteSize),
+    parts: source.parts.length, motions: source.motions.length, dimensions, details, warnings,
+    ...(deskSupport && { deskSupport }),
     ...(measured.controlDimensions && { controlDimensions: measured.controlDimensions }),
     ...(measured.carcass && { carcass: measured.carcass }),
   };

@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { ApiError, errorText } from './api';
 import type { PhotoModel } from './approval3d-api';
 import { readSketch } from './approval3d-sketch';
+import { supportWarning } from './approval3d-support';
 import type { SessionExpired } from './use-cad-read';
 
 type Warnings = Awaited<ReturnType<typeof readSketch>>['warnings'];
@@ -39,6 +40,7 @@ export function Approval3dSketch({ project, disabled, onExpired }: {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result>();
+  const warning = supportWarning(project.revision);
 
   function cancel() {
     pending.current?.abort();
@@ -86,6 +88,8 @@ export function Approval3dSketch({ project, disabled, onExpired }: {
       <p>Редакция {project.revision.number} для согласования вида и габаритов закрытого изделия с ручками.
         Скачивание не подтверждает эталон или параметры.</p>
       <p>Без крепежа, соединений, механизмов и присадки. Перед изготовлением согласуйте кромки и монтаж с технологом.</p>
+      {warning && <p className="engineering-warning"><strong>{warning} Эскиз предназначен для согласования вида.</strong></p>}
+      {!warning && project.revision.deskSupport && <p>Способ опирания выбран. Монтаж и прочность нужно проверить отдельно.</p>}
       <details>
         <summary>Что переносится в БАЗИС</summary>
         <p>Детали с номинальными размерами и группы. Ручки переданы геометрией, параметры открывания записаны

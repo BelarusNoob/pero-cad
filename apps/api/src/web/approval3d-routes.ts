@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import { canonicalHash } from '@bazis/contracts';
 import { checkApproval, checkFileRequirements, checkImportedRevision, generateApproval, importApprovalRecipe, resizeApprovalRecipe } from './approval3d-ai.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
+import { deskSupportInstruction, supportDescription } from './approval3d-support-input.js';
 import { assembleCarcass, recipeThickness } from './approval3d-carcass.js';
 import {
   actualMeasurements, carcassInstruction, checkRequirementText, LayoutMismatch, mergeRequirements, parseRequirements, requirementNote,
@@ -110,7 +111,6 @@ export function registerApproval3dRoutes(
     const note = (instruction === '' || instruction === undefined) && (fallback || formOnly)
       ? fallback ?? '' : stringValue(instruction, 'задание', 8_000);
     const { thicknessMm } = carcassInstruction(note, form?.carcassThicknessMm);
-    const changedRequirements = thicknessMm === undefined ? form : { ...form, carcassThicknessMm: thicknessMm };
     const hash = canonicalHash({
       base, note, importSpec, ...(importRecipe !== undefined && { importRecipe }), ...(quick !== undefined && { quick }),
       ...(form && { requirements: form }),
@@ -118,7 +118,22 @@ export function registerApproval3dRoutes(
     });
     const project = await store.turn(owner, key, hash, async () => {
       const source = base && await store.source(owner, base);
+      const command = deskSupportInstruction(note, form?.deskSupport, source?.deskSupport);
+      const previous = source?.requirements?.deskSupport;
+      const choice = command.deskSupport ?? form?.deskSupport;
+      const changeSupport = !!choice && (choice.kind !== previous?.kind || !!choice.side && choice.side !== previous.side);
+      const changedRequirements = form || thicknessMm !== undefined || choice ? {
+        ...form, ...(thicknessMm !== undefined && { carcassThicknessMm: thicknessMm }),
+      } : undefined;
+      if (changedRequirements) {
+        if (changeSupport) changedRequirements.deskSupport = choice;
+        else delete changedRequirements.deskSupport;
+      }
       const requirements = mergeRequirements(source?.requirements, changedRequirements);
+      const moving = !!command.deskSupport && /^перенеси тумбу (?:налево|направо)/iu.test(command.instruction)
+        && source?.deskSupport?.status === 'confirmed';
+      if (moving && !isDeepStrictEqual({ ...requirements, deskSupport: previous }, source.requirements))
+        throw new WebError(422, 'Сначала перенесите тумбу и опору. Другие параметры измените отдельным заданием.');
       const saved = recipeThickness(source?.recipe);
       const requested = requirements?.carcassThicknessMm ?? saved;
       // Прежнюю схему без рецепта можно просматривать и без доказанного
@@ -128,8 +143,16 @@ export function registerApproval3dRoutes(
         throw new WebError(422, 'Сохранённая сцена расходится с исходной схемой. Сверьте детали и габариты перед изменением толщины корпуса.');
       const compactDraft = !source && added.length > 0 && importSpec === undefined && importRecipe === undefined
         && (quick ?? process.env.PERO_APPROVAL3D_COMPACT === '1');
-      checkRequirementText(note, requirements, source?.scene, compactDraft);
-      const task = source && changedRequirements ? requirementNote(changedRequirements, source.scene, note) : note;
+      checkRequirementText(command.instruction, requirements, source?.scene, compactDraft);
+      const incoming: ApprovalImage[] = [];
+      for (const image of added) {
+        const decoded = await decodePhoto(image);
+        // Некоторые клиенты повторно передают сохранённый снимок при выборе опоры.
+        if (choice && source?.images.some(old => old.bytes.equals(image.bytes) || old.bytes.equals(decoded.bytes))) continue;
+        incoming.push(decoded);
+      }
+      const text = source && !incoming.length && added.length && !instruction ? '' : command.instruction;
+      const task = source && changedRequirements ? requirementNote(changedRequirements, source.scene, text) : text;
       // Форма присылает уже подтверждённые поля вместе с новой командой.
       // Повтор замеров не должен подменять задание на изменение конструкции.
       const newThickness = changedRequirements?.carcassThicknessMm !== undefined
@@ -137,8 +160,7 @@ export function registerApproval3dRoutes(
       const actual = source && !note && !added.length && actualMeasurements(source.scene);
       const resize = actual && changedRequirements && (newThickness || (['width', 'height', 'depth'] as const).some(key =>
         changedRequirements[key] !== undefined && (!task || Math.abs(changedRequirements[key] - actual[key]) > 0.001)));
-      const images = source?.images.slice(Math.max(0, source.images.length + added.length - maxImages)) ?? [];
-      for (const image of added) images.push(await decodePhoto(image));
+      const images = [...(source?.images ?? []), ...incoming].slice(-maxImages);
       let model: Awaited<ReturnType<typeof generateApproval>>;
       if (importRecipe !== undefined) {
         model = importApprovalRecipe(importRecipe, task, requirements);
@@ -149,9 +171,9 @@ export function registerApproval3dRoutes(
             throw new WebError(422, 'Подтвердите толщину корпуса в форме перед заменой сохранённого рецепта файлом модели.');
         }
         model = checkImportedRevision(source?.spec, checkApproval(importSpec), task, requirements, changedRequirements);
-      } else if (source?.recipe && resize && requirements) {
+      } else if (!changeSupport && source?.recipe && resize && requirements) {
         model = resizeApprovalRecipe(source.spec, source.recipe, requirements);
-      } else if (!task && source && !newThickness) {
+      } else if (!changeSupport && !task && source && !newThickness) {
         try {
           model = { ...checkFileRequirements(checkApproval(source.spec), requirements, undefined, source.recipe), recipe: source.recipe };
         } catch (error) {
@@ -161,9 +183,10 @@ export function registerApproval3dRoutes(
         }
       } else {
         model = await generateApproval({
-          instruction: resize && changedRequirements?.carcassThicknessMm !== undefined ? '' : task,
+          instruction: !changeSupport && resize && changedRequirements?.carcassThicknessMm !== undefined ? '' : task,
+          ...(moving && { previousDeskSupport: source.deskSupport }),
           previous: source?.spec, signal: AbortSignal.timeout(300_000), invoke,
-          recipe: source?.recipe, hasNewImages: added.length > 0,
+          recipe: source?.recipe, hasNewImages: incoming.length > 0,
           compact: quick, requirements, changedRequirements,
           profile: quick === true ? { model: 'glm-5.3-flash', effort: 'low' } : undefined,
           images: images.map(({ name, mime, bytes }) => ({ name, mime, data: bytes.toString('base64') })),
@@ -172,7 +195,8 @@ export function registerApproval3dRoutes(
       if (requested !== undefined || recipeThickness(model.recipe) !== undefined) assembleCarcass(model, requested);
       if (await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
       return {
-        note: note || task || 'Подтверждение параметров модели', model, images, requirements,
+        note: instruction ? note : changeSupport ? supportDescription(choice) : note || task || 'Подтверждение параметров модели',
+        model, images, requirements,
         base: base && source ? { ...base, scene: source.scene } : undefined,
         quick: quick === true && importSpec === undefined && importRecipe === undefined,
       };

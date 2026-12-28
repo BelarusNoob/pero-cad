@@ -8,6 +8,7 @@ import { checkStatedCounts } from './approval3d-ai-compact.js';
 import { compactDepths, frontPlane, measurementText } from './approval3d-ai-depth.js';
 import { checkSceneLimits } from './approval3d-ai-limits.js';
 import { structuralEdit } from './approval3d-ai-preserve-structure.js';
+import { deskSupportField, deskSupportInstruction, supportDescription } from './approval3d-support-input.js';
 import { WebError } from './types.js';
 
 const mm = z.number().finite().positive();
@@ -18,7 +19,7 @@ const quantity = z.number().int().min(0).max(1000);
 const columns = z.array(quantity.min(1)).max(100).refine(values => sum(values) <= 1000);
 const fields = z.object({
   width: mm, height: mm, depth: mm, drawers: count, doors: count,
-  carcassThicknessMm: mm.max(1_000_000),
+  carcassThicknessMm: mm.max(1_000_000), deskSupport: deskSupportField,
   drawerRows: rows, doorRows: rows, handles: quantity, openCells: quantity, openColumns: columns,
   drawerDirection: z.enum(['front', 'left', 'right']),
 }).partial().strict();
@@ -42,6 +43,8 @@ export function parseRequirements(input: unknown) {
   const parsed = fields.safeParse(input);
   if (!parsed.success) {
     const key = parsed.error.issues[0]?.path[0];
+    if (key === 'deskSupport')
+      throw new WebError(400, 'Проверьте тип и сторону опоры столешницы. Не передавайте статус подтверждения.');
     if (key === 'carcassThicknessMm')
       throw new WebError(400, 'Укажите толщину корпуса положительным числом в миллиметрах до 1 000 000 включительно.');
     if (key === 'drawerRows' || key === 'doorRows')
@@ -150,6 +153,7 @@ export function assertRequirements(scene: ApprovalScene, values?: ApprovalRequir
 
 export function requirementPrompt(values: ApprovalRequirements) {
   const lines = ['Обязательные параметры сотрудника. Замеры по крайним точкам закрытого изделия со всеми выступами и ручками.'];
+  if (values.deskSupport) lines.push(supportDescription(values.deskSupport) + '. Стороны указаны с места сидящего.');
   if (values.carcassThicknessMm !== undefined)
     lines.push('Толщина плит корпуса ' + values.carcassThicknessMm + ' мм. Сохрани отдельные толщины фасадов, задника, ящиков и столешницы.');
   for (const key of axes) if (values[key] !== undefined) lines.push(labels[key] + ' ' + values[key] + ' мм.');
@@ -243,6 +247,7 @@ export function carcassInstruction(instruction: string, form?: number) {
 
 export function checkRequirementText(instruction: string, values?: ApprovalRequirements, previous?: ApprovalScene, compactDraft = false) {
   carcassInstruction(instruction, values?.carcassThicknessMm);
+  deskSupportInstruction(instruction, values?.deskSupport);
   if (!values) return;
   const text = measurementText(instruction, previous?.name);
   if (axes.some(key => values[key] !== undefined) && /(?:ширин|высот|глубин|размер|габарит)[^.;!?\n]*\d\s*(?:мм|см|м)?\s+(?:или|либо)\s+\d/iu.test(text))

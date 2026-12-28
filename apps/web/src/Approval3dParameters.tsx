@@ -2,6 +2,7 @@ import { Ruler } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { PhotoModel, PhotoRequirements } from './approval3d-api';
+import { changedSupport, sideNames, supportChoices, supportLabel, supportText, supportWarning } from './approval3d-support';
 import { Dialog } from './Dialog';
 
 const fields = [
@@ -53,6 +54,10 @@ export function parseCarcassThickness(input: string, previous?: number) {
 export function changedParameters(value: PhotoRequirements, saved?: PhotoRequirements) {
   const changes = fields.flatMap(([key, label]) => value[key] != null && value[key] !== saved?.[key]
     ? [`${label} ${describe(key, value[key])}`] : []);
+  const support = value.deskSupport;
+  if (support && changedSupport(support, saved?.deskSupport)) {
+    changes.push(supportText(support));
+  }
   if (value.drawerDirection && value.drawerDirection !== saved?.drawerDirection) {
     changes.push('Выдвижение ' + directions[value.drawerDirection].toLowerCase());
   }
@@ -73,7 +78,8 @@ type Props = {
 };
 
 export function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
-  const { actual, requirements, changes, layout, carcass } = revision;
+  const { actual, requirements, changes, layout, carcass, deskSupport } = revision;
+  const warning = supportWarning(revision);
   const thickness = carcass && Number.isInteger(carcass.panelCount) && carcass.panelCount > 0 && validThickness(carcass.thicknessMm)
     ? describe('carcassThicknessMm', carcass.thicknessMm) : 'Не определено';
   const direction = actual?.drawerDirection;
@@ -90,9 +96,16 @@ export function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
   }
   return <>
     <h3>Редакция {revision.number}</h3>
-    {actual || carcass || requirements?.carcassThicknessMm != null ? <table>
+    {warning && <strong className="photo-support-warning">{warning}</strong>}
+    {actual || carcass || requirements?.carcassThicknessMm != null || deskSupport ? <table>
       <thead><tr><th>Параметр</th><th>Задано</th><th>По модели</th></tr></thead>
       <tbody>
+        {deskSupport && <tr>
+          <th scope="row">Опора столешницы<small>С места сидящего</small></th>
+          <td>{requirements?.deskSupport ? supportText(requirements.deskSupport) : 'Не задано'}</td>
+          <td>{deskSupport.kind === 'wall' ? 'Крепление не показано'
+            : deskSupport.kind ? supportText({ kind: deskSupport.kind, side: deskSupport.side }) : 'Не определено'}</td>
+        </tr>}
         {fields.map(([key, label]) => (actual || key === 'carcassThicknessMm') && <tr key={key}>
           <th scope="row">{label}</th>
           <td>{requested(key)}</td>
@@ -126,8 +139,93 @@ export function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
   </>;
 }
 
+type ParameterError = { key: string; message: string };
+
+export function readParameters(data: FormData, revision?: PhotoModel['revision']):
+  { value: PhotoRequirements; error?: never } | { error: ParameterError; value?: never } {
+  const saved = revision?.requirements;
+  const next: PhotoRequirements = {};
+  const invalid = (key: string, message: string) => ({ error: { key, message } });
+  const choice = data.get('deskSupport');
+  if (choice) {
+    const kind = supportChoices(revision?.deskSupport).find(option => option === choice);
+    if (!kind || (revision && !revision.deskSupport)) return invalid('deskSupport', 'Проверьте опору этой редакции.');
+    next.deskSupport = revision?.deskSupport ? { kind, side: revision.deskSupport.side } : { kind };
+  } else if (saved?.deskSupport) next.deskSupport = saved.deskSupport;
+  for (const [key, label] of fields) {
+    const raw = String(data.get(key) ?? '').trim();
+    if (key === 'carcassThicknessMm') {
+      const thickness = parseCarcassThickness(raw, saved?.[key]);
+      if (typeof thickness === 'string') return invalid(key, thickness);
+      if (thickness != null) next[key] = thickness;
+      continue;
+    }
+    if (!raw) {
+      if (saved?.[key] != null) return invalid(key, `Укажите новое значение или верните прежнее (${format(saved[key])}).`);
+      continue;
+    }
+    const n = Number(raw.replace(',', '.'));
+    if (dimension(key)) {
+      if (!/^\d+([.,]\d+)?$/.test(raw) || !Number.isFinite(n) || n <= 0)
+        return invalid(key, `${label} должна быть больше нуля. Введите размер в миллиметрах.`);
+    } else if (!/^\d+$/.test(raw) || n > 32) {
+      return invalid(key, 'Введите целое число от 0 до 32.');
+    }
+    next[key] = n;
+  }
+  for (const [key] of layoutFields) {
+    const raw = String(data.get(key) ?? '').trim();
+    if (!raw) {
+      const previous = showLayout(saved?.[key]);
+      if (previous) return invalid(key, `Укажите новое значение или верните прежнее (${previous}).`);
+      continue;
+    }
+    if (isSeries(key)) {
+      const parts = parseSeries(key, raw);
+      if (!parts) return invalid(key, key === 'openColumns'
+        ? 'Введите до 100 целых положительных чисел с суммой до 1000 или один 0.'
+        : 'Введите целые числа от 1 до 32 с суммой до 32 или один 0.');
+      const count = next[groups[key].count];
+      if (count != null && total(parts) !== count) {
+        return invalid(key, `Сумма ${groups[key].by} равна ${total(parts)}, а указано ${count}. Исправьте разбивку или общее число.`);
+      }
+      next[key] = parts;
+    } else {
+      if (!/^\d+$/.test(raw) || Number(raw) > 1000) return invalid(key, 'Введите целое число от 0 до 1000.');
+      next[key] = Number(raw);
+    }
+  }
+  const direction = data.get('drawerDirection');
+  if (direction === 'front' || direction === 'left' || direction === 'right') next.drawerDirection = direction;
+  return { value: next };
+}
+
+function SupportField({ revision, value, error }: Pick<Props, 'revision' | 'value'> & { error?: ParameterError }) {
+  const report = revision?.deskSupport;
+  if (revision && !report) return null;
+  const question = report && report.status !== 'confirmed'
+    ? report.question || `На что опирается столешница ${sideNames[report.side]}?` : '';
+  const model = report?.kind && supportText({ kind: report.kind, side: report.side }).toLowerCase();
+  const field = <div className="photo-support">
+    {report && <p id="support-hint">
+      {model && <strong>{report.kind === 'wall' ? 'Задано' : 'В модели'} {model}. </strong>}
+      {question}
+      {!question.includes('с места сидящего') && ' Стороны указаны с места сидящего.'}
+    </p>}
+    <label>Опора столешницы
+      <select name="deskSupport" autoFocus={!!report} aria-describedby={report ? 'support-hint' : undefined}
+        defaultValue={value.deskSupport?.kind ?? ''}>
+        {!revision?.requirements?.deskSupport && <option value="">Уточнить позже</option>}
+        {supportChoices(report).map(kind => <option key={kind} value={kind}>{supportLabel(kind, report?.side)}</option>)}
+      </select>
+      {error?.key === 'deskSupport' && <span role="alert">{error.message}</span>}
+    </label>
+  </div>;
+  return report ? field : <details open={!!value.deskSupport}><summary>Опора столешницы</summary>{field}</details>;
+}
+
 export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disabled'> & { onClose: () => void }) {
-  const [error, setError] = useState<{ key: string; message: string }>();
+  const [error, setError] = useState<ParameterError>();
   const [zeroDrawers, setZeroDrawers] = useState(value.drawers === 0);
   const [series, setSeries] = useState({ drawerRows: value.drawerRows, doorRows: value.doorRows, openColumns: value.openColumns });
   const noDrawers = zeroDrawers || series.drawerRows?.length === 0;
@@ -135,65 +233,23 @@ export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disab
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    const data = new FormData(form);
-    const next: PhotoRequirements = {};
-    function invalid(key: string, message: string) {
-      setError({ key, message });
-      const input = form.querySelector<HTMLElement>(`[name="${key}"]`);
+    const result = readParameters(new FormData(form), revision);
+    if (result.error) {
+      setError(result.error);
+      const input = form.querySelector<HTMLElement>(`[name="${result.error.key}"]`);
       input?.closest('details')?.setAttribute('open', '');
       input?.focus({ preventScroll: true });
       requestAnimationFrame(() => input?.closest('label')?.scrollIntoView({ block: 'center' }));
+      return;
     }
-    for (const [key, label] of fields) {
-      const raw = String(data.get(key) ?? '').trim();
-      if (key === 'carcassThicknessMm') {
-        const thickness = parseCarcassThickness(raw, saved?.[key]);
-        if (typeof thickness === 'string') return invalid(key, thickness);
-        if (thickness != null) next[key] = thickness;
-        continue;
-      }
-      if (!raw) {
-        if (saved?.[key] != null) return invalid(key, `Укажите новое значение или верните прежнее (${format(saved[key])}).`);
-        continue;
-      }
-      const n = Number(raw.replace(',', '.'));
-      if (dimension(key)) {
-        if (!/^\d+([.,]\d+)?$/.test(raw) || !Number.isFinite(n) || n <= 0)
-          return invalid(key, `${label} должна быть больше нуля. Введите размер в миллиметрах.`);
-      } else if (!/^\d+$/.test(raw) || n > 32) {
-        return invalid(key, 'Введите целое число от 0 до 32.');
-      }
-      next[key] = n;
-    }
-    for (const [key] of layoutFields) {
-      const raw = String(data.get(key) ?? '').trim();
-      if (!raw) {
-        const previous = showLayout(saved?.[key]);
-        if (previous) return invalid(key, `Укажите новое значение или верните прежнее (${previous}).`);
-        continue;
-      }
-      if (isSeries(key)) {
-        const parts = parseSeries(key, raw);
-        if (!parts) return invalid(key, key === 'openColumns'
-          ? 'Введите до 100 целых положительных чисел с суммой до 1000 или один 0.'
-          : 'Введите целые числа от 1 до 32 с суммой до 32 или один 0.');
-        const count = next[groups[key].count];
-        if (count != null && total(parts) !== count) {
-          return invalid(key, `Сумма ${groups[key].by} равна ${total(parts)}, а указано ${count}. Исправьте разбивку или общее число.`);
-        }
-        next[key] = parts;
-      } else {
-        if (!/^\d+$/.test(raw) || Number(raw) > 1000) return invalid(key, 'Введите целое число от 0 до 1000.');
-        next[key] = Number(raw);
-      }
-    }
-    const direction = data.get('drawerDirection');
-    if (direction === 'front' || direction === 'left' || direction === 'right') next.drawerDirection = direction;
-    onApply(next);
+    onApply(result.value);
     onClose();
   }
   return <form className="photo-parameters" onSubmit={apply} onChange={() => setError(undefined)}>
-    <p>{revision?.canResize
+    {revision && <SupportField revision={revision} value={value} error={error} />}
+    <p>{revision?.deskSupport
+      ? 'Чтобы изменить опору без ИИ, нажмите «Применить», затем «Отправить» без фото и сообщения.'
+      : revision?.canResize
       ? 'Для пересчёта без ИИ измените габариты, толщину корпуса или оба параметра. Нажмите «Применить», затем «Отправить» без фото и сообщения.'
       : saved && Object.keys(saved).length
         ? 'Прежние значения можно изменить. Оставьте их, если правка их не касается.'
@@ -201,7 +257,7 @@ export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disab
     {fields.map(([key, label]) => <Fragment key={key}>
       <label>
         {label}{dimension(key) && ', мм'}
-        <input name={key} inputMode={dimension(key) ? 'decimal' : 'numeric'} autoFocus={key === 'width'}
+        <input name={key} inputMode={dimension(key) ? 'decimal' : 'numeric'} autoFocus={!revision?.deskSupport && key === 'width'}
           defaultValue={value[key] == null ? '' : format(value[key])}
           onChange={key === 'drawers' ? event => setZeroDrawers(/^0+$/.test(event.target.value.trim())) : undefined}
           aria-invalid={error?.key === key}
@@ -221,6 +277,7 @@ export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disab
     </label>
     <p>{noDrawers ? 'При нуле ящиков направление не сохраняется.'
       : 'Для обычной тумбы выберите «К зрителю». Для боковой тумбы стола укажите направление вдоль стола с места сидящего.'}</p>
+    {!revision && <SupportField value={value} error={error} />}
     <details open={layoutFields.some(([key]) => value[key] != null)}>
       <summary>Ряды, ручки и ячейки</summary>
       <p id="rows-hint">Перечислите ряды сверху вниз через пробел или запятую. Если сверху три ящика, а снизу два, введите <strong>3&nbsp;2</strong>.</p>
@@ -246,8 +303,10 @@ export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disab
   </form>;
 }
 
-export function Approval3dParameters(props: Props) {
-  const [view, setView] = useState<'compare' | 'edit'>();
+export type ParameterView = 'compare' | 'edit' | undefined;
+
+export function Approval3dParameters(props: Props & { view: ParameterView; setView: (view: ParameterView) => void }) {
+  const { view, setView } = props;
   const close = () => setView(undefined);
   const count = Object.keys(props.value).length;
   return <>

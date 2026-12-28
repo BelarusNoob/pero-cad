@@ -4,6 +4,8 @@ import type { Pool } from 'pg';
 import { compile, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { parseSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { checkApproval } from './approval3d-ai.js';
+import { assertLegCount, deskSupportField, type DeskSupport, type DeskSupportReport } from './approval3d-support-input.js';
+import { checkDeskSupport, supportAnswer } from './approval3d-support-model.js';
 import { assembleCarcass } from './approval3d-carcass.js';
 import { checkControlRevision, checkRecipe, hasControlDimensions } from './approval3d-ai-preserve.js';
 import { measureLayout } from '../../../../scripts/approval3d/geometry-layout.mjs';
@@ -23,6 +25,29 @@ export const sketchFields = `r.number, r.scene,
   r.spec -> '_approvalRecipe' AS recipe, r.spec ? '_approvalRecipe' AS "hasRecipe",
   r.spec - ARRAY(SELECT key FROM jsonb_object_keys(r.spec) AS key WHERE starts_with(key, '_approval')) AS spec,
   r.spec ? '_approvalRequirements' AS "hasRequirements", r.spec -> '_approvalRequirements' AS requirements`;
+
+function savedSupport(requirements?: ApprovalRequirements | null) {
+  if (requirements?.deskSupport === undefined) return;
+  const result = deskSupportField.safeParse(requirements.deskSupport);
+  if (!result.success || !result.data.side)
+    throw new WebError(422, 'Проверьте сохранённое решение об опирании столешницы и сторону опоры.');
+  return result.data;
+}
+
+// Для схемы без доказанного рецепта показываем в кабинете тот же запрет,
+// что при запросе сборки. Открытие старой редакции остаётся доступным.
+function supportForOwner(model: Parameters<typeof checkDeskSupport>[0], choice?: DeskSupport): {
+  deskSupport?: DeskSupportReport; deskSupportBlocked?: true;
+} {
+  try {
+    const deskSupport = checkDeskSupport(model, choice, true);
+    return deskSupport ? { deskSupport } : {};
+  } catch (error) {
+    // Расхождение с явно заданной опорой по-прежнему требует исправления исходной редакции.
+    if (choice || !(error instanceof WebError) || error.statusCode !== 422) throw error;
+    return { deskSupportBlocked: true };
+  }
+}
 
 export function sketchFromRow(row: SketchRow) {
   const { number, spec, scene, requirements, hasRequirements, hasRecipe } = row;
@@ -98,10 +123,12 @@ export class Approval3dStore {
     const { basis, hasRecipe } = rows[selected];
     const recipe = hasRecipe ? rows[selected].recipe : undefined;
     const carcass = assembleCarcass({ spec: basis, scene, recipe }, requirements?.carcassThicknessMm);
+    const support = supportForOwner({ spec: basis, scene, recipe }, savedSupport(requirements));
     const revisions = rows.map(({ revisionId, number, note, answer, createdAt, quick }) =>
       ({ id: revisionId, number, note, answer, createdAt, ...(quick && { quick }) }));
+    if (support.deskSupport) revisions[selected].answer = supportAnswer(revisions[selected].answer, support.deskSupport);
     const revision = {
-      ...revisions[selected], scene, actual: actualMeasurements(scene), layout: measureLayout(scene),
+      ...revisions[selected], ...support, scene, actual: actualMeasurements(scene), layout: measureLayout(scene),
       ...(canResize(scene, basis, recipe) && { canResize: true }),
       ...(carcass && { carcass: { thicknessMm: carcass.thicknessMm, panelCount: carcass.panelCount } }),
       ...(requirements && { requirements }), ...(baseScene && { changes: revisionChanges(baseScene, scene) }),
@@ -143,11 +170,12 @@ export class Approval3dStore {
     assembleCarcass({ spec, scene, recipe }, requirements?.carcassThicknessMm);
     if (!checkControlledModel(rows[0]) && recipe && !isDeepStrictEqual(compile(spec), scene))
       throw new WebError(422, 'Модель не совпадает с сохранённой сценой. Уточните исходную редакцию.');
+    const deskSupport = checkDeskSupport({ spec, scene, recipe }, savedSupport(requirements));
     const images = image_ids.length ? (await this.pool.query<ApprovalImage>(`
       SELECT id,name,mime,bytes FROM cad_approval3d_images
       WHERE project_id=$1 AND id=ANY($2::uuid[]) ORDER BY array_position($2,id)
     `, [base.projectId, image_ids])).rows : [];
-    return { spec, recipe, images, scene, requirements: requirements ?? undefined };
+    return { spec, recipe, images, scene, requirements: requirements ?? undefined, deskSupport };
   }
 
   async turn(owner: string, key: string, hash: string, prepare: () => Promise<Prepared>) {
@@ -184,6 +212,14 @@ export class Approval3dStore {
   private async save(owner: string, key: string, revisionId: string, { note, model, images, base, quick, requirements }: Prepared) {
     if (base?.scene.controlDimensions) checkControlRevision(base.scene, model.scene);
     checkControlledModel(model);
+    const report = checkDeskSupport(model, requirements?.deskSupport);
+    if (requirements?.deskSupport) {
+      if (report?.status !== 'confirmed') throw new WebError(422, 'Сверьте опору столешницы с выбранной моделью.');
+      if (report.kind === 'legs') assertLegCount(note, report.side);
+      // При первом фото сторона определяется по проверенной расстановке тумб.
+      requirements = { ...requirements, deskSupport: { ...requirements.deskSupport, side: report.side } };
+    }
+    const answer = supportAnswer(model.answer, report);
     assembleCarcass(model, requirements?.carcassThicknessMm);
     const projectId = base?.projectId ?? randomUUID();
     const client = await this.pool.connect();
@@ -223,7 +259,7 @@ export class Approval3dStore {
       await client.query(`
         INSERT INTO cad_approval3d_revisions (id,project_id,number,base_id,note,answer,spec,scene,image_ids)
         SELECT $1,$2,COALESCE(max(number),0)+1,$3,$4,$5,$6,$7,$8 FROM cad_approval3d_revisions WHERE project_id=$2
-      `, [revisionId, projectId, base?.revisionId, note, model.answer, storedSpec, model.scene, imageIds]);
+      `, [revisionId, projectId, base?.revisionId, note, answer, storedSpec, model.scene, imageIds]);
       const completed = await client.query(`
         UPDATE cad_approval3d_turns SET project_id=$4
         WHERE owner_key=$1 AND request_key=$2 AND revision_id=$3 AND project_id IS NULL

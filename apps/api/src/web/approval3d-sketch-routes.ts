@@ -37,6 +37,7 @@ export function registerApproval3dSketchRoutes(
     const { visualOnlyRadii, extrudedBoxes, turnedProfiles } = report.details;
     const warnings = `incomplete=${Number(incompleteSize)},radii=${visualOnlyRadii},extruded=${extrudedBoxes},turned=${turnedProfiles}`;
     const name = encodeURIComponent(`ЭСКИЗ-редакция-${source.number}.b3d`);
+    if (report.deskSupport) reply.header('X-Pero-Sketch-Desk-Support', report.deskSupport.status);
     return reply.type('application/octet-stream')
       .header('Cache-Control', 'no-store')
       .header('Content-Disposition', `attachment; filename="SKETCH-rev-${source.number}.b3d"; filename*=UTF-8''${name}`)

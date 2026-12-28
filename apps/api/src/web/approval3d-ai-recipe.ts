@@ -10,7 +10,10 @@ export type Recipe = Depths & {
   view?: ApprovalScene['view'];
   depthToBody?: boolean; depthToFront?: boolean; frontDepth?: number;
   dimensionSources?: ApprovalSpec['dimensionSources'];
-  desk?: { pedestal?: string; perpendicular?: boolean; wing?: string; topDepth?: number };
+  desk?: {
+    pedestal?: 'left' | 'right' | 'both' | 'none'; perpendicular?: boolean; wing?: string; topDepth?: number;
+    support?: 'none' | 'panel' | 'legs' | 'metal' | 'splayed';
+  };
   assumptions?: string[]; questions?: string[];
 };
 

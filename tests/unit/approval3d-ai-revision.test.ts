@@ -96,7 +96,9 @@ test('после нового замера и переноса не возвра
   const moved = await edit(original, 'Перенеси тумбу налево');
   const next = await edit(moved, 'Ширина 1600 мм');
   expect(next.scene.name).toBe('Стол с левой тумбой');
-  expect(next.answer).not.toMatch(/1430|справа/iu);
+  const question = 'Подходит ли опора справа с места сидящего (плита)?';
+  expect(next.answer).toContain(question);
+  expect(next.answer.replace(question, '')).not.toMatch(/1430|справа/iu);
   expect(next.answer).toContain('Какие нужны ручки?');
   expect(next.answer).toContain('задняя стенка');
 });

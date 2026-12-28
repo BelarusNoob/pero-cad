@@ -4,7 +4,7 @@ import { userEnvelope } from '../../../../packages/web-model/src/product-paramet
 import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { inspect, overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { compactSpec } from './approval3d-ai-compact.js';
-import type { MeasuredSpec, Recipe } from './approval3d-ai-recipe.js';
+import { readRecipeSpec, type MeasuredSpec, type Recipe } from './approval3d-ai-recipe.js';
 import { WebError } from './types.js';
 
 type Measurements = { sizes: Envelope; overallDepth?: number; frontDepth?: number; hasMeasurement: boolean };
@@ -156,6 +156,7 @@ export function reviseRecipe(
   value: unknown, instruction: string,
   previous: Current,
   { sizes, overallDepth, frontDepth, hasMeasurement }: Measurements,
+  mirror = false,
 ) {
   const command = instruction.trim().replace(/\s+/gu, ' ').replace(/[.!]$/u, '').toLowerCase();
   const dimension = command.match(measure);
@@ -167,6 +168,7 @@ export function reviseRecipe(
   const recipe = { ...value as Recipe };
   if (color && recipe.kind !== 'desk') return;
   const moved = direction && movePedestal(recipe, direction);
+  if (mirror && !moved) return;
   if (dimension) {
     const index = ['ширин', 'высот', 'глубин'].indexOf(dimension[2]);
     const goal = [sizes.width, sizes.height, overallDepth][index];
@@ -192,12 +194,13 @@ export function reviseRecipe(
   recipe.questions = recipe.questions?.filter(relevant);
   let spec: ApprovalSpec;
   try {
-    spec = compactSpec(recipe, '', sizes, overallDepth, frontDepth);
+    // У зеркальной перестановки не меняются исходные точки отсчёта глубины.
+    spec = mirror ? readRecipeSpec(recipe) : compactSpec(recipe, '', sizes, overallDepth, frontDepth);
   } catch {
     throw new WebError(422, 'При заданных размерах не удалось сохранить конструкцию. Проверьте габариты изделия и опор.');
   }
   spec.materials = previous.spec.materials;
-  if (!moved && 'view' in previous.spec) Object.assign(spec, { view: previous.spec.view });
+  if ((!moved || mirror) && 'view' in previous.spec) Object.assign(spec, { view: previous.spec.view });
   if (previous.spec.overrides) spec.overrides = Object.fromEntries(Object.entries(previous.spec.overrides)
     .map(([id, patch]) => [moved ? opposite(id) : id, patch]));
   if (color) tintTop(spec, previous.scene, color);
