@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { callModel } from '../../../../packages/web-model/src/go.js';
+import { approvalProfileConfig, type ApprovalProfileConfig } from './approval3d-model-profiles.js';
 import { configureAssemblyPush, type AssemblyPushOptions } from './cad-assembly-push-transport.js';
 import type { CadImportConvert, CadNativeCameraReader } from './cad-import-process.js';
 import { resolvedPath } from './cad-objects.js';
@@ -23,6 +24,7 @@ export interface WebOptions {
   readCadNativeCamera?: CadNativeCameraReader;
   assemblyPush?: AssemblyPushOptions;
   callPlannerModel?: typeof callModel;
+  approvalProfiles?: ApprovalProfileConfig;
   sendConfirmation?: SendConfirmation;
   runtime: WebRuntime;
 }
@@ -88,6 +90,7 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
     invites, systemAdministratorOwners, publicOrigin, secureCookies, trustedProxyIp,
     sendConfirmation: registrationMailer(env),
     assemblyPush: configureAssemblyPush(env),
+    approvalProfiles: approvalProfileConfig(env, invites),
     demoEnabled: (env.WEB_DEMO_ENABLED ?? env.BAZIS_WEB_DEMO) === '1',
     staticRoot,
     brandFontsRoot: configuredBrandFontsRoot ? resolve(root, configuredBrandFontsRoot) : undefined,

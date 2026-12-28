@@ -14,6 +14,7 @@ export async function* eventData(
   body: ReadableStream<Uint8Array>,
   maxEventChars = 4_000_000,
   transportEnded?: () => void,
+  strict = false,
 ): AsyncGenerator<string> {
   const reader = body.getReader(),
     decoder = new TextDecoder();
@@ -22,8 +23,12 @@ export async function* eventData(
     size = 0,
     eof = false,
     scanned = 0;
+  let named = false;
+  const invalidEvent = () => modelError('PROVIDER_ERROR', 'Поток содержит неверное или незавершённое событие.');
   function line(s: string): string | undefined {
     if (!s) {
+      if (named && !lines.length) throw invalidEvent();
+      named = false;
       const data = lines.length ? lines.join('\n') : undefined;
       lines = [];
       size = 0;
@@ -35,6 +40,11 @@ export async function* eventData(
       if (size > maxEventChars)
         throw modelError('PROVIDER_ERROR', 'Событие провайдера слишком велико.');
       lines.push(data);
+    } else if (strict && !s.startsWith(':')) {
+      // Поток одноразовый. Параметры переподключения SSE не участвуют в проверке ответа.
+      if (/^(?:id|retry)(?::|$)/.test(s)) return;
+      if (named || !/^event: ?message$/.test(s)) throw invalidEvent();
+      named = true;
     }
   }
   try {
@@ -58,6 +68,8 @@ export async function* eventData(
       if (buffer.length > maxEventChars)
         throw modelError('PROVIDER_ERROR', 'Слишком длинное событие провайдера.');
     }
+    // В строгом режиме завершает событие только пустая строка, даже для [DONE].
+    if (strict && (buffer || lines.length || named)) throw invalidEvent();
     if (buffer) line(buffer);
     const last = line('');
     if (last !== undefined) yield last;

@@ -2,8 +2,9 @@ import { Switch } from '@mantine/core';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Box, ChevronRight, FileJson, History, ImagePlus, LoaderCircle, MessageSquare, Plus, X } from 'lucide-react';
 import { ApiError, errorText } from './api';
-import { listModels, makeTurn, photoTypes, readModel, sendTurn } from './approval3d-api';
-import type { PhotoModel, PhotoRequirements, PhotoRevision } from './approval3d-api';
+import { listApprovalProfiles, listModels, makeTurn, photoTypes, readModel, sendTurn } from './approval3d-api';
+import type { ApprovalProfile, ApprovalProfileId, PhotoModel, PhotoRequirements, PhotoRevision } from './approval3d-api';
+import { Inference, ModelPicker } from './Approval3dModels';
 import { supportWarning } from './approval3d-support';
 import { Approval3dEngineering } from './Approval3dEngineering';
 import { Approval3dParameters, changedParameters, type ParameterView } from './Approval3dParameters';
@@ -18,6 +19,9 @@ import './approval3d-sections.css';
 
 const noPoll = () => false;
 const quickLabel = 'Быстрый черновик';
+type Draft = {
+  text: string; files: File[]; quick: boolean; requirements: PhotoRequirements; selected?: ApprovalProfileId;
+};
 
 function Projects({ onOpen, onClose, onExpired }: {
   onOpen: (id: string) => void; onClose: () => void; onExpired: SessionExpired;
@@ -75,6 +79,7 @@ function Turn({ item }: { item: PhotoRevision }) {
     <p>{item.note}</p>
     <h3><Box size={16} />PERO <span>Редакция {item.number}</span></h3>
     <p>{item.answer}</p>
+    <Inference inference={item.inference} />
   </article>;
 }
 
@@ -85,6 +90,9 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   const [files, setFiles] = useState<File[]>([]);
   const [modelFile, setModelFile] = useState<File>();
   const [quick, setQuick] = useState(false);
+  const [selected, setSelected] = useState<ApprovalProfileId>();
+  const models = useCadRead<ApprovalProfile[] | null>(listApprovalProfiles, noPoll, onExpired);
+  const drafts = useRef(new Map<string, Draft>());
   const [requirements, setRequirements] = useState<PhotoRequirements>({});
   const [parameterView, setParameterView] = useState<ParameterView>();
   const [error, setError] = useState('');
@@ -94,9 +102,10 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   const importer = useRef<HTMLInputElement>(null);
   const chat = useRef<HTMLDivElement>(null);
   const read = useRef<AbortController | null>(null);
-  const { busy, save } = useCadMutation(onExpired);
+  const { busy, save, clearPending } = useCadMutation(onExpired, { keepUnconfirmed: true });
   const pending = busy || loading;
   const revision = project?.revision;
+  const previous = revision?.inference?.profileId;
   const warning = revision && supportWarning(revision);
   const earlier = project?.revisions.filter(item => item.number < project.revision.number)
     .map(item => <Turn key={item.id} item={item} />);
@@ -105,20 +114,25 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     if (chat.current) chat.current.scrollTop = chat.current.scrollHeight;
   }, [revision, pane, busy]);
 
-  function reset(next?: PhotoModel) {
+  function reset(next?: PhotoModel, draft?: Draft) {
+    if (next?.id !== project?.id) {
+      drafts.current.clear();
+      clearPending();
+    }
     setProject(next);
-    setQuick(next?.revision.quick === true);
-    setRequirements(next?.revision.requirements ?? {});
+    setQuick(draft?.quick ?? (next?.revision.quick === true));
+    setSelected(draft?.selected ?? next?.revision.inference?.profileId);
+    setRequirements(draft?.requirements ?? next?.revision.requirements ?? {});
     setParameterView(undefined);
-    setText('');
-    setFiles([]);
+    setText(draft?.text ?? '');
+    setFiles(draft?.files ?? []);
     setModelFile(undefined);
     setError('');
     setPane('model');
   }
 
   async function open(id: string, revisionId?: string) {
-    if (pending) return;
+    if (pending || read.current) return;
     setHistory(false);
     setLoading(true);
     setError('');
@@ -126,13 +140,23 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     read.current = controller;
     try {
       const result = await readModel(id, revisionId, controller.signal);
-      if (!controller.signal.aborted) reset(result.project);
+      if (controller.signal.aborted) return;
+      const next = result.project;
+      // Несохранённые правки принадлежат своей редакции и живут только до выхода из проекта.
+      if (revision && id === project?.id) {
+        drafts.current.set(revision.id, { text, files, quick, requirements, selected });
+      }
+      reset(next, id === project?.id ? drafts.current.get(next.revision.id) : undefined);
+      models.refresh(null);
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
       else setError(errorText(failure));
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted) {
+        read.current = null;
+        setLoading(false);
+      }
     }
   }
 
@@ -147,22 +171,37 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   }
 
   const changes = changedParameters(requirements, revision?.requirements, revision?.sectionAxes);
-  const ready = !pending && !!(files.length || modelFile || (project && (text.trim() || changes)));
+  const hasChanges = !!(files.length || modelFile || (project && (text.trim() || changes)));
+  const profileId = models.data?.find(item => item.id === selected)?.id;
+  // Без прежней модели сервер разрешит только локальное изменение этой редакции.
+  const canSend = !!models.data && (!selected || !!profileId || !!previous);
+  const ready = !pending && hasChanges && (!!modelFile || canSend);
   async function submit() {
-    if (!ready) return;
+    if (!ready || read.current) return;
     setError('');
     setLoading(true);
     const controller = new AbortController();
     read.current = controller;
     try {
-      const turn = await makeTurn(project, text, files, modelFile, quick, requirements);
+      const turn = await makeTurn(project, text, files, modelFile, quick, requirements, profileId);
       if (controller.signal.aborted) return;
-      const result = await save(turn, (key, signal) => sendTurn(turn, key, signal));
-      if (result) reset(result.project);
+      const result = await save(turn, (key, signal) => sendTurn(turn, key, signal, previous));
+      if (result && !controller.signal.aborted) {
+        if (revision) drafts.current.delete(revision.id);
+        reset(result.project);
+        if (previous && !profileId) setSelected(selected);
+      }
     } catch (failure) {
+      if (controller.signal.aborted) return;
+      if (failure instanceof ApiError && (failure.status === 403 || (failure.status === 422 && selected))) {
+        models.refresh(null);
+      }
       setError(errorText(failure));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        read.current = null;
+        setLoading(false);
+      }
     }
   }
 
@@ -202,7 +241,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
       <aside className="photo-chat" aria-label="Чат по изделию">
         <div className="photo-chat-header">
           <h2><MessageSquare size={18} />{project ? 'Обсуждение' : 'Задание'}</h2>
-          {project && <Approval3dEngineering key={project.id + project.revision.id} project={project} hasChanges={ready}
+          {project && <Approval3dEngineering key={project.id + project.revision.id} project={project} hasChanges={hasChanges}
             disabled={pending} onExpired={onExpired} />}
           <Approval3dParameters revision={revision} value={requirements} disabled={pending} onApply={setRequirements}
             view={parameterView} setView={setParameterView} />
@@ -229,9 +268,16 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
           {pending && <p role="status" className="photo-wait"><LoaderCircle className="spin" size={18} />
             {busy ? 'Строим 3D-модель…' : 'Загрузка…'}</p>}
         </div>
-        {!modelFile && <Switch className="photo-quick" label={quickLabel} aria-label={quickLabel} labelPosition="left"
-          description={quick ? 'GLM-5.3-Flash. Сверьте конструкцию и размеры с исходником.' : undefined}
-          checked={quick} disabled={pending} onChange={event => setQuick(event.currentTarget.checked)} />}
+        {!modelFile && <div className="photo-options">
+          {models.error ? <div className="photo-ai" role="alert">
+            Не удалось получить список моделей ИИ. <button type="button" onClick={() => models.refresh(null)}>Повторить</button>
+          </div> : !models.data ? <small role="status">Загружаем модели ИИ…</small>
+            : <ModelPicker profiles={models.data} selected={selected} previous={previous} disabled={pending}
+              onChange={id => { setSelected(id); setError(''); }} />}
+          <Switch className="photo-quick" label={quickLabel} aria-label={quickLabel} labelPosition="left"
+            description={quick ? 'Сверьте конструкцию и размеры с исходником.' : undefined}
+            checked={quick} disabled={pending} onChange={event => setQuick(event.currentTarget.checked)} />
+        </div>}
         <form className="photo-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
           {project && project.currentId !== project.revision.id && <p>Правка создаст новую редакцию на основе выбранной.</p>}
           {changes && <p className="photo-parameters-pending"><strong>К отправке</strong>{changes}.</p>}

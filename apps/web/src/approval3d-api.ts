@@ -1,12 +1,19 @@
 import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
 import type { ApprovalLayout } from '../../../scripts/approval3d/geometry-layout.mjs';
+import {
+  approvalProfiles, checkedApprovalInference, type ApprovalInference, type ApprovalProfile, type ApprovalProfileId,
+} from '../../../scripts/approval3d/model-profiles.js';
 import { ApiError, json, request } from './api';
 import { changedSupport } from './approval3d-support';
 import type { SectionAxis, SectionAxisReport } from '../../../scripts/approval3d/section-axes.mjs';
 import { changedAxes } from './approval3d-sections';
 
 export type PhotoProject = { id: string; name: string; updatedAt: string; currentId: string };
-export type PhotoRevision = { id: string; number: number; note: string; answer: string; createdAt: string; quick?: boolean };
+export type { ApprovalInference, ApprovalProfile, ApprovalProfileId };
+export type PhotoRevision = {
+  id: string; number: number; note: string; answer: string; createdAt: string; quick?: boolean;
+  inference?: ApprovalInference;
+};
 type PhotoMeasurements = {
   width?: number; depth?: number; height?: number;
   drawers?: number; doors?: number; drawerDirection?: 'front' | 'left' | 'right';
@@ -44,9 +51,55 @@ export function listModels(signal: AbortSignal) {
   return request<{ projects: PhotoProject[] }>('/approval3d/projects', { signal });
 }
 
-export function readModel(id: string, revision: string | undefined, signal: AbortSignal) {
+export async function listApprovalProfiles(signal: AbortSignal): Promise<ApprovalProfile[]> {
+  const { profiles } = await request<{ profiles: ApprovalProfile[] }>('/approval3d/models', { signal });
+  const invalid = new ApiError(502, 'Не удалось проверить список моделей ИИ.');
+  if (!Array.isArray(profiles) || profiles.length > approvalProfiles.length) throw invalid;
+  const result: ApprovalProfile[] = [];
+  for (const profile of profiles) {
+    const item = approvalProfiles.find(entry => entry.id === profile?.id);
+    if (!item || item.provider !== profile.provider || item.label !== profile.label || item.effort !== profile.effort
+      || result.includes(item)) throw invalid;
+    result.push(item);
+  }
+  return result;
+}
+
+function validRevision(item: PhotoRevision) {
+  return typeof item?.id === 'string' && !!item.id.trim() && Number.isSafeInteger(item.number) && item.number > 0
+    && typeof item.note === 'string' && typeof item.answer === 'string'
+    && (item.quick === undefined || typeof item.quick === 'boolean')
+    && (item.inference === undefined || !!checkedApprovalInference(item.inference));
+}
+
+function validProject(project: PhotoModel) {
+  if (typeof project?.id !== 'string' || !project.id.trim() || typeof project.name !== 'string'
+    || !Array.isArray(project.revisions) || !validRevision(project.revision)) return false;
+  const { revisions, revision } = project;
+  const { scene } = revision;
+  if (!Array.isArray(scene?.size) || scene.size.length !== 3 || !scene.size.every(n => Number.isFinite(n) && n > 0)
+    || !Array.isArray(scene.parts) || !Array.isArray(scene.motions) || !scene.materials) return false;
+  const ids = new Set<string>();
+  const numbers = new Set<number>();
+  for (const item of revisions) {
+    if (!validRevision(item) || ids.has(item.id) || numbers.has(item.number)) return false;
+    ids.add(item.id);
+    numbers.add(item.number);
+  }
+  const listed = revisions.find(item => item.id === revision.id);
+  return ids.has(project.currentId) && listed?.number === revision.number
+    && listed.note === revision.note && listed.answer === revision.answer && !!listed.quick === !!revision.quick
+    && listed.inference?.execution === revision.inference?.execution
+    && listed.inference?.profileId === revision.inference?.profileId;
+}
+
+export async function readModel(id: string, revision: string | undefined, signal: AbortSignal) {
   const query = revision ? '?revisionId=' + encodeURIComponent(revision) : '';
-  return request<{ project: PhotoModel }>('/approval3d/projects/' + encodeURIComponent(id) + query, { signal });
+  const { project } = await request<{ project: PhotoModel }>('/approval3d/projects/' + encodeURIComponent(id) + query, { signal });
+  if (!validProject(project) || project.id !== id || project.revision.id !== (revision ?? project.currentId)) {
+    throw new ApiError(200, 'Не удалось подтвердить выбранную редакцию.');
+  }
+  return { project };
 }
 
 export const photoTypes = ['image/jpeg', 'image/png', 'image/webp'];
@@ -83,7 +136,7 @@ async function readImport(file: File) {
 }
 
 export async function makeTurn(project: PhotoModel | undefined, text: string, photos: File[], model?: File,
-  quick = false, requirements?: PhotoRequirements) {
+  quick = false, requirements?: PhotoRequirements, profileId?: ApprovalProfileId) {
   const instruction = text.trim();
   // Не дублируем прежний выбор при замене опоры командой в чате.
   if (requirements?.deskSupport && !changedSupport(requirements.deskSupport, project?.revision.requirements?.deskSupport)) {
@@ -102,7 +155,8 @@ export async function makeTurn(project: PhotoModel | undefined, text: string, ph
   }
   const images = photos.length ? await Promise.all(photos.map(async file =>
     ({ name: file.name, mime: file.type, data: await imageData(file) }))) : undefined;
-  return { ...task, images, projectId: project?.id, baseRevisionId: project?.revision.id, ...(quick && { quick: true }) };
+  return { ...task, images, projectId: project?.id, baseRevisionId: project?.revision.id,
+    ...(quick && { quick: true }), ...(profileId && { profileId }) };
 }
 
 export function approvalKey(key: string) {
@@ -111,6 +165,23 @@ export function approvalKey(key: string) {
   return [key.slice(0, 8), key.slice(8, 12), '4' + key.slice(13, 16), variant + key.slice(17, 20), key.slice(20)].join('-');
 }
 
-export function sendTurn(body: Awaited<ReturnType<typeof makeTurn>>, key: string, signal: AbortSignal) {
-  return request<{ project: PhotoModel }>('/approval3d/turn', { ...json(body, approvalKey(key)), signal });
+export async function sendTurn(body: Awaited<ReturnType<typeof makeTurn>>, key: string, signal: AbortSignal,
+  previous?: ApprovalProfileId) {
+  const { project } = await request<{ project: PhotoModel }>('/approval3d/turn', { ...json(body, approvalKey(key)), signal });
+  // Успех HTTP без подтверждения оставляет прежний ключ для безопасного повтора.
+  const invalid = new ApiError(200, 'Не удалось подтвердить редакцию и модель ИИ. Проверьте проект.');
+  if (!validProject(project)) throw invalid;
+  const { revision, revisions } = project;
+  if ('projectId' in body && body.projectId) {
+    // При повторе запроса сервер может вернуть редакцию, которая уже не последняя.
+    const base = revisions.find(item => item.id === body.baseRevisionId);
+    if (project.id !== body.projectId || !base || base.number >= revision.number) throw invalid;
+  } else if (revision.number !== 1) throw invalid;
+  const imported = 'importSpec' in body || 'importRecipe' in body;
+  const selected = 'profileId' in body ? body.profileId : undefined;
+  const source = revision.inference;
+  if (!!revision.quick !== ('quick' in body && !!body.quick) || source?.profileId !== (selected ?? previous)
+    || (source && (source.execution === 'import') !== imported)
+    || (source?.execution === 'provider' && source.actual !== selected)) throw invalid;
+  return { project };
 }

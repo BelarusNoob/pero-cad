@@ -77,6 +77,9 @@ try {
     const req = route.request();
     const { pathname, searchParams } = new URL(req.url());
     if (pathname === '/api/web/session') return route.fulfill({ json: { authenticated: true, demoAvailable: false } });
+    if (pathname === '/api/web/approval3d/models' && req.method() === 'GET') {
+      return route.fulfill({ json: { profiles: [] } });
+    }
     if (pathname === '/api/web/approval3d/projects') {
       const { id, name, currentId, updatedAt } = project();
       return route.fulfill({ json: { projects: submissions.length ? [{ id, name, currentId, updatedAt }] : [] } });
@@ -107,6 +110,9 @@ try {
   await button('Мебель по фото').click();
   await page.waitForURL('**/?approval3d=1');
   await button('Добавить фото').waitFor();
+  await page.getByText('Загружаем модели ИИ…').waitFor({ state: 'hidden' });
+  assert.equal(await page.getByRole('combobox', { name: 'Модель ИИ' }).count(), 0);
+  assert.equal(submissions.length, 0, 'Открытие списка не отправляет задания');
   assert.ok(await button('Модель').isVisible(), 'Для открытия готового файла есть кнопка «Модель»');
   assert.match(await button('Модель').getAttribute('title'), /spec\.json.*recipe\.json/);
   const importHint = page.getByText(/Есть готовый эскиз/);
@@ -187,7 +193,9 @@ try {
   await quick.focus();
   await page.keyboard.press('Space');
   assert.ok(await quick.isChecked());
-  await page.getByText('GLM-5.3-Flash. Сверьте конструкцию и размеры с исходником.').waitFor();
+  await page.getByText('Сверьте конструкцию и размеры с исходником.', { exact: true }).waitFor();
+  assert.doesNotMatch(await page.locator('.photo-quick').innerText(), /GLM|DeepSeek|GPT/i);
+  assert.equal(submissions.length, 1, 'Смена режима не отправляет задания');
   await shot('quick-desktop');
   await button('Отправить').click();
   await page.getByText(second.answer).waitFor();

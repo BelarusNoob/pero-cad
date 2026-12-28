@@ -128,7 +128,23 @@
 .photo-turn h3 { margin: 22px 0 10px; font-size: 14px; }
 .photo-turn h3 span { color: var(--muted); font-size: 13px; font-weight: 450; margin-left: auto; }
 .photo-wait { margin-top: 22px; color: var(--muted); }
-.photo-quick { margin-inline: var(--gutter); }
+.photo-options { min-width: 0; margin-inline: var(--gutter); font-size: 14px; }
+.photo-inference, .photo-ai small { display: block; margin-top: 5px; font-size: 13px; color: var(--muted); }
+.photo-ai label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; }
+.photo-ai select {
+  justify-self: end;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--bg);
+  font-size: 14px;
+}
+.photo-ai small { text-align: right; }
+.photo-ai button { color: inherit; background: none; text-decoration: underline; }
 .photo-quick .mantine-Switch-body { min-height: 44px; align-items: center; justify-content: space-between; cursor: pointer; }
 .photo-quick .mantine-Switch-description { color: var(--muted); font-size: 13px; line-height: 1.4; }
 .photo-form {
@@ -237,7 +253,11 @@
   .photo-chat { display: grid; grid-template: minmax(0, 1fr) auto auto / auto minmax(0, 1fr); }
   .photo-log { grid-area: 1 / 1 / 2 / -1; }
   .photo-chat-header { grid-area: 2 / 1; }
-  .photo-quick { grid-area: 2 / 2; align-self: center; }
+  .photo-options { grid-area: 2 / 2; align-self: center; }
+  .photo-options:has(select) { display: flex; align-items: center; gap: 12px; }
+  .photo-ai, .photo-quick { flex: 1; min-width: 0; }
+  .photo-ai label { display: block; font-size: 0; }
+  .photo-ai select { width: 100%; }
   .photo-form {
     grid-area: 3 / 1 / 4 / -1;
     display: grid;

@@ -42,6 +42,9 @@ try {
   await owner.route('**/api/web/**', async route => {
     const req = route.request();
     const { pathname, searchParams } = new URL(req.url());
+    if (pathname === '/api/web/approval3d/models' && req.method() === 'GET') {
+      return route.fulfill({ json: { profiles: [] } });
+    }
     if (pathname === '/api/web/session') return route.fulfill({ json: { authenticated: true, demoAvailable: false } });
     if (pathname === '/api/web/approval3d/projects') return route.fulfill({ json: { projects: [summary] } });
     if (pathname === endpoint) {
