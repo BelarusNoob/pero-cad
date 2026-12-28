@@ -284,7 +284,32 @@ async function publishAxes(report, output) {
   }
 }
 
+async function jointsReport(args) {
+  const failure = message => ({
+    ...incomplete(message + ' Пригодность выбранного крепежа для материала не подтверждена.'),
+    materialCompatibilityVerified: false, checked: 0, expected: 0, placements: [], uncheckedContacts: [],
+  })
+  if (args.length !== 3) return failure('Укажите задание стыков, эталон и проверяемую модель B3D.')
+  const [jobPath, referencePath, candidatePath] = args
+  let message = 'Проверьте путь, размер, кодировку и поля задания стыков.'
+  try {
+    const { parseJointJob } = await import('../../packages/web-model/src/approval-b3d-joint-job.ts')
+    const input = await bytes(jobPath, '.json', 256 * 1024)
+    const spec = parseJointJob(new TextDecoder('utf-8', { fatal: true }).decode(input))
+    message = 'Проверьте локальный путь и размер эталона B3D.'
+    const reference = await bytes(referencePath, '.b3d', modelLimit)
+    message = 'Проверьте локальный путь и размер проверяемой модели B3D.'
+    const candidate = await bytes(candidatePath, '.b3d', modelLimit)
+    message = 'Не удалось выполнить проверку стыков.'
+    const { compareApprovalJoints } = await import('../../packages/web-model/src/approval-b3d-joints.ts')
+    return compareApprovalJoints(reference, candidate, spec)
+  } catch {
+    return failure(message)
+  }
+}
+
 export async function execute(command, ...args) {
+  if (command === 'joints') return jointsReport(args)
   let message = 'Проверьте команду и количество аргументов.'
   try {
     if (command === 'axes' && [1, 2].includes(args.length)) {
