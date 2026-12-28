@@ -12,7 +12,7 @@ export type NativePart = { node: NativeNode; world: Matrix4; properties: Readonl
 export type B3dImportProfile = '10.13' | '23.15' | '25.17';
 type NativePreviewModel = { model: NativeNode; profile: B3dImportProfile; furnitureList?: NativeNode; camera?: NativeNode };
 type SectionBytes = { length: number; subarray(start: number, end: number): Buffer };
-type NodeBudget = { remaining: number; valueTypes?: WeakMap<NativeNode, number> };
+type NodeBudget = { remaining: number; valueTypes?: WeakMap<NativeNode, number>; canonical?: boolean };
 type SectionMode = 'full' | 'header' | 'headerNames' | 'camera' | 'inventory';
 type SectionCheck = (root: NativeNode) => void;
 
@@ -63,11 +63,20 @@ function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlo
       : !headerOnly || length === 'Header'.length || length === 'Version'.length;
     return take(length, load).toString('latin1');
   });
+  // В секциях эскиза Rust нулевое имя зарезервировано. Следующие имена
+  // идут в порядке первого обхода, без повторных и неиспользуемых записей.
+  let nextName = 1;
+  if (budget?.canonical && (names[0] !== '' || new Set(names).size !== names.length))
+    badNative('неверный словарь эскиза.');
   function readNode(depth: number, cameraAncestor = false): NativeNode | undefined {
     const index = take(4).readInt32LE(), count = uint(), type = take(1)[0];
     if (depth > 128 || index < -1 || index >= names.length || count * 9 > bytes.length - offset)
       badNative('некорректное дерево объектов.');
     if (budget) {
+      if (budget.canonical) {
+        if (index < 1 || index > nextName) badNative('нарушен порядок словаря эскиза.');
+        if (index === nextName) nextName++;
+      }
       budget.remaining -= 1;
       if (count > budget.remaining) badNative('в дереве B3D слишком много записей.');
     }
@@ -110,6 +119,7 @@ function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlo
     }
   }
   const root = readNode(0)!;
+  if (budget?.canonical && nextName !== names.length) badNative('лишняя запись словаря эскиза.');
   return { root, offset, largestBlob, modelChildren, oversized };
 }
 
@@ -155,9 +165,9 @@ function readDocument(uncompressed: Buffer, profile: Profile, budget?: NodeBudge
 }
 
 function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean, check?: SectionCheck, sketchHeader = false,
-  valueTypes?: WeakMap<NativeNode, number>):
+  valueTypes?: WeakMap<NativeNode, number>, canonical = false):
     NativePreviewModel & { trailing?: Buffer } {
-  const budget = maxNodes === undefined ? undefined : { remaining: maxNodes, valueTypes };
+  const budget = maxNodes === undefined ? undefined : { remaining: maxNodes, valueTypes, canonical };
   const { profile, dataOffset } = readHeader(bytes, budget, preview, check, sketchHeader);
   const maxOutputLength = profile.previewOnly ? modernPreviewInflatedBytes : legacyInflatedBytes;
   const input = bytes.subarray(dataOffset);
@@ -190,9 +200,14 @@ export function readNativePreviewModel(bytes: Buffer): NativePreviewModel {
 
 // Дополнительные ограничения сверки не меняют режимы просмотра и импорта.
 export function readNativeApprovalModel(bytes: Buffer, check: SectionCheck, sketchHeader = false,
-  valueTypes?: WeakMap<NativeNode, number>) {
+  valueTypes?: WeakMap<NativeNode, number>, canonicalSketch = false) {
   if (bytes.length > maxNativeFileBytes) badNative('превышен размер файла.');
-  return readModel(bytes, legacyPreviewNodes, true, check, sketchHeader, valueTypes);
+  return readModel(bytes, legacyPreviewNodes, !canonicalSketch, check, sketchHeader, valueTypes, canonicalSketch);
+}
+
+// До распаковки калибровочного образца исключаем более ёмкие профили просмотра.
+export function checkNativeLegacyHeader(bytes: Buffer) {
+  readHeader(bytes, { remaining: legacyPreviewNodes }, false);
 }
 
 function readFileSpan(descriptor: number, start: number, length: number): Buffer<ArrayBuffer> {

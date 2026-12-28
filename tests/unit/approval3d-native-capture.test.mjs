@@ -58,7 +58,7 @@ async function simulate(input, stage, mutate = () => {}) {
       snapshot = JSON.parse(raw)
     }},
   }, {timeout: 1000})
-  const objects = snapshot.objects.map(r=>({uid:r.uid, name:r.name, type:r.type==='hole_owner'?'object':r.type,
+  const objects = snapshot.objects.map(r=>({uid:r.uid, name:r.name, type:r.is_list?'list':r.type==='hole_owner'?'object':r.type,
     path:r.path,parent_path:r.parent_path??'',position:r.position,bounds:r.bounds,unavailable_fields:[],
     ...(r.type==='panel'?{bent:r.bent,material:r.material,thickness:r.thickness,
       contour:{count:4,width:1,height:1}}:{})}))
@@ -224,6 +224,76 @@ test('Нулевая глубина и неизвестный код сверл�
     assert((await verifyNative(input)).issues > 0)
   }
 })
+test('Свойство и метод IsFastener дают одинаковый признак на самом списке', async t => {
+  const input = await prepare(t)
+  for (const flag of [false, true]) {
+    let reads = 0, calls = 0
+    const a = await simulate(input, 'a', s => { s.Model.Objects[0].IsFastener = flag })
+    const b = await simulate(input, 'b', s => {
+      const group = s.Model.Objects[0]
+      Object.defineProperty(group, 'IsFastener', {get() {
+        reads++
+        function method() {
+          assert.equal(this, group)
+          assert.equal(arguments.length, 0)
+          calls++
+          return flag
+        }
+        method.call = () => { throw new Error('Вызвано постороннее свойство') }
+        return method
+      }})
+      s.panel.IsFastener = s.owner.IsFastener = () => { calls++ }
+    })
+    assert.equal(b.snapshot.objects[0].is_fastener, flag)
+    assert.equal(reads, 1)
+    assert.equal(calls, 1)
+    assert.deepEqual(b.snapshot.objects, a.snapshot.objects)
+    assert.equal(b.snapshot.objects[0].type, flag ? 'compound_fastener' : 'list')
+    assert.equal(b.snapshot.compound_fastener_count, flag ? 1 : 0)
+    const report = await verifyNative(input)
+    assert.equal(report.issues, 0)
+    assert.equal(report.differences, 0)
+  }
+})
+
+test('Ошибка метода IsFastener и любой результат кроме boolean блокируют даже совпадающие снимки', async t => {
+  const input = await prepare(t)
+  let nestedCalls = 0
+  for (const value of [null, undefined, 0, 1, 'false', {}, () => { nestedCalls++ }]) {
+    for (const stage of ['a','b']) {
+      const {snapshot} = await simulate(input, stage, s => { s.Model.Objects[0].IsFastener = () => value })
+      assert.equal(snapshot.objects[0].is_fastener, null)
+      assert.equal(snapshot.classes.list.field_issues['IsFastener/invalid_boolean'], 1)
+    }
+    const report = await verifyNative(input)
+    assert(report.issues > 0)
+    assert(report.findings.some(f => f.code === 'native_fastener_flag'))
+  }
+  assert.equal(nestedCalls, 0)
+  function fail() { throw new Error('Ошибка чтения') }
+  for (const descriptor of [{value: fail}, {get: fail}]) {
+    for (const stage of ['a','b']) {
+      const {snapshot} = await simulate(input, stage, s => {
+        Object.defineProperty(s.Model.Objects[0], 'IsFastener', descriptor)
+      })
+      assert.equal(snapshot.classes.list.field_issues['IsFastener/read_error'], 1)
+    }
+    assert((await verifyNative(input)).issues > 0)
+  }
+})
+
+test('Отсутствующий IsFastener остаётся недоступным у списка', async t => {
+  const input = await prepare(t)
+  for (const stage of ['a','b']) {
+    const {snapshot} = await simulate(input, stage)
+    assert.equal(snapshot.objects[0].is_fastener, null)
+    assert.equal(snapshot.classes.list.field_issues['IsFastener/unavailable'], 1)
+  }
+  const report = await verifyNative(input)
+  assert.equal(report.issues, 0)
+  assert.equal(report.after.unavailableFastenerFlags, 1)
+})
+
 test('Нечитаемый признак фурнитуры учитывается и блокирует проверку', async t => {
   const input = await prepare(t)
   for (const stage of ['a','b']) await simulate(input, stage, s => { s.Model.Objects[0].IsFastener = 1 })

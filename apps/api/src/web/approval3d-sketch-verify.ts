@@ -114,7 +114,7 @@ function checkRing(actual: Segment[], expected: Segment[]) {
     actual.every((s, i) => sameSegment(s, expected[reverse ? expected.length - i - 1 : i], reverse))));
 }
 
-function measure(node: NativeNode, part: ScenePanel | Solid, frame: Frame) {
+export function measure(node: NativeNode, part: ScenePanel | Solid, frame: Frame) {
   const contour = nativeContour(node, 'Contour', 4096);
   const shape = 'geometry' in part ? part.geometry : {
     kind: 'extrusion' as const, height: part.frame!.thickness, contours: part.contours!,
