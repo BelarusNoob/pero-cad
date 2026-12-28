@@ -113,7 +113,9 @@ export function registerApproval3dRoutes(
     const project = await store.turn(owner, key, hash, async () => {
       const source = base && await store.source(owner, base);
       const requirements = mergeRequirements(source?.requirements, changedRequirements);
-      checkRequirementText(note, requirements, source?.scene);
+      const compactDraft = !source && added.length > 0 && importSpec === undefined && importRecipe === undefined
+        && (quick ?? process.env.PERO_APPROVAL3D_COMPACT === '1');
+      checkRequirementText(note, requirements, source?.scene, compactDraft);
       const task = source && changedRequirements ? requirementNote(changedRequirements, source.scene, note) : note;
       const images = source?.images.slice(Math.max(0, source.images.length + added.length - maxImages)) ?? [];
       for (const image of added) images.push(await decodePhoto(image));

@@ -187,7 +187,7 @@ function conflict() {
   return new WebError(422, 'Текст задания и заданные параметры расходятся. Уточните замеры, разбивку, количество и направление открывания.');
 }
 
-export function checkRequirementText(instruction: string, values?: ApprovalRequirements, previous?: ApprovalScene) {
+export function checkRequirementText(instruction: string, values?: ApprovalRequirements, previous?: ApprovalScene, compactDraft = false) {
   if (!values) return;
   const text = measurementText(instruction, previous?.name);
   if (axes.some(key => values[key] !== undefined) && /(?:ширин|высот|глубин|размер|габарит)[^.;!?\n]*\d\s*(?:мм|см|м)?\s+(?:или|либо)\s+\d/iu.test(text))
@@ -202,7 +202,7 @@ export function checkRequirementText(instruction: string, values?: ApprovalRequi
         || (bodyDepth ?? 0) > values.depth || (frontDepth ?? 0) > values.depth) throw conflict();
     }
   }
-  checkTextMotions(instruction, withTotals(values), previous);
+  checkTextMotions(instruction, withTotals(values), previous, false, compactDraft);
 }
 
 export function checkModelMotions(instruction: string, scene: ApprovalScene, previous?: ApprovalScene) {
@@ -213,7 +213,7 @@ export function checkModelMotions(instruction: string, scene: ApprovalScene, pre
 function checkTextMotions(
   instruction: string, values: Pick<ReturnType<typeof actualMeasurements>, 'drawerDirection'> &
     Pick<ApprovalRequirements, 'doors' | 'drawers'> & ApprovalLayout,
-  previous?: ApprovalScene, measured = false,
+  previous?: ApprovalScene, measured = false, compactDraft = false,
 ) {
   const mismatch = () => measured
     ? new RequirementMismatch(422, 'Проверьте число и открывание ящиков и створок. По модели ящиков ' + values.drawers
@@ -221,7 +221,7 @@ function checkTextMotions(
       + layoutFields.flatMap(key => values[key] === undefined ? [] : [labels[key] + ' ' + display(values[key]) + '.']).join(' '))
     : conflict();
   try {
-    checkStatedCounts(instruction, values, previous, measured);
+    checkStatedCounts(instruction, values, previous, measured, compactDraft);
   } catch (error) {
     if (error instanceof Error && error.message === 'features_mismatch') throw mismatch();
     throw error;
@@ -233,7 +233,8 @@ function checkTextMotions(
     const opening = /выдви(?:жени|г|н)|выезж|вые[дх]|ящи[кч]\p{L}*[^,]*откры|откры\p{L}*\s+ящи[кч]|^\s*ящики\s+/u;
     if (!opening.test(phrase) || phrase.includes('?')) continue;
     let start = 0;
-    for (const match of phrase.matchAll(/влево|налево|вправо|направо|вперед|на себя|к зрителю|назад|вверх|вниз/gu)) {
+    // «Вверху» и «внизу» обозначают положение ряда, а не направление выдвижения.
+    for (const match of phrase.matchAll(/влево|налево|вправо|направо|вперед|на себя|к зрителю|назад|(?:вверх|вниз)(?!у)/gu)) {
       const stated = match[0];
       const negated = /(?:^|\s)не\s+(?!только\s)/u.test(phrase.slice(start, match.index));
       const desired = stated.includes('лево') ? 'left' : stated.includes('право') ? 'right'
