@@ -2,12 +2,13 @@
 mod milling;
 
 use std::collections::{HashMap, HashSet};
-use std::f64::consts::FRAC_1_SQRT_2;
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 
 use crate::b3d::{File, Node, Value};
 use crate::contour::{self, Seg};
 use crate::scene::{
-    Bend, Edge, Face, Hole, Material, Panel, Plane, Scene, Segment, Solid, SolidGeometry, Units,
+    Bend, Edge, Face, Hole, Material, Panel, Plane, Scene, Segment, SketchView, Solid,
+    SolidGeometry, Units,
 };
 
 const EPS: f64 = 1e-6;
@@ -21,6 +22,16 @@ const MAX_MM: f64 = 1_000_000.0;
 pub fn build(scene: &Scene) -> Result<File, String> {
     let Units::Millimetres = scene.units;
     text_value(&scene.name, "scene name")?;
+    if let Some(view) = &scene.sketch_view {
+        if !scene.explicit_group_frames {
+            return Err("sketchView requires explicitGroupFrames".into());
+        }
+        if !(-PI..=PI).contains(&view.azimuth)
+            || !(-FRAC_PI_2..=FRAC_PI_2).contains(&view.elevation)
+        {
+            return Err("sketchView angles out of range".into());
+        }
+    }
     if scene.panels.is_empty() && scene.solids.is_empty() {
         return Err("the scene must contain at least one panel or solid".into());
     }
@@ -142,7 +153,7 @@ pub fn build(scene: &Scene) -> Result<File, String> {
             obj("FurnList", vec![]),
             obj("Model", objects),
             obj("ModelParams", vec![string("Name", "Model")]),
-            camera(min, max),
+            camera(min, max, scene.sketch_view.as_ref()),
         ],
     );
 
@@ -921,15 +932,24 @@ fn cut_record(name: &str, sign: &str, section: &[Seg], path: &[Seg]) -> Node {
     )
 }
 
-fn camera(min: [f64; 3], max: [f64; 3]) -> Node {
+fn camera(min: [f64; 3], max: [f64; 3], view: Option<&SketchView>) -> Node {
     let center = [0, 1, 2].map(|i| (min[i] + max[i]) / 2.0);
     let span = [0, 1, 2]
         .into_iter()
         .map(|i| max[i] - min[i])
         .fold(0.0, f64::max);
-    // BAZIS ViewDirection points into the scene. Furniture fronts face -Z, so the
-    // initial camera must look towards +Z to expose drawer faces and their milling.
-    let (pitch, yaw) = (18.0_f64, 152.0_f64);
+    let (pitch, yaw) = match view {
+        Some(view) => {
+            // OrbitControls оставляет 0,01 рад до полюсов. В БАЗИСе знак азимута обратный.
+            let limit = FRAC_PI_2 - 0.01;
+            (
+                view.elevation.clamp(-limit, limit).to_degrees(),
+                -view.azimuth.to_degrees(),
+            )
+        }
+        // У прежних сцен фасады со стороны −Z.
+        None => (18.0, 152.0),
+    };
     let (sx, cx) = (pitch.to_radians() / 2.0).sin_cos();
     let (sy, cy) = (yaw.to_radians() / 2.0).sin_cos();
     obj(

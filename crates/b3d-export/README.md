@@ -23,6 +23,10 @@ cargo test --locked
 | `panel` | `id`, `moduleId`, `name`, `materialId`, `plane`, `min`, `max`. Опциональны `groupId`, `role`, `contours`, `edges`, `holes`, `frame`, `bend`. |
 | `solid` | `id`, `moduleId`, `name`, `materialId`, `min`, `max`, `frame`, `geometry`. Опциональны `groupId`, `role`, `sku`. |
 
+Для эскиза из «Мебели по фото» сервер может передать `sketchView` только при `explicitGroupFrames: true`. Объект содержит ровно два конечных числа в радианах. Допустимый диапазон `azimuth` от −π до π, `elevation` от −π/2 до π/2. Границы включены. Значение `null` недопустимо.
+
+Как и в браузере, камера останавливается в 0,01 рад от каждого полюса. Экспортёр записывает в `Camera.AngleX` итоговое возвышение, а в `Camera.AngleY` азимут с обратным знаком. Оба угла хранятся в градусах. Без `sketchView` сохраняется прежний ракурс с `AngleX = 18` и `AngleY = 152`.
+
 У обычной панели `plane` задаёт локальные оси и толщину.
 
 | `plane` | `u`, `v` от `min` | Нормаль |

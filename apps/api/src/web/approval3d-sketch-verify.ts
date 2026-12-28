@@ -9,6 +9,7 @@ import type { Frame, Scene, ScenePanel, Segment, Solid } from '../../../../packa
 import { verifyB3dParts } from '../../../../packages/web-model/src/verify-b3d.js';
 import { overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { measureControlDimensions } from '../../../../scripts/approval3d/geometry-controls.mjs';
+import { initialView } from '../../../../scripts/approval3d/initial-view.mjs';
 import { WebError } from './types.js';
 
 function ensure(valid: unknown): asserts valid {
@@ -31,7 +32,7 @@ function fields(node: NativeNode, names: string[], nested: string[] = []) {
 // Штатный Rust встраивает неизменное crates/b3d-export/src/preview.png.
 const thumbnailHash = '3141cf3d5e638ec9b1a34d96ffa63d804b6953ea15541ee1cb328a0fcdd1b63e';
 
-function checkEnvelope(node: NativeNode, scene: Scene) {
+function checkEnvelope(node: NativeNode, scene: Scene, source: ApprovalScene) {
   if (node.name === 'Header') {
     fields(node, ['Version', 'Thumbnail', 'Article'], ['Article']);
     const png = nativeValue(node, 'Thumbnail');
@@ -56,13 +57,16 @@ function checkEnvelope(node: NativeNode, scene: Scene) {
   const { min, max } = scene.bounds;
   const span = Math.max(...max.map((v, i) => v - min[i]));
   const center = min.map((v, i) => (v + max[i]) / 2);
-  const pitch = 18, yaw = 152;
-  for (const [key, expected] of Object.entries({ Trackball: false, AngleX: pitch, AngleY: yaw,
+  for (const [key, expected] of Object.entries({ Trackball: false,
     MoveX: 0, MoveY: 0, PerspAspect: 5, NavAngleOfView: 60 })) ensure(nativeValue(camera, key) === expected);
-  function number(n: NativeNode, key: string, expected: number) {
+  function number(n: NativeNode, key: string, expected: number, tolerance = 1e-12 * Math.max(1, Math.abs(expected))) {
     const value = nativeValue(n, key);
-    ensure(typeof value === 'number' && near(value, expected, 1e-12 * Math.max(1, Math.abs(expected))));
+    ensure(typeof value === 'number' && near(value, expected, tolerance));
   }
+  // Восстанавливаем ракурс по редакции независимо от sketchView, переданного экспортёру.
+  const { elevation, azimuth } = initialView(source);
+  number(camera, 'AngleX', elevation * 180 / Math.PI, 1e-12);
+  number(camera, 'AngleY', -azimuth * 180 / Math.PI, 1e-12);
   number(camera, 'Scale', .7 / span);
   for (const key of ['NavPos', 'FixedPos']) {
     const point = nativeChild(camera, key)!;
@@ -71,7 +75,7 @@ function checkEnvelope(node: NativeNode, scene: Scene) {
   }
   const rotation = nativeChild(camera, 'NavRot')!;
   fields(rotation, ['x', 'y', 'z', 'q']);
-  const a = pitch * Math.PI / 360, b = yaw * Math.PI / 360;
+  const a = elevation / 2, b = -azimuth / 2;
   [Math.sin(a) * Math.cos(b), Math.cos(a) * Math.sin(b), Math.sin(a) * Math.sin(b), Math.cos(a) * Math.cos(b)]
     .forEach((value, i) => number(rotation, 'xyzq'[i], value));
 }
@@ -131,7 +135,7 @@ function measure(node: NativeNode, part: ScenePanel | Solid, frame: Frame) {
 
 export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene) {
   // Чтение с бюджетом узлов и проверкой конца потока предшествует общей проверке.
-  readNativeApprovalModel(bytes, node => checkEnvelope(node, scene), true);
+  readNativeApprovalModel(bytes, node => checkEnvelope(node, scene, source), true);
   const { members, summary, findings, tree } = readApproval(bytes, 'measurement');
   const groups = scene.groups ?? [];
   const parts = [...scene.panels, ...scene.solids ?? []];
