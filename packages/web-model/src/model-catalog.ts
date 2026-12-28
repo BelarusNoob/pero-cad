@@ -67,7 +67,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function advertisedGoLimits(payload: unknown, id = goModelId): GoModelLimits | undefined {
+export function advertisedGoLimits(payload: unknown, id = goModelId): GoModelLimits | undefined {
   if (!isRecord(payload) || !Array.isArray(payload.data)) return;
   const data: unknown[] = payload.data;
   const models = data.filter(

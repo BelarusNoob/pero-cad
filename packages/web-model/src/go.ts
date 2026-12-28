@@ -183,13 +183,41 @@ function explicitlyUnsupportedFormat(rejection: unknown): boolean {
     /not supported|unsupported|does not support|unrecognized (?:field|parameter)|unknown (?:field|parameter)|not permitted|not allowed/iu.test(message));
 }
 
+/** Общий запрос Go. Получение ключа, квоты и разрешение повторов остаются у вызывающего кода. */
+export function prepareGoRequest(
+  { messages, tools, session, forceTool }: Pick<ModelCall, 'messages' | 'tools' | 'session' | 'forceTool'>,
+  profile: CadProfile,
+  outputTokens: number,
+  replyFormat?: ModelCall['responseFormat'] | { type: 'json_object' },
+) {
+  const body = JSON.stringify({
+    model: profile.model, reasoning_effort: profile.effort, max_tokens: outputTokens, messages, tools,
+    ...(replyFormat && { response_format: replyFormat }),
+    tool_choice: forceTool ? { type: 'function', function: { name: forceTool } } : 'auto', stream: true,
+    stream_options: { include_usage: true },
+  });
+  return {
+    body,
+    send: (key: string, signal: AbortSignal) =>
+      fetch('https://opencode.ai/inference/go/openai/v1/chat/completions', {
+        method: 'POST', redirect: 'error', body, signal,
+        headers: {
+          authorization: 'Bearer ' + key,
+          'content-type': 'application/json',
+          'user-agent': 'pero-cad-local/0.2',
+          'x-opencode-session': session,
+        },
+      }),
+  };
+}
+
 async function callGo(
   request: ModelCall,
   allowedTools: string[],
   receive: ReceiveProviderMessage,
   progress?: PublicModelProgress,
 ): Promise<ProviderMessage> {
-  const { messages, tools, session, deadline, forceTool, stage, jsonObject }=request;
+  const { tools, deadline, stage, jsonObject }=request;
   const key = apiKey();
   const effort = request.goProfile?.effort ?? 'max';
   const capacity = request.goProfile ? await cadModelLimits(request.goProfile.model) : goModelLimits();
@@ -220,28 +248,12 @@ async function callGo(
   }
   try {
     for (;;) {
-      const body = JSON.stringify({
-        model: modelId, reasoning_effort: effort, max_tokens: outputTokens, messages, tools,
-        ...(replyFormat && { response_format: replyFormat }),
-        tool_choice: forceTool ? { type: 'function', function: { name: forceTool } } : 'auto', stream: true,
-        stream_options: { include_usage: true },
-      });
+      const prepared = prepareGoRequest(request, { model: modelId, effort }, outputTokens, replyFormat);
       watch.signal.throwIfAborted();
       usage = undefined;
       attempt = await beginProviderReceipt('opencode-go', modelId, stage, effort);
       watch.throwIfCancelled();
-      const res = await fetch('https://opencode.ai/inference/go/openai/v1/chat/completions', {
-        method: 'POST',
-        redirect: 'error',
-        headers: {
-          authorization: 'Bearer ' + key,
-          'content-type': 'application/json',
-          'user-agent': 'pero-cad-local/0.2',
-          'x-opencode-session': session,
-        },
-        signal: watch.signal,
-        body,
-      });
+      const res = await prepared.send(key, watch.signal);
       watch.throwIfCancelled();
       if (!res.ok) {
         const readRejection = [400, 413, 422].includes(res.status);

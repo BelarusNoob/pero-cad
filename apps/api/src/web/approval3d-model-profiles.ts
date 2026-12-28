@@ -1,0 +1,80 @@
+import {
+  approvalProfiles as profiles, checkedApprovalInference, type ApprovalInference, type ApprovalProfile, type ApprovalProfileId,
+} from '../../../../scripts/approval3d/model-profiles.js';
+import { WebError } from './types.js';
+
+export type { ApprovalInference, ApprovalProfile, ApprovalProfileId };
+
+function profile(value: unknown) {
+  return profiles.find(item => item.id === value);
+}
+
+export function parseApprovalProfileId(value: unknown): ApprovalProfileId | undefined {
+  if (value === undefined) return;
+  const found = profile(value);
+  if (!found) throw new WebError(400, 'Выберите модель ИИ из списка.');
+  return found.id;
+}
+
+export function parseApprovalInference(value: unknown): ApprovalInference | undefined {
+  if (value === undefined) return;
+  const inference = checkedApprovalInference(value);
+  if (inference) return inference;
+  throw new WebError(500, 'Не удалось проверить сохранённые данные о модели ИИ.');
+}
+
+export type ApprovalProfileConfig = {
+  list(owner: string): ApprovalProfile[];
+  connection(owner: string, id: ApprovalProfileId): {
+    profile: ApprovalProfile; apiKey: string; dailyLimit?: number;
+  } | undefined;
+};
+
+function invalid(field: string): never {
+  throw new Error('Проверьте настройку ' + field + ' для выбора модели ИИ.');
+}
+
+function key(value: string | undefined, field: string) {
+  if (!value || !/^[\x21-\x7e]+$/.test(value)) invalid(field);
+  return value;
+}
+
+export function approvalProfileConfig(
+  env: Record<string, string | undefined>, invites?: ReadonlyMap<string, string>,
+): ApprovalProfileConfig | undefined {
+  const values = env.PERO_APPROVAL3D_PROFILES?.trim();
+  if (!values) return;
+  const enabled = values.split(',').map(value => profile(value.trim()) ?? invalid('PERO_APPROVAL3D_PROFILES'));
+  if (new Set(enabled).size !== enabled.length) invalid('PERO_APPROVAL3D_PROFILES');
+  const owners = new Set<string>();
+  for (const handle of (env.PERO_APPROVAL3D_PROFILE_OWNERS ?? '').split(',').map(value => value.trim())) {
+    const owner = 'employee:' + handle;
+    if (!/^[\p{L}\p{N}_.-]{1,80}$/u.test(handle) || owners.has(owner) || (invites && !invites.has(owner))) {
+      invalid('PERO_APPROVAL3D_PROFILE_OWNERS');
+    }
+    owners.add(owner);
+  }
+  let openai: string | undefined;
+  let go: string | undefined;
+  let dailyLimit: number | undefined;
+  if (enabled.some(item => item.provider === 'openai')) {
+    openai = key(env.PERO_APPROVAL3D_OPENAI_API_KEY, 'PERO_APPROVAL3D_OPENAI_API_KEY');
+    const limit = env.PERO_APPROVAL3D_OPENAI_MAX_CALLS;
+    if (!limit || !/^(?:[1-9]\d{0,2}|1000)$/.test(limit)) invalid('PERO_APPROVAL3D_OPENAI_MAX_CALLS');
+    dailyLimit = Number(limit);
+  }
+  if (enabled.some(item => item.provider === 'go')) {
+    if (env.PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY !== '1') invalid('PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY');
+    go = key(env.OPENCODE_GO_API_KEY, 'OPENCODE_GO_API_KEY');
+  }
+  // Значения ключей остаются в замыкании даже при сериализации всех настроек сайта.
+  return {
+    list: owner => owners.has(owner) ? enabled.map(item => ({ ...item })) : [],
+    connection(owner, id) {
+      const item = enabled.find(value => value.id === id);
+      if (!item || !owners.has(owner)) return;
+      const apiKey = item.provider === 'openai' ? openai : go;
+      if (apiKey) return { profile: { ...item }, apiKey, dailyLimit: item.provider === 'openai' ? dailyLimit : undefined };
+    },
+  };
+}

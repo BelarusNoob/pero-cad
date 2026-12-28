@@ -5,6 +5,8 @@ import { canonicalHash } from '@bazis/contracts';
 import { checkApproval, checkFileRequirements, checkImportedRevision, generateApproval, importApprovalRecipe, resizeApprovalRecipe } from './approval3d-ai.js';
 import { exactDimensions } from './approval3d-ai-revision.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
+import { parseApprovalProfileId } from './approval3d-model-profiles.js';
+import type { ApprovalModels } from './approval3d-model-runtime.js';
 import { deskSupportInstruction, supportDescription } from './approval3d-support-input.js';
 import { hasSectionAxes, requireSectionWidth, sectionInstruction, sectionWidthFromText } from './approval3d-section.js';
 import { assembleCarcass, recipeThickness } from './approval3d-carcass.js';
@@ -22,7 +24,7 @@ import { id, requestKey, stringValue } from './web-input.js';
 const caseRecipe = (value: unknown) =>
   !!value && typeof value === 'object' && 'kind' in value && value.kind === 'case';
 
-const turnFields = new Set(['instruction', 'importSpec', 'importRecipe', 'images', 'projectId', 'baseRevisionId', 'quick', 'requirements']);
+const turnFields = new Set(['instruction', 'importSpec', 'importRecipe', 'images', 'projectId', 'baseRevisionId', 'quick', 'requirements', 'profileId']);
 const maxImages = 4;
 const maxImageBytes = 5 * 1024 * 1024;
 const invalidPhoto = () => new WebError(400, 'Прикрепите исправное статичное фото JPEG, PNG или WebP до 40 Мп.');
@@ -73,8 +75,14 @@ export function registerApproval3dRoutes(
   invoke: WebOptions['callPlannerModel'],
   exportB3d: WebOptions['runtime']['exportB3d'],
   claimExport = createApprovalExportGate(),
+  models?: ApprovalModels,
 ) {
   registerApproval3dSketchRoutes(app, store, requireOwner, exportB3d, claimExport);
+
+  app.get('/approval3d/models', async request => {
+    const owner = await requireOwner(request);
+    return { profiles: models?.list(owner) ?? [] };
+  });
 
   app.get('/approval3d/projects', async request => ({ projects: await store.list(await requireOwner(request)) }));
 
@@ -93,6 +101,7 @@ export function registerApproval3dRoutes(
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(field => !turnFields.has(field)))
       throw new WebError(400, 'Проверьте поля задания для 3D-модели.');
     const { instruction, importSpec, importRecipe, projectId, baseRevisionId, quick } = body;
+    const selected = parseApprovalProfileId(body.profileId);
     const form = parseRequirements(body.requirements);
     if (quick !== undefined && typeof quick !== 'boolean') throw new WebError(400, 'Проверьте режим быстрого черновика.');
     const base = projectId === undefined && baseRevisionId === undefined ? undefined : {
@@ -104,11 +113,7 @@ export function registerApproval3dRoutes(
       if (base || added.length || importSpec !== undefined)
         throw new WebError(400, 'Загрузите один рецепт для нового изделия без фото и других моделей.');
       checkImportLimits(importRecipe);
-    } else if (importSpec !== undefined) {
-      checkImportLimits(importSpec);
-      if (importSpec && typeof importSpec === 'object' && Object.keys(importSpec).some(key => key.startsWith('_approval')))
-        throw new WebError(422, 'В импортируемой модели есть служебные поля. Уберите их из spec.json.');
-    }
+    } else if (importSpec !== undefined) checkImportLimits(importSpec);
     else if (!base && !added.length) throw new WebError(400, 'Для первого задания прикрепите фото, spec.json или recipe.json.');
     const fallback = importRecipe !== undefined ? 'Импорт рецепта' : importSpec !== undefined ? 'Импорт модели'
       : added.length ? 'Создать черновик по фото' : undefined;
@@ -119,11 +124,21 @@ export function registerApproval3dRoutes(
     const { thicknessMm } = carcassInstruction(section.instruction, form?.carcassThicknessMm);
     const hash = canonicalHash({
       base, note, importSpec, ...(importRecipe !== undefined && { importRecipe }), ...(quick !== undefined && { quick }),
+      ...(selected && { profileId: selected }),
       ...(form && { requirements: form }),
       images: added.map(({ name, mime, bytes }) => ({ name, mime, hash: digest(bytes) })),
     });
-    const project = await store.turn(owner, key, hash, async () => {
+    const verifyOwner = async () => {
+      if (await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
+    };
+    const project = await store.turn(owner, key, hash, async revisionId => {
       const source = base && await store.source(owner, base);
+      const previousProfile = source?.inference?.profileId;
+      const turn = revisionId ? models?.bind({
+        owner, key, revisionId, selected, previous: previousProfile, imported: importSpec !== undefined || importRecipe !== undefined,
+        fallback: invoke, beforeCall: verifyOwner,
+      }) : undefined;
+      if (!turn && (models || selected || previousProfile)) throw new WebError(403, 'Выбранная модель недоступна.');
       const command = deskSupportInstruction(section.instruction, form?.deskSupport, source?.deskSupport);
       const changedAxes = section.sectionAxes?.filter(row =>
         !source?.requirements?.sectionAxes?.some(saved => isDeepStrictEqual(row, saved)));
@@ -207,10 +222,16 @@ export function registerApproval3dRoutes(
         model = await generateApproval({
           instruction: !changeSupport && resize && changedRequirements?.carcassThicknessMm !== undefined ? '' : task,
           ...(moving && { previousDeskSupport: source.deskSupport }),
-          previous: source?.spec, signal: AbortSignal.timeout(300_000), invoke,
+          previous: source?.spec, signal: AbortSignal.timeout(300_000),
+          invoke: turn ? async call => {
+            const reply = await turn.invoke(call);
+            await verifyOwner();
+            return reply;
+          } : invoke,
           recipe: source?.recipe, hasNewImages: incoming.length > 0,
           compact: quick, requirements, changedRequirements, previousRequirements: source?.requirements,
-          profile: quick === true ? { model: 'glm-5.3-flash', effort: 'low' } : undefined,
+          explicitProfile: !!selected,
+          profile: !selected && quick === true ? { model: 'glm-5.3-flash', effort: 'low' } : undefined,
           images: images.map(({ name, mime, bytes }) => ({ name, mime, data: bytes.toString('base64') })),
         });
       }
@@ -219,14 +240,14 @@ export function registerApproval3dRoutes(
       const measured = width !== undefined && requirements?.width === undefined &&
         caseRecipe(model.recipe) &&
         model.scene.dimensionSources.width === 'confirmed' && model.scene.size[0] === width;
-      if (await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
+      await verifyOwner();
       return {
         note: instruction ? note : changeSupport ? supportDescription(choice) : note || task || 'Подтверждение параметров модели',
-        model, images, requirements: measured ? { ...requirements, width } : requirements,
+        model, images, inference: turn?.inference(), requirements: measured ? { ...requirements, width } : requirements,
         base: base && source ? { ...base, scene: source.scene } : undefined,
         quick: quick === true && importSpec === undefined && importRecipe === undefined,
       };
-    });
+    }, !!selected);
     return { project };
   });
 }

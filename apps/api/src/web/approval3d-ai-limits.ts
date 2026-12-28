@@ -19,6 +19,8 @@ export function checkImportLimits(spec: unknown) {
     if (typeof value === 'string' && (value.length > 4096 || /[\u0000\uD800-\uDFFF]/u.test(value))) throw invalid();
     if (value && typeof value === 'object') {
       for (const [key, child] of Object.entries(value)) {
+        if (key.startsWith('_approval'))
+          throw new WebError(422, 'Уберите служебные поля из модели или рецепта.');
         if (key.length > 160 || (key === 'id' && typeof child === 'string' && child.length > 160)) throw invalid();
         check(key, depth + 1);
         check(child, depth + 1);

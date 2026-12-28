@@ -108,6 +108,9 @@ try {
       return route.abort();
     }
     if (!pathname.startsWith('/api/')) return route.continue();
+    if (pathname === '/api/web/approval3d/models' && req.method() === 'GET') {
+      return route.fulfill({ json: { profiles: [] } });
+    }
     if (pathname === '/api/web/session') return route.fulfill({ json: { authenticated: true, demoAvailable: false } });
     if (pathname === '/api/web/approval3d/guest') {
       // Даже при ошибочной выдаче внутренних данных просмотр гостя не должен раскрывать замеры.

@@ -4,6 +4,8 @@ import type { Pool } from 'pg';
 import { compile, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { parseSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { checkApproval } from './approval3d-ai.js';
+import { parseApprovalInference, type ApprovalInference } from './approval3d-model-profiles.js';
+import { approvalTurnHash, repeatedCall } from './approval3d-model-budget.js';
 import { assertLegCount, deskSupportField, type DeskSupport, type DeskSupportReport } from './approval3d-support-input.js';
 import { checkDeskSupport, supportAnswer } from './approval3d-support-model.js';
 import { hasSectionAxes, sectionReport } from './approval3d-section.js';
@@ -22,9 +24,17 @@ export type SketchRow = {
   number: number; spec: unknown; scene: ApprovalScene; requirements?: ApprovalRequirements; hasRequirements: boolean;
   recipe: unknown; hasRecipe: boolean;
 };
+const plainSpec = `r.spec - ARRAY(SELECT key FROM jsonb_object_keys(r.spec) AS key WHERE starts_with(key, '_approval'))`;
+type InferenceRow = { hasInference: boolean; inference: unknown };
+const inferenceFields = `r.spec ? '_approvalInference' AS "hasInference", r.spec -> '_approvalInference' AS inference`;
+
+function savedInference({ hasInference, inference }: InferenceRow) {
+  return hasInference ? { inference: parseApprovalInference(inference) } : {};
+}
+
 export const sketchFields = `r.number, r.scene,
   r.spec -> '_approvalRecipe' AS recipe, r.spec ? '_approvalRecipe' AS "hasRecipe",
-  r.spec - ARRAY(SELECT key FROM jsonb_object_keys(r.spec) AS key WHERE starts_with(key, '_approval')) AS spec,
+  ${plainSpec} AS spec,
   r.spec ? '_approvalRequirements' AS "hasRequirements", r.spec -> '_approvalRequirements' AS requirements`;
 
 function savedSupport(requirements?: ApprovalRequirements | null) {
@@ -62,7 +72,7 @@ export function sketchFromRow(row: SketchRow) {
 export type ApprovalImage = { id?: string; name: string; mime: string; bytes: Buffer };
 type Prepared = {
   note: string; model: Approval; images: ApprovalImage[]; base?: Base & { scene: ApprovalScene };
-  quick: boolean; requirements?: ApprovalRequirements;
+  quick: boolean; requirements?: ApprovalRequirements; inference?: ApprovalInference;
 };
 
 // Даже если поле потерялось в одной из копий, сверяем всю выбранную редакцию.
@@ -102,15 +112,14 @@ export class Approval3dStore {
   }
 
   async read(owner: string, projectId: string, revisionId?: string) {
-    const { rows } = await this.pool.query<Summary & Omit<Revision, 'id'> & {
+    const { rows } = await this.pool.query<Summary & Omit<Revision, 'id'> & InferenceRow & {
       revisionId: string; scene: ApprovalScene | null; baseScene: ApprovalScene | null; requirements: ApprovalRequirements | null;
       basis: unknown; recipe: unknown; hasRecipe: boolean;
     }>(`
       SELECT ${projectFields}, r.id AS "revisionId", r.number, r.note, r.answer, r.created_at AS "createdAt",
-             r.spec @> '{"_approvalQuick":true}'::jsonb AS quick,
+             r.spec @> '{"_approvalQuick":true}'::jsonb AS quick, ${inferenceFields},
              CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.spec -> '_approvalRequirements' END AS requirements,
-             CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN
-               r.spec - '_approvalQuick' - '_approvalRecipe' - '_approvalRequirements' END AS basis,
+             CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN ${plainSpec} END AS basis,
              CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.spec -> '_approvalRecipe' END AS recipe,
              r.spec ? '_approvalRecipe' AS "hasRecipe",
              b.scene AS "baseScene",
@@ -127,8 +136,10 @@ export class Approval3dStore {
     const carcass = assembleCarcass({ spec: basis, scene, recipe }, requirements?.carcassThicknessMm);
     const sectionAxes = sectionReport(recipe, scene, requirements, carcass);
     const support = supportForOwner({ spec: basis, scene, recipe }, savedSupport(requirements));
-    const revisions = rows.map(({ revisionId, number, note, answer, createdAt, quick }) =>
-      ({ id: revisionId, number, note, answer, createdAt, ...(quick && { quick }) }));
+    const revisions = rows.map(row => {
+      const { revisionId, number, note, answer, createdAt, quick } = row;
+      return { id: revisionId, number, note, answer, createdAt, ...(quick && { quick }), ...savedInference(row) };
+    });
     if (support.deskSupport) revisions[selected].answer = supportAnswer(revisions[selected].answer, support.deskSupport);
     const revision = {
       ...revisions[selected], ...support, scene, actual: actualMeasurements(scene), layout: measureLayout(scene),
@@ -159,10 +170,10 @@ export class Approval3dStore {
   }
 
   async source(owner: string, base: Base) {
-    const { rows } = await this.pool.query<{
+    const { rows } = await this.pool.query<InferenceRow & {
       spec: unknown; recipe: unknown; hasRecipe: boolean; image_ids: string[]; requirements: ApprovalRequirements | null; scene: ApprovalScene;
     }>(`
-      SELECT r.spec - '_approvalQuick' - '_approvalRecipe' - '_approvalRequirements' AS spec, r.image_ids,
+      SELECT ${plainSpec} AS spec, ${inferenceFields}, r.image_ids,
              r.spec -> '_approvalRequirements' AS requirements, r.scene,
              r.spec -> '_approvalRecipe' AS recipe, r.spec ? '_approvalRecipe' AS "hasRecipe"
       FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
@@ -180,41 +191,50 @@ export class Approval3dStore {
       SELECT id,name,mime,bytes FROM cad_approval3d_images
       WHERE project_id=$1 AND id=ANY($2::uuid[]) ORDER BY array_position($2,id)
     `, [base.projectId, image_ids])).rows : [];
-    return { spec, recipe, images, scene, requirements: requirements ?? undefined, deskSupport };
+    return { spec, recipe, images, scene, requirements: requirements ?? undefined, deskSupport, ...savedInference(rows[0]) };
   }
 
-  async turn(owner: string, key: string, hash: string, prepare: () => Promise<Prepared>) {
-    // Вызов ИИ не удерживает подключение к БД. После сбоя процесса ход можно повторить
-    // за пределами пятиминутного срока генерации, старый процесс уже не сможет сохранить результат.
-    const { rows } = await this.pool.query<{ revision_id: string }>(`
+  async turn(owner: string, key: string, hash: string, prepare: (revisionId?: string) => Promise<Prepared>, explicitProfile = false) {
+    // Перезапуск зависшего хода доступен только прежнему режиму. Для явного
+    // выбора модели истечение срока не даёт разрешения на новую отправку.
+    const { rows } = await this.pool.query<{ revision_id: string; sent: boolean }>(`
       INSERT INTO cad_approval3d_turns AS t (owner_key, request_key, request_hash) VALUES ($1,$2,$3)
       ON CONFLICT (owner_key,request_key) DO UPDATE
         SET revision_id=excluded.revision_id, started_at=excluded.started_at
-      WHERE t.project_id IS NULL AND t.request_hash=excluded.request_hash
+      WHERE NOT $4 AND t.project_id IS NULL AND t.request_hash=excluded.request_hash
         AND t.started_at < clock_timestamp() - interval '6 minutes'
-      RETURNING revision_id
-    `, [owner, key, hash]);
+      RETURNING revision_id, EXISTS(SELECT 1 FROM cad_approval3d_provider_attempts WHERE turn_hash=$5) AS sent
+    `, [owner, key, hash, explicitProfile, approvalTurnHash(owner, key)]);
     if (!rows.length) {
-      const { rows: [prior] } = await this.pool.query<{ request_hash: string; project_id: string | null; revision_id: string }>(`
-        SELECT request_hash, project_id, revision_id FROM cad_approval3d_turns WHERE owner_key=$1 AND request_key=$2
+      const { rows: [prior] } = await this.pool.query<{
+        request_hash: string; project_id: string | null; revision_id: string; expired: boolean;
+      }>(`
+        SELECT request_hash, project_id, revision_id, started_at <= clock_timestamp() - interval '6 minutes' AS expired
+        FROM cad_approval3d_turns WHERE owner_key=$1 AND request_key=$2
       `, [owner, key]);
       if (prior && prior.request_hash !== hash) throw new WebError(409, 'Ключ повтора уже использован для другого задания.');
+      if (explicitProfile && prior?.expired && !prior.project_id) throw repeatedCall();
       // Для незавершённого запроса клиент сохраняет ключ повтора при ответе 503.
       if (!prior?.project_id) throw new WebError(503, 'Задание ещё выполняется. Повторите запрос позже.');
       return this.read(owner, prior.project_id, prior.revision_id);
     }
     const revisionId = rows[0].revision_id;
     try {
-      return await this.save(owner, key, revisionId, await prepare());
+      // Не позволяем заменить неуспешную отправку даже локальной правкой или импортом с тем же ключом.
+      if (rows[0].sent) throw repeatedCall();
+      return await this.save(owner, key, revisionId, await prepare(revisionId));
     } catch (error) {
+      // Истёкший ход с явным профилем нельзя начать заново под тем же ключом
+      // даже при остановке до первой записи в журнале отправок.
       await this.pool.query(`
         DELETE FROM cad_approval3d_turns WHERE owner_key=$1 AND request_key=$2 AND revision_id=$3 AND project_id IS NULL
-      `, [owner, key, revisionId]);
+          AND (NOT $4 OR started_at > clock_timestamp() - interval '6 minutes')
+      `, [owner, key, revisionId, explicitProfile]);
       throw error;
     }
   }
 
-  private async save(owner: string, key: string, revisionId: string, { note, model, images, base, quick, requirements }: Prepared) {
+  private async save(owner: string, key: string, revisionId: string, { note, model, images, base, quick, requirements, inference }: Prepared) {
     if (base?.scene.controlDimensions) checkControlRevision(base.scene, model.scene);
     checkControlledModel(model);
     const report = checkDeskSupport(model, requirements?.deskSupport);
@@ -261,6 +281,7 @@ export class Approval3dStore {
       const storedSpec = {
         ...model.spec, ...(quick && { _approvalQuick: true }), ...(model.recipe != null && { _approvalRecipe: model.recipe }),
         ...(requirements && { _approvalRequirements: requirements }),
+        ...(inference && { _approvalInference: parseApprovalInference(inference) }),
       };
       await client.query(`
         INSERT INTO cad_approval3d_revisions (id,project_id,number,base_id,note,answer,spec,scene,image_ids)

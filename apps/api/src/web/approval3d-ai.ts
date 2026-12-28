@@ -46,6 +46,7 @@ type Request = {
   signal: AbortSignal;
   invoke?: typeof callModel;
   profile?: CadProfile;
+  explicitProfile?: boolean;
   compact?: boolean;
 };
 
@@ -263,20 +264,24 @@ export function checkImportedRevision(previous: unknown, next: ReturnType<typeof
   return updated;
 }
 
-function unavailable(error: unknown) {
+function unavailable(error: unknown, explicitProfile: boolean) {
+  if (error instanceof WebError) return error;
+  const provider = explicitProfile ? 'Поставщик' : 'OpenCode Go';
   const reasons = new Map([
-    ['NEEDS_CONFIGURATION', 'Для построения модели нужно настроить серверный ключ OpenCode Go.'],
-    ['PROVIDER_AUTH', 'OpenCode Go отклонил доступ к выбранной модели.'],
-    ['PROVIDER_RATE_LIMIT', 'Достигнут лимит запросов OpenCode Go. Повторите попытку позже.'],
+    ['NEEDS_CONFIGURATION', explicitProfile ? 'Выбранная модель недоступна.' : 'Для построения модели нужно настроить серверный ключ OpenCode Go.'],
+    ['PROVIDER_AUTH', provider + ' отклонил доступ к выбранной модели.'],
+    ['PROVIDER_RATE_LIMIT', 'Достигнут лимит запросов ' + (explicitProfile ? 'к выбранной модели' : provider) + '. Повторите попытку позже.'],
     ['PROVIDER_CONTEXT_LIMIT', 'Запрос слишком велик для модели. Уменьшите число изображений.'],
     ['PROVIDER_OUTPUT_LIMIT', 'Ответ ИИ превысил лимит. Уточните, какое изделие нужно построить.'],
     ['PROVIDER_TIMEOUT', 'Время ожидания ответа ИИ истекло.'],
     ['PROVIDER_CANCELLED', 'Построение модели отменено.'],
-    ['PROVIDER_MODEL_MISMATCH', 'OpenCode Go вернул ответ другой модели.'],
-    ['PROVIDER_ERROR', 'OpenCode Go не вернул корректный ответ на задание.'],
+    ['PROVIDER_MODEL_MISMATCH', provider + ' вернул ответ другой модели.'],
+    ['PROVIDER_ERROR', provider + ' не вернул корректный ответ на задание.'],
   ]);
   const code = isProviderError(error) ? error.code : '';
-  return new WebError(503, reasons.get(code) ?? 'Модель OpenCode Go временно недоступна. Повторите попытку позже.');
+  return new WebError(503, reasons.get(code) ?? (explicitProfile
+    ? 'Выбранная модель временно недоступна. Повторите попытку позже.'
+    : 'Модель OpenCode Go временно недоступна. Повторите попытку позже.'));
 }
 
 function compactFieldMessage(reason: string, value: unknown) {
@@ -584,23 +589,23 @@ function requestsView(instruction: string) {
 }
 
 async function runApproval({
-  instruction, images, signal, invoke: provider = callModel, previous, profile, compact: compactMode,
+  instruction, images, signal, invoke: provider = callModel, previous, profile, explicitProfile = false, compact: compactMode,
   recipe, requirements, changedRequirements, previousRequirements, previousDeskSupport, hasNewImages = images.length > 0,
 }: Request, deadline: number): Promise<Generated> {
   const assertActive = () => {
     if (signal.aborted || Date.now() >= deadline) throw cancellation(signal, deadline);
   };
   assertActive();
-  const goProfile = parseCadProfile(profile);
+  const goProfile = explicitProfile ? undefined : parseCadProfile(profile);
   const invoke: typeof callModel = async call => {
     assertActive();
-    const reply = await provider({ ...call, goProfile });
+    const reply = await provider(goProfile ? { ...call, goProfile } : call);
     assertActive();
     return reply;
   };
   const providerFailure = (error: unknown): never => {
     assertActive();
-    throw unavailable(error);
+    throw unavailable(error, explicitProfile);
   };
   const current = previous == null ? undefined : checkBasis(previous, recipe);
   const prior = current?.spec;
@@ -713,7 +718,8 @@ async function runApproval({
   const reference = current && recipe && (hasMeasurement || structure) && structure?.kind !== 'pedestal'
     ? local ?? resizeReference(current, recipe, instruction, measurements) : undefined;
   if (reference && !local && current) checkRecipe(current, recipe, measuredSizes('', prior, true));
-  const targets = !hasMeasurement ? scope?.fronts : undefined;
+  const scopedFinish = explicitProfile && !hasNewImages && !hasMeasurement && !!scope?.targets;
+  const targets = scopedFinish ? scope?.targets : hasMeasurement ? undefined : scope?.fronts;
   const finish = (source: ReturnType<typeof checkApproval>, patch: unknown) => {
     let changed: ReturnType<typeof checkApproval>;
     try {
@@ -731,7 +737,7 @@ async function runApproval({
     if (tint) return finish(current, tint);
   }
   const content: unknown[] = [{ type: 'text', text: instruction }];
-  if (requirements) content.push({ type: 'text', text: requirementPrompt(requirements) });
+  if (requirements && !scopedFinish) content.push({ type: 'text', text: requirementPrompt(requirements) });
   if (compact && sectionAxes) {
     const rows = sectionAxes.map(({ kind, row, xMm }) => {
       const n = xMm.length + 1;
@@ -743,20 +749,22 @@ async function runApproval({
   if (current) {
     const { confirmedBodyDepth: _body, confirmedOverallDepth: _measurement, confirmedFrontDepth: _front,
       controlDimensions: _controls, ...shape } = current.spec;
-    const fronts = targets ?? current.scene.parts.filter(p => p.id.endsWith('.face'));
+    const parts = targets ?? current.scene.parts.filter(p => p.id.endsWith('.face'));
     content.push(targets ? { type: 'text', text: 'Палитра\n' + JSON.stringify(current.scene.materials) }
       : { type: 'text', text: 'Текущая редакция изделия\n' + JSON.stringify(shape) });
-    content.push({ type: 'text', text: 'Фасады [id, название, материал, центр XYZ]\n'
-      + JSON.stringify(fronts.map(p => [p.id, p.name, p.material, p.center])) });
+    const label = scopedFinish && !scope?.fronts ? 'Детали' : 'Фасады';
+    content.push({ type: 'text', text: label + ' [id, название, материал, центр XYZ]\n'
+      + JSON.stringify(parts.map(p => [p.id, p.name, p.material, p.center])) });
   }
-  if (Object.keys(sizes).length) content.push({ type: 'text', text: 'Подтверждённые габариты, мм\n' + JSON.stringify(sizes) });
-  if (frontDepth !== undefined) content.push({ type: 'text', text: 'Замер до наружной плоскости закрытых фасадов ' + formatMm(frontDepth) + '. Крышка и ручки могут выступать.' });
+  if (!scopedFinish && Object.keys(sizes).length) content.push({ type: 'text', text: 'Подтверждённые габариты, мм\n' + JSON.stringify(sizes) });
+  if (!scopedFinish && frontDepth !== undefined) content.push({ type: 'text', text: 'Замер до наружной плоскости закрытых фасадов ' + formatMm(frontDepth) + '. Крышка и ручки могут выступать.' });
   if (current && hasMeasurement) content.push({ type: 'text', text: 'Есть новый замер. Верни полный spec с учётом всех правок, включая отделку и зависимые детали.' });
-  if (overallDepth !== undefined) content.push({ type: 'text', text: 'Полная глубина с выступающими ручками ' + formatMm(overallDepth)
+  if (!scopedFinish && overallDepth !== undefined) content.push({ type: 'text', text: 'Полная глубина с выступающими ручками ' + formatMm(overallDepth)
     + (compact ? '. Включи её в size без пересчёта.' : '. Учитывай вылет ручек отдельно от size.') });
-  for (const { name, mime, data } of images) {
-    content.push({ type: 'text', text: JSON.stringify({ name }) },
-      { type: 'image_url', image_url: { url: 'data:' + mime + ';base64,' + data } });
+  const photos = scopedFinish ? [] : images;
+  for (const { name, mime, data } of photos) {
+    if (!explicitProfile) content.push({ type: 'text', text: JSON.stringify({ name }) });
+    content.push({ type: 'image_url', image_url: { url: 'data:' + mime + ';base64,' + data } });
   }
   const session = randomUUID();
   const examples = !targets && await analogs({
@@ -765,7 +773,7 @@ async function runApproval({
   });
   if (examples) content.push({ type: 'text', text: 'Аналоги PERO для гипотез о скрытом наполнении. Не копируй их размеры, проверь видимые детали по фото.\n' + JSON.stringify(examples) });
   const offerCase = !current && !compact && images.length > 0 && requestedKind(instruction) !== 'desk';
-  const system = targets ? finishInstructions : compact ? compactInstructions : instructions(offerCase);
+  const system = targets ? finishInstructions(!!scope?.fronts) : compact ? compactInstructions : instructions(offerCase);
   const operation = targets ? 'approval3d_finish' : compact ? 'approval3d_perceive' : 'approval3d_design';
   let messages: unknown[] = [{ role: 'system', content: system }, { role: 'user', content }];
   let correction: ReturnType<typeof correctionFor>;
