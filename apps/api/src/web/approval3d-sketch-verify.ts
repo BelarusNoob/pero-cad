@@ -11,6 +11,8 @@ import { verifyB3dParts } from '../../../../packages/web-model/src/verify-b3d.js
 import { overallSize, type ApprovalScene, type CarcassMember } from '../../../../scripts/approval3d/geometry.mjs';
 import { measureControlDimensions } from '../../../../scripts/approval3d/geometry-controls.mjs';
 import { initialView } from '../../../../scripts/approval3d/initial-view.mjs';
+import type { SectionAxis } from '../../../../scripts/approval3d/section-axes.mjs';
+import { measureSectionAxes } from './approval3d-section.js';
 import type { CarcassAssembly } from './approval3d-carcass.js';
 import { WebError } from './types.js';
 
@@ -135,7 +137,8 @@ export function measure(node: NativeNode, part: ScenePanel | Solid, frame: Frame
   return geometryBounds({ kind: 'turned', profile }, frame);
 }
 
-export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene, carcass?: CarcassAssembly) {
+export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene, carcass?: CarcassAssembly,
+    sections?: { recipe: unknown; confirmed?: SectionAxis[] }) {
   // Чтение с бюджетом узлов и проверкой конца потока предшествует общей проверке.
   readNativeApprovalModel(bytes, node => checkEnvelope(node, scene, source), true);
   const { members, summary, findings, tree } = readApproval(bytes, 'measurement');
@@ -243,9 +246,11 @@ export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene,
   } catch (error) {
     throw new WebError(422, 'Проверьте контрольные размеры эскиза B3D. ' + (error instanceof Error ? error.message : ''));
   }
+  const sectionAxes = sections && measureSectionAxes(sections.recipe, source, sections.confirmed, bounds);
   // Убираем шум вычисления поворотов за пределами миллионной доли миллиметра.
   const [width, height, depth] = size.map(v => Number(v.toFixed(9)));
   return { dimensions: { width, height, depth }, bodyDepth: body[2], min, max,
     ...(carcass && { carcass: { thicknessMm: carcass.thicknessMm, panelCount: plates.length, members: plates } }),
+    ...(sectionAxes && { sectionAxes }),
     ...(controlDimensions.length && { controlDimensions }) };
 }

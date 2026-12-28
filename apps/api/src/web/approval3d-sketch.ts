@@ -7,6 +7,7 @@ import { checkApproval } from './approval3d-ai.js';
 import { assembleCarcass, recipeThickness } from './approval3d-carcass.js';
 import { maxSpecBytes } from './approval3d-ai-limits.js';
 import { assertRequirements, parseRequirements } from './approval3d-requirements.js';
+import { hasSectionAxes, sectionReport } from './approval3d-section.js';
 import { checkDeskSupport, deskSupportReport } from './approval3d-support-model.js';
 import { B3dOutputError } from './export.js';
 import { WebError, type WebRuntime } from './types.js';
@@ -67,12 +68,16 @@ function checkedRevision(input: SavedRevision) {
   assertRequirements(model.scene, requirements);
   // Без явного замера оставляем прежнее назначение плоскостей и порядок UID.
   const requested = requirements?.carcassThicknessMm ?? recipeThickness(input.recipe);
-  const carcass = requested === undefined ? undefined : assembleCarcass({
-    ...model, recipe: input.recipe === undefined ? undefined : document(input.recipe, maxSpecBytes, 'рецепта'),
-  }, requested);
+  const checkAxes = hasSectionAxes(input.recipe, requirements);
+  const recipe = (requested !== undefined || checkAxes) && input.recipe !== undefined
+    ? document(input.recipe, maxSpecBytes, 'рецепта') : undefined;
+  const carcass = requested !== undefined || checkAxes ? assembleCarcass({ ...model, recipe }, requested) : undefined;
+  if (checkAxes) sectionReport(recipe, model.scene, requirements, carcass);
+  const sections = checkAxes ? { recipe, confirmed: requirements?.sectionAxes } : undefined;
   const saved = { ...model, recipe: input.recipe };
   const deskSupport = requirements?.deskSupport ? checkDeskSupport(saved, requirements.deskSupport) : deskSupportReport(saved);
-  return { source: model.scene, requirements, spec: model.spec, incompleteSize: warnings.length > 0, carcass, deskSupport };
+  return { source: model.scene, requirements, spec: model.spec, incompleteSize: warnings.length > 0, carcass, deskSupport,
+    sections, hasThickness: requested !== undefined };
 }
 
 function limitations(details: ReturnType<typeof sketchGeometry>['details'], incompleteSize: boolean) {
@@ -95,7 +100,7 @@ const tooLarge = () => new WebError(413, 'Размер эскиза B3D прев
 const invalidFile = () => new WebError(422, 'Эскиз B3D не прошёл обратную проверку состава, геометрии, материалов, групп открывания и ракурса.');
 
 export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebRuntime['exportB3d']) {
-  const { source, requirements, spec, incompleteSize, carcass, deskSupport } = checkedRevision(input);
+  const { source, requirements, spec, incompleteSize, carcass, deskSupport, sections, hasThickness } = checkedRevision(input);
   const { scene, details } = sketchGeometry(source, carcass?.members);
   let result: Buffer;
   try {
@@ -110,7 +115,7 @@ export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebR
   const bytes = Buffer.from(result);
   let measured;
   try {
-    measured = verifySketch(bytes, scene, source, carcass);
+    measured = verifySketch(bytes, scene, source, carcass, sections);
   } catch (error) {
     if (error instanceof WebError) throw error;
     throw invalidFile();
@@ -139,7 +144,8 @@ export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebR
     parts: source.parts.length, motions: source.motions.length, dimensions, details, warnings,
     ...(deskSupport && { deskSupport }),
     ...(measured.controlDimensions && { controlDimensions: measured.controlDimensions }),
-    ...(measured.carcass && { carcass: measured.carcass }),
+    ...(measured.sectionAxes && { sectionAxes: measured.sectionAxes }),
+    ...(hasThickness && measured.carcass && { carcass: measured.carcass }),
   };
   return { bytes, report, incompleteSize };
 }

@@ -2,6 +2,8 @@ import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
 import type { ApprovalLayout } from '../../../scripts/approval3d/geometry-layout.mjs';
 import { ApiError, json, request } from './api';
 import { changedSupport } from './approval3d-support';
+import type { SectionAxis, SectionAxisReport } from '../../../scripts/approval3d/section-axes.mjs';
+import { changedAxes } from './approval3d-sections';
 
 export type PhotoProject = { id: string; name: string; updatedAt: string; currentId: string };
 export type PhotoRevision = { id: string; number: number; note: string; answer: string; createdAt: string; quick?: boolean };
@@ -15,13 +17,18 @@ export type DeskSupportReport = {
   status: 'unresolved' | 'proposed' | 'confirmed'; kind?: DeskSupport['kind']; side: DeskSide;
   pedestal: DeskSide | 'none'; question?: string;
 };
-export type PhotoRequirements = PhotoMeasurements & ApprovalLayout & { carcassThicknessMm?: number; deskSupport?: DeskSupport };
+export type PhotoRequirements = PhotoMeasurements & ApprovalLayout & {
+  carcassThicknessMm?: number;
+  deskSupport?: DeskSupport;
+  sectionAxes?: SectionAxis[];
+};
 export type PhotoModel = PhotoProject & {
   revisions: PhotoRevision[];
   revision: PhotoRevision & {
     scene: ApprovalScene;
     canResize?: true;
     requirements?: PhotoRequirements;
+    sectionAxes?: SectionAxisReport[];
     deskSupport?: DeskSupportReport;
     deskSupportBlocked?: true;
     carcass?: { thicknessMm: number; panelCount: number };
@@ -82,6 +89,11 @@ export async function makeTurn(project: PhotoModel | undefined, text: string, ph
   if (requirements?.deskSupport && !changedSupport(requirements.deskSupport, project?.revision.requirements?.deskSupport)) {
     const { deskSupport, ...measurements } = requirements;
     requirements = measurements;
+  }
+  if (requirements?.sectionAxes) {
+    const { sectionAxes, ...measurements } = requirements;
+    const patch = changedAxes(sectionAxes, project?.revision.requirements?.sectionAxes);
+    requirements = patch.length ? { ...measurements, sectionAxes: patch } : measurements;
   }
   const task = requirements && Object.keys(requirements).length ? { instruction, requirements } : { instruction };
   if (model) {

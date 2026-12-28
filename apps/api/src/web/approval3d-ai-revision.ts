@@ -3,6 +3,7 @@ import type { Envelope } from '../../../../packages/web-model/src/dimensions.js'
 import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
 import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { inspect, overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { mergeSectionAxes, type SectionAxis } from '../../../../scripts/approval3d/section-axes.mjs';
 import { compactSpec } from './approval3d-ai-compact.js';
 import { readRecipeSpec, type MeasuredSpec, type Recipe } from './approval3d-ai-recipe.js';
 import { WebError } from './types.js';
@@ -16,13 +17,58 @@ function resizeTop(recipe: Recipe, depth: number) {
     recipe.desk = { ...desk, topDepth: depth };
 }
 
-export function resizeInput(value: Recipe, current: Current, fields: Envelope & { carcassThicknessMm?: number }, measured: Measurements) {
+export type ResizeFields = Envelope & { carcassThicknessMm?: number; sectionAxes?: SectionAxis[] };
+
+// Вопросы о неизвестных размерах и наполнении иногда добавляются уже после
+// сборки рецепта. Берём текст из выбранной редакции и уточняем только габариты.
+function resizedNotes(scene: ApprovalScene, fields: ResizeFields, measured: Measurements) {
+  const width = fields.width ?? measured.sizes.width;
+  const height = fields.height ?? measured.sizes.height;
+  const depth = fields.depth ?? measured.overallDepth ?? measured.sizes.depth;
+  const unknown = (label: string) => {
+    if (label === 'ширина') return width === undefined;
+    if (label === 'высота') return height === undefined;
+    return depth === undefined;
+  };
+  const filter = (notes: string[]) => notes.flatMap(line => line.split(/(?<=[.!?])\s+/u)).flatMap(text => {
+    const generated = /^(Верны ли (?:предложенные )?размеры|По внешнему виду оценены размеры) \(([^)]+)\)(.*)$/u.exec(text);
+    if (generated) {
+      const labels = generated[2].split(', ');
+      if (labels.every(label => ['ширина', 'высота', 'глубина', 'полная глубина'].includes(label))) {
+        const remaining = labels.filter(unknown);
+        if (remaining.length) return [generated[1] + ' (' + remaining.join(', ') + ')' + generated[3]];
+        if (!generated[3].includes('наполнение')) return [];
+        return [text.endsWith('?') ? 'Подходит ли предложенное наполнение?' : 'Наполнение оценено по внешнему виду.'];
+      }
+    }
+    if (text === 'Размеры со знаком ≈ оценены по фото.')
+      return [width, height, depth].includes(undefined) ? [text] : [];
+    if (/не применены отдельные замеры|тумб|опор|полк|полок|ящик|ручк[иа](?!\p{L})|ножк|стенк|зазор|крыл|царг|накладк|ниши|про[её]м|цокол|рамок|рамк|детал|перегород|секци|створк|внутренн/iu.test(text)) return [text];
+    if (width !== undefined && /ширин/iu.test(text)) return [];
+    if (height !== undefined && /высот/iu.test(text)) return [];
+    if (depth !== undefined && /глубин|до (?:закрытых )?(?:фасад|ручек)|с ручками/iu.test(text)) return [];
+    if (/\d\s*[xх×]\s*\d/iu.test(text)) return [];
+    if (/размер|габарит/iu.test(text) && (/\d/iu.test(text) || ![width, height, depth].includes(undefined))) return [];
+    return [text];
+  });
+  return { assumptions: filter(scene.assumptions), questions: filter(scene.questions) };
+}
+
+export function resizeInput(value: Recipe, current: Current, fields: ResizeFields, measured: Measurements) {
   const { spec, scene } = current;
   const recipe = structuredClone(value);
   if (fields.carcassThicknessMm !== undefined) recipe.carcassThicknessMm = fields.carcassThicknessMm;
+  if (fields.sectionAxes) {
+    try {
+      recipe.sectionAxes = mergeSectionAxes(recipe.sectionAxes, fields.sectionAxes);
+    } catch {
+      throw new WebError(422, 'Проверьте число рядов и осей в новой разбивке секций.');
+    }
+  }
   const { width, height, depth } = fields;
   const sources = scene.dimensionSources;
   if (width === undefined && height === undefined && depth === undefined) {
+    if (recipe.sectionAxes) Object.assign(recipe, resizedNotes(scene, fields, measured));
     recipe.dimensionSources = { ...sources };
     return recipe;
   }
@@ -52,16 +98,7 @@ export function resizeInput(value: Recipe, current: Current, fields: Envelope & 
     height: height !== undefined ? 'confirmed' : sources.height,
     depth: sources.depth,
   };
-  const relevant = (text: string) => {
-    if (/не применены отдельные замеры|тумб|опор|полк|полок|ящик|ручк[иа](?!\p{L})|ножк|стенк|зазор|крыл|царг|накладк|ниши|про[её]м|цокол/iu.test(text)) return true;
-    if (width !== undefined && /ширин/iu.test(text)) return false;
-    if (height !== undefined && /высот/iu.test(text)) return false;
-    if (depth !== undefined && /глубин|до (?:закрытых )?(?:фасад|ручек)|с ручками/iu.test(text)) return false;
-    return !/размер|габарит|\d\s*[xх×]\s*\d/iu.test(text);
-  };
-  const filter = (notes: string[]) => notes.flatMap(line => line.split(/(?<=[.!?])\s+/u)).filter(relevant);
-  recipe.assumptions = filter(scene.assumptions);
-  recipe.questions = filter(scene.questions);
+  Object.assign(recipe, resizedNotes(scene, fields, measured));
   return recipe;
 }
 
@@ -117,7 +154,7 @@ function tintTop(spec: ApprovalSpec, scene: ApprovalScene, color: string) {
 }
 
 // Только полное совпадение. Не допускаем частичного применения команды с дополнительными условиями.
-const measure = /^(?:(измени|сделай|задай|увеличь|уменьши) )?(?:только )?(ширин|высот|глубин)[ау](?: с ручками)?(?: до|:| =)? \d+(?:[.,]\d+)? *(?:мм|см|м)$/u;
+const measure = /^(?:(измени|сделай|задай|увеличь|уменьши) )?(?:только )?(ширин|высот|глубин)[ау](?: изделия| шкафа| с ручками)?(?: до|:| =)? \d+(?:[.,]\d+)? *(?:мм|см|м)$/u;
 const move = /^(?:(?:перенеси|перемести|поставь) )?тумбу (налево|направо|слева|справа)$/u;
 const paint = /^(?:(?:смени|измени|поменяй) цвет (?:только )?столешницы на|перекрась (?:только )?столешницу в) (#[\da-f]{6})$/u;
 

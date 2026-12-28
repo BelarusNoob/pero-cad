@@ -10,7 +10,7 @@ const tolerance = 0.001
 // При вычитании шум зависит от величины исходных координат. Ограничиваем
 // поправку даже для удалённых деталей, сами измерения оставляем без округления.
 const roundoff = (...values) => Math.min(1e-8, Number.EPSILON * 16 * Math.max(1, ...values.map(Math.abs)))
-const outside = (actual, mm, ...coordinates) => Math.abs(actual - mm) > tolerance + roundoff(actual, mm, ...coordinates)
+export const outside = (actual, mm, ...coordinates) => Math.abs(actual - mm) > tolerance + roundoff(actual, mm, ...coordinates)
 
 const validPoint = p => Array.isArray(p) && p.length === 3 && axes.every(i => Number.isFinite(p[i]))
 const validBox = b => validPoint(b?.min) && validPoint(b.max) && axes.every(i => b.min[i] < b.max[i])
@@ -152,9 +152,7 @@ function readBounds(boundsById, count) {
   return data
 }
 
-export function measureControlDimensions(scene, boundsById) {
-  const dimensions = definitions(scene)
-  if (!dimensions.length) return []
+export function measurementParts(scene, boundsById) {
   if (sceneErrors(scene).length) throw new Error('Проверьте детали для контрольных размеров')
   const readback = boundsById === undefined ? undefined : readBounds(boundsById, scene.parts.length)
   const parts = new Map()
@@ -171,6 +169,13 @@ export function measureControlDimensions(scene, boundsById) {
     const supported = (!part.shape || part.shape === 'box') && part.role !== 'handle' && turns !== undefined
     parts.set(part.id, {box, supported})
   }
+  return {parts, mismatch}
+}
+
+export function measureControlDimensions(scene, boundsById) {
+  const dimensions = definitions(scene)
+  if (!dimensions.length) return []
+  const {parts, mismatch} = measurementParts(scene, boundsById)
   const measured = dimensions.map(d => {
     const axis = 'xyz'.indexOf(d.axis)
     const title = 'Контрольный размер «' + d.label + '». Задано ' + d.mm + ' мм'

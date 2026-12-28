@@ -1,12 +1,14 @@
 import { recipeSpec } from '../../../../scripts/approval3d/recipe.mjs';
 import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import type { ApprovalScene, CarcassMember } from '../../../../scripts/approval3d/geometry.mjs';
+import type { SectionAxis } from '../../../../scripts/approval3d/section-axes.mjs';
 
 type Depths = { confirmedBodyDepth?: number; confirmedFrontDepth?: number; confirmedOverallDepth?: number };
 export type MeasuredSpec = ApprovalSpec & Depths;
 export type Recipe = Depths & {
   kind: 'desk' | 'case'; name: string; size: number[];
   carcassThicknessMm?: number;
+  sectionAxes?: SectionAxis[];
   view?: ApprovalScene['view'];
   depthToBody?: boolean; depthToFront?: boolean; frontDepth?: number;
   dimensionSources?: ApprovalSpec['dimensionSources'];
@@ -43,7 +45,7 @@ export function recordRecipeMeasurements(value: unknown, spec: MeasuredSpec, sce
   const recipe = { ...value as Recipe };
   // Быстрый режим разворачивает камеру к фасадам поперечной тумбы.
   // При возврате рецепта с заданной толщиной сохраняем именно этот вид.
-  if (recipe.carcassThicknessMm !== undefined && Object.hasOwn(recipe, 'view')) {
+  if (recipe.kind === 'case' || (recipe.carcassThicknessMm !== undefined && Object.hasOwn(recipe, 'view'))) {
     if (scene.view) recipe.view = { ...scene.view };
     else delete recipe.view;
   }

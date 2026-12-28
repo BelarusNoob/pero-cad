@@ -4,6 +4,8 @@ import type { FormEvent } from 'react';
 import type { PhotoModel, PhotoRequirements } from './approval3d-api';
 import { changedSupport, sideNames, supportChoices, supportLabel, supportText, supportWarning } from './approval3d-support';
 import { Dialog } from './Dialog';
+import { AxisFields, AxisReport } from './Approval3dSections';
+import { axisExact, axisModelText, axisOf, axisRounded, axisTitle, changedAxes, readAxes } from './approval3d-sections';
 
 const fields = [
   ['width', 'Ширина'], ['depth', 'Глубина с ручками'], ['height', 'Высота'],
@@ -51,7 +53,8 @@ export function parseCarcassThickness(input: string, previous?: number) {
   return n;
 }
 
-export function changedParameters(value: PhotoRequirements, saved?: PhotoRequirements) {
+export function changedParameters(value: PhotoRequirements, saved?: PhotoRequirements,
+  model?: PhotoModel['revision']['sectionAxes']) {
   const changes = fields.flatMap(([key, label]) => value[key] != null && value[key] !== saved?.[key]
     ? [`${label} ${describe(key, value[key])}`] : []);
   const support = value.deskSupport;
@@ -66,6 +69,14 @@ export function changedParameters(value: PhotoRequirements, saved?: PhotoRequire
     if (text && text !== showLayout(saved?.[key])) {
       changes.push(label + (isSeries(key) ? ' ' + groups[key].order : '') + ' ' + text);
     }
+  }
+  for (const axis of changedAxes(value.sectionAxes, saved?.sectionAxes)) {
+    const measured = axisOf(model, axis);
+    const positions = axis.xMm.map((x, i) => {
+      if (measured?.xMm[i] !== x) return axisExact(x);
+      return (axisRounded(x) !== axisModelText(x) ? '≈' : '') + axisRounded(x);
+    });
+    changes.push(`${axisTitle(axis)}, оси слева в мм ${positions.join(' ')}`);
   }
   return changes.join('. ');
 }
@@ -125,6 +136,7 @@ export function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
     </table> : <p>Для этой редакции нет расчёта параметров.</p>}
     {visibleLayout.some(([key]) => layout?.[key] == null) &&
       <p>«Неясно» означает, что по модели нельзя однозначно определить значение. Сверьте его с фото.</p>}
+    <AxisReport revision={revision} />
     {changes && <section>
       <h3>Что изменилось в этой редакции</h3>
       <dl>
@@ -195,6 +207,11 @@ export function readParameters(data: FormData, revision?: PhotoModel['revision']
       next[key] = Number(raw);
     }
   }
+  if (revision?.sectionAxes?.length) {
+    const result = readAxes(data, revision, next.width);
+    if (result.error) return result;
+    if (result.axes.length) next.sectionAxes = result.axes;
+  }
   const direction = data.get('drawerDirection');
   if (direction === 'front' || direction === 'left' || direction === 'right') next.drawerDirection = direction;
   return { value: next };
@@ -227,6 +244,7 @@ function SupportField({ revision, value, error }: Pick<Props, 'revision' | 'valu
 export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disabled'> & { onClose: () => void }) {
   const [error, setError] = useState<ParameterError>();
   const [zeroDrawers, setZeroDrawers] = useState(value.drawers === 0);
+  const [axisWidth, setAxisWidth] = useState(value.width);
   const [series, setSeries] = useState({ drawerRows: value.drawerRows, doorRows: value.doorRows, openColumns: value.openColumns });
   const noDrawers = zeroDrawers || series.drawerRows?.length === 0;
   const saved = revision?.requirements;
@@ -249,6 +267,8 @@ export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disab
     {revision && <SupportField revision={revision} value={value} error={error} />}
     <p>{revision?.deskSupport
       ? 'Чтобы изменить опору без ИИ, нажмите «Применить», затем «Отправить» без фото и сообщения.'
+      : revision?.sectionAxes?.length
+      ? 'Для пересчёта без ИИ измените разбивку, габариты или толщину корпуса. Нажмите «Применить», затем «Отправить» без фото и сообщения.'
       : revision?.canResize
       ? 'Для пересчёта без ИИ измените габариты, толщину корпуса или оба параметра. Нажмите «Применить», затем «Отправить» без фото и сообщения.'
       : saved && Object.keys(saved).length
@@ -259,11 +279,16 @@ export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disab
         {label}{dimension(key) && ', мм'}
         <input name={key} inputMode={dimension(key) ? 'decimal' : 'numeric'} autoFocus={!revision?.deskSupport && key === 'width'}
           defaultValue={value[key] == null ? '' : format(value[key])}
-          onChange={key === 'drawers' ? event => setZeroDrawers(/^0+$/.test(event.target.value.trim())) : undefined}
+          onChange={key === 'drawers' ? event => setZeroDrawers(/^0+$/.test(event.target.value.trim()))
+            : key === 'width' && revision?.sectionAxes?.length ? event => {
+              const raw = event.target.value.trim();
+              setAxisWidth(/^\d+([.,]\d+)?$/.test(raw) ? Number(raw.replace(',', '.')) : NaN);
+            } : undefined}
           aria-invalid={error?.key === key}
           aria-describedby={error?.key === key ? 'parameter-error' : key === 'carcassThicknessMm' ? 'carcass-hint' : undefined} />
         {error?.key === key && <span id="parameter-error" role="alert">{error.message}</span>}
       </label>
+      {key === 'width' && revision && <AxisFields revision={revision} value={value} error={error} width={axisWidth} />}
       {key === 'carcassThicknessMm' && <p id="carcass-hint">
         Введите свой размер, например 16 или 18 мм. Он задаёт толщину боковин, полок, перегородок,
         дна и крышки внутри корпуса во всех ярусах и тумбах. Фасады, задник, ящики, столешница и накладные плиты сохраняют свою толщину.
@@ -314,11 +339,11 @@ export function Approval3dParameters(props: Props & { view: ParameterView; setVi
       onClick={() => setView(props.revision ? 'compare' : 'edit')}>
       <Ruler size={16} />Параметры{count > 0 && <span>{count}</span>}
     </button>
-    {view && <Dialog title="Параметры изделия" onClose={close}>
+    {view && <Dialog title="Параметры изделия" onClose={close} wide={!!props.revision?.sectionAxes?.length}>
       {view === 'compare' && props.revision ? <div className="photo-parameters">
         <Comparison revision={props.revision} />
         <button type="button" className="button primary" onClick={() => setView('edit')}>Изменить параметры</button>
-      </div> : <Editor {...props} onClose={close} />}
+      </div> : <Editor key={props.revision?.id} {...props} onClose={close} />}
     </Dialog>}
   </>;
 }

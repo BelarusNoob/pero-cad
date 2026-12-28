@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { ApiError, errorText } from './api';
 import type { PhotoModel } from './approval3d-api';
 import { readSketch } from './approval3d-sketch';
+import { AxisReport } from './Approval3dSections';
 import { supportWarning } from './approval3d-support';
 import type { SessionExpired } from './use-cad-read';
 
@@ -103,6 +104,7 @@ export function Approval3dSketch({ project, disabled, onExpired }: {
       {loading && <p role="status">Готовим и проверяем эскиз…</p>}
       {error && <p role="alert">{error}</p>}
       {result && <Downloaded {...result} />}
+      {result && !!project.revision.requirements?.sectionAxes?.length && <AxisReport revision={project.revision} verified />}
     </div>
   </details>;
 }

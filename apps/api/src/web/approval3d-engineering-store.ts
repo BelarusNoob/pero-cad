@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
 import { canonicalHash } from '@bazis/contracts';
 import { parseEngineering, prepareDecision, type EngineeringDecision, type EngineeringInput } from './approval3d-engineering-input.js';
+import { hasSectionAxes } from './approval3d-section.js';
 import { checkDeskSupport } from './approval3d-support-model.js';
 import { parseRequirements } from './approval3d-requirements.js';
 import { sketchFields, sketchFromRow, type SketchRow } from './approval3d-store.js';
@@ -20,12 +21,13 @@ type AssemblyRow = SketchRow & {
 };
 
 function decisionHash({ projectId, revisionId }: Selection, input: EngineeringInput, row: SketchRow) {
-  // При совпадающих габаритах и движениях под столешницей могут стоять
-  // совершенно разные опоры. Фиксируем вместе с решением проверяемый исходник.
-  const desk = row.requirements?.deskSupport && {
-    spec: row.spec, scene: row.scene, recipe: row.recipe, requirements: row.requirements,
-  };
-  return canonicalHash({ projectId, revisionId, input, ...(desk && { desk }) });
+  // Совпадение габаритов и движений не доказывает положение опор и перегородок.
+  // Сохраняем прежний состав отпечатка для всех решений без осей.
+  const source = { spec: row.spec, scene: row.scene, recipe: row.recipe, requirements: row.requirements };
+  return canonicalHash({ projectId, revisionId, input,
+    ...(row.requirements?.deskSupport && { desk: source }),
+    ...(hasSectionAxes(row.recipe, row.requirements) && { sections: source }),
+  });
 }
 
 function verifiedDecision(row: AssemblyRow, selection: Selection) {
@@ -120,6 +122,7 @@ export class Approval3dEngineeringStore {
         WHERE ${ownerRevision} FOR UPDATE OF r
       `, [owner, projectId, revisionId]);
       if (!revision.rowCount) throw missing();
+      if (hasSectionAxes(revision.rows[0].recipe, revision.rows[0].requirements)) sketchFromRow(revision.rows[0]);
       const hash = decisionHash(selection, input, revision.rows[0]);
       const { rows: [prior] } = await client.query<{ request_hash: string }>(
         'SELECT request_hash FROM cad_approval3d_engineering WHERE owner_key=$1 AND request_key=$2', [owner, key],

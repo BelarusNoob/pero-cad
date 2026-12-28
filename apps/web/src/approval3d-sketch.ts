@@ -87,10 +87,12 @@ export async function readSketch(project: PhotoModel, signal: AbortSignal) {
   const name = `ЭСКИЗ-редакция-${number}.b3d`;
   const disposition = `attachment; filename="SKETCH-rev-${number}.b3d"; filename*=UTF-8''${encodeURIComponent(name)}`;
   const warnings = sketchWarnings(scene, headers.get('X-Pero-Sketch-Warnings'));
+  const sections = project.revision.requirements?.sectionAxes?.length ?? 0;
   if (response.status !== 200 || headers.get('Content-Type') !== 'application/octet-stream' ||
       !headers.get('Cache-Control')?.split(',').some(value => value.trim().toLowerCase() === 'no-store') ||
       headers.get('Content-Disposition') !== disposition || headers.get('X-Pero-Sketch-Kind') !== 'approval-sketch' ||
       headers.get('X-Pero-Sketch-Revision') !== id || headers.get('X-Pero-Sketch-Parts') !== String(scene.parts.length) ||
+      headers.get('X-Pero-Sketch-Sections') !== (sections ? String(sections) : null) ||
       headers.get('X-Pero-Sketch-Motions') !== String(scene.motions.length) || !warnings)
     throw new ApiError(409, 'Файл не соответствует выбранной редакции.');
   const file = await checkedFile(response, name);

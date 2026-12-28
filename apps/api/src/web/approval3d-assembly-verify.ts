@@ -6,6 +6,8 @@ import { nativeProperties, nativeValue } from '../../../../packages/web-model/sr
 import type { Frame, Vec3 } from '../../../../packages/web-model/src/spec.js';
 import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { measureControlDimensions } from '../../../../scripts/approval3d/geometry-controls.mjs';
+import type { SectionAxis } from '../../../../scripts/approval3d/section-axes.mjs';
+import { measureSectionAxes } from './approval3d-section.js';
 import type { AssemblySketch } from './approval3d-assembly-plan.js';
 import { checkAssemblyMotion, type AssemblyBox } from './approval3d-assembly-motion.js';
 import { sketchGeometry } from './approval3d-sketch-geometry.js';
@@ -41,7 +43,8 @@ function worldBounds(box: Bounds, frame: Frame) {
 }
 
 export function verifyAssemblyGeometry(candidate: Buffer, source: ApprovalScene, sketch: AssemblySketch,
-    requested: { width: number; height: number; depth: number }) {
+    requested: { width: number; height: number; depth: number },
+    sections?: { recipe: unknown; confirmed?: SectionAxis[] }) {
   const model = readApproval(candidate, 'projection');
   const { frames, envelopes } = projectJointGeometry(model);
   const { carcass, controlDimensions } = sketch.report;
@@ -67,7 +70,10 @@ export function verifyAssemblyGeometry(candidate: Buffer, source: ApprovalScene,
   });
   ensure(parts.length === source.parts.length &&
     model.summary.objects === parts.length + frames.size + (scene.groups?.length ?? 0) + 1);
-  const controls = measureControlDimensions(source, new Map(parts.map(p => [p.partId, p])));
+  const measured = new Map(parts.map(p => [p.partId, p]));
+  const controls = measureControlDimensions(source, measured);
+  if (sections) ensure(isDeepStrictEqual(
+    measureSectionAxes(sections.recipe, source, sections.confirmed, measured), sketch.report.sectionAxes));
   ensure(isDeepStrictEqual(controls, controlDimensions ?? []));
   const moving = parts.flatMap(part => {
     if (!part.motionId) return [];

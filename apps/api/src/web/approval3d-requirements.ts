@@ -4,6 +4,7 @@ import type { Envelope } from '../../../../packages/web-model/src/dimensions.js'
 import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
 import { overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { measureLayout, type ApprovalLayout } from '../../../../scripts/approval3d/geometry-layout.mjs';
+import { mergeSectionAxes, sectionAxesSchema } from '../../../../scripts/approval3d/section-axes.mjs';
 import { checkStatedCounts } from './approval3d-ai-compact.js';
 import { compactDepths, frontPlane, measurementText } from './approval3d-ai-depth.js';
 import { checkSceneLimits } from './approval3d-ai-limits.js';
@@ -19,7 +20,7 @@ const quantity = z.number().int().min(0).max(1000);
 const columns = z.array(quantity.min(1)).max(100).refine(values => sum(values) <= 1000);
 const fields = z.object({
   width: mm, height: mm, depth: mm, drawers: count, doors: count,
-  carcassThicknessMm: mm.max(1_000_000), deskSupport: deskSupportField,
+  carcassThicknessMm: mm.max(1_000_000), deskSupport: deskSupportField, sectionAxes: sectionAxesSchema,
   drawerRows: rows, doorRows: rows, handles: quantity, openCells: quantity, openColumns: columns,
   drawerDirection: z.enum(['front', 'left', 'right']),
 }).partial().strict();
@@ -43,6 +44,8 @@ export function parseRequirements(input: unknown) {
   const parsed = fields.safeParse(input);
   if (!parsed.success) {
     const key = parsed.error.issues[0]?.path[0];
+    if (key === 'sectionAxes')
+      throw new WebError(400, 'Проверьте вид и номер ряда. Задайте оси по возрастанию в миллиметрах слева, без повторов и служебных полей.');
     if (key === 'deskSupport')
       throw new WebError(400, 'Проверьте тип и сторону опоры столешницы. Не передавайте статус подтверждения.');
     if (key === 'carcassThicknessMm')
@@ -84,6 +87,13 @@ function display(value: number | number[]) {
 
 export function mergeRequirements(previous?: ApprovalRequirements, patch?: ApprovalRequirements) {
   const values = { ...previous, ...patch };
+  if (patch?.sectionAxes) {
+    try {
+      values.sectionAxes = mergeSectionAxes(previous?.sectionAxes, patch.sectionAxes);
+    } catch {
+      throw new WebError(422, 'Проверьте количество секций и список осей после объединения с сохранёнными рядами.');
+    }
+  }
   if (withTotals(values).drawers === 0) {
     if (patch?.drawerDirection) throw new WebError(422, 'Без ящиков нельзя задать направление выдвижения.');
     delete values.drawerDirection;
