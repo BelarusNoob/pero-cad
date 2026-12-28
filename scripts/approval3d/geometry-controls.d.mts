@@ -19,6 +19,12 @@ export interface MeasuredControlDimension extends ControlDimension {
   end: Vector;
 }
 export const controlDimensionsSchema: ZodType<ControlDimension[]>;
+type Bounds = { min: readonly number[]; max: readonly number[] };
+export function measurementParts(scene: ApprovalScene, boundsById?: ReadonlyMap<string, Bounds>): {
+  parts: Map<string, { box: Bounds; supported: boolean }>;
+  mismatch: boolean;
+};
+export function outside(actual: number, mm: number, ...coordinates: number[]): boolean;
 export function measureControlDimensions(
   scene: ApprovalScene, boundsById?: ReadonlyMap<string, { min: Vector; max: Vector }>
 ): MeasuredControlDimension[];

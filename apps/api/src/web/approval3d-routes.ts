@@ -3,8 +3,10 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import sharp from 'sharp';
 import { canonicalHash } from '@bazis/contracts';
 import { checkApproval, checkFileRequirements, checkImportedRevision, generateApproval, importApprovalRecipe, resizeApprovalRecipe } from './approval3d-ai.js';
+import { exactDimensions } from './approval3d-ai-revision.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
 import { deskSupportInstruction, supportDescription } from './approval3d-support-input.js';
+import { hasSectionAxes, requireSectionWidth, sectionInstruction, sectionWidthFromText } from './approval3d-section.js';
 import { assembleCarcass, recipeThickness } from './approval3d-carcass.js';
 import {
   actualMeasurements, carcassInstruction, checkRequirementText, LayoutMismatch, mergeRequirements, parseRequirements, requirementNote,
@@ -16,6 +18,9 @@ import type { WebOptions } from './config.js';
 import { digest } from './storage.js';
 import { WebError } from './types.js';
 import { id, requestKey, stringValue } from './web-input.js';
+
+const caseRecipe = (value: unknown) =>
+  !!value && typeof value === 'object' && 'kind' in value && value.kind === 'case';
 
 const turnFields = new Set(['instruction', 'importSpec', 'importRecipe', 'images', 'projectId', 'baseRevisionId', 'quick', 'requirements']);
 const maxImages = 4;
@@ -110,7 +115,8 @@ export function registerApproval3dRoutes(
     const formOnly = base && !fallback && form && Object.keys(form).length > 0;
     const note = (instruction === '' || instruction === undefined) && (fallback || formOnly)
       ? fallback ?? '' : stringValue(instruction, 'задание', 8_000);
-    const { thicknessMm } = carcassInstruction(note, form?.carcassThicknessMm);
+    const section = sectionInstruction(note, form?.sectionAxes);
+    const { thicknessMm } = carcassInstruction(section.instruction, form?.carcassThicknessMm);
     const hash = canonicalHash({
       base, note, importSpec, ...(importRecipe !== undefined && { importRecipe }), ...(quick !== undefined && { quick }),
       ...(form && { requirements: form }),
@@ -118,18 +124,34 @@ export function registerApproval3dRoutes(
     });
     const project = await store.turn(owner, key, hash, async () => {
       const source = base && await store.source(owner, base);
-      const command = deskSupportInstruction(note, form?.deskSupport, source?.deskSupport);
+      const command = deskSupportInstruction(section.instruction, form?.deskSupport, source?.deskSupport);
+      const changedAxes = section.sectionAxes?.filter(row =>
+        !source?.requirements?.sectionAxes?.some(saved => isDeepStrictEqual(row, saved)));
       const previous = source?.requirements?.deskSupport;
       const choice = command.deskSupport ?? form?.deskSupport;
       const changeSupport = !!choice && (choice.kind !== previous?.kind || !!choice.side && choice.side !== previous.side);
-      const changedRequirements = form || thicknessMm !== undefined || choice ? {
-        ...form, ...(thicknessMm !== undefined && { carcassThicknessMm: thicknessMm }),
+      // При повторной отправке старой формы явная команда меняет общий габарит.
+      // Если сотрудник изменил и поле, ниже сверяем оба новых значения.
+      const priorWidth = source?.requirements?.width;
+      const width = sectionWidthFromText(command.instruction);
+      const changeWidth = width !== undefined && priorWidth !== undefined && width !== priorWidth &&
+        (form?.width === undefined || form.width === priorWidth) &&
+        source !== undefined && caseRecipe(source.recipe) &&
+        exactDimensions(command.instruction, source.scene)?.width === width;
+      const changedRequirements = form || changeWidth || changedAxes?.length || thicknessMm !== undefined || choice ? {
+        ...form, ...(changeWidth && { width }), ...(thicknessMm !== undefined && { carcassThicknessMm: thicknessMm }),
       } : undefined;
       if (changedRequirements) {
+        if (changedAxes?.length) changedRequirements.sectionAxes = changedAxes;
+        else delete changedRequirements.sectionAxes;
         if (changeSupport) changedRequirements.deskSupport = choice;
         else delete changedRequirements.deskSupport;
       }
       const requirements = mergeRequirements(source?.requirements, changedRequirements);
+      if (requirements?.sectionAxes) requireSectionWidth(requirements, source?.requirements, command.instruction);
+      if (importSpec !== undefined && hasSectionAxes(source?.recipe, requirements) ||
+          source && !source.recipe && requirements?.sectionAxes)
+        throw new WebError(422, 'Оси секций можно задать по рецепту шкафа или комода. Произвольная схема деталей не поддерживает эту правку.');
       const moving = !!command.deskSupport && /^перенеси тумбу (?:налево|направо)/iu.test(command.instruction)
         && source?.deskSupport?.status === 'confirmed';
       if (moving && !isDeepStrictEqual({ ...requirements, deskSupport: previous }, source.requirements))
@@ -148,7 +170,7 @@ export function registerApproval3dRoutes(
       for (const image of added) {
         const decoded = await decodePhoto(image);
         // Некоторые клиенты повторно передают сохранённый снимок при выборе опоры.
-        if (choice && source?.images.some(old => old.bytes.equals(image.bytes) || old.bytes.equals(decoded.bytes))) continue;
+        if ((choice || section.sectionAxes) && source?.images.some(old => old.bytes.equals(image.bytes) || old.bytes.equals(decoded.bytes))) continue;
         incoming.push(decoded);
       }
       const text = source && !incoming.length && added.length && !instruction ? '' : command.instruction;
@@ -157,8 +179,8 @@ export function registerApproval3dRoutes(
       // Повтор замеров не должен подменять задание на изменение конструкции.
       const newThickness = changedRequirements?.carcassThicknessMm !== undefined
         && changedRequirements.carcassThicknessMm !== (source?.requirements?.carcassThicknessMm ?? saved);
-      const actual = source && !note && !added.length && actualMeasurements(source.scene);
-      const resize = actual && changedRequirements && (newThickness || (['width', 'height', 'depth'] as const).some(key =>
+      const actual = source && !text && !incoming.length && actualMeasurements(source.scene);
+      const resize = actual && changedRequirements && (changedAxes?.length || newThickness || (['width', 'height', 'depth'] as const).some(key =>
         changedRequirements[key] !== undefined && (!task || Math.abs(changedRequirements[key] - actual[key]) > 0.001)));
       const images = [...(source?.images ?? []), ...incoming].slice(-maxImages);
       let model: Awaited<ReturnType<typeof generateApproval>>;
@@ -187,16 +209,20 @@ export function registerApproval3dRoutes(
           ...(moving && { previousDeskSupport: source.deskSupport }),
           previous: source?.spec, signal: AbortSignal.timeout(300_000), invoke,
           recipe: source?.recipe, hasNewImages: incoming.length > 0,
-          compact: quick, requirements, changedRequirements,
+          compact: quick, requirements, changedRequirements, previousRequirements: source?.requirements,
           profile: quick === true ? { model: 'glm-5.3-flash', effort: 'low' } : undefined,
           images: images.map(({ name, mime, bytes }) => ({ name, mime, data: bytes.toString('base64') })),
         });
       }
       if (requested !== undefined || recipeThickness(model.recipe) !== undefined) assembleCarcass(model, requested);
+      // Запоминаем только введённое сотрудником значение после сверки построенного габарита.
+      const measured = width !== undefined && requirements?.width === undefined &&
+        caseRecipe(model.recipe) &&
+        model.scene.dimensionSources.width === 'confirmed' && model.scene.size[0] === width;
       if (await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
       return {
         note: instruction ? note : changeSupport ? supportDescription(choice) : note || task || 'Подтверждение параметров модели',
-        model, images, requirements,
+        model, images, requirements: measured ? { ...requirements, width } : requirements,
         base: base && source ? { ...base, scene: source.scene } : undefined,
         quick: quick === true && importSpec === undefined && importRecipe === undefined,
       };

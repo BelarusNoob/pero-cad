@@ -186,7 +186,8 @@ function checkCandidate(prepared: Awaited<ReturnType<typeof prepare>>, request: 
   if (joints.checked !== mounts.length || joints.placements.length !== mounts.length ||
       joints.placements.some((p, i) => p.status !== 'matched' || !p.hasMesh || p.ownerUid !== mounts[i].ownerUid))
     throw invalid();
-  const measured = verifyAssemblyGeometry(bytes, input.scene as ApprovalScene, sketch, requested);
+  const measured = verifyAssemblyGeometry(bytes, input.scene as ApprovalScene, sketch, requested,
+    sketch.report.sectionAxes ? { recipe: input.recipe, confirmed: parseRequirements(input.requirements)?.sectionAxes } : undefined);
   report.bounds = measured.bounds;
   if (measured.issues.length || measured.motionIssues.length) {
     issues.push(...measured.issues, ...measured.motionIssues);

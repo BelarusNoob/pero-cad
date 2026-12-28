@@ -6,6 +6,7 @@ import { parseSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { checkApproval } from './approval3d-ai.js';
 import { assertLegCount, deskSupportField, type DeskSupport, type DeskSupportReport } from './approval3d-support-input.js';
 import { checkDeskSupport, supportAnswer } from './approval3d-support-model.js';
+import { hasSectionAxes, sectionReport } from './approval3d-section.js';
 import { assembleCarcass } from './approval3d-carcass.js';
 import { checkControlRevision, checkRecipe, hasControlDimensions } from './approval3d-ai-preserve.js';
 import { measureLayout } from '../../../../scripts/approval3d/geometry-layout.mjs';
@@ -53,7 +54,8 @@ export function sketchFromRow(row: SketchRow) {
   const { number, spec, scene, requirements, hasRequirements, hasRecipe } = row;
   checkControlledModel(row);
   const source = { number, spec, scene, ...(hasRecipe && { recipe: row.recipe }), ...(hasRequirements && { requirements }) };
-  assembleCarcass(source, requirements?.carcassThicknessMm);
+  const carcass = assembleCarcass(source, requirements?.carcassThicknessMm);
+  if (hasSectionAxes(source.recipe, requirements)) sectionReport(source.recipe, scene, requirements, carcass);
   return source;
 }
 
@@ -123,6 +125,7 @@ export class Approval3dStore {
     const { basis, hasRecipe } = rows[selected];
     const recipe = hasRecipe ? rows[selected].recipe : undefined;
     const carcass = assembleCarcass({ spec: basis, scene, recipe }, requirements?.carcassThicknessMm);
+    const sectionAxes = sectionReport(recipe, scene, requirements, carcass);
     const support = supportForOwner({ spec: basis, scene, recipe }, savedSupport(requirements));
     const revisions = rows.map(({ revisionId, number, note, answer, createdAt, quick }) =>
       ({ id: revisionId, number, note, answer, createdAt, ...(quick && { quick }) }));
@@ -130,6 +133,7 @@ export class Approval3dStore {
     const revision = {
       ...revisions[selected], ...support, scene, actual: actualMeasurements(scene), layout: measureLayout(scene),
       ...(canResize(scene, basis, recipe) && { canResize: true }),
+      ...(sectionAxes.length > 0 && { sectionAxes }),
       ...(carcass && { carcass: { thicknessMm: carcass.thicknessMm, panelCount: carcass.panelCount } }),
       ...(requirements && { requirements }), ...(baseScene && { changes: revisionChanges(baseScene, scene) }),
     };
@@ -167,7 +171,8 @@ export class Approval3dStore {
     if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
     const { spec, image_ids, requirements, scene, hasRecipe } = rows[0];
     const recipe = hasRecipe ? rows[0].recipe : undefined;
-    assembleCarcass({ spec, scene, recipe }, requirements?.carcassThicknessMm);
+    const carcass = assembleCarcass({ spec, scene, recipe }, requirements?.carcassThicknessMm);
+    if (hasSectionAxes(recipe, requirements)) sectionReport(recipe, scene, requirements, carcass);
     if (!checkControlledModel(rows[0]) && recipe && !isDeepStrictEqual(compile(spec), scene))
       throw new WebError(422, 'Модель не совпадает с сохранённой сценой. Уточните исходную редакцию.');
     const deskSupport = checkDeskSupport({ spec, scene, recipe }, savedSupport(requirements));
@@ -220,7 +225,8 @@ export class Approval3dStore {
       requirements = { ...requirements, deskSupport: { ...requirements.deskSupport, side: report.side } };
     }
     const answer = supportAnswer(model.answer, report);
-    assembleCarcass(model, requirements?.carcassThicknessMm);
+    const carcass = assembleCarcass(model, requirements?.carcassThicknessMm);
+    if (hasSectionAxes(model.recipe, requirements)) sectionReport(model.recipe, model.scene, requirements, carcass);
     const projectId = base?.projectId ?? randomUUID();
     const client = await this.pool.connect();
     try {

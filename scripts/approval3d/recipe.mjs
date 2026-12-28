@@ -1,6 +1,7 @@
 import { compile } from './geometry.mjs'
 import { parseRecipe } from './recipe-schema.mjs'
 import { splayed, splayedWidth, turnCabinet } from './recipe-return.mjs'
+import { sectionLayouts, sectionWidths } from './section-axes-layout.mjs'
 
 const relief = 6
 
@@ -178,7 +179,7 @@ function hingeTravel(spec, motion, x, width, desk) {
   }
 }
 
-function cabinet(spec, input, id, x, w, height, depth, members) {
+function cabinet(spec, input, id, x, w, height, depth, members, rows) {
   const y = foundation(spec, input, id + '.base', x, w, depth)
   const h = height - y
   const {bands, sideFrame, carcassThicknessMm: thickness = 18} = input
@@ -186,6 +187,7 @@ function cabinet(spec, input, id, x, w, height, depth, members) {
   const badge = input.sideOrnament === 'diamond' ? 3 : 0
   const trim = sideFrame ? relief : 0
   const side = post + badge + trim
+  const layouts = input.sectionAxes || rows ? sectionLayouts(input) : []
   const heights = split(bands, h)
   if (input.desk?.pedestalHeight !== undefined && heights.some(height => height <= 2 * thickness)) {
     throw new Error('В desk.pedestalHeight недостаточно места для корпуса и основания тумбы')
@@ -194,8 +196,21 @@ function cabinet(spec, input, id, x, w, height, depth, members) {
   let bottom = y + h
   const cabinets = bands.map(({columns, colors, frontWood}, i) => {
     bottom -= heights[i]
-    const widths = split(columns, w - 2 * side)
+    const layout = layouts[i]
+    const widths = layout?.xMm ? sectionWidths(layout, x + side, x + w - side) : split(columns, w - 2 * side)
+    if (layout?.xMm) {
+      widths.forEach((width, j) => {
+        const opening = width - (j === 0 ? thickness : thickness / 2) - (j === widths.length - 1 ? thickness : thickness / 2)
+        // По 13 мм на направляющие, две стенки короба по 12 мм и хотя бы 2 мм
+        // между ними для планки со штатным радиусом скругления 1 мм.
+        if (opening <= 0 || (layout.kind === 'drawers' && opening < 2 * (13 + 12) + 2)) {
+          throw new Error('В секции ' + (j + 1) + ' слишком узкий проём. Уточните оси секций и толщину корпуса.')
+        }
+      })
+    }
     const key = id + '.b' + (i + 1)
+    const gap = clearance(columns, widths)
+    if (rows && layout) rows.push({...layout, cabinetId: key, gap})
     let front = 'front'
     if (colors || frontWood !== undefined) {
       front = 'front.b' + (i + 1)
@@ -205,7 +220,7 @@ function cabinet(spec, input, id, x, w, height, depth, members) {
     }
     return {
       id: key, origin: [x + side, bottom, 0], size: [w - 2 * side, heights[i], depth],
-      body: 'body', front, inside: 'inside', thickness, gap: clearance(columns, widths),
+      body: 'body', front, inside: 'inside', thickness, gap,
       sections: columns.map((col, j) => {
         cols.set(key + '.s' + (j + 1), col)
         return {width: widths[j], rows: [cell(col)]}
@@ -397,6 +412,17 @@ function deskSpec(spec, input, total, raised, members) {
 }
 
 export function recipeSpec(value, carcass) {
+  return buildRecipe(value, carcass)
+}
+
+// Привязки существуют только во время обмера. Сцена и файл рецепта их не содержат.
+export function recipeSections(value) {
+  const members = [], rows = []
+  const spec = buildRecipe(value, members, rows)
+  return {spec, members, rows}
+}
+
+function buildRecipe(value, carcass, rows) {
   const input = parseRecipe(value)
   const members = []
   const {name, size, dimensionSources, assumptions, questions, view, top} = input
@@ -426,7 +452,7 @@ export function recipeSpec(value, carcass) {
       spec.dimensionSources = {...dimensionSources, depth: 'calculated'}
     }
     if (lid) add(spec, 'top', 'Крышка', 'top', [0, h - lid, 0], [w, lid, spec.size[2]], 'x')
-    cabinet(spec, input, 'unit', lip, w - 2 * lip, h - lid, front - raised, members)
+    cabinet(spec, input, 'unit', lip, w - 2 * lip, h - lid, front - raised, members, rows)
   }
   const target = input.depthToFront ? size[2] : input.frontDepth
   if (target !== undefined) {

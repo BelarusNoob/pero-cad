@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { controlDimensionsSchema } from './geometry-controls.mjs'
+import { sectionAxesSchema } from './section-axes-layout.mjs'
 
 const number = z.number().finite()
 const length = number.positive()
@@ -43,6 +44,7 @@ const desk = z.object({
 
 const recipe = z.object({
   controlDimensions: controlDimensionsSchema.optional(),
+  sectionAxes: sectionAxesSchema.optional(),
   name: text, kind: z.enum(['case', 'desk']), size: z.tuple([length, length, length]),
   carcassThicknessMm: length.max(1_000_000).optional(),
   depthToBody: z.boolean().optional(), depthToFront: z.boolean().optional(), frontDepth: length.optional(),
@@ -64,6 +66,7 @@ export function parseRecipe(value) {
   const result = recipe.safeParse(value)
   if (!result.success) throw new Error(result.error.issues.map(issue => {
     if (issue.path[0] === 'controlDimensions') return 'Проверьте контрольные размеры в ' + issue.path.join('.')
+    if (issue.path[0] === 'sectionAxes') return 'Проверьте оси секций в ' + issue.path.join('.') + '. Нужны уникальные ряды и возрастающие координаты в миллиметрах.'
     const field = issue.code === 'unrecognized_keys' ? [...issue.path, ...issue.keys] : issue.path
     return 'Проверьте поле ' + (field.join('.') || 'изделия')
   }).join('\n'))
@@ -81,6 +84,7 @@ export function parseRecipe(value) {
       throw new Error('Полная глубина в confirmedOverallDepth расходится с размером в size')
   }
   const {bands, desk, kind} = input
+  if (input.sectionAxes && kind !== 'case') throw new Error('Для осей секций нужен рецепт прямого комода или шкафа. Для стола оси пока недоступны.')
   if (kind === 'desk' && !desk) throw new Error('Задайте параметры стола в desk')
   if (kind === 'case' && desk) throw new Error('Поле desk применимо только к столу')
   if (desk?.perpendicular) {

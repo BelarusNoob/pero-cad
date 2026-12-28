@@ -1,0 +1,123 @@
+.photo-axis-edit { margin-top: 12px; }
+.photo-form .photo-parameters-pending { overflow: auto; max-height: 17vh; }
+.photo-axis-editor, .photo-axis-report, .photo-axis-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.photo-axis-group {
+  margin-block: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  padding: clamp(10px, 2vw, 16px);
+}
+.photo-axis-heading, .photo-axis-ends {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.photo-axis-heading span { font-size: 13px; color: var(--warning); }
+.photo-axis-heading [data-state=confirmed], .photo-axis-heading [data-state=editing] { color: var(--accent-ink); }
+.photo-axis-heading [data-state=editing] { font-weight: 650; }
+.photo-axis-group:has([data-state=editing]) .photo-axis-scale span {
+  background: color-mix(in srgb, var(--accent-ink) 14%, var(--surface));
+}
+.photo-axis-group .photo-axis-notice { color: var(--warning); }
+.photo-axis-reading { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
+.photo-axis-reading span:last-child { display: none; }
+.photo-axis-number { position: relative; min-width: 0; }
+.photo-axis-overlay {
+  position: absolute;
+  inset: 1px;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 16px;
+  border-radius: 7px;
+  padding-inline: 8px;
+  color: var(--text);
+  background: var(--bg);
+}
+.photo-axis-number input:focus + .photo-axis-overlay { display: none; }
+@media screen {
+  .photo-axis-reading:is(:focus, :hover) span:first-child { display: none; }
+  .photo-axis-reading:is(:focus, :hover) span:last-child { display: inline; }
+}
+.photo-axis-ends, .photo-axis-group small { color: var(--muted); font-size: 13px; }
+.photo-axis-scale {
+  position: relative;
+  height: 34px;
+  margin-block: 4px;
+  background: var(--bg);
+  border-inline: 1px solid var(--line-strong);
+}
+.photo-axis-scale span {
+  position: absolute;
+  height: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  overflow: hidden;
+  background: var(--accent-surface);
+  border-block: 1px solid;
+  border-left: 2px solid;
+  font-weight: 600;
+  color: var(--accent-ink);
+  font-size: 13px;
+}
+.photo-axis-scale span:last-child { border-right: 2px solid; }
+.photo-axis-scale .photo-axis-pair { border-left: 1px dashed; }
+.photo-axis-group ol {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  padding: 0;
+  list-style: decimal inside;
+}
+.photo-axis-group li::marker { color: var(--muted); }
+.photo-axis-group li { font-weight: 550; }
+.photo-axis-editor input { width: 100%; }
+.photo-axis-editor label.photo-axis-check {
+  grid-template-columns: auto minmax(0, 1fr);
+  min-height: 40px;
+  gap: 10px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.photo-axis-check input[type=checkbox] { width: 20px; height: 20px; margin: 0; cursor: pointer; accent-color: #20493e; }
+.photo-axis-editor input:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+.approval-sketch .photo-axis-report table { table-layout: fixed; border-collapse: collapse; width: 100%; font-size: 13px; }
+.approval-sketch .photo-axis-report :is(th,td) { text-align: right; border-bottom: 1px solid var(--line); padding-block: 7px; }
+.approval-sketch .photo-axis-report th:first-child { width: 40%; text-align: left; }
+.approval-sketch .photo-axis-report tbody th { font-weight: 500; }
+@media (max-width: 420px) {
+  .photo-axis-editor .photo-axis-group label:not(.photo-axis-check) { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .photo-axis-group table { font-size: 13px; }
+}
+@media print {
+  body:has(.photo-axis-report), body:has(.photo-axis-report) :is(.mantine-Modal-inner, .pero-dialog) {
+    position: static !important;
+    overflow: visible !important;
+    display: block;
+    height: auto;
+    max-height: none;
+    width: auto;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+  }
+  body:has(.photo-axis-report) > :not(:has(.photo-axis-report)),
+  .pero-dialog:has(.photo-axis-report) :is(button, .pero-dialog-header),
+  .mantine-Modal-root:has(.photo-axis-report) .mantine-Modal-overlay { display: none; }
+  .photo-axis-report, .photo-axis-group { display: block; }
+  .photo-axis-reading { text-decoration: none; }
+  .photo-axis-group { break-inside: avoid; margin-block: 12px; }
+  .photo-axis-report, .photo-axis-report * { color: black !important; background: white !important; }
+}

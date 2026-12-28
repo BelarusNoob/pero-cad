@@ -7,7 +7,7 @@ import { assertControlDimensionsPreserved } from '../../../../scripts/approval3d
 import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { compactRecipe, compactSpec, isHandleBody } from './approval3d-ai-compact.js';
 import { applyDeskMeasurements, frontPlane } from './approval3d-ai-depth.js';
-import { exactDimensions, resizeCabinets, resizeInput } from './approval3d-ai-revision.js';
+import { exactDimensions, resizeCabinets, resizeInput, type ResizeFields } from './approval3d-ai-revision.js';
 import { drawerScope, namedTint, protectedFinish, withFrame } from './approval3d-ai-tint.js';
 import { finishGroup, finishTargets, recolorOnly, singleTint } from './approval3d-ai-edit.js';
 import { changeCabinet, changeRecipe, structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
@@ -210,7 +210,7 @@ export function resizeReference(current: Current, recipe: unknown, instruction: 
 
 export function checkRevision(current: Current, next: ApprovalScene, instruction: string, measurements: Measures,
   finish?: Finish, recalculated?: ApprovalSpec,
-  rebuild?: { fields: Measures['sizes'] & { carcassThicknessMm?: number }; recipe: Recipe }
+  rebuild?: { fields: ResizeFields; recipe: Recipe }
     | { fields: Measures['sizes'] & { carcassThicknessMm: number }; recipe?: undefined }) {
   const edit = !finish && structuralEdit(instruction, current.scene);
   const { sizes, overallDepth, frontDepth, hasMeasurement } = measurements;
@@ -232,6 +232,21 @@ export function checkRevision(current: Current, next: ApprovalScene, instruction
       const reference = recipe
         ? readRecipeSpec(resizeInput(recipe, current, fields, measurements))
         : resizeCabinets(spec, fields.carcassThicknessMm, scene, fields);
+      if (recipe && (recipe.sectionAxes || fields.sectionAxes)) {
+        const sources = {
+          width: sizes.width !== undefined ? 'confirmed' : scene.dimensionSources.width,
+          height: sizes.height !== undefined ? 'confirmed' : scene.dimensionSources.height,
+          depth: sizes.depth !== undefined ? 'confirmed'
+            : overallDepth !== undefined || frontDepth !== undefined ? 'calculated' : scene.dimensionSources.depth,
+        };
+        if (!same(scene.view, next.view) || !same(scene.materials, next.materials) || !same(next.dimensionSources, sources))
+          throw new RevisionMismatch('При изменении секций сохраните ракурс, отделку и источники замеров.');
+        for (const before of scene.motions) {
+          const after = next.motions.find(m => m.id === before.id);
+          if (before.kind === 'hinge' && (after?.kind !== 'hinge' || Math.abs(before.angle - after.angle) > 1e-12))
+            throw new RevisionMismatch('Изменится угол открывания створки. Уточните оси швов и размеры секций.');
+        }
+      }
       const materials = { ...reference.materials, ...spec.materials };
       return checkScene(compile({ ...reference, materials, overrides: spec.overrides }), next);
     }

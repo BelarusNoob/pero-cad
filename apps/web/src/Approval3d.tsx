@@ -14,6 +14,7 @@ import { useCadRead } from './use-cad-read';
 import type { SessionExpired } from './use-cad-read';
 import { useCadMutation } from './use-cad-mutation';
 import './approval3d.css';
+import './approval3d-sections.css';
 
 const noPoll = () => false;
 const quickLabel = 'Быстрый черновик';
@@ -145,7 +146,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     setFiles([...files, ...filesToAdd]);
   }
 
-  const changes = changedParameters(requirements, revision?.requirements);
+  const changes = changedParameters(requirements, revision?.requirements, revision?.sectionAxes);
   const ready = !pending && !!(files.length || modelFile || (project && (text.trim() || changes)));
   async function submit() {
     if (!ready) return;
@@ -222,6 +223,9 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
           {revision?.deskSupport && revision.deskSupport.status !== 'confirmed' &&
             <button type="button" className="button secondary photo-support-edit" disabled={pending} aria-haspopup="dialog"
               onClick={() => setParameterView('edit')}>Уточнить опору<ChevronRight size={16} aria-hidden="true" /></button>}
+          {!!revision?.sectionAxes?.length &&
+            <button type="button" className="button secondary photo-axis-edit" disabled={pending} aria-haspopup="dialog"
+              onClick={() => setParameterView('edit')}>Уточнить разбивку<ChevronRight size={16} aria-hidden="true" /></button>}
           {pending && <p role="status" className="photo-wait"><LoaderCircle className="spin" size={18} />
             {busy ? 'Строим 3D-модель…' : 'Загрузка…'}</p>}
         </div>
