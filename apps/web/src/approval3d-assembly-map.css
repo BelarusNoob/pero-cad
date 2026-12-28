@@ -1,0 +1,84 @@
+.axis-map {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.axis-caption, .axis-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.axis-nav { max-width: 100%; }
+.axis-nav button, .axis-nav select, .axis-pair .button {
+  background: var(--surface);
+  color: var(--ink);
+  height: 34px;
+  min-height: 34px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.axis-nav button { display: grid; place-items: center; }
+.axis-nav button:disabled { opacity: .45; cursor: default; }
+.axis-nav button:hover:not(:disabled), .axis-pair .button:hover { background: var(--wash); }
+.axis-nav select { font-size: 13px; max-width: 100%; }
+.axis-views {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  font-size: 13px;
+}
+.axis-section, .axis-pair {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  background: var(--wash);
+  border-radius: 10px;
+  padding: 10px;
+  gap: 6px;
+}
+.axis-section > svg, .axis-plot svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: hidden;
+}
+.axis-pair .button { font-size: 12px; }
+.axis-plot { position: relative; }
+.axis-point {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  padding: 0;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 650;
+  color: white;
+  background: #225f55;
+  border: 2px solid white;
+  box-shadow: 0 0 0 1px #225f55;
+}
+.axis-point[aria-pressed=true] {
+  z-index: 1;
+  background: #b53a11;
+  box-shadow: 0 0 0 2px #b53a11;
+}
+.axis-point:hover { z-index: 2; }
+.axis-point:focus-visible { outline: 2px solid var(--ink); }
+.axis-measure { border-left: 4px solid #68a798; padding-left: 7px; }
+.axis-measure + .axis-measure { border-color: #bf9a69; }
+@container (max-width: 505px) {
+  .axis-views { grid-template-columns: minmax(0, 1fr); }
+  .axis-plot { width: min(100%, 300px); align-self: center; }
+}

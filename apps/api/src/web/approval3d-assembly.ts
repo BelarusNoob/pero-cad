@@ -15,6 +15,8 @@ import { WebError, type WebRuntime } from './types.js';
 export type AssemblyRevision = Parameters<typeof exportApprovalSketch>[0] & {
   revisionId?: string;
   decisionId?: string;
+  // Отпечаток проверенного решения входит только в снимок для хеша плана.
+  requestHash?: string;
   localRevisionSha256?: string;
 };
 type Plan = ReturnType<typeof planAssembly>;
@@ -59,7 +61,7 @@ function snapshot(bytes: Buffer, fromExporter = false) {
 // Снимок до первого await. Учитываем только данные редакции, без вычисляемых
 // свойств, общих изменяемых ссылок и зависимости отпечатка от порядка ключей.
 function savedRevision(input: AssemblyRevision): AssemblyRevision {
-  const revisionFields = ['spec', 'scene', 'recipe', 'requirements', 'revisionId', 'decisionId', 'localRevisionSha256'];
+  const revisionFields = ['spec', 'scene', 'recipe', 'requirements', 'revisionId', 'decisionId', 'requestHash', 'localRevisionSha256'];
   let budget = 3 * 1024 * 1024;
   const tooLarge = () => new WebError(413, 'Превышен допустимый размер данных редакции. Сократите текст или число деталей.');
   function copy(value: unknown, depth: number): unknown {
@@ -95,6 +97,8 @@ function savedRevision(input: AssemblyRevision): AssemblyRevision {
   }
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid();
   const saved = copy(input, 0) as AssemblyRevision;
+  if (saved.requestHash !== undefined && (!saved.revisionId || !saved.decisionId ||
+      typeof saved.requestHash !== 'string' || !/^[a-f0-9]{64}$/u.test(saved.requestHash))) throw invalid();
   if (saved.localRevisionSha256 !== undefined && (saved.revisionId !== undefined || saved.decisionId !== undefined ||
       typeof saved.localRevisionSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(saved.localRevisionSha256))) throw invalid();
   return saved;
@@ -114,6 +118,11 @@ async function prepare(input: AssemblyRevision, original: Buffer, request: Assem
     throw new WebError(422, 'Подтвердите ширину, высоту, глубину с ручками и толщину плит корпуса в форме.');
   const { width, height, depth } = values;
   const sketch = await exportApprovalSketch(input, async scene => snapshot(await exportB3d(scene), true));
+  // В size может стоять глубина без ручек. Полный габарит с выступами уже проверен
+  // по крайним точкам B3D и замерам. Блокируем пустой запас за этими границами.
+  const overall = [width, height, depth];
+  if (sketch.incompleteSize && (input.scene as ApprovalScene).size.some((mm, i) => mm > overall[i] + .001))
+    throw new WebError(422, 'Детали занимают только часть заявленного габарита. Уточните размеры в сохранённой редакции.');
   const { dimensions, parts, motions, controlDimensions, carcass, sha256: sketchSha256 } = sketch.report;
   if (!carcass || carcass.thicknessMm !== values.carcassThicknessMm) throw invalid();
   if (request.sketchSha256 && request.sketchSha256 !== sketchSha256)

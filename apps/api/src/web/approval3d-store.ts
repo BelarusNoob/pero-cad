@@ -15,6 +15,23 @@ type Summary = { id: string; name: string; updatedAt: Date; currentId: string };
 type Revision = { id: string; number: number; note: string; answer: string; createdAt: Date; quick: boolean };
 type Approval = { spec: object; scene: ApprovalScene; answer: string; recipe?: unknown };
 type Base = { projectId: string; revisionId: string };
+export type SketchRow = {
+  number: number; spec: unknown; scene: ApprovalScene; requirements?: ApprovalRequirements; hasRequirements: boolean;
+  recipe: unknown; hasRecipe: boolean;
+};
+export const sketchFields = `r.number, r.scene,
+  r.spec -> '_approvalRecipe' AS recipe, r.spec ? '_approvalRecipe' AS "hasRecipe",
+  r.spec - ARRAY(SELECT key FROM jsonb_object_keys(r.spec) AS key WHERE starts_with(key, '_approval')) AS spec,
+  r.spec ? '_approvalRequirements' AS "hasRequirements", r.spec -> '_approvalRequirements' AS requirements`;
+
+export function sketchFromRow(row: SketchRow) {
+  const { number, spec, scene, requirements, hasRequirements, hasRecipe } = row;
+  checkControlledModel(row);
+  const source = { number, spec, scene, ...(hasRecipe && { recipe: row.recipe }), ...(hasRequirements && { requirements }) };
+  assembleCarcass(source, requirements?.carcassThicknessMm);
+  return source;
+}
+
 export type ApprovalImage = { id?: string; name: string; mime: string; bytes: Buffer };
 type Prepared = {
   note: string; model: Approval; images: ApprovalImage[]; base?: Base & { scene: ApprovalScene };
@@ -93,23 +110,13 @@ export class Approval3dStore {
   }
 
   async sketchSource(owner: string, { projectId, revisionId }: Base) {
-    const { rows } = await this.pool.query<{
-      number: number; spec: unknown; scene: ApprovalScene; requirements?: ApprovalRequirements; hasRequirements: boolean;
-      recipe: unknown; hasRecipe: boolean;
-    }>(`
-      SELECT r.number, r.scene,
-             r.spec -> '_approvalRecipe' AS recipe, r.spec ? '_approvalRecipe' AS "hasRecipe",
-             r.spec - ARRAY(SELECT key FROM jsonb_object_keys(r.spec) AS key WHERE starts_with(key, '_approval')) AS spec,
-             r.spec ? '_approvalRequirements' AS "hasRequirements", r.spec -> '_approvalRequirements' AS requirements
+    const { rows } = await this.pool.query<SketchRow>(`
+      SELECT ${sketchFields}
       FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
       WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
     `, [owner, projectId, revisionId]);
     if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
-    const { number, spec, scene, requirements, hasRequirements, hasRecipe } = rows[0];
-    checkControlledModel(rows[0]);
-    const source = { number, spec, scene, ...(hasRecipe && { recipe: rows[0].recipe }), ...(hasRequirements && { requirements }) };
-    assembleCarcass(source, requirements?.carcassThicknessMm);
-    return source;
+    return sketchFromRow(rows[0]);
   }
 
   async assertSketchOwner(owner: string, { projectId, revisionId }: Base) {

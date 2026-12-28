@@ -297,3 +297,99 @@ rust('для одного слова Edges различает нулевой с�
   for (const reference of [sample(8, false, 1), sample(9, true, 1), sample(9, false, 0)])
     assert.throws(() => writeJointAssembly(source, reference, mounts));
 });
+
+// В тестовой паре сдвинуто локальное начало и назначены свои ID.
+// Два материала сетки оставляем раздельными и задаём типы чисел БАЗИС 10.13.
+const splitMounts: JointMount[] = [37, 89].map((x, i) => ({
+  ownerUid: 903 + i, fastId: 8521, frame: { origin: [x, 40, 95.5], rotation: [0, 0, 0, 1] },
+}));
+
+function splitSurfaceSample(edit?: (entry: NativeNode, tags: AssemblyTree['tags']) => void) {
+  const tags = new WeakMap<NativeNode, number>(), sections: NativeNode[] = [];
+  const { model, furnitureList } = readNativeApprovalModel(makeAssemblyFixture({ originZ: 2.5 }),
+    section => sections.push(section), true, tags);
+  const [face, edge, owner] = model.children;
+  field(face, 'ID').value = 810;
+  field(edge, 'ID').value = 811;
+  field(owner, 'ID').value = 812;
+  field(owner, 'FastID').value = 8521;
+  field(field(owner, 'Trans'), 'X').value = 37;
+  const entry = furnitureList!.children[0];
+  entry.name = 'F8521';
+  field(entry, 'Name').value = 'Винт 6×40';
+  field(entry, 'FastID').value = 8521;
+  const edges = { name: 'Edges', value: Buffer.of(9, 0, 0, 0), children: [] };
+  tags.set(edges, 7);
+  const mesh = field(entry, 'TriData');
+  entry.children = entry.children.filter(n => n !== mesh && n.name !== 'Color');
+  entry.children.splice(entry.children.indexOf(field(entry, 'Holes')) + 1, 0, mesh, edges);
+  for (const n of entry.children) {
+    if (typeof n.value !== 'number') continue;
+    if (n.name === 'DatumMode' || n.name === 'ParamType') tags.set(n, 3);
+    else if (n.name !== 'FastID' && !n.name.startsWith('Rot')) tags.set(n, 5);
+  }
+  for (const hole of field(entry, 'Holes').children)
+    for (const n of hole.children) tags.set(n, n.name === 'DrillMode' ? 3 : 5);
+  edit?.(entry, tags);
+  return encodeTree({ header: sections[0], document: sections[1], tags });
+}
+
+rust('точно переносит заново выбранную запись БАЗИС 10.13 с двумя поверхностями и словом 9', () => {
+  const source = sketch(), sample = splitSurfaceSample();
+  assert.ok(readJointModel(sample, 2).meshes.has(8521));
+  const result = writeJointAssembly(source, sample, splitMounts);
+  verifyJointAssembly(source, sample, splitMounts, result);
+  assert.ok(sameJointEntries(readJointModel(sample, 2), readJointModel(result, 2)).has(8521));
+  const job = jointJob(sample, result);
+  job.placements = splitMounts.map(({ ownerUid, frame }) => ({
+    ownerUid, faceUid: 101, edgeUid: 102, entry: [frame.origin[0], 40, 98],
+    sample: { ownerUid: 812, faceUid: 810, edgeUid: 811 },
+  }));
+  assert.equal(compareApprovalJoints(sample, result, job).status, 'matched');
+  const changed = readTree(result);
+  const entry = field(changed.document, 'FurnList').children[0];
+  changed.tags.set(field(entry, 'DatumMode'), 4);
+  const wrongTag = encodeTree(changed);
+  assert.throws(() => verifyJointAssembly(source, sample, splitMounts, wrongTag));
+  const changedJob = { ...job, candidateSha256: jointJob(sample, wrongTag).candidateSha256 };
+  assert.equal(compareApprovalJoints(sample, wrongTag, changedJob).status, 'different');
+});
+
+rust('отклоняет подмены формы, полей, режимов и тегов двухповерхностной записи', () => {
+  const source = sketch();
+  const hole = (n: NativeNode) => field(n, 'Holes').children[1];
+  const corruptions: Array<(n: NativeNode, tags: AssemblyTree['tags']) => void> = [
+    n => { field(n, 'Edges').value = Buffer.alloc(4, 255); },
+    n => { field(n, 'Edges').value = Buffer.of(8, 0, 0, 0); },
+    n => { field(n, 'RotHoleIndex').value = 0; },
+    n => { field(n, 'RotEdgeIndex').value = 1; },
+    n => { field(n, 'DatumMode').value = 3; },
+    n => { field(n, 'ParamType').value = 2; },
+    n => { field(n, 'ParamOffset').value = 1; },
+    n => { field(hole(n), 'DrillMode').value = 1; },
+    n => { field(hole(n), 'X').value = .5; },
+    n => { field(hole(n), 'Z').value = -12; },
+    n => { field(n, 'Holes').children.reverse(); },
+    n => { hole(n).children.reverse(); },
+    n => { n.children.push(...n.children.splice(-2, 1)); },
+    (n, tags) => { tags.set(field(n, 'DatumMode'), 4); },
+    (n, tags) => { tags.set(field(n, 'ParamType'), 4); },
+    (n, tags) => { tags.set(field(hole(n), 'DrillMode'), 4); },
+    (n, tags) => { tags.set(field(hole(n), 'DirZ'), 4); },
+    (n, tags) => { tags.set(field(n, 'MinX'), 4); },
+    (n, tags) => {
+      const color = { name: 'Color', value: 0, children: [] };
+      tags.set(color, 3);
+      n.children.push(color);
+    },
+    n => { field(n, 'TriData').value = (field(n, 'TriData').value as Buffer).subarray(0, -1); },
+    n => {
+      const mesh = field(n, 'TriData').value as Buffer;
+      mesh.writeFloatLE(NaN, 8 + 2 * mesh.readUInt32LE(4) + 16 * 8 + 1 + 4);
+    },
+  ];
+  for (const change of corruptions) {
+    const invalid = splitSurfaceSample(change);
+    assert.throws(() => writeJointAssembly(source, invalid, splitMounts), String(change));
+  }
+});

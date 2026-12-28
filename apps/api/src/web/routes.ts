@@ -13,6 +13,8 @@ import { AccountStore, accountOwnerKey } from './account-store.js';
 import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { registerApproval3dEngineeringRoutes } from './approval3d-engineering-routes.js';
+import { registerApproval3dAssemblyRoutes } from './approval3d-assembly-routes.js';
+import { createApprovalExportGate } from './approval3d-export-gate.js';
 import { Approval3dEngineeringStore } from './approval3d-engineering-store.js';
 import { registerApproval3dRoutes } from './approval3d-routes.js';
 import { registerApproval3dShareRoutes } from './approval3d-share-routes.js';
@@ -382,9 +384,12 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     if (cookie(request, DEMO_COOKIE)) sessionCookie(reply, DEMO_COOKIE, '', 0, options.secureCookies);
   }
 
-  registerApproval3dEngineeringRoutes(app, new Approval3dEngineeringStore(pool), request => requireSession(request, 'write'));
+  const engineering = new Approval3dEngineeringStore(pool);
+  const claimExport = createApprovalExportGate();
+  registerApproval3dEngineeringRoutes(app, engineering, request => requireSession(request, 'write'));
+  registerApproval3dAssemblyRoutes(app, engineering, request => requireSession(request, 'write'), options.runtime.exportB3d, claimExport);
   registerApproval3dRoutes(app, new Approval3dStore(pool), request => requireSession(request, 'write'),
-    options.callPlannerModel, options.runtime.exportB3d);
+    options.callPlannerModel, options.runtime.exportB3d, claimExport);
   registerApproval3dShareRoutes(app, new Approval3dShareStore(pool), request => requireSession(request, 'write'));
 
   if (options.convertCadImport) {

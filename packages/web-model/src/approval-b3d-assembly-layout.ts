@@ -122,6 +122,34 @@ function technicalName(value: unknown, surface: boolean) {
 const integerFields = new Set(['FastID', 'DatumMode', 'ParamType', 'Color', 'RotEdgeIndex', 'RotTriIndex',
   'RotHoleIndex', 'SalonType', 'DrillMode', 'Tag']);
 
+// Вторая наблюдаемая форма после сохранения в БАЗИС 10.13. Проверяем
+// всю запись в исходном порядке, в том числе разрядность целых полей.
+function checkSplitSurfaceEntry(entry: NativeNode, tags: Tags) {
+  function typed(node: NativeNode, expected: Record<string, number>) {
+    fields(node, Object.keys(expected));
+    ensure(tags.get(node) === 0 && node.children.every(n => tags.get(n) === expected[n.name]));
+  }
+  typed(entry, {
+    Name: 6, FastID: 4, DatumMode: 3, ParamType: 3, ParamOffset: 5,
+    MinX: 5, MinY: 5, MinZ: 5, MaxX: 5, MaxY: 5, MaxZ: 5, Holes: 0,
+    TriData: 7, Edges: 7, RotHoleIndex: 4, RotEdgeIndex: 4,
+  });
+  ensure(nativeValue(entry, 'DatumMode') === 1 && nativeValue(entry, 'ParamType') === 6 &&
+    nativeValue(entry, 'ParamOffset') === 0 && nativeValue(entry, 'RotHoleIndex') === -1 &&
+    nativeValue(entry, 'RotEdgeIndex') === -1);
+  const holes = field(entry, 'Holes');
+  fields(holes, ['Hole', 'Hole']);
+  holes.children.forEach((hole, index) => {
+    typed(hole, { X: 5, Y: 5, Z: 5, DirX: 5, DirY: 5, DirZ: 5, Radius: 5, Depth: 5, DrillMode: 3 });
+    ensure(nativeValue(hole, 'DrillMode') === index + 1 && nativeValue(hole, 'DirX') === 0 &&
+      nativeValue(hole, 'DirY') === 0 && nativeValue(hole, 'DirZ') === -1);
+  });
+  const [first, second] = holes.children;
+  const start = nativeValue(first, 'Z'), depth = nativeValue(first, 'Depth');
+  ensure(typeof start === 'number' && typeof depth === 'number' && nativeValue(second, 'Z') === start - depth &&
+    nativeValue(first, 'X') === nativeValue(second, 'X') && nativeValue(first, 'Y') === nativeValue(second, 'Y'));
+}
+
 export function copyCatalogTags(entry: NativeNode, source: Tags, target: Tags) {
   technicalName(nativeValue(entry, 'Name'), false);
   // Сетка прочитана и проверена readJointModel. Имена могут находиться
@@ -131,10 +159,11 @@ export function copyCatalogTags(entry: NativeNode, source: Tags, target: Tags) {
   const edges = nativeValue(entry, 'Edges');
   if (Buffer.isBuffer(edges) && edges.length === 4) {
     // Одно слово не доказывает геометрию рёбер. Кроме пустого списка
-    // допускаем только наблюдённое при сохранении сочетание B3D 10.13.
-    const word = edges.readUInt32LE();
-    ensure(word === 0 || (word === 9 && !nativeChild(entry, 'RotEdgeIndex') &&
-      nativeValue(entry, 'RotTriIndex') === 1 && mesh.readUInt32LE() === 1));
+    // допускаем только наблюдённые при сохранении сочетания B3D 10.13.
+    const word = edges.readUInt32LE(), surfaces = mesh.readUInt32LE();
+    if (word === 9 && surfaces === 2) checkSplitSurfaceEntry(entry, source);
+    else ensure(word === 0 || (word === 9 && surfaces === 1 && !nativeChild(entry, 'RotEdgeIndex') &&
+      nativeValue(entry, 'RotTriIndex') === 1));
   }
   let at = 4;
   for (let i = 0; i < mesh.readUInt32LE(); i++) {
