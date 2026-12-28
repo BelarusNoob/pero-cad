@@ -43,6 +43,14 @@
     function field(o, key, path, kind) {
         return check(read(o, key, path + key), path + key, kind || "number");
     }
+    function fastenerFlag(o) {
+        var value = read(o, "IsFastener", "IsFastener");
+        if (row.is_list !== true || typeof value !== "function") return check(value, "IsFastener", "boolean");
+        // Вызываем только уже прочитанный метод списка. Пустой ответ метода недопустим.
+        try { value = Function.prototype.call.call(value, o); }
+        catch (e) { return issue("IsFastener", "read_error"); }
+        return typeof value === "boolean" ? value : issue("IsFastener", "invalid_boolean");
+    }
     function vector(v, path, dim) {
         if (v === null) return null;
         try {
@@ -229,7 +237,7 @@
         row.is_list = field(o, "List", "", "boolean");
         var p = read(o, "AsPanel", "AsPanel", "cast");
         if (row.is_list !== false) {
-            row.is_fastener = field(o, "IsFastener", "", "boolean");
+            row.is_fastener = fastenerFlag(o);
             if (row.is_fastener === true) result.compound_fastener_count++;
         }
         row.position = point(o, "Position", "", 3);
