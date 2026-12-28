@@ -18,6 +18,7 @@ const quantity = z.number().int().min(0).max(1000);
 const columns = z.array(quantity.min(1)).max(100).refine(values => sum(values) <= 1000);
 const fields = z.object({
   width: mm, height: mm, depth: mm, drawers: count, doors: count,
+  carcassThicknessMm: mm.max(1_000_000),
   drawerRows: rows, doorRows: rows, handles: quantity, openCells: quantity, openColumns: columns,
   drawerDirection: z.enum(['front', 'left', 'right']),
 }).partial().strict();
@@ -41,6 +42,8 @@ export function parseRequirements(input: unknown) {
   const parsed = fields.safeParse(input);
   if (!parsed.success) {
     const key = parsed.error.issues[0]?.path[0];
+    if (key === 'carcassThicknessMm')
+      throw new WebError(400, 'Укажите толщину корпуса положительным числом в миллиметрах до 1 000 000 включительно.');
     if (key === 'drawerRows' || key === 'doorRows')
       throw new WebError(400, labels[key] + ' задайте целыми числами от 1 до 32 с суммой до 32. Для отсутствующих фасадов передайте пустой список.');
     if (key === 'openColumns')
@@ -147,6 +150,8 @@ export function assertRequirements(scene: ApprovalScene, values?: ApprovalRequir
 
 export function requirementPrompt(values: ApprovalRequirements) {
   const lines = ['Обязательные параметры сотрудника. Замеры по крайним точкам закрытого изделия со всеми выступами и ручками.'];
+  if (values.carcassThicknessMm !== undefined)
+    lines.push('Толщина плит корпуса ' + values.carcassThicknessMm + ' мм. Сохрани отдельные толщины фасадов, задника, ящиков и столешницы.');
   for (const key of axes) if (values[key] !== undefined) lines.push(labels[key] + ' ' + values[key] + ' мм.');
   const totals = withTotals(values);
   for (const key of ['drawers', 'doors', ...layoutFields] as const) {
@@ -187,7 +192,57 @@ function conflict() {
   return new WebError(422, 'Текст задания и заданные параметры расходятся. Уточните замеры, разбивку, количество и направление открывания.');
 }
 
+const decimal = new Intl.NumberFormat('en-US', { useGrouping: false, maximumSignificantDigits: 21 }).format;
+
+// Извлекаем только явный замер плит. В частности, «ширина корпуса 600 мм»
+// и «толщина столешницы 32 мм» не задают сечение боковины.
+export function carcassInstruction(instruction: string, form?: number) {
+  const ambiguous = () => new WebError(422, 'Какую единую толщину плит корпуса в миллиметрах нужно задать? Уточните замер в тексте и форме.');
+  const subject = /(?:толщин[ауые]\s+(?:(?:плиты?|стен(?:ок|ки)|боковины?|лдсп|мдф|дсп)\s+)?корпуса|корпус(?:а)?\s+(?:толщин(?:ой|а|у)|из\s+(?:лдсп|дсп|мдф)|(?:лдсп|дсп|мдф))|(?:^|[,;.!?\n]\s*|\sи\s+)корпус(?=\s*[:=—-]?\s*\d))/giu;
+  const dimensions = /^\s*[:=—-]?\s*\d+(?:[.,]\d+)?(?:\s*(?:мм?|см|mm?|cm))?\s*(?:[xх×*]|на)\s*\d/iu;
+  const amount = /^\s*(?:,?\s*толщин(?:ой|а|у)\s*)?(?:(?:на|до|равна|сделай|[:=—])\s*)?(\d+(?:[.,]\d+)?)/iu;
+  const alternative = /^\s*[,;]?\s*(?:или|либо)\s*(?:\p{L}+\s+){0,3}\d|^\s*[\/–—-]\s*\d/iu;
+  let thicknessMm: number | undefined;
+  let rest = '';
+  let start = 0;
+  for (const match of instruction.matchAll(subject)) {
+    const tail = instruction.slice(match.index + match[0].length);
+    const short = /корпус$/iu.test(match[0]);
+    if (short && dimensions.test(tail)) continue;
+    const measure = amount.exec(tail);
+    if (!measure) {
+      if (/\d/u.test(tail.split(/[,;.!?\n]/u)[0])) throw ambiguous();
+      continue;
+    }
+    // Сначала берём всё число. Ошибка в обозначении единицы не должна
+    // превращать дробную часть замера в отдельную команду.
+    const suffix = tail.slice(measure[0].length);
+    const unit = /^\s*(мм|см|mm|cm)(?![\p{L}\d])/iu.exec(suffix);
+    if (!unit && /^(?:[\p{L}\d]|[.,]\d|\s+(?:мкм|м|m|дм|дюйм\p{L}*)(?!\p{L}))/iu.test(suffix)) throw ambiguous();
+    const after = suffix.slice(unit?.[0].length ?? 0);
+    const before = instruction.slice(start, match.index);
+    if (short && /^\s*(?:(?:по|в)\s+)?(?:ширин|высот|глубин)/iu.test(after)) continue;
+    const [whole, fraction = ''] = measure[1].split(/[.,]/u);
+    const cm = unit && /^(?:см|cm)$/iu.test(unit[1]);
+    const integer = (whole + (cm ? fraction[0] ?? '0' : '')).replace(/^0+/u, '') || '0';
+    const tailDigits = fraction.slice(cm ? 1 : 0).replace(/0+$/u, '');
+    const exact = tailDigits ? integer + '.' + tailDigits : integer;
+    const mm = Number(exact);
+    if (!Number.isFinite(mm) || mm <= 0 || mm > 1_000_000 || (form !== undefined && form !== mm)
+        || decimal(mm) !== exact || (thicknessMm !== undefined && thicknessMm !== mm)
+        || /(?:^|\s)не\s+(?:\p{L}+\s+)?$/iu.test(before)
+        || alternative.test(after) || /^\s*(?:и|[,.])\s*\d+(?:[.,]\d+)?\s*(?:мм|см|mm|cm|$)/iu.test(after)) throw ambiguous();
+    thicknessMm = mm;
+    rest += before.replace(/(?:^|\s)(?:(?:измени|поменяй|сделай|задай|установи)\s+)?(?:только\s+)?$/iu, '');
+    start = instruction.length - after.length;
+  }
+  if (thicknessMm === undefined) return { instruction };
+  const remaining = (rest + instruction.slice(start)).trim().replace(/^(?:[,;.!]\s*|и\s+)+|(?:\s+и|[,;.!])+$/giu, '').trim();
+  return { instruction: remaining, thicknessMm };
+}
+
 export function checkRequirementText(instruction: string, values?: ApprovalRequirements, previous?: ApprovalScene, compactDraft = false) {
+  carcassInstruction(instruction, values?.carcassThicknessMm);
   if (!values) return;
   const text = measurementText(instruction, previous?.name);
   if (axes.some(key => values[key] !== undefined) && /(?:ширин|высот|глубин|размер|габарит)[^.;!?\n]*\d\s*(?:мм|см|м)?\s+(?:или|либо)\s+\d/iu.test(text))

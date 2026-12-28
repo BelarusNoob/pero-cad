@@ -1,13 +1,13 @@
 ﻿import { isDeepStrictEqual as same } from 'node:util';
 import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
-import { compile, overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
-import { readRecipeSpec, type MeasuredSpec } from './approval3d-ai-recipe.js';
+import { compile, overallSize, type ApprovalScene, type CarcassMember } from '../../../../scripts/approval3d/geometry.mjs';
+import { readRecipeSpec, type MeasuredSpec, type Recipe } from './approval3d-ai-recipe.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
 import { assertControlDimensionsPreserved } from '../../../../scripts/approval3d/geometry-controls.mjs';
 import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { compactRecipe, compactSpec, isHandleBody } from './approval3d-ai-compact.js';
 import { applyDeskMeasurements, frontPlane } from './approval3d-ai-depth.js';
-import { exactDimensions } from './approval3d-ai-revision.js';
+import { exactDimensions, resizeCabinets, resizeInput } from './approval3d-ai-revision.js';
 import { drawerScope, namedTint, protectedFinish, withFrame } from './approval3d-ai-tint.js';
 import { finishGroup, finishTargets, recolorOnly, singleTint } from './approval3d-ai-edit.js';
 import { changeCabinet, changeRecipe, structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
@@ -172,12 +172,12 @@ function checkScene(expected: ApprovalScene, next: ApprovalScene, finish?: Finis
 
 // Старый рецепт мог не соответствовать открытой редакции. Проверяем обратную сборку
 // с её замерами, уже выбранными материалами и индивидуальными правками деталей.
-export function checkRecipe(current: Current, recipe: unknown, measurements?: Measures) {
+export function checkRecipe(current: Current, recipe: unknown, measurements?: Measures, members?: CarcassMember[]) {
   try {
     checkImportLimits(recipe);
     const rebuilt: MeasuredSpec = measurements
       ? compactSpec(recipe, '', measurements.sizes, measurements.overallDepth, measurements.frontDepth)
-      : readRecipeSpec(recipe);
+      : readRecipeSpec(recipe, members);
     const restored = compile({ ...rebuilt, materials: current.spec.materials, overrides: current.spec.overrides });
     assertControlDimensionsPreserved(current.scene, restored);
     assertControlDimensionsPreserved(restored, current.scene);
@@ -209,7 +209,8 @@ export function resizeReference(current: Current, recipe: unknown, instruction: 
 }
 
 export function checkRevision(current: Current, next: ApprovalScene, instruction: string, measurements: Measures,
-  finish?: Finish, recalculated?: ApprovalSpec) {
+  finish?: Finish, recalculated?: ApprovalSpec,
+  carcass?: { fields: Measures['sizes'] & { carcassThicknessMm: number }; recipe?: Recipe }) {
   const edit = !finish && structuralEdit(instruction, current.scene);
   const { sizes, overallDepth, frontDepth, hasMeasurement } = measurements;
   const { spec, scene } = current;
@@ -218,10 +219,20 @@ export function checkRevision(current: Current, next: ApprovalScene, instruction
     || (!depthChanged && next.size[2] !== (sizes.depth ?? scene.size[2])))
     throw new RevisionMismatch('Изменились незапрошенные габариты. Уточните итоговые размеры изделия.');
   const resize = !same(scene.size, next.size);
-  if (!resize && !edit) return checkScene(scene, next, finish);
+  if (!resize && !edit && !carcass) return checkScene(scene, next, finish);
   if (resize && !hasMeasurement) throw new RevisionMismatch();
   let expected: ApprovalScene;
   try {
+    // Только для локального пересчёта по проверенной базе. Кандидат и его
+    // рецепт не участвуют в получении эталона даже при прежних габаритах.
+    if (carcass) {
+      checkControlRevision(scene, next);
+      const { fields, recipe } = carcass;
+      const reference = recipe
+        ? readRecipeSpec(resizeInput(recipe, current, fields, measurements))
+        : resizeCabinets(spec, fields.carcassThicknessMm, scene, fields);
+      return checkScene(compile({ ...reference, materials: spec.materials, overrides: spec.overrides }), next);
+    }
     // Только полноразмерный корпус имеет однозначную зависимость от габаритов изделия.
     // Отдельные детали и движения произвольной старой сборки не растягиваем по догадке.
     if (resize && !recalculated && (spec.cabinets?.length !== 1 || spec.parts?.length)) throw new RevisionMismatch();

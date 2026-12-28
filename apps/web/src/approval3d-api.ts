@@ -8,13 +8,14 @@ type PhotoMeasurements = {
   width?: number; depth?: number; height?: number;
   drawers?: number; doors?: number; drawerDirection?: 'front' | 'left' | 'right';
 };
-export type PhotoRequirements = PhotoMeasurements & ApprovalLayout;
+export type PhotoRequirements = PhotoMeasurements & ApprovalLayout & { carcassThicknessMm?: number };
 export type PhotoModel = PhotoProject & {
   revisions: PhotoRevision[];
   revision: PhotoRevision & {
     scene: ApprovalScene;
     canResize?: true;
     requirements?: PhotoRequirements;
+    carcass?: { thicknessMm: number; panelCount: number };
     layout?: ApprovalLayout;
     actual?: Required<Omit<PhotoMeasurements, 'drawerDirection'>> & {
       drawerDirection?: PhotoMeasurements['drawerDirection'] | 'mixed';

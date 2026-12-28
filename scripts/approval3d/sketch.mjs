@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { link, lstat, open, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, sep } from 'node:path'
-import { checkSavedControls, localPath } from './cli-files.mjs'
+import { checkSavedControls, localPath, savedRecipePath } from './cli-files.mjs'
 
 class SketchError extends Error {}
 const invalidPath = 'Укажите локальный путь без ссылок и потоков.'
@@ -79,7 +79,10 @@ async function publish({directory, name, folder}, bytes, inputs) {
     await file.writeFile(bytes)
     await file.sync()
     for (const [path, before] of inputs) {
-      if (!sameInput(before, await stat(await local(path)))) throw new SketchError(changed)
+      if (before === undefined) {
+        // Если при чтении рецепта не было, его появление тоже меняет исходную редакцию.
+        if (await stat(path).catch(error => { if (error.code !== 'ENOENT') throw error })) throw new SketchError(changed)
+      } else if (!sameInput(before, await stat(await local(path)))) throw new SketchError(changed)
     }
     await checkDirectory()
     const before = await file.stat({bigint: true})
@@ -108,11 +111,13 @@ async function main(args) {
   const spec = await readJson(join(directory, 'spec.json'), 2 * 1024 * 1024, inputs)
   const scene = await readJson(join(directory, 'scene.json'), 4 * 1024 * 1024, inputs)
   if (metadata.name !== scene?.name) throw new SketchError('Сцена и metadata.json относятся к разным редакциям.')
-  if (metadata.controlDimensionsSha256 !== undefined || scene.controlDimensions !== undefined) {
-    const recipe = metadata.recipeSha256 ? await readJson(join(directory, 'recipe.json'), 2 * 1024 * 1024, inputs) : undefined
-    try { checkSavedControls(metadata, scene, recipe) }
-    catch { throw new SketchError('Сверьте контрольные размеры в файлах исходной редакции.') }
-  }
+  const recipeFile = await savedRecipePath(directory, metadata).catch(() => {
+    throw new SketchError('Сверьте файл рецепта и его отпечаток в metadata.json.')
+  })
+  const recipe = recipeFile ? await readJson(recipeFile, 2 * 1024 * 1024, inputs) : undefined
+  if (!recipeFile) inputs.set(join(directory, 'recipe.json'), undefined)
+  try { checkSavedControls(metadata, scene, recipe) }
+  catch { throw new SketchError('Сверьте рецепт и контрольные размеры в файлах исходной редакции.') }
   const requirements = measurements === undefined ? undefined : await readJson(measurements, 64 * 1024, inputs)
   let executable = process.env.BAZIS_B3D_EXPORTER || 'pero-b3d-export'
   if (executable !== 'pero-b3d-export') {
@@ -124,7 +129,7 @@ async function main(args) {
   const {exportApprovalSketch} = await import('../../apps/api/src/web/approval3d-sketch.ts')
   const {b3dExport} = await import('../../apps/api/src/web/export.ts')
   const {WebError} = await import('../../apps/api/src/web/types.ts')
-  const {bytes, report} = await exportApprovalSketch({spec, scene, requirements}, b3dExport(executable))
+  const {bytes, report} = await exportApprovalSketch({spec, scene, recipe, requirements}, b3dExport(executable))
     .catch(error => {
       if (error instanceof WebError) throw new SketchError(error.message)
       throw new SketchError('Не удалось проверить эскиз. Проверьте редакцию и экспортёр B3D.')

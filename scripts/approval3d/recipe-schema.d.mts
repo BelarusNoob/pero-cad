@@ -6,4 +6,7 @@ interface ResolvedColumn {
   ornament?: 'diamond' | 'none';
 }
 
-export function parseRecipe(value: unknown): { bands: Array<{ columns: ResolvedColumn[] }> };
+export function parseRecipe(value: unknown): {
+  carcassThicknessMm?: number;
+  bands: Array<{ columns: ResolvedColumn[] }>;
+};

@@ -14,11 +14,12 @@ import { WebError } from './types.js';
 import { analogs } from './approval3d-ai-analogs.js';
 import { compactInstructions, compactRecipe, compactSpec, checkFeatures, checkSupportedShape, requestedKind, UnclearLayout } from './approval3d-ai-compact.js';
 import { correctionFor, normalizeObservation } from './approval3d-ai-correction.js';
-import { applyDeskMeasurements, compactDepths, explicitOverallDepth, frontPlane, measurementText } from './approval3d-ai-depth.js';
+import { applyDeskMeasurements, checkedDepths, compactDepths, explicitOverallDepth, formatMm, measurementText } from './approval3d-ai-depth.js';
 import { changeMaterials, checkResizeMotions, exactTint, finishInstructions } from './approval3d-ai-edit.js';
 import { reconcileApprovalLayout } from './approval3d-ai-layout.js';
 import { checkImportLimits, checkSceneLimits, maxSpecBytes } from './approval3d-ai-limits.js';
-import { exactDimensions, exactTopTint, reviseRecipe, resizeInput } from './approval3d-ai-revision.js';
+import { exactDimensions, exactTopTint, reviseRecipe, resizeCabinets, resizeInput } from './approval3d-ai-revision.js';
+import { assembleCarcass, recipeThickness } from './approval3d-carcass.js';
 import { readRecipeSpec, recordRecipeMeasurements, type MeasuredSpec as WebApprovalSpec, type Recipe } from './approval3d-ai-recipe.js';
 import {
   checkControlRevision, checkMeasurementText, checkRecipe, checkRevision, checkTintPalette, drawerTint, finishScope,
@@ -26,7 +27,7 @@ import {
 } from './approval3d-ai-preserve.js';
 import { structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
 import {
-  applyRequirements, assertRequirements, checkModelMotions, parseRequirements, requirementPrompt, LayoutMismatch, RequirementMismatch, type ApprovalRequirements,
+  applyRequirements, assertRequirements, carcassInstruction, checkModelMotions, parseRequirements, requirementPrompt, LayoutMismatch, RequirementMismatch, type ApprovalRequirements,
 } from './approval3d-requirements.js';
 
 type Request = {
@@ -43,8 +44,6 @@ type Request = {
   compact?: boolean;
 };
 
-const formatMm = (value: number) => String(Math.round(value * 100) / 100).replace('.', ',') + ' мм';
-
 const plurals = new Intl.PluralRules('ru');
 function countLabel(count: number, one: string, few: string, many: string) {
   const form = plurals.select(count);
@@ -54,7 +53,9 @@ function countLabel(count: number, one: string, few: string, many: string) {
 export function checkApproval(input: unknown, onWarnings?: (warnings: readonly string[]) => void) {
   checkImportLimits(input);
   try {
-    const { confirmedBodyDepth, confirmedOverallDepth, confirmedFrontDepth, ...data } = input as Record<string, unknown>;
+    const data = input as Record<string, unknown>;
+    if (['carcass', 'carcassMembers', 'members', 'carcassThicknessMm'].some(key => Object.hasOwn(data, key)))
+      throw new WebError(422, 'Уберите служебные поля корпуса из spec.json. Задайте толщину в каждом корпусе через cabinets.');
     const spec: WebApprovalSpec = parseSpec(data);
     const scene = compile(spec);
     checkSceneLimits(scene);
@@ -62,23 +63,7 @@ export function checkApproval(input: unknown, onWarnings?: (warnings: readonly s
     if (!report.ok) throw new Error(report.errors.slice(0, 3).join('\n'));
     onWarnings?.(report.warnings);
     const body = report.bodySize![2], overall = report.overallSize![2];
-    if (confirmedBodyDepth !== undefined) {
-      if (typeof confirmedBodyDepth !== 'number' || Math.abs(confirmedBodyDepth - body) > 0.01
-          || scene.dimensionSources.depth !== 'confirmed' || Math.abs(scene.size[2] - body) > 0.01)
-        throw new Error('Глубина без ручек расходится с замером. Уточните размер с учётом свеса.');
-      spec.confirmedBodyDepth = confirmedBodyDepth;
-    }
-    if (confirmedFrontDepth !== undefined) {
-      if (typeof confirmedFrontDepth !== 'number' || Math.abs(confirmedFrontDepth - frontPlane(scene)) > 0.01)
-        throw new Error('Глубина до фасада расходится с замером. Уточните плоскость измерения.');
-      spec.confirmedFrontDepth = confirmedFrontDepth;
-    }
-    if (confirmedOverallDepth !== undefined) {
-      if (typeof confirmedOverallDepth !== 'number' || Math.abs(confirmedOverallDepth - overall) > 0.01
-          || Math.abs(scene.size[2] - body) > 0.01)
-        throw new Error('Габарит по ручкам расходится с замером. По модели до фасадов ' + formatMm(body) + ', с ручками ' + formatMm(overall) + '.');
-      spec.confirmedOverallDepth = confirmedOverallDepth;
-    }
+    Object.assign(spec, checkedDepths(data, scene, body, overall));
     const labels = sizeLabels(scene);
     const draft = labels.some(label => label.assumed);
     const dimensions = [0, 2, 1].map(i => labels[i].value).join(' × ') + ' мм (Ш × Г × В).';
@@ -185,7 +170,9 @@ function annotate(spec: WebApprovalSpec, { sizes, overallDepth, frontDepth }: Re
 
 // Файл может не содержать пометок замеров из чата. Переносим их только после сверки с новой геометрией.
 export function checkFileRequirements(next: ReturnType<typeof checkApproval>, requirements?: ApprovalRequirements,
-  measurements?: ReturnType<typeof measuredSizes>) {
+  measurements?: ReturnType<typeof measuredSizes>, recipe?: unknown) {
+  if (requirements?.carcassThicknessMm !== undefined || recipeThickness(recipe) !== undefined)
+    assembleCarcass({ ...next, recipe }, requirements?.carcassThicknessMm);
   if (!requirements && !measurements) return next;
   const sizes: ReturnType<typeof userEnvelope> = measurements?.sizes ?? { width: requirements?.width, height: requirements?.height };
   const frontDepth = measurements?.frontDepth;
@@ -218,13 +205,18 @@ function revisionStructure(instruction: string, scene: ApprovalScene) {
 }
 
 export function checkImportedRevision(previous: unknown, next: ReturnType<typeof checkApproval>, instruction: string,
-  requirements?: ApprovalRequirements, changedRequirements?: ApprovalRequirements, mode: 'import' | 'verify' = 'import') {
+  requirements?: ApprovalRequirements, changedRequirements?: ApprovalRequirements, mode: 'import' | 'verify' = 'import', recipe?: unknown) {
+  const commandText = carcassInstruction(instruction, requirements?.carcassThicknessMm);
+  if (commandText.thicknessMm !== undefined) {
+    instruction = commandText.instruction;
+    requirements = { ...requirements, carcassThicknessMm: commandText.thicknessMm };
+  }
   const current = previous === undefined ? undefined : checkApproval(previous);
   const text = measurementText(instruction, current?.spec.name ?? next.spec.name);
   checkMeasurementText(text, current?.scene ?? next.scene);
   const measurements = applyRequirements(measuredSizes(text, current?.spec), requirements, changedRequirements,
     current?.scene, false, text);
-  let updated = checkFileRequirements(next, requirements, measurements);
+  let updated = checkFileRequirements(next, requirements, measurements, recipe);
   checkModelMotions(instruction, updated.scene, current?.scene);
   if (!current) return updated;
   checkControlRevision(current.scene, updated.scene);
@@ -336,6 +328,15 @@ function cancellation(signal: AbortSignal, deadline: number) {
 
 // Провайдер может не отреагировать на отмену чтения потока. Независимо закрываем ожидание самого запроса.
 export async function generateApproval(request: Request) {
+  const command = carcassInstruction(request.instruction, request.requirements?.carcassThicknessMm);
+  const requested = command.thicknessMm ?? request.requirements?.carcassThicknessMm ?? recipeThickness(request.recipe);
+  if (requested !== undefined) {
+    request = {
+      ...request, instruction: command.instruction,
+      requirements: { ...request.requirements, carcassThicknessMm: requested },
+      ...(command.thicknessMm !== undefined && { changedRequirements: { ...request.changedRequirements, carcassThicknessMm: requested } }),
+    };
+  }
   const duration = 300_000;
   const deadline = Date.now() + duration;
   const timer = new AbortController();
@@ -350,6 +351,7 @@ export async function generateApproval(request: Request) {
   try {
     const model = await Promise.race([runApproval({ ...request, signal }, deadline), stopped]);
     assertRequirements(model.scene, request.requirements);
+    if (requested !== undefined || recipeThickness(model.recipe) !== undefined) assembleCarcass(model, requested);
     return model;
   } finally {
     clearTimeout(handle);
@@ -380,8 +382,10 @@ export function importApprovalRecipe(value: unknown, instruction = '', requireme
     assertRequirements(base.scene, { width, height, depth: overall }, {
       sizes: { depth: depthToBody ? depth : undefined }, frontDepth: plane, overallDepth: overall, hasMeasurement: false,
     });
-    const model = checkImportedRevision(undefined, base, instruction, requirements, requirements);
-    return withRecipe(model, recipe);
+    const model = withRecipe(checkImportedRevision(undefined, base, instruction, requirements, requirements, 'import', recipe), recipe);
+    if (requirements?.carcassThicknessMm !== undefined || recipeThickness(recipe) !== undefined)
+      assembleCarcass(model, requirements?.carcassThicknessMm);
+    return model;
   } catch (error) {
     if (error instanceof WebError) throw error;
     throw new WebError(422, 'Проверьте рецепт изделия. ' + (error instanceof Error ? error.message.slice(0, 300) : ''));
@@ -406,37 +410,69 @@ export function resizeApprovalRecipe(previous: unknown, recipe: unknown, require
   return resizeFromRecipe(checkBasis(previous, recipe), recipe, requirements);
 }
 
+function changedDimensions(current: ReturnType<typeof checkApproval>, fields: ApprovalRequirements) {
+  const patch = { ...fields };
+  const actual = overallSize(current.scene);
+  for (const [i, key] of axes.entries()) {
+    if (patch[key] === actual[i]) delete patch[key];
+  }
+  return patch;
+}
+
+function resizeFull(current: ReturnType<typeof checkApproval>, fields: ApprovalRequirements, carcassThicknessMm: number) {
+  const changes = changedDimensions(current, fields);
+  const measured = applyRequirements(measuredSizes('', current.spec, true), fields, changes, current.scene, true, '');
+  const spec = resizeCabinets(current.spec, carcassThicknessMm, current.scene, changes);
+  const next = checkFileRequirements(checkApproval({ ...spec, confirmedOverallDepth: measured.overallDepth }), fields, measured);
+  checkRevision(current, next.scene, '', measured, undefined, undefined, { fields: { ...changes, carcassThicknessMm } });
+  next.answer = 'Толщина плит пересчитана локально по сохранённой схеме корпуса.\n' + next.answer;
+  return next;
+}
+
 function resizeFromRecipe(current: ReturnType<typeof checkApproval>, value: unknown, requirements: ApprovalRequirements, announce = true) {
   const fields = parseRequirements(requirements);
-  if (!fields || !axes.some(key => fields[key] !== undefined))
-    throw new WebError(422, 'Укажите ширину, высоту или полную глубину с ручками.');
+  if (!fields || (fields.carcassThicknessMm === undefined && !axes.some(key => fields[key] !== undefined)))
+    throw new WebError(422, 'Укажите ширину, высоту, полную глубину с ручками или толщину корпуса.');
   checkRecipe(current, value);
   const input = value as Recipe;
+  const { carcassThicknessMm } = fields;
+  const changes = carcassThicknessMm === undefined ? fields : changedDimensions(current, fields);
   const prior = measuredSizes('', current.spec, true);
-  const measurements = applyRequirements(prior, fields, fields, current.scene, true, '');
-  const recipe = resizeInput(input, current, fields, measurements);
+  const measurements = applyRequirements(prior, fields, changes, current.scene, true, '');
+  const recipe = resizeInput(input, current, changes, measurements);
   const { sizes, overallDepth, frontDepth } = measurements;
   let spec: WebApprovalSpec;
   try {
     spec = recipeSpec(recipe);
   } catch {
+    if (carcassThicknessMm !== undefined)
+      throw new WebError(422, 'Уточните толщину плит корпуса, размеры проёмов и опор. Сохранить конструкцию при заданных размерах не удалось.');
     throw new WebError(422, 'Не удалось сохранить конструкцию. Проверьте габариты изделия, глубину до фасадов и размеры опор.');
   }
   spec.materials = current.spec.materials;
   if (current.spec.overrides) spec.overrides = current.spec.overrides;
+  if (recipe.carcassThicknessMm !== undefined && !isDeepStrictEqual(spec.view, current.scene.view)) {
+    if (current.scene.view) recipe.view = current.scene.view;
+    else delete spec.view;
+  }
   if ('view' in current.spec) Object.assign(spec, { view: current.spec.view });
   if (overallDepth !== undefined) spec.confirmedOverallDepth = overallDepth;
   if (frontDepth !== undefined) spec.confirmedFrontDepth = frontDepth;
   spec.dimensionSources = {
     ...recipe.dimensionSources,
+    ...(fields.width !== undefined && { width: 'confirmed' }),
+    ...(fields.height !== undefined && { height: 'confirmed' }),
     depth: sizes.depth !== undefined ? 'confirmed'
       : overallDepth !== undefined || frontDepth !== undefined ? 'calculated' : current.scene.dimensionSources.depth,
   };
   const next = checkApproval(spec);
   assertRequirements(next.scene, fields, measurements);
-  checkRevision(current, next.scene, '', measurements, undefined, spec);
+  checkRevision(current, next.scene, '', measurements, undefined, spec, carcassThicknessMm === undefined
+    ? undefined : { recipe: input, fields: { ...changes, carcassThicknessMm } });
   if (announce) next.answer = 'Размеры пересчитаны локально по сохранённому рецепту.\n' + next.answer;
-  return withRecipe(next, recipe);
+  const model = withRecipe(next, recipe);
+  if (carcassThicknessMm !== undefined || recipe.carcassThicknessMm !== undefined) assembleCarcass(model, carcassThicknessMm);
+  return model;
 }
 
 async function runApproval({
@@ -460,19 +496,33 @@ async function runApproval({
   };
   const current = previous == null ? undefined : checkBasis(previous, recipe);
   const prior = current?.spec;
+  const requested = requirements?.carcassThicknessMm;
+  let changeThickness = false;
+  if (current && requested !== undefined) {
+    const before = assembleCarcass({ ...current, recipe });
+    changeThickness = before?.thicknessMm !== requested;
+    if (changeThickness && (changedRequirements?.carcassThicknessMm !== requested || hasNewImages))
+      throw new WebError(422, 'Подтвердите новую толщину корпуса отдельно в параметрах выбранной редакции без нового фото.');
+  }
   if (current && recipe != null && (prior?.controlDimensions || hasControlDimensions(recipe))) checkRecipe(current, recipe);
-  if (current && recipe && !hasNewImages) {
+  if (current && (recipe || requested !== undefined) && !hasNewImages) {
     const text = exactDimensions(instruction, current.scene);
     if (text) {
       const actual = overallSize(current.scene);
       const only = /только/iu.test(instruction);
+      if (only && changeThickness)
+        throw new WebError(422, 'В тексте указан только один габарит. Уточните, нужно ли менять толщину корпуса.');
       if (axes.some((axis, i) => requirements?.[axis] !== undefined && (text[axis] !== undefined
         ? requirements[axis] !== text[axis] : only && Math.abs(requirements[axis] - actual[i]) > 0.001)))
         throw new WebError(422, 'Замеры в тексте и параметрах расходятся.');
-      return resizeFromRecipe(current, recipe, { ...requirements, ...text }, !!requirements || Object.keys(text).length > 1);
     }
-    if (!instruction && requirements && axes.some(key => requirements[key] !== undefined))
-      return resizeFromRecipe(current, recipe, requirements);
+    if (text || (!instruction && requirements && (requested !== undefined || axes.some(key => requirements[key] !== undefined)))) {
+      const fields = { ...requirements, ...text };
+      if (!recipe && requested !== undefined) return resizeFull(current, fields, requested);
+      return resizeFromRecipe(current, recipe, fields, !!requirements || Object.keys(text ?? {}).length > 1);
+    }
+    if (changeThickness)
+      throw new WebError(422, 'Измените толщину корпуса отдельно от других правок. Вместе с ней можно указать новые габариты.');
   }
   const fast = compactMode ?? (process.env.PERO_APPROVAL3D_COMPACT === '1');
   const compact = fast && !current && images.length > 0;
@@ -570,7 +620,13 @@ async function runApproval({
           throw new Error('В ответе есть лишние поля. Верни только запрошенное описание изделия.');
         if (compact) {
           observation = attempt === 2 && correction ? correction.apply(value) : normalizeObservation(value);
+          if (observation && typeof observation === 'object' && !Array.isArray(observation)) {
+            const { carcassThicknessMm: _guess, ...observed } = observation as Record<string, unknown>;
+            observation = requested === undefined ? observed : { ...observed, carcassThicknessMm: requested };
+          }
           const measured = applyDeskMeasurements(observation, instruction);
+          if (requested !== undefined && (measured as Recipe)?.desk?.pedestal === 'none')
+            throw new RequirementMismatch(422, 'Для проверки толщины корпуса нужна тумба. Уточните состав стола или оставьте поле толщины пустым.');
           const build = (candidate: unknown) => compactSpec(candidate, instruction, sizes, overallDepth, frontDepth);
           const layout = reconcileApprovalLayout(measured, requirements, build);
           const parsed = build(layout);
@@ -582,7 +638,10 @@ async function runApproval({
         }
         if (value && typeof value === 'object' && message.content.length < 64_000) candidate = JSON.stringify(value);
         if (!targets && value && typeof value === 'object' && 'spec' in value && Object.keys(value).length === 1) {
-          const parsed = parseSpec(value.spec);
+          const expected = structure?.kind === 'pedestal' ? local : reference;
+          let parsed = parseSpec(value.spec);
+          if (requested !== undefined && !current)
+            parsed = resizeCabinets(parsed, requested);
           if (prior?.controlDimensions) parsed.controlDimensions = prior.controlDimensions;
           if (current) checkMeasurementText(measurementText(instruction, prior?.name), current.scene);
           if (requirements) assertRequirements(compile(parsed), requirements, measurements);
@@ -591,9 +650,8 @@ async function runApproval({
           if (current && hasMeasurement) checkResizeMotions(current.scene, next.scene, instruction);
           if (current && fast && !targets)
             checkFeatures(next.scene, instruction.replace(/без (?:замены|изменения|перестройки|переделки|удаления) /giu, ''), current.scene);
-          const expected = structure?.kind === 'pedestal' ? local : reference;
           if (current) checkRevision(current, next.scene, instruction, measurements, scope, expected?.spec);
-          result = withRecipe(next, expected?.recipe);
+          result = withRecipe(next, expected?.recipe ?? (requested !== undefined ? recipe : undefined));
         } else if (current && hasMeasurement) throw new Error('Для проверки нового габарита нужен полный spec. Пересчитай все зависимые детали.');
         else if (current) {
           result = finish(current, value);
@@ -605,7 +663,8 @@ async function runApproval({
         result = undefined;
         failure = { reason: error instanceof Error && !(error instanceof SyntaxError)
           ? error.message.slice(0, 500) : 'Ожидается один корректный объект JSON.' };
-        if (error instanceof RevisionMismatch || error instanceof RequirementMismatch || error instanceof UnclearLayout)
+        if (error instanceof RevisionMismatch || error instanceof RequirementMismatch || error instanceof UnclearLayout
+            || (requested !== undefined && error instanceof WebError && error.statusCode === 422))
           failure.mismatch = error;
         // Диагностика замера может содержать личную подпись и точки привязки сотрудника.
         if (prior?.controlDimensions && error instanceof WebError) {

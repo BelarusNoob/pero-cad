@@ -72,7 +72,7 @@ function fill(ctx, cell) {
   const clear = (top - bottom - n * t) / (n + 1)
   if (right <= left || clear <= 0) throw new Error('Недостаточно места в проёме ' + id)
   for (let i = 1; i <= n; i++) {
-    add(id + '.shelf' + i, 'Полка', [left, bottom + i * (clear + t) - t, back],
+    ctx.panel('shelf', 1, id + '.shelf' + i, 'Полка', [left, bottom + i * (clear + t) - t, back],
       [right - left, t, depth - (c.shelfInset ?? 20)], inside, 'x')
   }
   if (row.kind === 'open') return
@@ -107,7 +107,7 @@ function fill(ctx, cell) {
   })
 }
 
-function cabinet(scene, c) {
+function cabinet(scene, c, members) {
   const [w, h, d] = c.size ?? scene.size
   const {id, origin = [0, 0, 0], thickness: t = 18, back = 4, body = 'oak',
     inside = body, plinth = 0, frontThickness: ft = 18, gap = 3} = c
@@ -118,9 +118,19 @@ function cabinet(scene, c) {
   const add = (key, name, min, size, material, grain, props = {}) => {
     if (scene.parts.length >= maxParts) throw new Error('В одной модели допускается до ' + maxParts + ' деталей')
     const center = at(min).map((v, i) => v + size[i] / 2)
-    scene.parts.push({id: key, name, center, size, material, grain, ...props})
+    const part = {id: key, name, center, size, material, grain, ...props}
+    scene.parts.push(part)
+    return part
   }
-  const ctx = {at, add, scene, c, t, inside, depth, back, gap, faceZ, ft}
+  // Локальная ось толщины хранится отдельно от сцены и сохраняется при повороте тумбы.
+  const panel = (role, axis, partId, ...args) => {
+    const part = add(partId, ...args)
+    const mid = part.center[axis]
+    // Если две грани слились при вычислении координат, показать толщину невозможно.
+    if (part.size[axis] !== t || mid - t / 2 >= mid + t / 2) throw new Error('Проверьте толщину корпуса у ' + partId)
+    members?.push({cabinetId: id, partId, role, axis})
+  }
+  const ctx = {at, add, panel, scene, c, t, inside, depth, back, gap, faceZ, ft}
   const wallH = h - plinth
 
   if (plinth) {
@@ -133,10 +143,10 @@ function cabinet(scene, c) {
     add(id + '.plinth.right', 'Правая планка цоколя', [w - t, 0, back + t], [...side], material, 'z')
   }
   if (back) add(id + '.back', 'Задняя стенка', [0, plinth, 0], [w, wallH, back], inside, 'y')
-  add(id + '.left', 'Левая боковина', [0, plinth, back], [t, wallH, depth], body, 'y')
-  add(id + '.right', 'Правая боковина', [w - t, plinth, back], [t, wallH, depth], body, 'y')
-  add(id + '.base', 'Дно корпуса', [t, plinth, back], [w - 2 * t, t, depth], body, 'x')
-  add(id + '.top', 'Крышка', [t, h - t, back], [w - 2 * t, t, depth], body, 'x')
+  panel('left', 0, id + '.left', 'Левая боковина', [0, plinth, back], [t, wallH, depth], body, 'y')
+  panel('right', 0, id + '.right', 'Правая боковина', [w - t, plinth, back], [t, wallH, depth], body, 'y')
+  panel('base', 1, id + '.base', 'Дно корпуса', [t, plinth, back], [w - 2 * t, t, depth], body, 'x')
+  panel('top', 1, id + '.top', 'Крышка', [t, h - t, back], [w - 2 * t, t, depth], body, 'x')
 
   // Номинальные размеры идут до осей разделителей. Чистый проём учитывает толщину плит.
   const widths = split(c.sections, 'width', w)
@@ -146,7 +156,8 @@ function cabinet(scene, c) {
     const width = widths[i]
     const left = x + (i === 0 ? t : t / 2)
     const right = x + width - (i === widths.length - 1 ? t : t / 2)
-    if (i) add(sid + '.divider', 'Перегородка', [x - t / 2, plinth + t, back], [t, wallH - 2 * t, depth], inside, 'y')
+    if (i) panel('divider', 0, sid + '.divider', 'Перегородка',
+      [x - t / 2, plinth + t, back], [t, wallH - 2 * t, depth], inside, 'y')
     const rows = section.rows.flatMap(row => Array(row.count ?? 1).fill(row))
     const heights = split(rows, 'height', wallH)
     const divider = j => rows[j].kind !== 'drawer' || rows[j + 1].kind !== 'drawer'
@@ -155,7 +166,8 @@ function cabinet(scene, c) {
       const rid = sid + '.r' + (j + 1)
       const bottom = y + (j === 0 ? t : divider(j - 1) ? t / 2 : 0)
       const top = y + heights[j] - (j === rows.length - 1 ? t : divider(j) ? t / 2 : 0)
-      if (j && divider(j - 1)) add(rid + '.divider', 'Горизонт', [left, y - t / 2, back], [right - left, t, depth], inside, 'x')
+      if (j && divider(j - 1)) panel('horizontal', 1, rid + '.divider', 'Горизонт',
+        [left, y - t / 2, back], [right - left, t, depth], inside, 'x')
       fill(ctx, {id: rid, number: j + 1, row, x, y, w: width, h: heights[j], left, right, bottom, top})
       y += heights[j]
     })
@@ -173,14 +185,15 @@ const palette = {
   stone: {color: '#d8d2c8', texture: 'stone'}
 }
 
-export function compile(input) {
+export function compile(input, carcass) {
   const spec = parseSpec(input)
+  const members = Array.isArray(carcass) ? [] : undefined
   const {name, size, assumptions = [], questions = [], motions = [], materials, overrides = {}} = spec
   const dimensionSources = {width: 'assumed', height: 'assumed', depth: 'assumed', ...spec.dimensionSources}
   const scene = {name, size, dimensionSources, assumptions, questions, parts: [], motions: [...motions], materials: {...palette, ...materials}}
   if (spec.view) scene.view = spec.view
   if (spec.controlDimensions) scene.controlDimensions = spec.controlDimensions
-  for (const c of spec.cabinets ?? []) cabinet(scene, c)
+  for (const c of spec.cabinets ?? []) cabinet(scene, c, members)
   for (const {min, ...part} of spec.parts ?? []) {
     if (min) part.center = min.map((v, i) => v + part.size[i] / 2)
     scene.parts.push(part)
@@ -192,5 +205,6 @@ export function compile(input) {
   for (const key of Object.keys(overrides)) if (!ids.has(key)) throw new Error('Не найдена деталь ' + key)
   const errors = sceneErrors(scene)
   if (errors.length) throw new Error(errors.join('\n'))
+  if (members) carcass.push(...members)
   return structuredClone(scene)
 }

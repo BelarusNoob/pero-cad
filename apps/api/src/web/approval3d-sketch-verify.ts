@@ -1,15 +1,17 @@
 import { createHash } from 'node:crypto';
+import { Euler, Vector3 } from 'three';
 import { readApproval } from '../../../../packages/web-model/src/approval-b3d-model.js';
 import { rectangle, transformPath } from '../../../../packages/web-model/src/contours.js';
-import { geometryBounds, identity } from '../../../../packages/web-model/src/frames.js';
+import { framePoint, geometryBounds, identity } from '../../../../packages/web-model/src/frames.js';
 import {
   nativeChild, nativeContour, nativeFrame, nativeProperties, nativeValue, readNativeApprovalModel, type NativeNode,
 } from '../../../../packages/web-model/src/native-artifact.js';
 import type { Frame, Scene, ScenePanel, Segment, Solid } from '../../../../packages/web-model/src/spec.js';
 import { verifyB3dParts } from '../../../../packages/web-model/src/verify-b3d.js';
-import { overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { overallSize, type ApprovalScene, type CarcassMember } from '../../../../scripts/approval3d/geometry.mjs';
 import { measureControlDimensions } from '../../../../scripts/approval3d/geometry-controls.mjs';
 import { initialView } from '../../../../scripts/approval3d/initial-view.mjs';
+import type { CarcassAssembly } from './approval3d-carcass.js';
 import { WebError } from './types.js';
 
 function ensure(valid: unknown): asserts valid {
@@ -133,7 +135,7 @@ function measure(node: NativeNode, part: ScenePanel | Solid, frame: Frame) {
   return geometryBounds({ kind: 'turned', profile }, frame);
 }
 
-export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene) {
+export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene, carcass?: CarcassAssembly) {
   // Чтение с бюджетом узлов и проверкой конца потока предшествует общей проверке.
   readNativeApprovalModel(bytes, node => checkEnvelope(node, scene, source), true);
   const { members, summary, findings, tree } = readApproval(bytes, 'measurement');
@@ -166,6 +168,9 @@ export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene)
   });
 
   const originals = new Map(source.parts.map(p => [p.id, p]));
+  const targets = new Map(carcass?.members.map(m => [m.partId, m]));
+  const plates: Array<CarcassMember & { uid: number; world: Frame; thicknessMm: number }> = [];
+  if (carcass) ensure(targets.size > 0 && targets.size === carcass.panelCount && targets.size === carcass.members.length);
   const bounds = new Map<string, ReturnType<typeof measure>>();
   ensure(originals.size === source.parts.length);
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
@@ -193,6 +198,20 @@ export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene)
     checkPose(node, part.frame);
     const actual = measure(node, part, world);
     ensure(same(actual.min, part.min) && same(actual.max, part.max));
+    const target = targets.get(original.id);
+    if (target && carcass) {
+      const thicknessMm = nativeValue(node, 'Thick');
+      ensure(panel && group === 'fixed' && nativeValue(node, 'Type') === 4002 &&
+        thicknessMm === carcass.thicknessMm && thicknessMm === original.size[target.axis]);
+      // Направление локальной Z панели читаем с учётом всех родителей.
+      // Выбор лицевой стороны меняет знак, но не ось толщины.
+      const normal = framePoint({ origin: [0, 0, 0], rotation: world.rotation }, [0, 0, 1]);
+      const expected = new Vector3().setComponent(target.axis, 1)
+        .applyEuler(new Euler(...(original.rotation ?? [0, 0, 0]), 'XYZ'));
+      ensure(same(normal, expected.toArray(), 1e-12) || same(normal, expected.negate().toArray(), 1e-12));
+      ensure(same(original.center, actual.min.map((v, j) => (v + actual.max[j]) / 2)));
+      plates.push({ ...target, uid: 101 + i, world, thicknessMm });
+    }
     bounds.set(original.id, actual);
     for (let axis = 0; axis < 3; axis++) {
       min[axis] = Math.min(min[axis], actual.min[axis]);
@@ -203,6 +222,7 @@ export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene)
       }
     }
   });
+  ensure(plates.length === targets.size);
   verifyB3dParts(bytes, scene);
   ensure(same(min, scene.bounds.min) && same(max, scene.bounds.max));
   const size = max.map((v, i) => v - min[i]);
@@ -226,5 +246,6 @@ export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene)
   // Убираем шум вычисления поворотов за пределами миллионной доли миллиметра.
   const [width, height, depth] = size.map(v => Number(v.toFixed(9)));
   return { dimensions: { width, height, depth }, bodyDepth: body[2], min, max,
+    ...(carcass && { carcass: { thicknessMm: carcass.thicknessMm, panelCount: plates.length, members: plates } }),
     ...(controlDimensions.length && { controlDimensions }) };
 }

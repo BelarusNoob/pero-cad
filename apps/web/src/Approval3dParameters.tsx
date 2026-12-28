@@ -1,11 +1,12 @@
 import { Ruler } from 'lucide-react';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { PhotoModel, PhotoRequirements } from './approval3d-api';
 import { Dialog } from './Dialog';
 
 const fields = [
   ['width', 'Ширина'], ['depth', 'Глубина с ручками'], ['height', 'Высота'],
+  ['carcassThicknessMm', 'Толщина корпуса'],
   ['drawers', 'Число ящиков'], ['doors', 'Число створок'],
 ] as const;
 const layoutFields = [
@@ -31,8 +32,23 @@ function parseSeries(key: keyof typeof groups, raw: string) {
 
 const directions = { front: 'К зрителю', left: 'Влево', right: 'Вправо' };
 const dimension = (key: string) => key !== 'drawers' && key !== 'doors';
-const format = (n: number) => String(n).replace('.', ',');
+const format = new Intl.NumberFormat('ru-RU', { useGrouping: false, maximumSignificantDigits: 21 }).format;
 const describe = (key: string, value?: number) => value == null ? 'Не задано' : format(value) + (dimension(key) ? ' мм' : '');
+
+const validThickness = (n: number) => Number.isFinite(n) && n > 0 && n <= 1_000_000;
+
+export function parseCarcassThickness(input: string, previous?: number) {
+  const raw = input.trim();
+  if (!raw) return previous == null ? undefined : `Укажите толщину или верните прежнее значение (${format(previous)} мм).`;
+  const match = /^(\d*)(?:[.,](\d+))?$/.exec(raw);
+  const n = Number(raw.replace(',', '.'));
+  if (!match || !validThickness(n)) return 'Введите толщину в миллиметрах больше нуля и не более 1 000 000.';
+  // При преобразовании в число значащие цифры не должны исчезать.
+  const whole = match[1].replace(/^0+/, '') || '0';
+  const fraction = match[2]?.replace(/0+$/, '');
+  if (format(n) !== (fraction ? `${whole},${fraction}` : whole)) return 'Не удаётся сохранить эту толщину без округления. Уточните замер.';
+  return n;
+}
 
 export function changedParameters(value: PhotoRequirements, saved?: PhotoRequirements) {
   const changes = fields.flatMap(([key, label]) => value[key] != null && value[key] !== saved?.[key]
@@ -56,8 +72,10 @@ type Props = {
   disabled: boolean;
 };
 
-function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
-  const { actual, requirements, changes, layout } = revision;
+export function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
+  const { actual, requirements, changes, layout, carcass } = revision;
+  const thickness = carcass && Number.isInteger(carcass.panelCount) && carcass.panelCount > 0 && validThickness(carcass.thicknessMm)
+    ? describe('carcassThicknessMm', carcass.thicknessMm) : 'Не определено';
   const direction = actual?.drawerDirection;
   const visibleLayout = layoutFields.filter(([key]) => key === 'openColumns'
     ? layout?.openColumns != null || requirements?.openColumns != null : layout != null);
@@ -72,19 +90,19 @@ function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
   }
   return <>
     <h3>Редакция {revision.number}</h3>
-    {actual ? <table>
+    {actual || carcass || requirements?.carcassThicknessMm != null ? <table>
       <thead><tr><th>Параметр</th><th>Задано</th><th>По модели</th></tr></thead>
       <tbody>
-        {fields.map(([key, label]) => <tr key={key}>
+        {fields.map(([key, label]) => (actual || key === 'carcassThicknessMm') && <tr key={key}>
           <th scope="row">{label}</th>
           <td>{requested(key)}</td>
-          <td>{describe(key, actual[key])}</td>
+          <td>{key === 'carcassThicknessMm' ? thickness : describe(key, actual?.[key])}</td>
         </tr>)}
-        <tr>
+        {actual && <tr>
           <th scope="row">Выдвижение</th>
           <td>{requirements?.drawerDirection ? directions[requirements.drawerDirection] : 'Не задано'}</td>
           <td>{direction === 'mixed' ? 'Разные' : direction ? directions[direction] : actual.drawers ? 'Неизвестно' : 'Нет ящиков'}</td>
-        </tr>
+        </tr>}
         {visibleLayout.map(([key, label]) => <tr key={key}>
           <th scope="row">{label}{isSeries(key) && <small>{groups[key].order}</small>}</th>
           <td>{requested(key)}</td>
@@ -108,7 +126,7 @@ function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
   </>;
 }
 
-function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disabled'> & { onClose: () => void }) {
+export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disabled'> & { onClose: () => void }) {
   const [error, setError] = useState<{ key: string; message: string }>();
   const [zeroDrawers, setZeroDrawers] = useState(value.drawers === 0);
   const [series, setSeries] = useState({ drawerRows: value.drawerRows, doorRows: value.doorRows, openColumns: value.openColumns });
@@ -128,6 +146,12 @@ function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disabled'> &
     }
     for (const [key, label] of fields) {
       const raw = String(data.get(key) ?? '').trim();
+      if (key === 'carcassThicknessMm') {
+        const thickness = parseCarcassThickness(raw, saved?.[key]);
+        if (typeof thickness === 'string') return invalid(key, thickness);
+        if (thickness != null) next[key] = thickness;
+        continue;
+      }
       if (!raw) {
         if (saved?.[key] != null) return invalid(key, `Укажите новое значение или верните прежнее (${format(saved[key])}).`);
         continue;
@@ -170,18 +194,25 @@ function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disabled'> &
   }
   return <form className="photo-parameters" onSubmit={apply} onChange={() => setError(undefined)}>
     <p>{revision?.canResize
-      ? 'Для пересчёта без ИИ измените только размеры. Нажмите «Применить», затем «Отправить» без фото и сообщения.'
+      ? 'Для пересчёта без ИИ измените габариты, толщину корпуса или оба параметра. Нажмите «Применить», затем «Отправить» без фото и сообщения.'
       : saved && Object.keys(saved).length
         ? 'Прежние значения можно изменить. Оставьте их, если правка их не касается.'
         : 'Заполните только известные параметры. Если ящиков или створок нет, укажите 0.'}</p>
-    {fields.map(([key, label]) => <label key={key}>
-      {label}{dimension(key) && ', мм'}
-      <input name={key} inputMode={dimension(key) ? 'decimal' : 'numeric'} autoFocus={key === 'width'}
-        defaultValue={value[key] == null ? '' : format(value[key])}
-        onChange={key === 'drawers' ? event => setZeroDrawers(/^0+$/.test(event.target.value.trim())) : undefined}
-        aria-invalid={error?.key === key} aria-describedby={error?.key === key ? 'parameter-error' : undefined} />
-      {error?.key === key && <span id="parameter-error" role="alert">{error.message}</span>}
-    </label>)}
+    {fields.map(([key, label]) => <Fragment key={key}>
+      <label>
+        {label}{dimension(key) && ', мм'}
+        <input name={key} inputMode={dimension(key) ? 'decimal' : 'numeric'} autoFocus={key === 'width'}
+          defaultValue={value[key] == null ? '' : format(value[key])}
+          onChange={key === 'drawers' ? event => setZeroDrawers(/^0+$/.test(event.target.value.trim())) : undefined}
+          aria-invalid={error?.key === key}
+          aria-describedby={error?.key === key ? 'parameter-error' : key === 'carcassThicknessMm' ? 'carcass-hint' : undefined} />
+        {error?.key === key && <span id="parameter-error" role="alert">{error.message}</span>}
+      </label>
+      {key === 'carcassThicknessMm' && <p id="carcass-hint">
+        Введите свой размер, например 16 или 18 мм. Он задаёт толщину боковин, полок, перегородок,
+        дна и крышки внутри корпуса во всех ярусах и тумбах. Фасады, задник, ящики, столешница и накладные плиты сохраняют свою толщину.
+      </p>}
+    </Fragment>)}
     <label>Выдвижение ящиков
       <select name="drawerDirection" disabled={noDrawers} defaultValue={value.drawerDirection ?? saved?.drawerDirection ?? ''}>
         {!saved?.drawerDirection && <option value="">Не задано</option>}

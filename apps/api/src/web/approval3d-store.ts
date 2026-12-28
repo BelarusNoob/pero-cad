@@ -4,6 +4,7 @@ import type { Pool } from 'pg';
 import { compile, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { parseSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { checkApproval } from './approval3d-ai.js';
+import { assembleCarcass } from './approval3d-carcass.js';
 import { checkControlRevision, checkRecipe, hasControlDimensions } from './approval3d-ai-preserve.js';
 import { measureLayout } from '../../../../scripts/approval3d/geometry-layout.mjs';
 import { actualMeasurements, revisionChanges, type ApprovalRequirements } from './approval3d-requirements.js';
@@ -32,12 +33,12 @@ function checkControlledModel({ spec, scene, recipe, hasRecipe = recipe != null 
   return true;
 }
 
-function canResize(scene: ApprovalScene, data?: Record<string, unknown> | null) {
-  if (!data?._approvalRecipe) return false;
+function canResize(scene: ApprovalScene, data: unknown, recipe: unknown) {
+  if (!recipe) return false;
   try {
     const spec = parseSpec(data);
     if (!isDeepStrictEqual(compile(spec), scene)) return false;
-    checkRecipe({ spec, scene }, data._approvalRecipe);
+    checkRecipe({ spec, scene }, recipe);
     return true;
   } catch {
     // Устаревший рецепт не должен мешать просмотру сохранённой редакции.
@@ -59,12 +60,15 @@ export class Approval3dStore {
   async read(owner: string, projectId: string, revisionId?: string) {
     const { rows } = await this.pool.query<Summary & Omit<Revision, 'id'> & {
       revisionId: string; scene: ApprovalScene | null; baseScene: ApprovalScene | null; requirements: ApprovalRequirements | null;
-      basis: Record<string, unknown> | null;
+      basis: unknown; recipe: unknown; hasRecipe: boolean;
     }>(`
       SELECT ${projectFields}, r.id AS "revisionId", r.number, r.note, r.answer, r.created_at AS "createdAt",
              r.spec @> '{"_approvalQuick":true}'::jsonb AS quick,
              CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.spec -> '_approvalRequirements' END AS requirements,
-             CASE WHEN r.id=COALESCE($3::uuid,p.current_id) AND r.spec ? '_approvalRecipe' THEN r.spec END AS basis,
+             CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN
+               r.spec - '_approvalQuick' - '_approvalRecipe' - '_approvalRequirements' END AS basis,
+             CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.spec -> '_approvalRecipe' END AS recipe,
+             r.spec ? '_approvalRecipe' AS "hasRecipe",
              b.scene AS "baseScene",
              CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.scene END AS scene
       FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
@@ -74,11 +78,15 @@ export class Approval3dStore {
     const selected = rows.findIndex(row => row.scene !== null);
     if (!rows[selected]?.scene) throw new WebError(404, 'Проект или редакция не найдены.');
     const { id, name, updatedAt, currentId, scene, baseScene, requirements } = rows[selected];
+    const { basis, hasRecipe } = rows[selected];
+    const recipe = hasRecipe ? rows[selected].recipe : undefined;
+    const carcass = assembleCarcass({ spec: basis, scene, recipe }, requirements?.carcassThicknessMm);
     const revisions = rows.map(({ revisionId, number, note, answer, createdAt, quick }) =>
       ({ id: revisionId, number, note, answer, createdAt, ...(quick && { quick }) }));
     const revision = {
       ...revisions[selected], scene, actual: actualMeasurements(scene), layout: measureLayout(scene),
-      ...(canResize(scene, rows[selected].basis) && { canResize: true }),
+      ...(canResize(scene, basis, recipe) && { canResize: true }),
+      ...(carcass && { carcass: { thicknessMm: carcass.thicknessMm, panelCount: carcass.panelCount } }),
       ...(requirements && { requirements }), ...(baseScene && { changes: revisionChanges(baseScene, scene) }),
     };
     return { id, name, updatedAt, currentId, revisions, revision };
@@ -86,7 +94,7 @@ export class Approval3dStore {
 
   async sketchSource(owner: string, { projectId, revisionId }: Base) {
     const { rows } = await this.pool.query<{
-      number: number; spec: unknown; scene: unknown; requirements?: unknown; hasRequirements: boolean;
+      number: number; spec: unknown; scene: ApprovalScene; requirements?: ApprovalRequirements; hasRequirements: boolean;
       recipe: unknown; hasRecipe: boolean;
     }>(`
       SELECT r.number, r.scene,
@@ -97,9 +105,11 @@ export class Approval3dStore {
       WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
     `, [owner, projectId, revisionId]);
     if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
-    const { number, spec, scene, requirements, hasRequirements } = rows[0];
+    const { number, spec, scene, requirements, hasRequirements, hasRecipe } = rows[0];
     checkControlledModel(rows[0]);
-    return { number, spec, scene, ...(hasRequirements && { requirements }) };
+    const source = { number, spec, scene, ...(hasRecipe && { recipe: rows[0].recipe }), ...(hasRequirements && { requirements }) };
+    assembleCarcass(source, requirements?.carcassThicknessMm);
+    return source;
   }
 
   async assertSketchOwner(owner: string, { projectId, revisionId }: Base) {
@@ -121,7 +131,9 @@ export class Approval3dStore {
       WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
     `, [owner, base.projectId, base.revisionId]);
     if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
-    const { spec, recipe, image_ids, requirements, scene } = rows[0];
+    const { spec, image_ids, requirements, scene, hasRecipe } = rows[0];
+    const recipe = hasRecipe ? rows[0].recipe : undefined;
+    assembleCarcass({ spec, scene, recipe }, requirements?.carcassThicknessMm);
     if (!checkControlledModel(rows[0]) && recipe && !isDeepStrictEqual(compile(spec), scene))
       throw new WebError(422, 'Модель не совпадает с сохранённой сценой. Уточните исходную редакцию.');
     const images = image_ids.length ? (await this.pool.query<ApprovalImage>(`
@@ -165,6 +177,7 @@ export class Approval3dStore {
   private async save(owner: string, key: string, revisionId: string, { note, model, images, base, quick, requirements }: Prepared) {
     if (base?.scene.controlDimensions) checkControlRevision(base.scene, model.scene);
     checkControlledModel(model);
+    assembleCarcass(model, requirements?.carcassThicknessMm);
     const projectId = base?.projectId ?? randomUUID();
     const client = await this.pool.connect();
     try {

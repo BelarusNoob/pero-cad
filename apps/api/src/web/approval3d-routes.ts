@@ -1,10 +1,12 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import sharp from 'sharp';
 import { canonicalHash } from '@bazis/contracts';
 import { checkApproval, checkFileRequirements, checkImportedRevision, generateApproval, importApprovalRecipe, resizeApprovalRecipe } from './approval3d-ai.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
+import { assembleCarcass, recipeThickness } from './approval3d-carcass.js';
 import {
-  checkRequirementText, LayoutMismatch, mergeRequirements, parseRequirements, requirementNote,
+  actualMeasurements, carcassInstruction, checkRequirementText, LayoutMismatch, mergeRequirements, parseRequirements, requirementNote,
 } from './approval3d-requirements.js';
 import type { Approval3dStore, ApprovalImage } from './approval3d-store.js';
 import { registerApproval3dSketchRoutes } from './approval3d-sketch-routes.js';
@@ -83,7 +85,7 @@ export function registerApproval3dRoutes(
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(field => !turnFields.has(field)))
       throw new WebError(400, 'Проверьте поля задания для 3D-модели.');
     const { instruction, importSpec, importRecipe, projectId, baseRevisionId, quick } = body;
-    const changedRequirements = parseRequirements(body.requirements);
+    const form = parseRequirements(body.requirements);
     if (quick !== undefined && typeof quick !== 'boolean') throw new WebError(400, 'Проверьте режим быстрого черновика.');
     const base = projectId === undefined && baseRevisionId === undefined ? undefined : {
       projectId: id(stringValue(projectId, 'проект', 36), 'Проект не найден.'),
@@ -102,34 +104,54 @@ export function registerApproval3dRoutes(
     else if (!base && !added.length) throw new WebError(400, 'Для первого задания прикрепите фото, spec.json или recipe.json.');
     const fallback = importRecipe !== undefined ? 'Импорт рецепта' : importSpec !== undefined ? 'Импорт модели'
       : added.length ? 'Создать черновик по фото' : undefined;
-    const formOnly = base && !fallback && changedRequirements && Object.keys(changedRequirements).length > 0;
+    const formOnly = base && !fallback && form && Object.keys(form).length > 0;
     const note = (instruction === '' || instruction === undefined) && (fallback || formOnly)
       ? fallback ?? '' : stringValue(instruction, 'задание', 8_000);
+    const { thicknessMm } = carcassInstruction(note, form?.carcassThicknessMm);
+    const changedRequirements = thicknessMm === undefined ? form : { ...form, carcassThicknessMm: thicknessMm };
     const hash = canonicalHash({
       base, note, importSpec, ...(importRecipe !== undefined && { importRecipe }), ...(quick !== undefined && { quick }),
-      ...(changedRequirements && { requirements: changedRequirements }),
+      ...(form && { requirements: form }),
       images: added.map(({ name, mime, bytes }) => ({ name, mime, hash: digest(bytes) })),
     });
     const project = await store.turn(owner, key, hash, async () => {
       const source = base && await store.source(owner, base);
       const requirements = mergeRequirements(source?.requirements, changedRequirements);
+      const saved = recipeThickness(source?.recipe);
+      const requested = requirements?.carcassThicknessMm ?? saved;
+      // Прежнюю схему без рецепта можно просматривать и без доказанного
+      // замера. До первого пересчёта сверяем всю исходную сцену с файлом.
+      if (source && !source.recipe && requested !== undefined
+          && !isDeepStrictEqual(checkApproval(source.spec).scene, source.scene))
+        throw new WebError(422, 'Сохранённая сцена расходится с исходной схемой. Сверьте детали и габариты перед изменением толщины корпуса.');
       const compactDraft = !source && added.length > 0 && importSpec === undefined && importRecipe === undefined
         && (quick ?? process.env.PERO_APPROVAL3D_COMPACT === '1');
       checkRequirementText(note, requirements, source?.scene, compactDraft);
       const task = source && changedRequirements ? requirementNote(changedRequirements, source.scene, note) : note;
+      // Форма присылает уже подтверждённые поля вместе с новой командой.
+      // Повтор замеров не должен подменять задание на изменение конструкции.
+      const newThickness = changedRequirements?.carcassThicknessMm !== undefined
+        && changedRequirements.carcassThicknessMm !== (source?.requirements?.carcassThicknessMm ?? saved);
+      const actual = source && !note && !added.length && actualMeasurements(source.scene);
+      const resize = actual && changedRequirements && (newThickness || (['width', 'height', 'depth'] as const).some(key =>
+        changedRequirements[key] !== undefined && (!task || Math.abs(changedRequirements[key] - actual[key]) > 0.001)));
       const images = source?.images.slice(Math.max(0, source.images.length + added.length - maxImages)) ?? [];
       for (const image of added) images.push(await decodePhoto(image));
-      let model;
+      let model: Awaited<ReturnType<typeof generateApproval>>;
       if (importRecipe !== undefined) {
         model = importApprovalRecipe(importRecipe, task, requirements);
       } else if (importSpec !== undefined) {
+        if (source && requested !== undefined) {
+          assembleCarcass(source, requested);
+          if (saved !== undefined && requirements?.carcassThicknessMm === undefined)
+            throw new WebError(422, 'Подтвердите толщину корпуса в форме перед заменой сохранённого рецепта файлом модели.');
+        }
         model = checkImportedRevision(source?.spec, checkApproval(importSpec), task, requirements, changedRequirements);
-      } else if (source?.recipe && !note && !added.length && requirements
-          && (changedRequirements?.width !== undefined || changedRequirements?.height !== undefined || changedRequirements?.depth !== undefined)) {
+      } else if (source?.recipe && resize && requirements) {
         model = resizeApprovalRecipe(source.spec, source.recipe, requirements);
-      } else if (!task && source) {
+      } else if (!task && source && !newThickness) {
         try {
-          model = { ...checkFileRequirements(checkApproval(source.spec), requirements), recipe: source.recipe };
+          model = { ...checkFileRequirements(checkApproval(source.spec), requirements, undefined, source.recipe), recipe: source.recipe };
         } catch (error) {
           if (error instanceof LayoutMismatch)
             throw new WebError(422, error.message + '\nУточните в чате, какие секции изменить.');
@@ -137,13 +159,15 @@ export function registerApproval3dRoutes(
         }
       } else {
         model = await generateApproval({
-          instruction: task, previous: source?.spec, signal: AbortSignal.timeout(300_000), invoke,
+          instruction: resize && changedRequirements?.carcassThicknessMm !== undefined ? '' : task,
+          previous: source?.spec, signal: AbortSignal.timeout(300_000), invoke,
           recipe: source?.recipe, hasNewImages: added.length > 0,
           compact: quick, requirements, changedRequirements,
           profile: quick === true ? { model: 'glm-5.3-flash', effort: 'low' } : undefined,
           images: images.map(({ name, mime, bytes }) => ({ name, mime, data: bytes.toString('base64') })),
         });
       }
+      if (requested !== undefined || recipeThickness(model.recipe) !== undefined) assembleCarcass(model, requested);
       if (await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
       return {
         note: note || task || 'Подтверждение параметров модели', model, images, requirements,

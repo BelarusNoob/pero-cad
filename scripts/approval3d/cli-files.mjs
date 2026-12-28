@@ -6,6 +6,21 @@ import { assertControlDimensionsPreserved } from './geometry-controls.mjs'
 
 export const jsonHash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex')
 
+// В сохранённой редакции файл рецепта и отпечаток должны присутствовать вместе.
+export async function savedRecipePath(directory, metadata) {
+  const file = join(directory, 'recipe.json')
+  const hash = metadata.recipeSha256
+  let entry
+  try { entry = await lstat(file) }
+  catch (error) {
+    if (error.code === 'ENOENT' && hash === undefined) return
+    throw new Error('Не удалось открыть рецепт исходной редакции.')
+  }
+  if (!entry.isFile() || entry.isSymbolicLink() || typeof hash !== 'string' || !/^[a-f0-9]{64}$/u.test(hash))
+    throw new Error('Сверьте файл рецепта и его отпечаток в metadata.json.')
+  return file
+}
+
 // Сцена содержит нормализованные определения. Отпечаток обнаружит потерю
 // замеров даже при одновременной замене spec.json и scene.json.
 export function checkSavedControls(metadata, scene, recipe) {
