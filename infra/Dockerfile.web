@@ -48,6 +48,7 @@ FROM scratch AS sources
 COPY tsconfig*.json /source/
 COPY apps/ /source/apps/
 COPY --exclude=web-model/assets packages/ /source/packages/
+COPY scripts/tsconfig.json /source/scripts/
 COPY scripts/approval3d/ /source/scripts/approval3d/
 
 FROM dependencies AS site

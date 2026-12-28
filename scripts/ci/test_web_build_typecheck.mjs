@@ -5,6 +5,28 @@ import { test } from 'node:test';
 const root = new URL('../../', import.meta.url);
 const read = file => readFile(new URL(file, root), 'utf8');
 
+test('Vite получает исходники согласования и все проекты из корневого tsconfig', async () => {
+  const [dockerfile, ignore, config] = await Promise.all([
+    'infra/Dockerfile.web', 'infra/Dockerfile.web.dockerignore', 'tsconfig.json',
+  ].map(read));
+  const sources = dockerfile.split(/FROM scratch AS sources\r?\n/u)[1]?.split('\nFROM ')[0];
+  assert.ok(sources, 'Не найдена стадия подготовки исходников.');
+  const rules = ignore.split(/\r?\n/u);
+  assert.equal(rules[0], '**');
+  assert.ok(!rules.includes('!scripts/**'), 'Весь каталог scripts попадает в контекст сборки.');
+  const copies = sources.split(/\r?\n/u);
+  const directories = new Set(JSON.parse(config).references.map(({ path }) => path.split('/')[0]));
+  for (const directory of directories) {
+    const input = directory === 'scripts' ? 'scripts/tsconfig.json' : directory + '/';
+    const rule = input.endsWith('/') ? `!${input}**` : `!${input}`;
+    assert.ok(rules.includes(`!${directory}/`) && rules.includes(rule), `В контексте сборки отсутствует ${input}`);
+    assert.ok(copies.some(line => line.startsWith('COPY ') && line.endsWith(` ${input} /source/${directory}/`)),
+      `На стадии sources отсутствует ${input}`);
+  }
+  assert.ok(rules.includes('!scripts/approval3d/**'));
+  assert.ok(copies.includes('COPY scripts/approval3d/ /source/scripts/approval3d/'));
+});
+
 test('сборка CI использует Vite после выделенной обязательной проверки типов', async () => {
   const [dockerfile, checks, pushImage, pullRequestImage, stage, production, pullRequest] = await Promise.all([
     'infra/Dockerfile.web', '.github/workflows/checks.yml', '.github/workflows/website.yml',
