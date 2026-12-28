@@ -14,6 +14,7 @@ export const compactInstructions = [
   'Обязательны name на русском, kind (case корпус или desk стол), size [ширина,высота,полная глубина с ручками] всего изделия в мм, bands. Оцени неизвестные размеры. Не добавляй отсутствующие детали.',
   'Сравни расстояния между швами. bands — полосы сверху вниз с weight по высоте. В каждой columns слева направо с weight по ширине. Равные доли имеют weight 1. Разные высоты фасадов задай отдельными полосами.',
   'В columns поле across повторяет секцию по горизонтали, у drawers и open поле count задаёт число ящиков или открытых ячеек по вертикали. По умолчанию оба равны 1.',
+  'Если сотрудник задал разбивку, проверь число подвижных фасадов в каждом ряду сверху вниз с учётом всех повторов. При нуле ручек задай handle none на всех фасадах без handleAt и handleCount.',
   'Пример двух рядов по четыре ящика рядом в каждом — {"columns":[{"type":"drawers","across":4,"count":2}]}. При разном числе ящиков в рядах задай отдельные bands сверху вниз.',
   'Сверь открытые ячейки по столбцам слева направо. Три одинаковых столбца по две ячейки с полкой между ними — {"type":"open","across":3,"count":2}. Для разных столбцов укажи отдельные элементы columns.',
   'У каждой зоны type. left и right — дверь с петлями на указанной стороне, pair — две створки. Только у дверей count означает число полок за ними. Скрытые полки не входят в открытые ячейки. panel — один неподвижный щит.',
@@ -284,9 +285,12 @@ function checkAttachedHandles(scene: ApprovalScene, text: string) {
 }
 
 // Вторая глубина может быть записана без названия оси. Удаляем уточнение замера до поиска команд о ручках.
-function withoutDepthQualifiers(text: string) {
+function withoutDepthQualifiers(text: string, noHandles: boolean) {
   if (!/(?:глубин|габарит|размер)/u.test(text)) return text;
-  return text.replace(/(?<!\p{L})(?:с|без)\s+(?:учета\s+)?(?:выступающих\s+)?руч(?:ек|ками)(?!\p{L})/gu,
+  const qualifier = noHandles
+    ? /(?<!\p{L})(?:с|без|до|по)\s+(?:учета\s+|учетом\s+)?(?:выступающ\p{L}*\s+)?руч(?:ек|ками|кам)(?!\p{L})/gu
+    : /(?<!\p{L})(?:с|без)\s+(?:учета\s+)?(?:выступающих\s+)?руч(?:ек|ками)(?!\p{L})/gu;
+  return text.replace(qualifier,
     (match: string, index: number) => {
       const before = text.slice(0, index);
       const after = text.slice(index + match.length);
@@ -294,8 +298,60 @@ function withoutDepthQualifiers(text: string) {
     });
 }
 
-export function checkFeatures(scene: ApprovalScene, instruction: string, previous?: ApprovalScene) {
-  const text = requirements(instruction);
+// При замене «на длинные» второе название ручки может быть опущено.
+// Нулевым числом ручек нельзя подтвердить ни такую замену, ни неясный новый вариант.
+function checkHandleRemoval(text: string) {
+  const handle = /(?<!\p{L})(?:руч(?:к|ек)|кноп(?:к|ок)|скоб)\p{L}*/u;
+  if (!handle.test(text)) return text;
+  // Отрицание до новой команды не относится к её предмету. Сохраняем общий
+  // запрет в перечислениях без нового действия, например «без ножек и ручек».
+  const commands = text.replace(/(?<!\p{L})не\s+(?:став|устанавлив|установ|прикрепля|монтир)\p{L}*/gu, 'не добавляй')
+    .replace(/(?<!не\s)(?<!\p{L})(?:сними(?:те)?|снять)(?=\s)/gu, 'убери')
+    .replace(/((?:руч(?:к|ек)|кноп(?:к|ок)|скоб)\p{L}*)\s+(?:убрать|убери|удалить|удали|снять|сними)(?=\s*(?:$|,|и\s))/gu, '$1 не нужны')
+    .replace(/\s+и\s+(?=[^,]{1,40}\s+(?<!не\s)нужн)/gu, ', ')
+    .replace(/(?<!не)\s+(?:и\s+)?(?=(?:установ|постав|прикреп|смонтир|добав|нужн|требу|сохран|остав))/gu, ', ');
+  let removed = false;
+  for (const clause of commands.split(',')) {
+    const change = clause.match(/(?<!\p{L})(?:замен|поменя|смен|вместо)\p{L}*\s+(.+)/u);
+    if (change && handle.test(change[1].split(/\s+(?:на|без)\s+/u)[0])) throw new Error('features_mismatch');
+    // Если пропущено существительное после «поставь», прилагательное
+    // описывает замену. Явно названный другой предмет проверяется отдельно.
+    if (removed && /^\s*(?:установ|постав|прикреп|смонтир|добав)\p{L}*\s+\p{L}+(?:ые|ие|ую|юю)\s*$/u.test(clause))
+      throw new Error('features_mismatch');
+    removed = handle.test(clause) && /убер|убра|удал/u.test(clause);
+  }
+  return commands;
+}
+
+// Приводим обе записи парных уровней к порядку «сверху три ящика, снизу два».
+// Общий заголовок действует только в своей паре. Для смешанных типов сохраняем оба названия.
+function orderedRows(text: string, layout?: ApprovalLayout) {
+  if (!layout?.drawerRows && !layout?.doorRows) return text;
+  text = text.replace(/(?<!\p{L})(ящики|ящиков|двери|дверей|створки|створок)\s*[,=:—-]?\s+(в\s+\p{L}+\s+ряду)\s+(\d+|\p{L}+)/gu,
+    (match, subject: string, row: string, value: string) => numeral(value) === undefined ? match : row + ' ' + value + ' ' + subject);
+  if (!/сверху|вверху/u.test(text) || !/снизу|внизу/u.test(text)) return text;
+  const after = /(?<![\p{L}\d])(\d+|\p{L}+)(?:\s+(ящик\p{L}*|двер\p{L}*|створ[ко]\p{L}*))?\s+(сверху|снизу)(?!\p{L})/gu;
+  const heading = /(?<!\p{L})(ящики|ящиков|двери|дверей|створки|створок)\s*[:=—-]?\s+(сверху|снизу)\s*[:=—-]?\s+(\d+|\p{L}+)/gu;
+  const normalized = text.replace(/(?<!\p{L})вверху(?!\p{L})/gu, 'сверху').replace(/(?<!\p{L})внизу(?!\p{L})/gu, 'снизу')
+    .replace(/выдвижн\p{L}*\s+(?=ящик)/gu, '')
+    .replace(after, (match, value: string, noun: string, side: string) =>
+      numeral(value) === undefined ? match : side + ' ' + value + (noun ? ' ' + noun : ''))
+    .replace(heading, (match, noun: string, side: string, value: string) =>
+      numeral(value) === undefined ? match : side + ' ' + value + ' ' + noun);
+  const single = layout.drawerRows?.length && !layout.doorRows?.length ? 'ящики'
+    : layout.doorRows?.length && !layout.drawerRows?.length ? 'двери' : undefined;
+  const pair = /(?<!\p{L})(сверху|снизу)\s+(\d+|\p{L}+)(?:\s*,\s*|\s+)(?:[иа]\s+)?(сверху|снизу)\s+(\d+|\p{L}+)(?:\s+(ящик\p{L}*|двер\p{L}*|створ[ко]\p{L}*))?(?=\s*(?:$|,))/gu;
+  return normalized.replace(pair, (match, first: string, a: string, second: string, b: string, noun: string, offset: number) => {
+    if (numeral(a) === undefined || numeral(b) === undefined) return match;
+    if (!noun && !/(?:^|,)\s*$/u.test(normalized.slice(0, offset))) return match;
+    const kind = noun ?? single;
+    if (!kind || first === second) throw new Error('features_mismatch');
+    return first + ' ' + a + ' ' + kind + ', ' + second + ' ' + b + ' ' + kind;
+  });
+}
+
+export function checkFeatures(scene: ApprovalScene, instruction: string, previous?: ApprovalScene, layout?: ApprovalLayout) {
+  const text = orderedRows(requirements(instruction), layout);
   checkWorktop(scene, text);
   const tint = frontColor(text);
   if (tint) {
@@ -303,14 +359,18 @@ export function checkFeatures(scene: ApprovalScene, instruction: string, previou
     if (!fronts.length || fronts.some(p => scene.materials[p.material].color.toLowerCase() !== tint))
       throw new Error('front_color_mismatch');
   }
-  const remaining = checkLayoutText(text, measureLayout(scene), true);
+  const remaining = checkLayoutText(text, measureLayout(scene), true, layout?.handles === 0);
   checkFeatureCounts(instruction, checkAttachedHandles(scene, remaining), featureCounts(scene), previous && featureCounts(previous));
 }
 
 type Counts = Partial<ReturnType<typeof featureCounts>> & ApprovalLayout;
-export function checkStatedCounts(instruction: string, counts: Counts, previous?: ApprovalScene, measured = false) {
-  const text = checkLayoutText(requirements(instruction), counts, measured);
-  checkFeatureCounts(instruction, text, { drawers: counts.drawers, doors: counts.doors }, previous && featureCounts(previous));
+export function checkStatedCounts(instruction: string, counts: Counts, previous?: ApprovalScene, measured = false, compactDraft = false) {
+  const input = orderedRows(requirements(instruction), compactDraft ? counts : undefined);
+  const noHandles = compactDraft && counts.handles === 0;
+  const text = checkLayoutText(input, counts, measured, noHandles);
+  // При нуле любая явно запрошенная ручка противоречит форме даже без указания количества.
+  const absent = noHandles ? { handles: 0, bars: 0, knobs: 0 } : {};
+  checkFeatureCounts(instruction, text, { drawers: counts.drawers, doors: counts.doors, ...absent }, previous && featureCounts(previous));
 }
 
 function unknownLayout(label: string): never {
@@ -319,8 +379,9 @@ function unknownLayout(label: string): never {
 
 export class UnclearLayout extends WebError {}
 
-function checkLayoutText(input: string, layout: Counts, measured: boolean) {
-  const text = handleCommands(withoutDepthQualifiers(input));
+function checkLayoutText(input: string, layout: Counts, measured: boolean, noHandles = false) {
+  const filtered = withoutDepthQualifiers(input, noHandles);
+  const text = handleCommands(noHandles ? checkHandleRemoval(filtered) : filtered);
   // Сопоставляем с формой только явный итог. «Дверь без ручки» и «по две на каждом» описывают один фасад.
   const totals = [
     [layout.handles, 'число ручек', /(?<!\p{L})руч(?:к|ек)\p{L}*/gu],

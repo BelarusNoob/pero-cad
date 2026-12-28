@@ -16,6 +16,7 @@ import { compactInstructions, compactRecipe, compactSpec, checkFeatures, checkSu
 import { correctionFor, normalizeObservation } from './approval3d-ai-correction.js';
 import { applyDeskMeasurements, compactDepths, explicitOverallDepth, frontPlane, measurementText } from './approval3d-ai-depth.js';
 import { changeMaterials, checkResizeMotions, exactTint, finishInstructions } from './approval3d-ai-edit.js';
+import { reconcileApprovalLayout } from './approval3d-ai-layout.js';
 import { checkImportLimits, checkSceneLimits, maxSpecBytes } from './approval3d-ai-limits.js';
 import { exactDimensions, exactTopTint, reviseRecipe, resizeInput } from './approval3d-ai-revision.js';
 import { readRecipeSpec, recordRecipeMeasurements, type MeasuredSpec as WebApprovalSpec, type Recipe } from './approval3d-ai-recipe.js';
@@ -570,11 +571,13 @@ async function runApproval({
         if (compact) {
           observation = attempt === 2 && correction ? correction.apply(value) : normalizeObservation(value);
           const measured = applyDeskMeasurements(observation, instruction);
-          const parsed = compactSpec(measured, instruction, sizes, overallDepth, frontDepth);
+          const build = (candidate: unknown) => compactSpec(candidate, instruction, sizes, overallDepth, frontDepth);
+          const layout = reconcileApprovalLayout(measured, requirements, build);
+          const parsed = build(layout);
           if (requirements) assertRequirements(compile(parsed), requirements, measurements);
           const next = checkApproval(annotate(parsed, measurements));
-          checkFeatures(next.scene, instruction);
-          result = withRecipe(next, compactRecipe(measured, sizes, overallDepth, frontDepth));
+          checkFeatures(next.scene, instruction, undefined, requirements);
+          result = withRecipe(next, compactRecipe(layout, sizes, overallDepth, frontDepth));
           return true;
         }
         if (value && typeof value === 'object' && message.content.length < 64_000) candidate = JSON.stringify(value);
