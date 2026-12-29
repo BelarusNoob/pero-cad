@@ -2,6 +2,7 @@ import { normalizeContext, type AssistantMessageEventStream, type Context, type 
 import { stream as chatStream } from '@earendil-works/pi-ai/api/openai-completions';
 import { stream as responsesStream } from '@earendil-works/pi-ai/api/openai-responses';
 import { readUsage } from '../usage/pricing.js';
+import { goStream } from './go-stream.js';
 import type { Outcome } from '../usage/types.js';
 import type { Connection, Profile } from './types.js';
 
@@ -22,6 +23,7 @@ export function piModel(profile: Profile): TransportModel {
     ...model, api: 'openai-completions',
     compat: {
       thinkingFormat: profile.thinkingFormat ?? 'openai', supportsReasoningEffort: true,
+      ...(profile.provider==='opencode-go'?{supportsStore:false,supportsDeveloperRole:false}:{}),
       supportsUsageInStreaming: true, supportsFinishReason: true,
       maxTokensField: profile.thinkingFormat === 'deepseek' ? 'max_tokens' : 'max_completion_tokens',
     },
@@ -38,6 +40,7 @@ export function startTransport(
   const model = piModel(profile);
   const transcript = normalizeContext(context);
   const { protocol } = profile;
+  const go=profile.provider==='opencode-go' && protocol==='chat'?goStream(profile,connection):undefined;
   let actualModel: string | null = null;
   let usage: Outcome['usage'] = null;
   let conflictingModel = false;
@@ -52,7 +55,8 @@ export function startTransport(
     if (raw.type === 'response.incomplete') incomplete = true;
     const data = protocol === 'responses' ? object(raw.response) : raw;
     if (!data) return;
-    const id = data.model;
+    go?.observe(data);
+    const id=go && data.model==='opencode-go/'+model.id ? model.id : data.model;
     if (typeof id === 'string' && id.trim()) {
       if (actualModel !== null && actualModel !== id) conflictingModel = true;
       actualModel = id;
@@ -86,7 +90,7 @@ export function startTransport(
     if (failed) return { ...result, status: 'failed' };
     if (message.stopReason === 'error' && !incomplete) return { ...result, status: 'unknown' };
     const complete = message.stopReason === 'stop' || message.stopReason === 'toolUse';
-    const valid = complete && !incomplete && result.actualModel === model.id;
+    const valid = complete && !incomplete && result.actualModel === model.id && (!go || go.valid);
     return { ...result, status: valid ? 'answered' : 'invalid' };
   });
   return { stream, outcome };
