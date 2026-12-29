@@ -60,11 +60,11 @@ function inside(parent: string, child: string) {
   return !isAbsolute(name) && name !== '..' && !name.startsWith('..' + sep);
 }
 
-function separate(dir: string, excluded: string[]) {
+export function separate(dir: string, excluded: string[]) {
   ensure(excluded.every(other => !inside(dir, other) && !inside(other, dir)));
 }
 
-async function checkDirectory(dir: string, excluded: string[]) {
+export async function checkDirectory(dir: string, excluded: string[]) {
   // Проверяем всю цепочку от корня до обращения к файлам, в том числе
   // точки соединения Windows и ссылки на каталог из статики сайта.
   const paths = [];
@@ -74,7 +74,7 @@ async function checkDirectory(dir: string, excluded: string[]) {
   separate(dir, await Promise.all(excluded.map(resolvedPath)));
 }
 
-function unchanged(initial: BigIntStats, current: BigIntStats) {
+export function unchanged(initial: BigIntStats, current: BigIntStats) {
   ensure(current.isFile() && current.nlink === 1n && initial.dev === current.dev && initial.ino === current.ino &&
     initial.size === current.size && initial.ctimeNs === current.ctimeNs && initial.mtimeNs === current.mtimeNs);
 }

@@ -3,6 +3,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { callModel } from '../../../../packages/web-model/src/go.js';
 import { approvalProfileConfig, type ApprovalProfileConfig } from './approval3d-model-profiles.js';
 import { productionKitConfig, type ProductionKitProvider } from './approval3d-production-catalog.js';
+import { knowledgeConfig, type KnowledgeProvider } from './approval3d-knowledge-config.js';
 import { configureAssemblyPush, type AssemblyPushOptions } from './cad-assembly-push-transport.js';
 import type { CadImportConvert, CadNativeCameraReader } from './cad-import-process.js';
 import { resolvedPath } from './cad-objects.js';
@@ -27,6 +28,7 @@ export interface WebOptions {
   callPlannerModel?: typeof callModel;
   approvalProfiles?: ApprovalProfileConfig;
   productionKit?: ProductionKitProvider;
+  knowledge?: KnowledgeProvider;
   sendConfirmation?: SendConfirmation;
   runtime: WebRuntime;
 }
@@ -96,6 +98,7 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
     assemblyPush: configureAssemblyPush(env),
     approvalProfiles: approvalProfileConfig(env, invites),
     productionKit: productionKitConfig(env, invites, { staticRoot, brandFontsRoot, cadObjectRoot }),
+    knowledge: knowledgeConfig(env, invites, { staticRoot, brandFontsRoot, cadObjectRoot }),
     demoEnabled: (env.WEB_DEMO_ENABLED ?? env.BAZIS_WEB_DEMO) === '1',
     staticRoot, brandFontsRoot, cadObjectRoot,
     exporter: exporter.includes('/') || exporter.includes('\\') ? resolve(root, exporter) : exporter,
