@@ -8,7 +8,10 @@ import { canPickRunners, previewRunners, type RunnerChoice, type RunnerPreview }
 import { axisExact, axisModelText } from './approval3d-sections';
 import type { SessionExpired } from './use-cad-read';
 
-type Controls = { hasChanges: boolean; disabled: boolean; onApply: (choice: RunnerChoice) => void };
+type Controls = {
+  hasChanges: boolean; disabled: boolean; onApply: (choice: RunnerChoice) => void;
+  onSelect?: (choice?: RunnerChoice) => void;
+};
 
 function BoxMeasures({ box, saved }: { box: DrawerBox; saved?: DrawerBox }) {
   const values = (item: DrawerBox) => [
@@ -30,7 +33,7 @@ function BoxMeasures({ box, saved }: { box: DrawerBox; saved?: DrawerBox }) {
   </table>;
 }
 
-export function RunnerOptions({ preview, saved, hasChanges, disabled, onApply }: Controls & {
+export function RunnerOptions({ preview, saved, hasChanges, disabled, onApply, onSelect }: Controls & {
   preview: RunnerPreview; saved?: DrawerBox;
 }) {
   const [confirmed, setConfirmed] = useState<string>();
@@ -75,6 +78,10 @@ export function RunnerOptions({ preview, saved, hasChanges, disabled, onApply }:
               <button type="button" className="button primary" disabled={!checked || disabled}
                 onClick={() => { if (checked && !disabled) onApply({ preview, article }); }}>Пересчитать ящики</button>
             </>}
+          </> : !hasChanges && onSelect ? <>
+            <p>Добавить пару к каждому ящику в двух отдельных B3D для проверки.</p>
+            <button type="button" className="button primary" disabled={disabled} data-runner-use={article}
+              onClick={() => onSelect({ preview, article })}>Выбрать</button>
           </> : <p>Повторный пересчёт не нужен.</p>}
         </>}
       </article>;
@@ -82,10 +89,11 @@ export function RunnerOptions({ preview, saved, hasChanges, disabled, onApply }:
   </div>;
 }
 
-export function RunnerPicker({ project, hasChanges, disabled, onExpired, onApply }: Controls & {
-  project: PhotoModel; onExpired: SessionExpired;
+export function RunnerPicker({ project, hasChanges, disabled, locked, choice, onExpired, onApply, onSelect }: Controls & {
+  project: PhotoModel; onExpired: SessionExpired; locked?: boolean; choice?: RunnerChoice;
 }) {
   const id = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
   const controller = useRef<AbortController | null>(null);
   const [state, setState] = useState<{ preview?: RunnerPreview; error?: string }>();
   function cancel() {
@@ -96,7 +104,12 @@ export function RunnerPicker({ project, hasChanges, disabled, onExpired, onApply
     setState(undefined);
     return cancel;
   }, [project, hasChanges, disabled]);
+  useLayoutEffect(() => {
+    if (choice) toggle.current?.focus();
+  }, [choice]);
   if (!canPickRunners(project)) return null;
+  const selected = choice?.preview.report.items.find(item => item.article === choice.article);
+  const expanded = !!state && !selected;
 
   async function check() {
     if (disabled || controller.current) return;
@@ -116,22 +129,26 @@ export function RunnerPicker({ project, hasChanges, disabled, onExpired, onApply
   }
   return <section className="runner-picker" aria-label="Направляющие ящиков">
     <div className="runner-toolbar">
-      <button type="button" className="button secondary" disabled={disabled} aria-expanded={!!state} aria-controls={id}
+      <button type="button" className="button secondary" disabled={disabled || locked} ref={toggle}
+        aria-expanded={expanded} aria-controls={id}
         onClick={() => {
+          if (selected) return onSelect?.();
           if (!state) return void check();
           cancel();
           setState(undefined);
-        }}>{state ? <><ChevronUp size={16} aria-hidden="true" />Скрыть подбор</> :
+        }}>{selected ? 'Сменить выбор' : state ? <><ChevronUp size={16} aria-hidden="true" />Скрыть подбор</> :
           <><Ruler size={16} aria-hidden="true" />Подобрать направляющие</>}</button>
+      {selected && <p role="status">Для проверки выбраны <strong>{selected.maker} {selected.article}, {selected.nominalMm} мм</strong>.
+        Сверьте корпус и подтвердите параметры ниже.</p>}
       {!state && <p>Проверить размеры всех ящиков без изменения модели</p>}
     </div>
-    <div id={id} hidden={!state}>
-      {state && (state.preview ?
+    <div id={id} hidden={!expanded}>
+      {expanded && (state.preview ?
         <RunnerOptions preview={state.preview} saved={project.revision.requirements?.drawerBox}
-          hasChanges={hasChanges} disabled={disabled} onApply={onApply} /> :
+          hasChanges={hasChanges} disabled={disabled || !!locked} onApply={onApply} onSelect={onSelect} /> :
         state.error ? <div className="runner-toolbar">
           <p role="alert">{state.error}</p>
-          <button type="button" className="button secondary" onClick={() => void check()}>Проверить ещё раз</button>
+          <button type="button" className="button secondary" disabled={locked} onClick={() => void check()}>Проверить ещё раз</button>
         </div> : <p role="status" className="photo-wait">
           <LoaderCircle className="spin" size={16} aria-hidden="true" />Сверяем короба с образцами направляющих…</p>)}
     </div>

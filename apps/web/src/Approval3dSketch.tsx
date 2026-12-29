@@ -10,6 +10,9 @@ import type { SessionExpired } from './use-cad-read';
 type Warnings = Awaited<ReturnType<typeof readSketch>>['warnings'];
 type Result = { name: string; warnings: Warnings };
 
+export const doorOpeningWarning = 'Петли не установлены. При открывании в БАЗИС 10 возможен сдвиг двери на 18 мм. ' +
+  'Не используйте открытую дверь для разметки.';
+
 export function B3dOpening({ freeOnly }: { freeOnly: boolean }) {
   return <details>
     <summary>Как проверить анимацию в БАЗИС 10</summary>

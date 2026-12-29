@@ -16,6 +16,7 @@ import { registerApproval3dEngineeringRoutes } from './approval3d-engineering-ro
 import { registerApproval3dAssemblyRoutes } from './approval3d-assembly-routes.js';
 import { registerApproval3dProductionRoutes } from './approval3d-production-routes.js';
 import { registerRunnerRoutes } from './approval3d-runner-routes.js';
+import { registerRunnerAssemblyRoutes } from './approval3d-runner-assembly-routes.js';
 import { createApprovalExportGate } from './approval3d-export-gate.js';
 import { Approval3dEngineeringStore } from './approval3d-engineering-store.js';
 import { registerApproval3dRoutes } from './approval3d-routes.js';
@@ -395,6 +396,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     options.runtime.exportB3d, claimExport, options.productionKit);
   const approvalStore = new Approval3dStore(pool, options.knowledge);
   registerRunnerRoutes(app, approvalStore, request => requireSession(request, 'write'), options);
+  registerRunnerAssemblyRoutes(app, engineering, request => requireSession(request, 'write'), claimExport, options);
   registerApproval3dRoutes(app, approvalStore, request => requireSession(request, 'write'),
     options.callPlannerModel, options.runtime.exportB3d, claimExport, createApprovalModels(pool, options.approvalProfiles),
     options.knowledge);

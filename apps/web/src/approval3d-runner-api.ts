@@ -66,13 +66,19 @@ export async function previewRunners(project: PhotoModel, signal: AbortSignal) {
   if (!matches(project, value)) throw invalid;
   const report = value;
 
-  async function turn(current: PhotoModel, confirmedArticle: string | undefined, hasChanges: boolean) {
+  function selected(current: PhotoModel, article: string | undefined) {
     signal.throwIfAborted();
-    if (hasChanges || !confirmedArticle || JSON.stringify(report) !== snapshot || !matches(current, report)) throw invalid;
-    const option = report.items.find(item => item.article === confirmedArticle);
-    if (option?.status !== 'change') throw invalid;
+    if (!article || JSON.stringify(report) !== snapshot || !matches(current, report)) throw invalid;
+    const option = report.items.find(item => item.article === article);
+    if (!option) throw invalid;
+    return option;
+  }
+
+  async function turn(current: PhotoModel, confirmedArticle: string | undefined, hasChanges: boolean) {
+    const option = selected(current, confirmedArticle);
+    if (hasChanges || option.status !== 'change') throw invalid;
     // Отправляем только локальную правку. Профиль ИИ наследуется от выбранной редакции на сервере.
     return makeTurn(current, '', [], undefined, current.revision.quick, { drawerBox: option.box });
   }
-  return { report, turn };
+  return { report, turn, selected };
 }

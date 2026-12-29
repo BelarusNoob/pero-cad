@@ -5,9 +5,19 @@ import { runnerIndex, runnerManifest, runnerTemplate, verify } from './approval3
 import { checkRunnerReference } from './approval3d-runner-reference.js';
 import type { RunnerTemplate } from './approval3d-runner-types.js';
 
-export type RunnerProvider = {
-  read(owner: string): Promise<{ templates: readonly RunnerTemplate[]; recheck(): Promise<void> }>;
-};
+export interface RunnerLibrary {
+  templates: readonly RunnerTemplate[];
+  recheck(): Promise<void>;
+  // Провайдер только для подбора размеров не даёт права на выгрузку.
+  assembly?: {
+    indexSha256: string;
+    index: ReturnType<typeof runnerIndex>;
+    manifest: ReturnType<typeof runnerManifest>;
+    samples: readonly Buffer[];
+  };
+}
+
+export type RunnerProvider = { read(owner: string): Promise<RunnerLibrary> };
 
 function directory(path: string | undefined) {
   verify(path && isAbsolute(path) && path === path.trim() &&
@@ -67,8 +77,8 @@ export function runnerConfig(
         await recheck();
         return {
           templates: templates.sort((a, b) => a.nominalMm - b.nominalMm), recheck,
-          // Байты остаются на сервере. До установки нужна отдельная проверка геометрии и подтверждение.
-          references: manifest.references.map((ref, i) => ({ ref, bytes: files[i + 2].bytes })),
+          // Образцы идут в порядке паспорта, независимо от сортировки вариантов для формы.
+          assembly: { indexSha256: digest, index, manifest, samples: files.slice(2).map(file => file.bytes) },
         };
       } catch { throw unavailable(); }
     },

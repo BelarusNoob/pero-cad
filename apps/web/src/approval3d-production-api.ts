@@ -49,7 +49,12 @@ function matches({ id, revision }: Context, report: ProductionReport) {
 
 export class ProductionTemporaryError extends ApiError {}
 
-async function post(path: string, command: { version: 1 } | ProductionConfirmation, signal: AbortSignal) {
+export function invalidatesProduction(reason: unknown) {
+  return reason instanceof ApiError && !(reason instanceof ProductionTemporaryError) &&
+    [403, 404, 409, 410, 422].includes(reason.status);
+}
+
+export async function postProduction(path: string, command: { version: 1 }, signal: AbortSignal) {
   signal.throwIfAborted();
   const response = await fetch(path, { ...json(command), mode: 'same-origin', cache: 'no-store', redirect: 'error', signal });
   signal.throwIfAborted();
@@ -62,19 +67,27 @@ async function post(path: string, command: { version: 1 } | ProductionConfirmati
   if (status === 429 || status >= 500)
     throw new ProductionTemporaryError(status, 'Сервис сборки временно недоступен. Повторите попытку.');
   if ([401, 403, 404, 410].includes(status)) throw new ApiError(status, 'Нет доступа к этой редакции.');
+  if (status === 422 && path.includes('/runners/'))
+    throw new ApiError(status, 'Не удалось собрать все ящики с этим образцом. Проверьте замеры и повторите подбор.');
   if (status === 422) throw new ApiError(status, 'Проверьте параметры и решение в разделе «БАЗИС».');
   if (status !== 200 || response.redirected || headers.has('X-Pero-Production-Busy') ||
       !headers.get('Cache-Control')?.split(',').some(v => v.trim().toLowerCase() === 'no-store')) throw stale();
   return response;
 }
 
-async function checkedFile(response: Response, report: Extract<ProductionReport, { status: 'review' }>) {
+export async function checkedProductionFile(response: Response, report: {
+  revisionNumber: number; revisionId: string; planSha256: string; candidateSha256: string;
+}, pose?: 'closed' | 'open') {
   const { revisionNumber, revisionId, planSha256, candidateSha256 } = report;
   const { headers } = response;
-  const name = `ПРОВЕРКА-с-крепежом-редакция-${revisionNumber}.b3d`;
-  const disposition = `attachment; filename="PRODUCTION-CHECK-rev-${revisionNumber}.b3d"; filename*=UTF-8''${encodeURIComponent(name)}`;
+  const name = pose ? `ПРОВЕРКА-с-направляющими-ящики-${pose === 'closed' ? 'закрыты' : 'выдвинуты'}-редакция-${revisionNumber}.b3d`
+    : `ПРОВЕРКА-с-крепежом-редакция-${revisionNumber}.b3d`;
+  const prefix = pose ? 'RUNNER-CHECK-' + pose : 'PRODUCTION-CHECK';
+  const disposition = `attachment; filename="${prefix}-rev-${revisionNumber}.b3d"; filename*=UTF-8''${encodeURIComponent(name)}`;
+  if (pose && (!headers.has('Content-Length') || (headers.get('Content-Encoding') ?? 'identity') !== 'identity')) throw stale();
   if (headers.get('Content-Type') !== 'application/octet-stream' || headers.get('Content-Disposition') !== disposition ||
-      headers.get('X-Pero-Production-Kind') !== 'production-check' || headers.get('X-Pero-Production-Revision') !== revisionId ||
+      headers.get('X-Pero-Production-Kind') !== (pose ? 'drawer-runner-check' : 'production-check') ||
+      headers.get('X-Pero-Runner-Pose') !== (pose ?? null) || headers.get('X-Pero-Production-Revision') !== revisionId ||
       headers.get('X-Pero-Production-Sha256') !== candidateSha256 || headers.get('X-Pero-Production-Plan') !== planSha256 ||
       headers.get('X-Pero-Production-Release') !== 'blocked') throw stale();
   const chunks = await boundedBody(response, 32 * 1024 ** 2, stale(), new ApiError(413, 'Сборка превышает 32 МиБ.'));
@@ -84,13 +97,14 @@ async function checkedFile(response: Response, report: Extract<ProductionReport,
   return file;
 }
 
-export async function readProductionReport(project: Context, action: 'prepare' | 'runners', signal: AbortSignal) {
+export async function readProductionReport(project: Context, action: 'prepare' | 'runners' | 'runners/preview',
+  signal: AbortSignal, command: { version: 1 } = { version: 1 }) {
   const { id, revision } = project;
   const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
   if (!uuid.test(id) || !uuid.test(revision.id) || !Number.isSafeInteger(revision.number) || revision.number < 1)
     throw new ApiError(400, 'Выберите сохранённую редакцию.');
   const path = `/api/web/approval3d/projects/${id}/revisions/${revision.id}/production/`;
-  const response = await post(path + action, { version: 1 }, signal);
+  const response = await postProduction(path + action, command, signal);
   const invalid = new ApiError(422, 'Не удалось проверить отчёт. Выполните расчёт заново.');
   if (!/^application\/json(?:;\s*charset=utf-8)?$/iu.test(response.headers.get('Content-Type') ?? '')) throw invalid;
   const chunks = await boundedBody(response, action === 'prepare' ? 64 * 1024 : 256 * 1024, invalid, invalid);
@@ -110,21 +124,22 @@ export async function prepareProduction(project: Context, signal: AbortSignal) {
   if (!matches(project, value)) throw stale();
   const report = value;
 
-  async function download(consent: ProductionConsent, signal: AbortSignal) {
-    const current = () => {
-      signal.throwIfAborted();
-      if (JSON.stringify(report) !== snapshot || !matches(project, report) || !canDownloadProduction(report, consent))
-        throw stale();
-    };
-    current();
-    if (report.status !== 'review') throw stale();
-    if (!crypto.subtle) throw new ApiError(400, 'Для проверки файла откройте сайт через HTTPS.');
-    const command: ProductionConfirmation = { version: 1, planSha256: report.planSha256, candidateSha256: report.candidateSha256,
+  function confirmation(current: Context, consent: ProductionConsent): ProductionConfirmation {
+    if (report.status !== 'review' || JSON.stringify(report) !== snapshot || !matches(current, report) ||
+        !canDownloadProduction(report, consent)) throw stale();
+    return { version: 1, planSha256: report.planSha256, candidateSha256: report.candidateSha256,
       kitId: report.kit.id, confirmed: true, materialConfirmed: true };
-    const response = await post(path + 'copy.b3d', command, signal);
-    const file = await checkedFile(response, report);
-    current();
+  }
+
+  async function download(consent: ProductionConsent, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const command = confirmation(project, consent);
+    if (!crypto.subtle) throw new ApiError(400, 'Для проверки файла откройте сайт через HTTPS.');
+    const response = await postProduction(path + 'copy.b3d', command, signal);
+    const file = await checkedProductionFile(response, { ...command, revisionId: report.revisionId, revisionNumber: report.revisionNumber });
+    signal.throwIfAborted();
+    confirmation(project, consent);
     return file;
   }
-  return { report, download };
+  return { report, download, confirmation };
 }
