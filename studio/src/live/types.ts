@@ -1,4 +1,4 @@
-import type { Artifact } from '../artifacts';
+import type { Artifact } from '../artifacts.js';
 
 export type Revision = {id:string;parentId:string|null;jobId:string;seq:number};
 export type ImageData = {type:'image';mimeType:string;data:string};
@@ -30,6 +30,9 @@ export type ChatProps={
 export type CanvasProps={
   itemId:string;
   viewer?:boolean;
+  openFile?:()=>void;
+  closingFile?:()=>void;
+  importing?:boolean;
   referenceUrls?:string[];
   waitingForReply?:boolean;
   artifact:LiveArtifact|null; dark:boolean; loading:boolean; active:boolean;

@@ -8,6 +8,7 @@ import { Canvas } from './Canvas';
 import { mergeUpdates, parentToSend, prepareSend } from './state';
 import type { AgentProfile, CanvasProps, EventRow, Input, ItemSummary, LiveArtifact, Pin, Revision } from './types';
 import './studio.css';
+import './viewer.css';
 
 const routes=['Главная','Просмотр','Создание'] as const;
 type Page=typeof routes[number];
@@ -111,6 +112,36 @@ type WorkProps={id:string;title?:string;dark:boolean;viewer:boolean;onBrowse:()=
 function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,changeProfile}:WorkProps){
   const base=endpoint+'/'+id;
   const [events,setEvents]=useState<EventRow[]>([]);
+  const uploadInput=useRef<HTMLInputElement>(null);
+  const [imported,setImported]=useState<LiveArtifact>();
+  const [importing,setImporting]=useState(false);
+  const [importError,setImportError]=useState('');
+  const [dragging,setDragging]=useState(false);
+  const transfer=useRef<AbortController|null>(null);
+  useEffect(()=>()=>{transfer.current?.abort();},[]);
+  const upload=async(file:File|undefined)=>{
+    if(!file || !viewer || transfer.current)return;
+    const format=file.name.split('.').at(-1)?.toLowerCase();
+    if(!file.name.includes('.') || (format!=='b3d' && format!=='skp')){
+      setImportError('Поддерживаются файлы БАЗИСа (.b3d) и SketchUp (.skp).');return;
+    }
+    if(!file.size || file.size>250*1024*1024){setImportError('Выберите непустой файл размером до 250 МБ.');return;}
+    setImportError('');
+    const operation=new AbortController();
+    transfer.current=operation;
+    setImporting(true);
+    try{
+      const response=await fetch('/studio-api/view/'+format,{method:'POST',headers:{
+        'content-type':'application/octet-stream','x-pero-request':'1'},body:file,signal:operation.signal});
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.error||'Файл не открылся.');
+      if(!operation.signal.aborted)setImported({...data,title:file.name.slice(0,-4)||data.title});
+    }catch(error){
+      if(!operation.signal.aborted)setImportError(errorText(error));
+    }finally{
+      if(transfer.current===operation){setImporting(false);transfer.current=null;}
+    }
+  };
   const [active,setActive]=useState(false);
   const [sending,setSending]=useState(false);
   const [hidden,setHidden]=useState(false);
@@ -244,14 +275,32 @@ function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,
           onKeyDown={e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft')setWidth(Math.min(innerWidth*.54,Math.max(320,
             (width??innerWidth*.305)+(e.key==='ArrowLeft'?-32:32))));}}/>
       </aside>
-      <section className="live-visual">
-
-        <Canvas itemId={id} artifact={current} dark={dark} loading={!!revision&&!current&&!error} active={active}
-          revisions={revisions} revisionId={revision} onRevision={select}
+      <section className="live-visual" onDragOver={e=>{
+        if(e.dataTransfer.types.includes('Files')){e.preventDefault();if(viewer)setDragging(true);}
+      }} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDragging(false);}}
+        onDrop={e=>{e.preventDefault();setDragging(false);void upload(e.dataTransfer.files[0]);}}>
+        {viewer&&<>
+          <input type="file" hidden ref={uploadInput} aria-label="Файл B3D или SKP" accept=".b3d,.skp"
+            onChange={e=>{void upload(e.target.files?.[0]);e.target.value='';}}/>
+          {importError&&<div role="alert" className="upload-error">{importError}
+            <button type="button" aria-label="Закрыть ошибку просмотра" onClick={()=>setImportError('')}><X size={16}/></button>
+          </div>}
+          {(dragging||importing)&&<div className="upload-drop" role="status">
+            <Box size={36}/>
+            <strong>{importing?'Открываем файл…':'Перетащите модель сюда'}</strong>
+            <span>БАЗИС B3D или SketchUp SKP</span>
+            {importing&&<button onClick={()=>{transfer.current?.abort();}}>Отменить</button>}
+          </div>}
+        </>}
+        <Canvas itemId={viewer&&imported?imported.sha256:id} artifact={viewer&&imported?imported:current} dark={dark}
+          loading={!(viewer&&imported)&&!!revision&&!current&&!error} active={active&&!(viewer&&imported)}
+          revisions={viewer&&imported?[]:revisions} revisionId={viewer&&imported?imported.sha256:revision} onRevision={select}
+          openFile={viewer?()=>uploadInput.current?.click():undefined} importing={importing}
+          closingFile={viewer&&imported?()=>{setImported(undefined);setImportError('');}:undefined}
           onPin={pin=>{setPins(old=>old.some(v=>equal(v,pin))?old:old.concat(pin));showChat();}}
           downloadUrl={url?url+'/b3d':undefined} requestedView={view} chatHidden={viewer||hidden}
           referenceUrls={referenceUrls} waitingForReply={events.at(-1)?.status==='questions'}
-          viewer={viewer} onToggleChat={viewer?onBrowse:hidden?showChat:()=>setHidden(true)}/>
+          viewer={viewer} onToggleChat={viewer?()=>{setImported(undefined);onBrowse();}:hidden?showChat:()=>setHidden(true)}/>
       </section>
     </main>
   </>;

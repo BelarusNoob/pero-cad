@@ -1,11 +1,13 @@
 import {
   CanvasTexture, DirectionalLight, EdgesGeometry, Float32BufferAttribute, HemisphereLight,
   LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry,
-  Scene, Vector3, type BufferGeometry,
+  Scene, Texture, Vector3, type BufferGeometry,
 } from 'three';
 import type { Artifact, ArtifactViewProps } from '../artifacts.js';
 import type { prepareArtifact } from './artifact-model.js';
 import { grainTexture } from './studioLight.js';
+import { artifactAxes } from './artifact-model.js';
+import { copyProjectiveTexture } from '../../../apps/web/src/three-projective-texture.js';
 
 type Model = ReturnType<typeof prepareArtifact>;
 
@@ -28,10 +30,19 @@ function woodUV(geometry: BufferGeometry) {
 
 export function paintModel(model: Model) {
   let grain: ReturnType<typeof grainTexture> | undefined;
+  const textures=new Set<Texture>();
+  const maps=['map','normalMap','metalnessMap','roughnessMap','aoMap','emissiveMap','alphaMap'] as const;
+  const wires=model.lines.map(({mesh,part})=>{
+    if(!(mesh.material instanceof LineBasicMaterial))throw new Error('Неизвестный материал линий.');
+    const line=mesh.material.clone();
+    mesh.material=line;
+    return {mesh,line,id:part.id,color:line.color.clone(),opacity:line.opacity};
+  });
   const items = model.surfaces.map(({ mesh, part }) => {
     const original = mesh.material;
     if (!(original instanceof MeshStandardMaterial)) throw new Error('Неизвестный материал.');
     const surface = original.clone();
+    copyProjectiveTexture(original,surface);
     // У кромки свой материал GLB. Стилизуем только поверхность с совпавшим ID.
     const main = !part.materialId || original.userData.materialId === part.materialId;
     if (!surface.map && main) surface.color.set(part.color);
@@ -50,40 +61,67 @@ export function paintModel(model: Model) {
     }));
     mesh.add(edge);
     mesh.material = surface;
-    const map = surface.map, color = surface.color.clone();
-    return { mesh, surface, edge, map, color, id: part.id };
+    const color = surface.color.clone();
+    const images=maps.flatMap(key=>{
+      const value=surface[key];
+      if(!value)return [];
+      textures.add(value);
+      return [{key,value}];
+    });
+    return { mesh, surface, edge, images, original, color, id: part.id };
   });
 
   type PaintState = Pick<ArtifactViewProps,
     'selected' | 'xray' | 'dark' | 'hiddenIds' | 'transparentIds' | 'measuredIds'>;
   function update({ selected, xray, dark, hiddenIds, transparentIds, measuredIds }: PaintState) {
-    for (const { mesh, surface, edge, map, color, id } of items) {
+    for(const {mesh,line,id,color,opacity} of wires){
+      mesh.visible=!hiddenIds?.has(id);
+      line.color.copy(color);
+      if(id===selected)line.color.set(0xc4542b);
+      else if(measuredIds?.has(id))line.color.set(0x008993);
+      else if(xray)line.color.set(dark?0xc2dfea:0x4c7187);
+      line.opacity=transparentIds?.has(id)?opacity*.28:opacity;
+      line.transparent=line.opacity<1;
+    }
+    for (const { mesh, surface, edge, images, original, color, id } of items) {
       const picked = id === selected;
       const measured = measuredIds?.has(id) ?? false;
       const accent = picked || measured;
       const ghost = transparentIds?.has(id) ?? false;
-      const transparent = xray || ghost;
+      const transparent = xray || ghost || original.transparent;
       mesh.visible = !hiddenIds?.has(id);
       mesh.castShadow = mesh.receiveShadow = mesh.visible && !transparent;
-      const texture = xray ? null : map;
-      if (surface.transparent !== transparent || surface.map !== texture) surface.needsUpdate = true;
-      surface.map = texture;
+      if(surface.transparent!==transparent)surface.needsUpdate=true;
+      for(const {key,value} of images){
+        const texture=xray?null:value;
+        if(surface[key]!==texture)surface.needsUpdate=true;
+        surface[key]=texture;
+      }
       surface.transparent = transparent;
       surface.polygonOffset = accent;
       surface.polygonOffsetFactor = 1;
       surface.polygonOffsetUnits = 1;
-      surface.depthWrite = !transparent;
-      surface.opacity = ghost ? (xray ? 0.14 : 0.28) : xray ? (accent ? 0.62 : 0.22) : 1;
+      surface.depthWrite = !xray && !ghost && original.depthWrite;
+      surface.opacity = Math.min(original.opacity,ghost ? (xray ? 0.14 : 0.28) : xray ? (accent ? 0.62 : 0.22) : 1);
       surface.color.copy(color);
       if (xray) surface.color.set(dark ? 0xc3deea : 0x5a7a8a);
-      surface.emissive.set(picked ? 0xc65432 : measured ? 0x008993 : 0);
-      surface.emissiveIntensity = accent ? 0.21 : 0;
-      edge.visible = mesh.visible && (accent || transparent);
+      surface.emissive.copy(original.emissive);
+      if(accent)surface.emissive.set(picked?0xc65432:0x008993);
+      surface.emissiveIntensity = accent ? 0.21 : xray ? 0 : original.emissiveIntensity;
+      edge.visible = mesh.visible && (accent || ghost || xray);
       edge.material.color.set(picked ? 0xc4542b : measured ? 0x008993 : dark ? 0xc2dfea : 0x4c7187);
       edge.material.opacity = accent ? 1 : ghost ? 0.34 : 0.55;
     }
   }
-  return { update, dispose: () => grain?.dispose() };
+  function dispose() {
+    const bitmaps=new Set<ImageBitmap>();
+    for(const texture of textures){
+      if(typeof ImageBitmap!=='undefined' && texture.image instanceof ImageBitmap)bitmaps.add(texture.image);
+      texture.dispose();
+    }
+    for(const bitmap of bitmaps)bitmap.close();
+  }
+  return { update, dispose };
 }
 
 // Мягкое рассеяние на полу и контактные тени по опорным пятнам текущего изделия.
@@ -109,11 +147,12 @@ function floorShadow(artifact: Artifact, size: Vector3) {
     ctx.restore();
   }
   const [x0, floor, z0] = artifact.bounds.min;
+  const axes=artifactAxes(artifact);
   blur(scale * 0.055, -scale * 0.065, size.x * 0.65 + scale * 0.18, size.z * 0.6 + scale * 0.18, 0.26);
   for (const { min, max } of artifact.parts) {
     if (min[1] > floor + 1) continue;
-    const x = (min[0] + max[0] - size.x) / 2 - x0;
-    const z = z0 + (size.z - min[2] - max[2]) / 2;
+    const x = axes.x*((min[0] + max[0] - size.x) / 2 - x0);
+    const z = axes.z*((min[2] + max[2] - size.z) / 2 - z0);
     const w = Math.max((max[0] - min[0]) / 2, scale * 0.01);
     const d = Math.max((max[2] - min[2]) / 2, scale * 0.01);
     blur(x + scale * 0.025, z - scale * 0.02, w + scale * 0.13, d + scale * 0.08, 0.28);
