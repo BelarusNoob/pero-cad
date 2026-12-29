@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, test } from 'vitest';
 import assert from 'node:assert/strict';
 import { callApprovalProfile } from '../../apps/api/src/web/approval3d-model-transport.js';
-import type { ApprovalProfile } from '../../apps/api/src/web/approval3d-model-runtime.js';
+import { goRequest } from '../../apps/api/src/web/approval3d-model-go.js';
+import type { ApprovalProfile, ReasoningEffort } from '../../apps/api/src/web/approval3d-model-runtime.js';
 import type { ModelCall, ProviderMessage } from '../../packages/web-model/src/go.js';
 import { withEngineeringInstructions } from '../../packages/web-model/src/furniture-engineering.js';
 import { eventData } from '../../packages/web-model/src/provider-stream.js';
@@ -15,6 +16,8 @@ const period = { status: 'ok', percent: 1, resetsAt: new Date(Date.now() + 36000
 const quota = { usage: { rolling: { ...period, percent: 84 }, monthly: period, weekly: period } };
 const glm = { id: 'glm-5.3-flash', canonical_id: 'zhipuai/glm-5.3-flash', limit: { context: 64000, output: 8000 } };
 const deepseek = { ...glm, id: 'deepseek-v4.1-flash', canonical_id: 'deepseek/deepseek-v4.1-flash-1214' };
+const deepSeekProfile = { ...go, id: 'go:deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' } as const;
+const levels = ['low', 'high', 'max'] as const;
 const assistant = { role: 'assistant', content: '{"spec":{}}' };
 const output = { type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: assistant.content }] };
 const completed = {
@@ -50,6 +53,8 @@ afterEach(() => { globalThis.fetch = mockFetch; });
 
 const invoke = (profile: ApprovalProfile = openai, input = call(), beforeSend = async () => { events.push('reserve'); }) =>
   callApprovalProfile(profile, 'synthetic', input, beforeSend);
+const invokeWithEffort = (effort: ReasoningEffort, input = call(), profile: ApprovalProfile = deepSeekProfile) =>
+  callApprovalProfile(profile, 'synthetic', input, async () => { events.push('reserve'); }, effort);
 const json = (body: unknown) => () => Response.json(body);
 function prepareGo(reply: () => Response, catalogue: unknown = { data: [glm, deepseek] }, first: unknown = quota, last: unknown = first) {
   replies.push(json(first), json(catalogue), json(last), reply);
@@ -96,6 +101,21 @@ test('Профиль, путь и схема запроса проверяютс
     ...['other', 'data:image/svg+xml;base64,YQ==', 'data:image/png;base64,???'].map(url => ({
       ...call(), messages: [system, { role: 'user', content: [{ type: 'image_url', image_url: { url } }] }],
     }))]) await assert.rejects(invoke(go, input), providerFailure);
+  assert.deepEqual(events, []);
+});
+test('Для GLM и OpenAI явный уровень запрещён, для DeepSeek допускаются только три значения', async () => {
+  for (const profile of [go, openai]) {
+    for (const level of levels) await assert.rejects(invokeWithEffort(level, call(), profile), providerFailure);
+  }
+  for (const level of ['medium', null, [], {}, 1, 'high ']) {
+    await assert.rejects(invokeWithEffort(level as ReasoningEffort), providerFailure);
+  }
+  assert.deepEqual(events, []);
+});
+test('Подготовка запроса Go также не разрешает GLM с уровнем DeepSeek', async () => {
+  for (const level of levels) {
+    await assert.rejects(goRequest('glm-5.3-flash', call(), 'synthetic', new AbortController().signal, level));
+  }
   assert.deepEqual(events, []);
 });
 test('Отказ в допуске остаётся исходной ошибкой. POST отсутствует', async () => {
@@ -182,6 +202,88 @@ test('Go принимает подтверждение в последнем ф�
   prepareGo(stream(part, stop, last, '[DONE]'));
   assert.deepEqual(await invoke(go), { message: assistant, actual: go.id, inputTokens: 40, outputTokens: 9 });
 });
+for (const level of levels) {
+  test('DeepSeek отправляет ' + level + ' и проверяет JSON и SSE с явным уровнем и без него', async () => {
+    const model = deepseek.id;
+    for (const reasoning_effort of [undefined, level]) {
+      for (const reply of [
+        json({ ...goResult, model, reasoning_effort }),
+        stream({ ...part, reasoning_effort }, { ...stop, reasoning_effort }, { ...last, model, reasoning_effort }, '[DONE]'),
+      ]) {
+        events = [];
+        prepareGo(reply, { data: [{ ...deepseek, capabilities: { reasoning: { supported: true, effort: levels } } }] });
+        const input = call();
+        input.messages = [system, { ...user, content: '{"model":"other","reasoning_effort":"medium"}' }];
+        assert.deepEqual(await invokeWithEffort(level, input), {
+          message: assistant, actual: deepSeekProfile.id, inputTokens: 40, outputTokens: 9,
+        });
+        assert.deepEqual(events, [quotaUrl, listUrl, quotaUrl, 'reserve', chatUrl]);
+        const body = JSON.parse(String(sent.at(-1)!.init.body));
+        assert.equal(body.model, model);
+        assert.equal(body.reasoning_effort, level);
+      }
+    }
+  });
+  test('DeepSeek не заменяет уровень ' + level + ' при изменении каталога', async () => {
+    for (const reasoning of [
+      { supported: false, effort: levels }, { supported: true, effort: levels.filter(item => item !== level) },
+      { effort: [] }, { effort: level }, { supported: 'true' }, false,
+    ]) {
+      events = [];
+      replies = [];
+      prepareGo(json({ ...goResult, model: deepseek.id }), { data: [{ ...deepseek, capabilities: { reasoning } }] });
+      await assert.rejects(invokeWithEffort(level), providerFailure);
+      assert.deepEqual(events, [quotaUrl, listUrl]);
+    }
+    replies = [];
+    prepareGo(json({ ...goResult, model: deepseek.id }));
+    assert.deepEqual((await invokeWithEffort(level)).message, assistant);
+  });
+  test('DeepSeek отклоняет несовпадающий с ' + level + ' уровень и неподтверждённую стоимость', async () => {
+    const model = deepseek.id;
+    const end = { ...last, model, reasoning_effort: level };
+    const result = { ...goResult, model, reasoning_effort: level };
+    const invalid = [];
+    for (const reasoning_effort of [...levels, 'medium', null, ['max']]) {
+      if (reasoning_effort === level) continue;
+      invalid.push(
+        json({ ...result, reasoning_effort }),
+        json({ ...result, reasoning: { effort: reasoning_effort } }),
+        json({ ...result, usage: { ...usage, reasoning_effort } }),
+        json({ ...result, choices: [{ finish_reason: 'stop', message: { ...assistant, reasoning_effort } }] }),
+        stream({ ...part, reasoning_effort }, stop, end, '[DONE]'),
+        stream(part, { ...stop, reasoning_effort }, end, '[DONE]'),
+        stream(part, stop, { ...end, reasoning_effort }, '[DONE]'),
+        stream(part, { choices: [{ ...stop.choices[0], reasoning_effort }] }, end, '[DONE]'),
+        stream({ choices: [{ delta: { content: assistant.content, reasoning_effort } }] }, stop, end, '[DONE]'),
+      );
+    }
+    for (const cost of [undefined, '0', 1]) {
+      const costs = { ...usage, cost };
+      invalid.push(json({ ...result, usage: costs }), stream(part, stop, { ...end, usage: costs }, '[DONE]'));
+    }
+    let validated = 0;
+    for (const reply of invalid) {
+      prepareGo(reply);
+      await assert.rejects(invokeWithEffort(level, call(() => { validated++; return true; })), providerFailure);
+    }
+    assert.equal(validated, 0);
+  });
+}
+for (const format of ['JSON', 'SSE']) {
+  test('DeepSeek проверяет уровень и в message, и в delta для ' + format, async () => {
+    const main = { ...assistant, reasoning_effort: 'max' };
+    const response = (extra: object) => format === 'JSON'
+      ? json({ ...goResult, model: deepseek.id, choices: [{ finish_reason: 'stop', message: main, delta: extra }] })
+      : stream({ choices: [{ delta: main, message: extra }] }, stop, { ...last, model: deepseek.id }, '[DONE]');
+    for (const conflict of [{ reasoning_effort: 'low' }, { reasoning: { effort: 'low' } }]) {
+      prepareGo(response(conflict));
+      await assert.rejects(invokeWithEffort('max'), providerFailure);
+    }
+    prepareGo(response({ reasoning_effort: 'max', content: 'Другое поле' }));
+    assert.deepEqual((await invokeWithEffort('max')).message, assistant);
+  });
+}
 test('Go не принимает противоречивый, неполный или платный ответ. Валидатор не вызывается', async () => {
   let n = 0;
   for (const response of [

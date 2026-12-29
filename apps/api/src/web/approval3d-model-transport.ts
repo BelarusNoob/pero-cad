@@ -3,8 +3,9 @@ import { withEngineeringInstructions } from '../../../../packages/web-model/src/
 import { receiptOperation } from '../../../../packages/web-model/src/provider-receipt.js';
 import { modelError } from '../../../../packages/web-model/src/spec.js';
 import { maxSpecBytes } from './approval3d-ai-limits.js';
-import { parseApprovalProfileId } from './approval3d-model-profiles.js';
-import type { ApprovalProfile, ApprovalProfileId } from './approval3d-model-runtime.js';
+import {
+  parseApprovalProfileId, type ApprovalProfile, type ApprovalProfileId, type ReasoningEffort,
+} from './approval3d-model-profiles.js';
 import { check, readReply, record, TransportError, type ApprovalRequest } from './approval3d-model-transport-http.js';
 import { responsesRequest } from './approval3d-model-openai.js';
 import { goRequest } from './approval3d-model-go.js';
@@ -70,6 +71,7 @@ function prepare(input: ModelCall): ModelCall {
 
 export async function callApprovalProfile(
   profile: ApprovalProfile, apiKey: string, input: ModelCall, beforeSend: () => Promise<void | (() => void)>,
+  reasoningEffort?: ReasoningEffort,
 ): Promise<ApprovalTransportResult> {
   const { id: actual, provider, effort } = profile;
   const active = () => {
@@ -89,9 +91,9 @@ export async function callApprovalProfile(
     let prepared: ApprovalRequest;
     if (provider === 'go') {
       check(effort === 'low' && actual.startsWith('go:') && (model === 'glm-5.3-flash' || model === 'deepseek-v4.1-flash'));
-      prepared = await goRequest(model, request, apiKey, signal);
+      prepared = await goRequest(model, request, apiKey, signal, reasoningEffort);
     } else {
-      check(provider === 'openai' && actual.startsWith('openai:') && effort === 'high');
+      check(provider === 'openai' && actual.startsWith('openai:') && effort === 'high' && reasoningEffort === undefined);
       prepared = responsesRequest(model, request.messages);
     }
     check(Buffer.byteLength(prepared.body) <= 31 * 1024 * 1024, 'PROVIDER_CONTEXT_LIMIT');

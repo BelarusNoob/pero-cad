@@ -1,9 +1,16 @@
+export const deepSeekId = 'go:deepseek-v4.1-flash';
+export type ReasoningEffort = 'low' | 'high' | 'max';
+
+export function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return value === 'low' || value === 'high' || value === 'max';
+}
+
 export const approvalProfiles = Object.freeze([
   Object.freeze({ id: 'openai:gpt-6.3-astra', label: 'GPT-6.3 Astra', provider: 'openai', effort: 'high' } as const),
   Object.freeze({ id: 'openai:gpt-6.2-sol', label: 'GPT-6.2 Sol', provider: 'openai', effort: 'high' } as const),
   Object.freeze({ id: 'openai:gpt-6.1-terra', label: 'GPT-6.1 Terra', provider: 'openai', effort: 'high' } as const),
   Object.freeze({ id: 'openai:gpt-6-luna', label: 'GPT-6 Luna', provider: 'openai', effort: 'high' } as const),
-  Object.freeze({ id: 'go:deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', provider: 'go', effort: 'low' } as const),
+  Object.freeze({ id: deepSeekId, label: 'DeepSeek V4.1 Flash', provider: 'go', effort: 'low' } as const),
   Object.freeze({ id: 'go:glm-5.3-flash', label: 'GLM-5.3-Flash', provider: 'go', effort: 'low' } as const),
 ] as const);
 

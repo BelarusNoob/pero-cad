@@ -10,12 +10,14 @@ import { migrate } from '@bazis/storage';
 import { changeWebMaterial, compileWebModel, demoWebSpec, materialOptions } from '@bazis/web-model';
 import { buildApp } from '../../apps/api/src/app.js';
 import { webConfig } from '../../apps/api/src/web/config.js';
+import * as constructions from '../../apps/api/src/web/construction-search.js';
 import { exportB3dBytesForTest, hasB3dExporter } from '../../packages/web-model/tests/b3d-test-helper.js';
 import type { callModel } from '../../packages/web-model/src/go.js';
 
 const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const openai = 'openai:gpt-6.3-astra';
 const go = 'go:glm-5.3-flash';
+const deepSeek = 'go:deepseek-v4.1-flash';
 const responses = 'https://api.openai.com/v1/responses';
 const usage = 'https://opencode.ai/inference/go/v1/usage';
 const models = 'https://opencode.ai/inference/go/v1/models';
@@ -26,6 +28,13 @@ const chest = {
 };
 const base = (project: { id: string; currentId: string }) => ({ projectId: project.id, baseRevisionId: project.currentId });
 const localFetch = globalThis.fetch;
+
+function goResponse(model: string, value: object = chest) {
+  return Response.json({
+    model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(value) } }],
+    usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3, cost: 0 },
+  });
+}
 
 function openaiResponse(model = 'gpt-6.3-astra', text = JSON.stringify(chest)) {
   return Response.json({
@@ -54,7 +63,7 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
     const config = webConfig({
       BAZIS_WEB_INVITES: 'primary:' + invite + ',secondary:' + otherInvite,
       ...(enabled && {
-        PERO_APPROVAL3D_PROFILES: openai + ',' + go, PERO_APPROVAL3D_PROFILE_OWNERS: 'primary',
+        PERO_APPROVAL3D_PROFILES: [openai, go, deepSeek].join(','), PERO_APPROVAL3D_PROFILE_OWNERS: 'primary',
         PERO_APPROVAL3D_OPENAI_API_KEY: 'mock-a', PERO_APPROVAL3D_OPENAI_MAX_CALLS: '80',
         OPENCODE_GO_API_KEY: 'mock-b', PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY: '1',
       }),
@@ -125,12 +134,13 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
         return Response.json({ usage: { rolling: window, weekly: window, monthly: window } });
       }
       if (url === models && (init?.method ?? 'GET') === 'GET') return Response.json({
-        data: [{ id: 'glm-5.3-flash', canonical_id: 'zhipuai/glm-5.3-flash', limit: { context: 64000, output: 8000 } }],
+        data: [
+          { id: 'glm-5.3-flash', canonical_id: 'zhipuai/glm-5.3-flash', limit: { context: 64000, output: 8000 } },
+          { id: 'deepseek-v4.1-flash', canonical_id: 'deepseek/deepseek-v4.1-flash-1214', limit: { context: 64000, output: 8000 },
+            capabilities: { reasoning: { supported: true, effort: ['low', 'high', 'max'] } } },
+        ],
       });
-      if (url === completions && init?.method === 'POST') return Response.json({
-        model: 'glm-5.3-flash', choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(chest) } }],
-        usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3, cost: 0 },
-      });
+      if (url === completions && init?.method === 'POST') return goResponse(JSON.parse(String(init.body)).model);
       throw new Error('Неожиданный сетевой запрос.');
     });
   });
@@ -156,6 +166,23 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
     return data.project;
   }
 
+  async function checkPrivateFields(path: string, revisionId: string, sections: string | null) {
+    const privateFields = /inference|profileId|reasoningEffort|glm-|openai|deepseek|_approval/iu;
+    const share = await request(path + '/share', { revisionId });
+    expect(share.status).toBe(200);
+    const guest = { token: (await share.json()).token, cookie: '' };
+    const view = await request('guest', undefined, guest);
+    expect(view.status).toBe(200);
+    expect(await view.text()).not.toMatch(privateFields);
+    expect((await request('models', undefined, guest)).status).toBe(401);
+    if (hasB3dExporter) {
+      const sketch = await request(path + '/revisions/' + revisionId + '/sketch.b3d');
+      expect(sketch.status).toBe(200);
+      expect(sketch.headers.get('x-pero-sketch-sections')).toBe(sections);
+      expect(Buffer.from(await sketch.arrayBuffer()).toString('latin1')).not.toMatch(privateFields);
+    }
+  }
+
   it('показывает только разрешённые варианты без фоновых обращений и кэширования', async () => {
     const response = await request('models');
     expect(response.status).toBe(200);
@@ -163,10 +190,12 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
     expect(await response.json()).toEqual({ profiles: [
       { id: openai, provider: 'openai', label: 'GPT-6.3 Astra', effort: 'high' },
       { id: go, provider: 'go', label: 'GLM-5.3-Flash', effort: 'low' },
+      { id: deepSeek, provider: 'go', label: 'DeepSeek V4.1 Flash', effort: 'low' },
     ] });
     for (const options of [{ cookie: other }, { server: disabled }]) {
       expect(await (await request('models', undefined, options)).json()).toEqual({ profiles: [] });
       expect((await request('turn', { images, profileId: openai }, options)).status).toBe(403);
+      expect((await request('turn', { images, profileId: deepSeek, reasoningEffort: 'max' }, options)).status).toBe(403);
     }
     expect((await request('models', undefined, { cookie: '' })).status).toBe(401);
     expect(remote).not.toHaveBeenCalled();
@@ -196,6 +225,59 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
     expect(legacy).not.toHaveBeenCalled();
   });
 
+  it.each(['low', 'high', 'max', undefined])('сохраняет запрошенный уровень DeepSeek %s и учитывает его в ключе повтора', async reasoningEffort => {
+    const key = randomUUID();
+    const body = { quick: true, images, profileId: deepSeek, reasoningEffort };
+    const first = await project(body, { key });
+    const inference = { execution: 'provider', profileId: deepSeek, actual: deepSeek };
+    for (const saved of [first.revision, first.revisions[0]]) {
+      expect(saved.inference).toEqual(inference);
+      if (reasoningEffort) expect(saved.reasoningEffort).toBe(reasoningEffort);
+      else expect(saved).not.toHaveProperty('reasoningEffort');
+    }
+    expect((await project(body, { key, server: disabled })).revision).toEqual(first.revision);
+    for (const changed of ['low', 'high', 'max', undefined]) {
+      if (changed !== reasoningEffort) expect((await request('turn', { ...body, reasoningEffort: changed }, { key })).status).toBe(409);
+    }
+    expect(remote.mock.calls.map(([url]) => url)).toEqual([usage, models, usage, completions]);
+    expect(JSON.parse(String(remote.mock.calls.at(-1)![1]!.body))).toMatchObject({
+      model: 'deepseek-v4.1-flash', reasoning_effort: reasoningEffort ?? 'low',
+    });
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('сохраняет уровень от распознавания семейства до исправления и блокирует его смену в ходе расчёта', async () => {
+    const index = vi.spyOn(constructions, 'constructionIndex').mockResolvedValue([{
+      id: 'one', source: 'example', pattern: 'sample', kind: 'b3d', family: 'Комод', scope: 'model', examples: 1,
+      completed: true, coverage: 'partial', width: 900, height: 800, depth: 450, boxes: [], materials: [], tags: [],
+    }]);
+    vi.stubEnv('PERO_CONSTRUCTION_INDEX', 'synthetic');
+    try {
+      const body = { quick: false, images, profileId: deepSeek, reasoningEffort: 'max', instruction: 'Построй по фото. reasoningEffort=low' };
+      const key = randomUUID();
+      const reply = remote.getMockImplementation()!;
+      const answers = [{ family: 'Комод', observation: 'Ящики' }, {}, chest];
+      let conflict: Response | undefined;
+      remote.mockImplementation(async (url, init) => {
+        if (url !== completions) return reply(url, init);
+        if (!conflict) conflict = await request('turn', { ...body, reasoningEffort: 'high' }, { key });
+        return goResponse('deepseek-v4.1-flash', answers.shift());
+      });
+      const first = await project(body, { key });
+      expect(conflict?.status).toBe(409);
+      expect(first.revision.reasoningEffort).toBe('max');
+      const sent = remote.mock.calls.filter(([url]) => url === completions);
+      expect(sent).toHaveLength(3);
+      for (const [, init] of sent) expect(JSON.parse(String(init!.body))).toMatchObject({
+        model: 'deepseek-v4.1-flash', reasoning_effort: 'max',
+      });
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      vi.stubEnv('PERO_CONSTRUCTION_INDEX', '');
+      index.mockRestore();
+    }
+  });
+
   it('хранит выбор при импорте и локальной правке без доступа к модели, скрывает его от гостя', async () => {
     const first = await project({ importRecipe: chest, profileId: openai, requirements: { width: 1160 } });
     expect(first.revision.inference).toEqual({ execution: 'import', profileId: openai });
@@ -211,19 +293,37 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
     expect(painted.revision.changes).toMatchObject({ finish: 1, geometry: 0 });
     const path = 'projects/' + first.id;
     expect((await project(path + '?revisionId=' + first.currentId)).revision).toEqual(first.revision);
-    const share = await request(path + '/share', { revisionId: painted.currentId });
-    const token = (await share.json()).token;
-    const guest = { token, cookie: '' };
-    const view = await request('guest', undefined, guest);
-    expect(view.status).toBe(200);
-    expect(await view.text()).not.toMatch(/inference|profileId|glm-|openai|_approval/iu);
-    expect((await request('models', undefined, guest)).status).toBe(401);
-    if (hasB3dExporter) {
-      const sketch = await request(path + '/revisions/' + painted.currentId + '/sketch.b3d');
-      expect(sketch.status).toBe(200);
-      expect(sketch.headers.get('x-pero-sketch-sections')).toBe('1');
-      expect(Buffer.from(await sketch.arrayBuffer()).toString('latin1')).not.toMatch(/inference|profileId|glm-|openai|_approval/iu);
+    await checkPrivateFields(path, painted.currentId, '1');
+    expect(remote).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('наследует уровень только с прежним профилем при локальной правке и скрывает от гостя', async () => {
+    const question = 'Подтвердите оттенок древесины.';
+    const first = await project({
+      importRecipe: { ...chest, questions: [question] }, profileId: deepSeek, reasoningEffort: 'max',
+    });
+    const resize = (item: Parameters<typeof base>[0], width: number) => ({ ...base(item), requirements: { width } });
+    const next = await project(resize(first, 1200), { server: disabled });
+    const changed = await project({ ...resize(next, 1240), profileId: deepSeek, reasoningEffort: 'high' });
+    const legacyChoice = await project({ ...resize(changed, 1280), profileId: deepSeek });
+    const switched = await project({ ...resize(changed, 1320), profileId: go });
+    const path = 'projects/' + first.id;
+    const history = await project(path + '?revisionId=' + first.currentId);
+    expect(history.revision).toEqual(first.revision);
+    expect(history.revision.scene.questions).toContain(question);
+    expect(history.revisions).toMatchObject([
+      { inference: { execution: 'import', profileId: deepSeek }, reasoningEffort: 'max' },
+      { inference: { execution: 'local', profileId: deepSeek }, reasoningEffort: 'max' },
+      { inference: { execution: 'local', profileId: deepSeek }, reasoningEffort: 'high' },
+      { inference: { execution: 'local', profileId: deepSeek } },
+      { inference: { execution: 'local', profileId: go } },
+    ]);
+    for (const saved of [legacyChoice.revision, switched.revision, ...history.revisions.slice(3)]) {
+      expect(saved).not.toHaveProperty('reasoningEffort');
     }
+    expect((await request(path, undefined, { cookie: other })).status).toBe(404);
+    await checkPrivateFields(path, changed.currentId, null);
     expect(remote).not.toHaveBeenCalled();
     expect(legacy).not.toHaveBeenCalled();
   });
@@ -295,13 +395,52 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
     for (const profileId of [null, [], 3, { id: go }, '', ' ' + go, go + ' ', 'go:test', 'gpt-6.3-astra']) {
       expect((await request('turn', { images, profileId })).status).toBe(400);
     }
-    for (const key of ['effort', 'url', 'key', 'model', 'provider', 'inference', '_approvalInference']) {
+    for (const key of ['effort', 'url', 'key', 'model', 'provider', 'inference', '_approvalInference', '_approvalReasoningEffort', 'reasoning_effort']) {
       expect((await request('turn', { images, profileId: go, [key]: 'mock' })).status).toBe(400);
     }
-    const forged = { _approvalInference: { profileId: go, execution: 'provider', actual: go } };
     const spec = { name: 'Тумба', size: [600, 750, 450], cabinets: [{ id: 'cab', sections: [{ rows: [{ kind: 'open' }] }] }] };
-    for (const input of [{ importRecipe: { ...chest, ...forged } }, { importSpec: { ...spec, ...forged } }]) {
-      expect((await request('turn', input)).status).toBe(422);
+    for (const forged of [
+      { _approvalInference: { profileId: go, execution: 'provider', actual: go } },
+      { _approvalReasoningEffort: 'max' }, { reasoningEffort: 'high' }, { reasoning_effort: 'high' },
+      { profileId: deepSeek }, { inference: { profileId: deepSeek, execution: 'provider', actual: deepSeek } },
+    ]) {
+      for (const input of [{ importRecipe: { ...chest, ...forged } }, { importSpec: { ...spec, ...forged } }]) {
+        expect((await request('turn', input)).status, Object.keys(input)[0] + ' ' + Object.keys(forged)[0]).toBe(422);
+      }
+    }
+    expect(remote).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('отвергает недопустимый уровень до отправки и резервирования', async () => {
+    const attempts = async () => (await pool.query('SELECT count(*) FROM cad_approval3d_provider_attempts')).rows[0];
+    const before = await attempts();
+    for (const reasoningEffort of [null, ['high'], 3, true, { value: 'high' }, '', ' high', 'max ', 'HIGH', 'medium']) {
+      expect((await request('turn', { images, profileId: deepSeek, reasoningEffort })).status).toBe(400);
+    }
+    for (const profileId of [undefined, go, openai]) {
+      expect((await request('turn', { images, profileId, reasoningEffort: 'high' })).status).toBe(400);
+    }
+    expect(await attempts()).toEqual(before);
+    expect(remote).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('отклоняет повреждённый уровень или несогласованный профиль в истории и исходной редакции', async () => {
+    const first = await project({ importRecipe: chest, profileId: deepSeek });
+    const path = 'projects/' + first.id;
+    expect((await project(path)).revision).not.toHaveProperty('reasoningEffort');
+    await project({ ...base(first), requirements: { width: 1200 } });
+    const inference = { execution: 'import', profileId: deepSeek };
+    for (const data of [
+      ...[null, 'medium', ['high'], 1].map(value => ({ _approvalInference: inference, _approvalReasoningEffort: value })),
+      { _approvalInference: { execution: 'local', profileId: go }, _approvalReasoningEffort: 'high' },
+      { _approvalReasoningEffort: 'high' },
+    ]) {
+      await pool.query("UPDATE cad_approval3d_revisions SET spec=(spec-'_approvalInference') || $2::jsonb WHERE id=$1",
+        [first.currentId, data]);
+      expect((await request(path)).status).toBe(500);
+      expect((await request('turn', { ...base(first), images, profileId: deepSeek })).status).toBe(500);
     }
     expect(remote).not.toHaveBeenCalled();
     expect(legacy).not.toHaveBeenCalled();

@@ -5,7 +5,7 @@ import { canonicalHash } from '@bazis/contracts';
 import { checkApproval, checkFileRequirements, checkImportedRevision, generateApproval, importApprovalRecipe, resizeApprovalRecipe } from './approval3d-ai.js';
 import { exactDimensions } from './approval3d-ai-revision.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
-import { parseApprovalProfileId } from './approval3d-model-profiles.js';
+import { parseApprovalProfileId, parseApprovalReasoningEffort } from './approval3d-model-profiles.js';
 import type { ApprovalModels } from './approval3d-model-runtime.js';
 import { deskSupportInstruction, supportDescription } from './approval3d-support-input.js';
 import { hasSectionAxes, requireSectionWidth, sectionInstruction, sectionWidthFromText } from './approval3d-section.js';
@@ -24,11 +24,21 @@ import { id, requestKey, stringValue } from './web-input.js';
 const caseRecipe = (value: unknown) =>
   !!value && typeof value === 'object' && 'kind' in value && value.kind === 'case';
 
-const turnFields = new Set(['instruction', 'importSpec', 'importRecipe', 'images', 'projectId', 'baseRevisionId', 'quick', 'requirements', 'profileId']);
+const turnFields = new Set([
+  'instruction', 'importSpec', 'importRecipe', 'images', 'projectId', 'baseRevisionId', 'quick', 'requirements', 'profileId', 'reasoningEffort',
+]);
 const maxImages = 4;
 const maxImageBytes = 5 * 1024 * 1024;
 const invalidPhoto = () => new WebError(400, 'Прикрепите исправное статичное фото JPEG, PNG или WebP до 40 Мп.');
 const largePhoto = () => new WebError(413, 'Размер каждого изображения не должен превышать 5 МиБ.');
+
+function checkUploadedModel(value: unknown) {
+  checkImportLimits(value);
+  // Парсер spec пропускает неизвестные поля. Выбор модели относится только к самому заданию.
+  if (value && typeof value === 'object' &&
+      ['profileId', 'inference', 'reasoningEffort', 'reasoning_effort'].some(key => Object.hasOwn(value, key)))
+    throw new WebError(422, 'Уберите данные о модели ИИ из файла изделия или рецепта.');
+}
 
 function matchesFormat(bytes: Buffer, mime: string) {
   if (mime === 'image/jpeg') return bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
@@ -102,6 +112,7 @@ export function registerApproval3dRoutes(
       throw new WebError(400, 'Проверьте поля задания для 3D-модели.');
     const { instruction, importSpec, importRecipe, projectId, baseRevisionId, quick } = body;
     const selected = parseApprovalProfileId(body.profileId);
+    const reasoningEffort = parseApprovalReasoningEffort(body.reasoningEffort, selected);
     const form = parseRequirements(body.requirements);
     if (quick !== undefined && typeof quick !== 'boolean') throw new WebError(400, 'Проверьте режим быстрого черновика.');
     const base = projectId === undefined && baseRevisionId === undefined ? undefined : {
@@ -112,8 +123,8 @@ export function registerApproval3dRoutes(
     if (importRecipe !== undefined) {
       if (base || added.length || importSpec !== undefined)
         throw new WebError(400, 'Загрузите один рецепт для нового изделия без фото и других моделей.');
-      checkImportLimits(importRecipe);
-    } else if (importSpec !== undefined) checkImportLimits(importSpec);
+      checkUploadedModel(importRecipe);
+    } else if (importSpec !== undefined) checkUploadedModel(importSpec);
     else if (!base && !added.length) throw new WebError(400, 'Для первого задания прикрепите фото, spec.json или recipe.json.');
     const fallback = importRecipe !== undefined ? 'Импорт рецепта' : importSpec !== undefined ? 'Импорт модели'
       : added.length ? 'Создать черновик по фото' : undefined;
@@ -125,6 +136,7 @@ export function registerApproval3dRoutes(
     const hash = canonicalHash({
       base, note, importSpec, ...(importRecipe !== undefined && { importRecipe }), ...(quick !== undefined && { quick }),
       ...(selected && { profileId: selected }),
+      ...(reasoningEffort && { reasoningEffort }),
       ...(form && { requirements: form }),
       images: added.map(({ name, mime, bytes }) => ({ name, mime, hash: digest(bytes) })),
     });
@@ -135,7 +147,8 @@ export function registerApproval3dRoutes(
       const source = base && await store.source(owner, base);
       const previousProfile = source?.inference?.profileId;
       const turn = revisionId ? models?.bind({
-        owner, key, revisionId, selected, previous: previousProfile, imported: importSpec !== undefined || importRecipe !== undefined,
+        owner, key, revisionId, selected, reasoningEffort, previous: previousProfile, previousReasoningEffort: source?.reasoningEffort,
+        imported: importSpec !== undefined || importRecipe !== undefined,
         fallback: invoke, beforeCall: verifyOwner,
       }) : undefined;
       if (!turn && (models || selected || previousProfile)) throw new WebError(403, 'Выбранная модель недоступна.');
@@ -243,7 +256,8 @@ export function registerApproval3dRoutes(
       await verifyOwner();
       return {
         note: instruction ? note : changeSupport ? supportDescription(choice) : note || task || 'Подтверждение параметров модели',
-        model, images, inference: turn?.inference(), requirements: measured ? { ...requirements, width } : requirements,
+        model, images, inference: turn?.inference(), reasoningEffort: turn?.reasoningEffort(),
+        requirements: measured ? { ...requirements, width } : requirements,
         base: base && source ? { ...base, scene: source.scene } : undefined,
         quick: quick === true && importSpec === undefined && importRecipe === undefined,
       };

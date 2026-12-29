@@ -4,7 +4,9 @@ import type { Pool } from 'pg';
 import { compile, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { parseSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { checkApproval } from './approval3d-ai.js';
-import { parseApprovalInference, type ApprovalInference } from './approval3d-model-profiles.js';
+import {
+  deepSeekId, isReasoningEffort, parseApprovalInference, type ApprovalInference, type ReasoningEffort,
+} from './approval3d-model-profiles.js';
 import { approvalTurnHash, repeatedCall } from './approval3d-model-budget.js';
 import { assertLegCount, deskSupportField, type DeskSupport, type DeskSupportReport } from './approval3d-support-input.js';
 import { checkDeskSupport, supportAnswer } from './approval3d-support-model.js';
@@ -25,11 +27,22 @@ export type SketchRow = {
   recipe: unknown; hasRecipe: boolean;
 };
 const plainSpec = `r.spec - ARRAY(SELECT key FROM jsonb_object_keys(r.spec) AS key WHERE starts_with(key, '_approval'))`;
-type InferenceRow = { hasInference: boolean; inference: unknown };
-const inferenceFields = `r.spec ? '_approvalInference' AS "hasInference", r.spec -> '_approvalInference' AS inference`;
+type InferenceRow = { hasInference: boolean; inference: unknown; hasReasoningEffort: boolean; reasoningEffort: unknown };
+const inferenceFields = `r.spec ? '_approvalInference' AS "hasInference", r.spec -> '_approvalInference' AS inference,
+  r.spec ? '_approvalReasoningEffort' AS "hasReasoningEffort", r.spec -> '_approvalReasoningEffort' AS "reasoningEffort"`;
 
-function savedInference({ hasInference, inference }: InferenceRow) {
-  return hasInference ? { inference: parseApprovalInference(inference) } : {};
+type InferenceDetails = { inference?: ApprovalInference; reasoningEffort?: ReasoningEffort };
+
+function checkedInference(value: unknown, reasoningEffort: unknown): InferenceDetails {
+  const inference = parseApprovalInference(value);
+  if (reasoningEffort === undefined) return inference ? { inference } : {};
+  if (inference?.profileId !== deepSeekId || !isReasoningEffort(reasoningEffort))
+    throw new WebError(500, 'Не удалось проверить сохранённый уровень рассуждения модели ИИ.');
+  return { inference, reasoningEffort };
+}
+
+function savedInference(row: InferenceRow) {
+  return checkedInference(row.hasInference ? row.inference : undefined, row.hasReasoningEffort ? row.reasoningEffort : undefined);
 }
 
 export const sketchFields = `r.number, r.scene,
@@ -70,9 +83,9 @@ export function sketchFromRow(row: SketchRow) {
 }
 
 export type ApprovalImage = { id?: string; name: string; mime: string; bytes: Buffer };
-type Prepared = {
+type Prepared = InferenceDetails & {
   note: string; model: Approval; images: ApprovalImage[]; base?: Base & { scene: ApprovalScene };
-  quick: boolean; requirements?: ApprovalRequirements; inference?: ApprovalInference;
+  quick: boolean; requirements?: ApprovalRequirements;
 };
 
 // Даже если поле потерялось в одной из копий, сверяем всю выбранную редакцию.
@@ -235,7 +248,10 @@ export class Approval3dStore {
     }
   }
 
-  private async save(owner: string, key: string, revisionId: string, { note, model, images, base, quick, requirements, inference }: Prepared) {
+  private async save(owner: string, key: string, revisionId: string, prepared: Prepared) {
+    const { note, model, images, base, quick } = prepared;
+    let { requirements } = prepared;
+    const { inference, reasoningEffort } = checkedInference(prepared.inference, prepared.reasoningEffort);
     if (base?.scene.controlDimensions) checkControlRevision(base.scene, model.scene);
     checkControlledModel(model);
     const report = checkDeskSupport(model, requirements?.deskSupport);
@@ -282,7 +298,8 @@ export class Approval3dStore {
       const storedSpec = {
         ...model.spec, ...(quick && { _approvalQuick: true }), ...(model.recipe != null && { _approvalRecipe: model.recipe }),
         ...(requirements && { _approvalRequirements: requirements }),
-        ...(inference && { _approvalInference: parseApprovalInference(inference) }),
+        ...(inference && { _approvalInference: inference }),
+        ...(reasoningEffort && { _approvalReasoningEffort: reasoningEffort }),
       };
       await client.query(`
         INSERT INTO cad_approval3d_revisions (id,project_id,number,base_id,note,answer,spec,scene,image_ids)

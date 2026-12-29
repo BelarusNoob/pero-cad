@@ -3,8 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Box, ChevronRight, FileJson, History, ImagePlus, LoaderCircle, MessageSquare, Plus, X } from 'lucide-react';
 import { ApiError, errorText } from './api';
 import { listApprovalProfiles, listModels, makeTurn, photoTypes, readModel, sendTurn } from './approval3d-api';
-import type { ApprovalProfile, ApprovalProfileId, PhotoModel, PhotoRequirements, PhotoRevision } from './approval3d-api';
-import { Inference, ModelPicker } from './Approval3dModels';
+import type { ApprovalProfile, PhotoModel, PhotoRequirements, PhotoRevision } from './approval3d-api';
+import { deepSeekId } from '../../../scripts/approval3d/model-profiles.js';
+import { Inference, initialModel, ModelPicker, type ModelChoice } from './Approval3dModels';
 import { supportWarning } from './approval3d-support';
 import { Approval3dEngineering } from './Approval3dEngineering';
 import { Approval3dProduction } from './Approval3dProduction';
@@ -22,7 +23,7 @@ import './approval3d-production.css';
 const noPoll = () => false;
 const quickLabel = 'Быстрый черновик';
 type Draft = {
-  text: string; files: File[]; quick: boolean; requirements: PhotoRequirements; selected?: ApprovalProfileId;
+  text: string; files: File[]; quick: boolean; requirements: PhotoRequirements; choice?: ModelChoice;
 };
 
 function Projects({ onOpen, onClose, onExpired }: {
@@ -81,7 +82,7 @@ function Turn({ item }: { item: PhotoRevision }) {
     <p>{item.note}</p>
     <h3><Box size={16} />PERO <span>Редакция {item.number}</span></h3>
     <p>{item.answer}</p>
-    <Inference inference={item.inference} />
+    <Inference inference={item.inference} reasoningEffort={item.reasoningEffort} />
   </article>;
 }
 
@@ -92,7 +93,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   const [files, setFiles] = useState<File[]>([]);
   const [modelFile, setModelFile] = useState<File>();
   const [quick, setQuick] = useState(false);
-  const [selected, setSelected] = useState<ApprovalProfileId>();
+  const [choice, setChoice] = useState<ModelChoice>();
   const models = useCadRead<ApprovalProfile[] | null>(listApprovalProfiles, noPoll, onExpired);
   const drafts = useRef(new Map<string, Draft>());
   const [requirements, setRequirements] = useState<PhotoRequirements>({});
@@ -108,6 +109,9 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   const pending = busy || loading;
   const revision = project?.revision;
   const previous = revision?.inference?.profileId;
+  // Явный выбор «По умолчанию» хранится как выбор без идентификатора модели.
+  const current = choice ?? initialModel(models.data ?? [], revision);
+  const { selected, reasoningEffort } = current;
   const warning = revision && supportWarning(revision);
   const earlier = project?.revisions.filter(item => item.number < project.revision.number)
     .map(item => <Turn key={item.id} item={item} />);
@@ -123,7 +127,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     }
     setProject(next);
     setQuick(draft?.quick ?? (next?.revision.quick === true));
-    setSelected(draft?.selected ?? next?.revision.inference?.profileId);
+    setChoice(draft?.choice);
     setRequirements(draft?.requirements ?? next?.revision.requirements ?? {});
     setParameterView(undefined);
     setText(draft?.text ?? '');
@@ -146,7 +150,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
       const next = result.project;
       // Несохранённые правки принадлежат своей редакции и живут только до выхода из проекта.
       if (revision && id === project?.id) {
-        drafts.current.set(revision.id, { text, files, quick, requirements, selected });
+        drafts.current.set(revision.id, { text, files, quick, requirements, choice: models.data ? current : choice });
       }
       reset(next, id === project?.id ? drafts.current.get(next.revision.id) : undefined);
       models.refresh(null);
@@ -185,13 +189,15 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
     const controller = new AbortController();
     read.current = controller;
     try {
-      const turn = await makeTurn(project, text, files, modelFile, quick, requirements, profileId);
+      if (!modelFile) setChoice(current);
+      const turn = await makeTurn(project, text, files, modelFile, quick, requirements, profileId,
+        profileId === deepSeekId ? reasoningEffort : undefined);
       if (controller.signal.aborted) return;
-      const result = await save(turn, (key, signal) => sendTurn(turn, key, signal, previous));
+      const result = await save(turn, (key, signal) => sendTurn(turn, key, signal, previous, revision?.reasoningEffort));
       if (result && !controller.signal.aborted) {
         if (revision) drafts.current.delete(revision.id);
         reset(result.project);
-        if (previous && !profileId) setSelected(selected);
+        if (!modelFile) setChoice(current);
       }
     } catch (failure) {
       if (controller.signal.aborted) return;
@@ -276,8 +282,8 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
           {models.error ? <div className="photo-ai" role="alert">
             Не удалось получить список моделей ИИ. <button type="button" onClick={() => models.refresh(null)}>Повторить</button>
           </div> : !models.data ? <small role="status">Загружаем модели ИИ…</small>
-            : <ModelPicker profiles={models.data} selected={selected} previous={previous} disabled={pending}
-              onChange={id => { setSelected(id); setError(''); }} />}
+            : <ModelPicker profiles={models.data} {...current} previous={previous} disabled={pending}
+              onChange={value => { setChoice(value); setError(''); }} />}
           <Switch className="photo-quick" label={quickLabel} aria-label={quickLabel} labelPosition="left"
             description={quick ? 'Сверьте конструкцию и размеры с исходником.' : undefined}
             checked={quick} disabled={pending} onChange={event => setQuick(event.currentTarget.checked)} />

@@ -1,5 +1,6 @@
 import { prepareGoRequest, type ModelCall } from '../../../../packages/web-model/src/go.js';
 import { advertisedGoLimits } from '../../../../packages/web-model/src/model-catalog.js';
+import { parseApprovalReasoningEffort, type ReasoningEffort } from './approval3d-model-profiles.js';
 import { check, parseReplyObject, readReply, record, tokens, type ApprovalRequest } from './approval3d-model-transport-http.js';
 
 const canonical = {
@@ -31,15 +32,29 @@ function quota(payload: Record<string, unknown>) {
   });
 }
 
-export async function goRequest(model: keyof typeof canonical, input: ModelCall, key: string, signal: AbortSignal): Promise<ApprovalRequest> {
+function checkReasoning(capabilities: unknown, requested: ReasoningEffort) {
+  // В старом каталоге Go список уровней не публиковался.
+  if (capabilities === undefined) return;
+  const { reasoning } = record(capabilities);
+  if (reasoning === undefined || reasoning === true) return;
+  const { supported, effort } = record(reasoning);
+  check(supported === undefined || supported === true, 'PROVIDER_UNAVAILABLE');
+  check(effort === undefined || (Array.isArray(effort) && effort.includes(requested)), 'PROVIDER_UNAVAILABLE');
+}
+
+export async function goRequest(
+  model: keyof typeof canonical, input: ModelCall, key: string, signal: AbortSignal, reasoningEffort?: ReasoningEffort,
+): Promise<ApprovalRequest> {
+  const effort = parseApprovalReasoningEffort(reasoningEffort, `go:${model}`) ?? 'low';
   const first = quota(await get('usage', key, signal));
   const catalogue = await get('models', key, signal);
   const limits = advertisedGoLimits(catalogue, model);
   check(limits && Array.isArray(catalogue.data), 'PROVIDER_UNAVAILABLE');
   const entry = catalogue.data.find(item => item?.id === model);
   check(entry.canonical_id === canonical[model], 'PROVIDER_MODEL_MISMATCH');
+  if (model === 'deepseek-v4.1-flash') checkReasoning(entry.capabilities, effort);
   const output = Math.min(limits.output, 16000);
-  const prepared = prepareGoRequest(input, { model, effort: 'low' }, output, { type: 'json_object' });
+  const prepared = prepareGoRequest(input, { model, effort }, output, { type: 'json_object' });
   const started = Date.now();
   const last = quota(await get('usage', key, signal));
   const checkQuota = () => {
@@ -53,17 +68,24 @@ export async function goRequest(model: keyof typeof canonical, input: ModelCall,
         && Math.abs(window.end - previous.end) <= (floating ? validityMs : 0), 'PROVIDER_RATE_LIMIT');
     }
   };
-  return { ...prepared, checkQuota, parse: reply => parseGo(reply, model, { ...limits, output }) };
+  return { ...prepared, checkQuota, parse: reply => parseGo(reply, model, effort, { ...limits, output }) };
 }
 
-async function parseGo(reply: Awaited<ReturnType<typeof readReply>>, model: string, limits: { context: number; output: number }) {
+async function parseGo(
+  reply: Awaited<ReturnType<typeof readReply>>, model: string, effort: ReasoningEffort, limits: { context: number; output: number },
+) {
   let confirmed = false, stopped = false, done = false;
   let id: string | undefined;
   let counts: ReturnType<typeof tokens> | undefined;
   const text: string[] = [];
+  function checkEffort(data: Record<string, unknown>) {
+    check(data.reasoning_effort === undefined || data.reasoning_effort === effort);
+    const { reasoning } = data;
+    if (reasoning && typeof reasoning === 'object' && 'effort' in reasoning) check(reasoning.effort === effort);
+  }
   function consume(data: Record<string, unknown>) {
     check(!done && data.error == null);
-    check(data.reasoning_effort === undefined || data.reasoning_effort === 'low');
+    checkEffort(data);
     if ('model' in data) {
       check(data.model === model || data.model === 'opencode-go/' + model, 'PROVIDER_MODEL_MISMATCH');
       confirmed = true;
@@ -77,12 +99,16 @@ async function parseGo(reply: Awaited<ReturnType<typeof readReply>>, model: stri
     if (choices.length) {
       check(!stopped);
       const choice = record(choices[0]);
+      checkEffort(choice);
       check(choice.index === undefined || choice.index === 0);
       if (choice.finish_reason != null) {
         check(choice.finish_reason === 'stop', choice.finish_reason === 'length' ? 'PROVIDER_OUTPUT_LIMIT' : 'PROVIDER_ERROR');
         stopped = true;
       }
       const message = record(reply.stream ? choice.delta ?? {} : choice.message);
+      const alternate = reply.stream ? choice.message : choice.delta;
+      checkEffort(message);
+      if (alternate != null) checkEffort(record(alternate));
       check(message.role === 'assistant' || (reply.stream && message.role === undefined));
       check(message.refusal == null && message.function_call == null
         && (message.tool_calls == null || (Array.isArray(message.tool_calls) && !message.tool_calls.length)));
@@ -93,6 +119,7 @@ async function parseGo(reply: Awaited<ReturnType<typeof readReply>>, model: stri
     } else check(stopped && data.usage != null);
     if (data.usage != null) {
       const usage = record(data.usage);
+      checkEffort(usage);
       check(usage.cost === 0 || (!stopped && usage.cost === undefined));
       if (stopped) {
         check(!counts);
