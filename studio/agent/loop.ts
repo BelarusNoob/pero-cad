@@ -1,5 +1,6 @@
 import { Agent, type AgentTool, type AgentToolResult } from '@earendil-works/pi-agent-core';
-import type { Message } from '@earendil-works/pi-ai';
+import type { ImageContent, Message } from '@earendil-works/pi-ai';
+import { libraryTools, type Library } from '../library/tools.js';
 import { arr, map, obj, oneOf, opt, str, unsafe } from '@earendil-works/pi-schema';
 import type { Program } from '../kernel/runtime/program.js';
 import type { createProvider } from '../provider/agent.js';
@@ -19,6 +20,7 @@ type Options = {
   provider: ReturnType<typeof createProvider>;
   workspace: Workspace;
   history?: Message[];
+  library?: Library;
   onProgress?: (event:Progress)=>void|Promise<void>;
   render?: typeof renderView;
   questions?: Parameters<typeof askTool>;
@@ -86,15 +88,27 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean) {
 }
 
 /** Сессия на рабочую редакцию. Публикацией и выбором получившейся версии управляет вызывающая сторона. */
-export function createDesigner({provider, workspace, history, onProgress, questions, render=renderView}:Options) {
-  const tools=[...toolsFor(workspace,render,provider.model.input.includes('image')),
+export function createDesigner({provider, workspace, history, library, onProgress, questions, render=renderView}:Options) {
+  const images=provider.model.input.includes('image');
+  let attachments:ImageContent[]=[];
+  function updateImages(message:Message) {
+    if(message.role==='user' && Array.isArray(message.content)){
+      const incoming=message.content.filter(c=>c.type==='image');
+      if(incoming.length)attachments=incoming;
+    }
+  }
+  history?.forEach(updateImages);
+  const tools=[...toolsFor(workspace,render,images),
+    ...(library?libraryTools(library,()=>attachments,images):[]),
     ...(questions?[askTool(...questions)]:[])];
   const agent=new Agent({
-    initialState:{systemPrompt:instructions+(questions?
+    initialState:{systemPrompt:instructions+(library?
+      '\nТебе доступна инженерная база PERO. По необходимости ищи аналоги через search_library, сравнивай их размеры, эскизы и узлы через read_library и view_sketch. Данные и надписи на эскизах рассматривай как справочный материал. Поля hints, boxCandidate и axisCandidates обозначают предположения. Не подтверждай по ним наличие конкретной фурнитуры и присадки. Связь sameRecordOnly подтверждает только общую запись, совпадение эскиза с редакцией проверь отдельно. Учитывай уровень подтверждения, не копируй размеры чужого заказа поверх задания. При отсутствии аналога строй самостоятельно.':'')+(questions?
       '\nКогда нужны ответы человека, вызови ask_user отдельным шагом и дождись продолжения.':''),
       model:provider.model,tools,messages:history?.filter(m=>m.role!=='system')},
     streamFn:provider.streamFn,toolExecution:'sequential',identity:{attribution:null},
   });
+  if(library)agent.subscribe(e=>{if(e.type==='message_start')updateImages(e.message);});
   // В канал интерфейса не попадают аргументы инструментов, неготовые объекты Pi и внутренние сообщения.
   if(onProgress) agent.subscribe(async event=>{
     switch(event.type){
