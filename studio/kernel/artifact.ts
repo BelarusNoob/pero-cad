@@ -67,19 +67,30 @@ function checkImport(bytes: Buffer, source: KernelScene, scene: Scene, readback:
   if (scene.importWarnings?.length) badNative('При импорте пропущены обработки или кромки.');
 
   // Веб-просмотр может разбить одно движение на несколько дорожек. Каждая
-  // деталь из нативной группы должна встретиться ровно один раз с тем же ходом.
-  if ((scene.motions?.length ?? 0) !== readback.slides.length || scene.estimatedMotionIds?.length)
+  // деталь из нативной группы должна встретиться ровно один раз с тем же движением.
+  const movements = [...readback.slides, ...readback.rotations];
+  if ((scene.motions?.length ?? 0) !== movements.length || scene.estimatedMotionIds?.length)
     badNative('Не подтверждены все движения импортированной модели.');
-  for (const { id, delta, movingIds } of readback.slides) {
+  for (const measured of movements) {
+    const {id,movingIds} = measured;
+    // Импортёр приводит ось поворота к единичному направлению. В B3D и в
+    // измерениях сохраняется исходное расстояние между двумя точками оси.
+    const direction = 'axis' in measured
+      ? measured.axis.map(value => value / Math.hypot(...measured.axis)) : undefined;
     const group = scene.groups?.find(g => g.properties?.PERO_ORIGIN_GROUP_ID === id);
     const motion = group && scene.motions?.find(m => m.id === importedMotionId(group.id));
     const remaining = new Set(movingIds.map(key => bySource.get(key)!.id));
-    if (!motion || motion.kind !== 'drawer' || motion.base !== 0 ||
+    if (!motion || motion.kind !== (direction ? 'door' : 'drawer') || motion.base !== 0 ||
         group?.name !== source.groups?.find(g => g.id === id)?.name)
       badNative(`Не подтверждено движение группы «${id}» после импорта.`);
     for (const track of motion.tracks) {
-      if (track.type !== 'slide' || !near(track.offset, delta, 1e-6))
+      if ('axis' in measured) {
+        if (track.type !== 'hinge' || !near(track.pivot,measured.origin,1e-6) ||
+            !near(track.axis,direction!,1e-6) || track.angleDegrees !== measured.angleDegrees)
+          badNative(`Изменились ось или угол поворота группы «${id}» после импорта.`);
+      } else if (track.type !== 'slide' || !near(track.offset,measured.delta,1e-6)) {
         badNative(`Изменился ход группы «${id}» после импорта.`);
+      }
       for (const key of track.partIds)
         if (!remaining.delete(key)) badNative(`Лишняя деталь в движении группы «${id}».`);
     }

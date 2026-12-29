@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { handbook } from '../../studio/agent/handbook.js';
 
-const topics = ['build', 'panel', 'contour', 'machining', 'bend', 'oriented', 'turned', 'slide', 'check'];
+const topics = ['build', 'panel', 'contour', 'machining', 'bend', 'oriented', 'turned', 'slide', 'hinge', 'check'];
 
 it('открывает только выбранную тему, для промаха даёт список доступных тем', () => {
   const index = handbook();
@@ -54,6 +54,8 @@ it('различает направления осей, радиус и диам
   expect(handbook('turned')).toContain('+Z');
   expect(handbook('slide')).toContain('return slide.attach(');
   expect(handbook('slide')).toContain('clearance_bounds');
+  expect(handbook('hinge')).toContain('Hinge((');
+  expect(handbook('hinge')).toContain('правилу правой руки');
   expect(handbook('check')).toContain('makeArtifact');
   expect(handbook('check')).toContain('B3D');
 });

@@ -22,9 +22,9 @@ function sample() {
   shelf.position.set(1.5, 0.1, -0.3);
   drawer.add(panel, knob);
   root.add(drawer, shelf);
-  const data: Pick<Artifact, 'bounds' | 'slides' | 'parts'> = {
+  const data: Pick<Artifact, 'bounds' | 'motions' | 'parts'> = {
     bounds: { min: [1000, 100, -300], max: [2000, 1100, 100] },
-    slides: [{ partIds: ['side', 'knob'], offset: [25, 0, -315] }],
+    motions: [{ id:'box',label:'Ящик',base:0,kind:'drawer',tracks:[{type:'slide',partIds:['side','knob'],offset:[25,0,-315]}] }],
     parts: ['side', 'knob', 'shelf'].map(id => ({
       id, name: id, color: '#356890', material: 'Эмаль', min: [0, 0, 0], max: [1, 1, 1],
     })),
@@ -64,7 +64,7 @@ test('Ход в мм передаётся только указанным дет
 
 test('Отсутствующую связь со сценой нельзя молча заменить неподвижной деталью', () => {
   const { root, data } = sample();
-  data.slides[0].partIds.push('missing');
+  data.motions[0].tracks[0].partIds.push('missing');
   assert.throws(() => prepareArtifact(root, data), /движени/);
 });
 

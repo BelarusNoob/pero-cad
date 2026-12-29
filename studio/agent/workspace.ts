@@ -50,7 +50,7 @@ function summary({id,parentId,result,artifact}: Snapshot) {
   }
   return {
     id,parentId,name:result.scene.name,units:'mm',bounds,dimensionsMm:dimensions(bounds),
-    partCount:parts.length,partIds:parts.map(p=>p.id),slides,issues:artifact.issues,
+    partCount:parts.length,partIds:parts.map(p=>p.id),slides,rotations:artifact.readback.rotations??[],issues:artifact.issues,
   };
 }
 

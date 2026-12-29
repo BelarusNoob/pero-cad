@@ -8,7 +8,7 @@ import {
 } from '../../packages/web-model/src/native-artifact.js';
 import type { Scene, ScenePanel, Segment, Vec2, Vec3 } from '../../packages/web-model/src/spec.js';
 import { verifyB3dParts } from '../../packages/web-model/src/verify-b3d.js';
-import { measureSlides } from './movement.js';
+import { measureMotions } from './movement.js';
 
 function worldPoint(part: NativePart, [u, v]: Vec2, normal = 0): Vec3 {
   return new Vector3(u, v, normal).applyMatrix4(part.world).toArray();
@@ -238,7 +238,7 @@ export function readbackB3d(bytes: Buffer, scene: Scene) {
     };
   });
   return { profile: '10.13' as const, verified: true as const, complete: !limitations.length, limitations, parts,
-    slides: measureSlides(bytes, scene) };
+    ...measureMotions(bytes, scene) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

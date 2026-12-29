@@ -24,7 +24,7 @@ function same(a:unknown,b:unknown,tolerance=mm):boolean {
   if(!a || !b || typeof a!=='object' || typeof b!=='object' || Array.isArray(b))return false;
   const left=a as Record<string,unknown>, right=b as Record<string,unknown>;
   return [...new Set([...Object.keys(left),...Object.keys(right)])].every(k=>
-    same(left[k],right[k],['basis','axis','direction','startDegrees','arcDegrees'].includes(k)?angle:tolerance));
+    same(left[k],right[k],['basis','axis','angleDegrees','direction','startDegrees','arcDegrees'].includes(k)?angle:tolerance));
 }
 
 function index<T extends {id:string}>(items:readonly T[]) {
@@ -83,10 +83,14 @@ function describe(snapshot:Snapshot) {
     return {id,name:m.name,color:m.color.toUpperCase()};
   };
   const groups=index(scene.groups??[]);
-  const moving=new Map<string,{id:string;origin:Vector;delta:Vector}>();
+  const moving=new Map<string,{id:string;origin:Vector;delta?:Vector;axis?:Vector;angleDegrees?:number}>();
   for(const {id,origin,delta,movingIds} of slides)for(const key of movingIds){
     if(!planned.has(key) || moving.has(key))throw new Error('Неверная привязка движущейся детали.');
     moving.set(key,{id,origin,delta});
+  }
+  for(const {id,origin,axis,angleDegrees,movingIds} of snapshot.artifact.readback.rotations??[])for(const key of movingIds){
+    if(!planned.has(key) || moving.has(key))throw new Error('Неверная привязка поворотной детали.');
+    moving.set(key,{id,origin,axis,angleDegrees});
   }
   const sources=new Map(snapshot.copies?.flatMap(copy=>copy.targets.map(t=>
     [t.id,{node:copy.request.ref,part:t.source}] as const)));
@@ -122,7 +126,7 @@ function describe(snapshot:Snapshot) {
         basis:[basis,frame && new Matrix4().makeRotationFromQuaternion(new Quaternion(...frame.rotation)).toArray(),
           read.bend?.startDegrees]},
       binding:{module:p.moduleId,group:p.groupId,source:sources.get(id)},
-      motion:{measured:moving.get(id),requested:group?.linearMotion},
+      motion:{measured:moving.get(id),requested:group?.linearMotion??group?.rotationMotion},
       edges:{requested:measuredMaterial,actual:[...read.edges].sort(edgeOrder)},
       cuts:{openings,requestedOpenings:panel?.contours?.slice(1),cuts,
         development:read.development?.filter(s=>s.type==='circle'),holes:panel?.holes},

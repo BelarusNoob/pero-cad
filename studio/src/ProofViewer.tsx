@@ -38,12 +38,12 @@ function download(item: Artifact, number: number) {
 
 export function ProofViewer({ items, dark }: { items: Artifact[]; dark: boolean }) {
   const [index, setIndex] = useState(0);
-  const [opened, setOpen] = useState(false);
+  const [opened, setOpen] = useState(() => new Set<string>());
   const [selected, setSelected] = useState<string | null>(null);
   const [grid, setGrid] = useState(false);
   const [xray, setXray] = useState(false);
   const [measure, setMeasure] = useState(false);
-  const [menu, setMenu] = useState<'camera' | 'parts' | 'details' | null>(null);
+  const [menu, setMenu] = useState<'camera' | 'parts' | 'details' | 'motions' | null>(null);
   const [camera, setCamera] = useState<{ mode: CameraAction; seq: number }>({ mode: 'home', seq: 0 });
   const artifact = items[index];
   const part = artifact.parts.find((p) => p.id === selected);
@@ -53,14 +53,29 @@ export function ProofViewer({ items, dark }: { items: Artifact[]; dark: boolean 
     setCamera((prev) => ({ mode, seq: prev.seq + 1 }));
     setMenu(null);
   }
-  const openLabel =
-    artifact.slides.length === 1
-      ? opened
-        ? 'Закрыть ящик'
-        : 'Открыть ящик'
-      : opened
-        ? 'Закрыть все'
-        : 'Открыть все';
+  const motions = artifact.motions;
+  const selectedMotion = part && motions.find(m => m.tracks.some(t => t.partIds.includes(part.id)));
+  const labelTotals = new Map<string, number>();
+  for (const { label } of motions) labelTotals.set(label, (labelTotals.get(label) ?? 0) + 1);
+  const labelCounts = new Map<string, number>();
+  const motionNames = motions.map(({ label }) => {
+    if (labelTotals.get(label) === 1) return label;
+    const number = (labelCounts.get(label) ?? 0) + 1;
+    labelCounts.set(label, number);
+    return label + ' №' + number;
+  });
+  const allOpen = motions.every(m => opened.has(m.id));
+  const openLabel = motions.length === 1
+    ? (allOpen ? 'Закрыть ' : 'Открыть ') + (motions[0].kind === 'door' ? 'дверь' : 'ящик')
+    : allOpen ? 'Закрыть все' : 'Открыть все';
+  function toggleMotion(id: string) {
+    setOpen(current => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
   return (
     <main className="desk proof">
       <section className="canvas" aria-label="Просмотр файла">
@@ -93,12 +108,20 @@ export function ProofViewer({ items, dark }: { items: Artifact[]; dark: boolean 
                 <h2>Проверка модели</h2>
                 <p>3D построено из файла БАЗИСа. Изготовление и установка фурнитуры не подтверждены.</p>
                 <p>
-                  Деталей в файле — {artifact.parts.length}. Подвижных групп — {artifact.slides.length}.
+                  Деталей в файле — {artifact.parts.length}. Подвижных групп — {motions.length}.
                 </p>
-                {artifact.slides.map((s, i) => (
-                  <p key={i}>
-                    Ход {Math.round(Math.hypot(...s.offset))} мм. Подвижных деталей — {s.partIds.length}.
-                  </p>
+                {motions.map((m, n) => (
+                  <div key={m.id}>
+                    <strong>{motionNames[n]}</strong>
+                    {m.tracks.map((t, i) => (
+                      <p key={i}>
+                        {t.type === 'hinge'
+                          ? 'Угол открывания ' + Math.abs(t.angleDegrees).toLocaleString('ru-RU') + '°'
+                          : 'Ход ' + Math.hypot(...t.offset).toLocaleString('ru-RU') + ' мм'}.
+                        {' '}Подвижных деталей — {t.partIds.length}.
+                      </p>
+                    ))}
+                  </div>
                 ))}
                 {artifact.issues.length > 0 && (
                   <ul>
@@ -121,6 +144,7 @@ export function ProofViewer({ items, dark }: { items: Artifact[]; dark: boolean 
                 aria-label={'Редакция ' + (i + 1)}
                 aria-pressed={i === index}
                 onClick={() => {
+                  if (i !== index) setOpen(new Set());
                   setIndex(i);
                   setSelected(null);
                   setMenu(null);
@@ -165,13 +189,18 @@ export function ProofViewer({ items, dark }: { items: Artifact[]; dark: boolean 
             <Tool icon={Scan} label="Вписать модель" onClick={() => move('home')} />
           </div>
         </div>
-        {part && (
+        {part && menu !== 'motions' && menu !== 'camera' && (
           <div className="selection">
             <span>
-              <strong>{part.name}</strong>
-              <small>{part.material}</small>
+              <strong title={part.name}>{part.name}</strong>
+              <small title={part.material}>{part.material}</small>
             </span>
             <span>{dimensions(part)}</span>
+            {selectedMotion && (
+              <button onClick={() => toggleMotion(selectedMotion.id)}>
+                {opened.has(selectedMotion.id) ? 'Закрыть' : 'Открыть'}
+              </button>
+            )}
             <Tool icon={X} label="Снять выбор" onClick={() => setSelected(null)} />
           </div>
         )}
@@ -190,10 +219,37 @@ export function ProofViewer({ items, dark }: { items: Artifact[]; dark: boolean 
               </div>
             )}
             <Tool label="Размеры" text icon={Ruler} active={measure} onClick={() => setMeasure(!measure)} />
-            {artifact.slides.length > 0 && (
-              <button className="open" onClick={() => setOpen(!opened)}>
+            {motions.length > 0 && (
+              <button
+                className={motions.length === 1 ? 'open' : 'open open-main'}
+                onClick={() => {
+                  setOpen(new Set(allOpen ? [] : motions.map(m => m.id)));
+                  setMenu(null);
+                }}
+              >
                 {openLabel}
               </button>
+            )}
+            {motions.length > 1 && (
+              <button
+                className="open open-choose"
+                aria-label="Выбрать, что открыть"
+                title="Выбрать, что открыть"
+                aria-expanded={menu === 'motions'}
+                onClick={() => toggle('motions')}
+              >
+                <ChevronDown size={16} />
+              </button>
+            )}
+            {menu === 'motions' && (
+              <div className="popover list motion-list" role="group" aria-label="Открывание">
+                {motions.map((m, n) => (
+                  <button key={m.id} aria-label={motionNames[n]} aria-pressed={opened.has(m.id)} onClick={() => toggleMotion(m.id)}>
+                    <span>{motionNames[n]}</span>
+                    <span>{opened.has(m.id) ? 'Закрыть' : 'Открыть'}</span>
+                  </button>
+                ))}
+              </div>
             )}
           </div>
           <p>Потяните, чтобы повернуть. Нажмите на деталь, чтобы узнать размеры.</p>

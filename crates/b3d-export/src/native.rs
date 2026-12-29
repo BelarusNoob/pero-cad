@@ -84,7 +84,7 @@ pub fn build(scene: &Scene) -> Result<File, String> {
     let animated_modules: HashSet<_> = scene
         .groups
         .iter()
-        .filter(|group| group.linear_motion.is_some())
+        .filter(|group| group.linear_motion.is_some() || group.rotation_motion.is_some())
         .map(|group| group.module_id.as_str())
         .collect();
     let mut by_depth: Vec<_> = (0..scene.groups.len()).collect();
@@ -101,16 +101,7 @@ pub fn build(scene: &Scene) -> Result<File, String> {
                 .map(|(key, value)| (key.as_str(), value.as_str())),
         );
         let id = next_id + group_index as i32 + 1;
-        let animation = group
-            .linear_motion
-            .as_ref()
-            .map(|motion| {
-                if group_children.is_empty() {
-                    return Err("empty moving group".to_string());
-                }
-                linear_animation(motion, ownership.offset)
-            })
-            .transpose()
+        let animation = group_animation(group, ownership.offset, group_children.is_empty())
             .map_err(|why| format!("group {:?}: {why}", group.id))?;
         let object = list_node(
             id,
@@ -120,7 +111,7 @@ pub fn build(scene: &Scene) -> Result<File, String> {
             &entries,
             group_children,
             match animation {
-                Some(node) => ListKind::Sliding(node),
+                Some(node) => ListKind::Moving(node),
                 None if animated_modules.contains(group.module_id.as_str()) => ListKind::Assembly,
                 None => ListKind::Module,
             },
@@ -301,34 +292,61 @@ impl<'a> Owners<'a> {
     }
 }
 
-// Ось B3D задаётся в системе группы. В программе обе точки относятся к общей системе изделия.
-fn linear_animation(motion: &crate::scene::LinearMotion, offset: [f64; 3]) -> Result<Node, String> {
-    let a = relative(motion.origin, offset);
-    let b = [0, 1, 2].map(|i| a[i] + motion.delta[i]);
-    if ![motion.origin, motion.delta, a, b]
+fn group_animation(
+    group: &crate::scene::Group,
+    offset: [f64; 3],
+    empty: bool,
+) -> Result<Option<Node>, &'static str> {
+    let (origin, vector, limit) = match (&group.linear_motion, &group.rotation_motion) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => return Err("cannot combine linear and rotational motion"),
+        (Some(m), None) => (m.origin, m.delta, None),
+        (None, Some(m)) => {
+            // Границы поворота совпадают с импортом веб-модели.
+            if !(0.1..=360.0).contains(&m.angle_degrees.abs()) {
+                return Err("invalid rotation angle");
+            }
+            if m.axis[0].hypot(m.axis[1]).hypot(m.axis[2]) < 1e-8
+                || !(0..3).all(|i| mm_in_range(m.origin[i] + m.axis[i]))
+            {
+                return Err("invalid rotation axis");
+            }
+            (m.origin, m.axis, Some(m.angle_degrees))
+        }
+    };
+    if empty {
+        return Err("empty moving group");
+    }
+
+    // В B3D обе точки оси локальны. Смещение всех предков вычитается только
+    // из начала оси. Направление вращения или ход ящика уже заданы вектором.
+    let a = relative(origin, offset);
+    let b = [0, 1, 2].map(|i| a[i] + vector[i]);
+    if ![origin, vector, a, b]
         .into_iter()
         .flatten()
         .all(mm_in_range)
         || a == b
     {
-        return Err("invalid axis or zero travel".into());
+        return Err("invalid axis or zero travel");
     }
     let point =
         |name, [x, y, z]: [f64; 3]| obj(name, vec![real("x", x), real("y", y), real("z", z)]);
-    Ok(obj(
-        "Anim",
-        vec![
-            number("AnimType", 2),
-            point("AxisStart", a),
-            point("AxisEnd", b),
-        ],
-    ))
+    let mut fields = vec![
+        number("AnimType", if limit.is_some() { 1 } else { 2 }),
+        point("AxisStart", a),
+        point("AxisEnd", b),
+    ];
+    if let Some(angle) = limit {
+        fields.push(real("Limit", angle));
+    }
+    Ok(Some(obj("Anim", fields)))
 }
 
 enum ListKind {
     Module,
     Assembly,
-    Sliding(Node),
+    Moving(Node),
 }
 
 fn list_node(
@@ -357,7 +375,7 @@ fn list_node(
         fields.push(trans(translation, IDENTITY));
     }
     fields.push(user_params(metadata));
-    if let ListKind::Sliding(animation) = kind {
+    if let ListKind::Moving(animation) = kind {
         fields.push(animation);
     }
     if assembly {

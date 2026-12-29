@@ -3,7 +3,7 @@ import { maxImportedMotions } from './imported-motion.js';
 import { badNative, nativeChild, nativeProperties, nativeValue, type NativeNode } from './native-artifact.js';
 
 function check(valid: unknown): asserts valid {
-  if (!valid) badNative('не подтверждена структура узла 1005 с линейным ходом.');
+  if (!valid) badNative('не подтверждена структура узла 1005 с движением.');
 }
 
 // Повторяем последовательность material_params экспортёра. Зависимые свойства
@@ -40,7 +40,7 @@ function checkPartProperties(props: ReadonlyMap<string, string>, panel: boolean)
   check(props.size === expected.length && [...props.keys()].every((key, index) => key === expected[index]));
 }
 
-// Экспортёр 10.13 ставит тип 1005 всему модулю, в котором есть linearMotion.
+// Экспортёр 10.13 ставит тип 1005 всему модулю с выдвижением или поворотом.
 // Признаки проверяем для всего дерева, включая неподвижные ветви. Движение
 // задаёт только Anim, служебные поля эскиза здесь недопустимы.
 export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags): number {
@@ -77,11 +77,16 @@ export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags
     }
     return nativeProperties(node);
   }
-  function slide(anim: NativeNode) {
-    fields(anim, ['AnimType', 'AxisStart', 'AxisEnd']);
+  function movement(anim: NativeNode) {
+    const rotating = nativeValue(anim, 'AnimType') === 1;
+    fields(anim, ['AnimType', 'AxisStart', 'AxisEnd', ...(rotating ? ['Limit'] : [])]);
     scalar(anim.children[0], 3);
-    check(anim.children[0].value === 2);
-    for (const axis of anim.children.slice(1)) {
+    if (rotating) {
+      scalar(anim.children[3], 5);
+      const degrees = Math.abs(Number(anim.children[3].value));
+      check(degrees >= .1 && degrees <= 360);
+    } else check(anim.children[0].value === 2);
+    for (const axis of anim.children.slice(1, 3)) {
       fields(axis, ['x', 'y', 'z']);
       for (const coordinate of axis.children) {
         scalar(coordinate, 5);
@@ -137,7 +142,7 @@ export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags
     }
     if (anim) {
       check(assembly && !root);
-      slide(anim);
+      movement(anim);
     }
     const children = nativeChild(node, 'Objs')!;
     check(tags.get(children) === 0 && children.children.length);
