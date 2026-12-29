@@ -15,7 +15,9 @@ export function piModel(profile: Profile): TransportModel {
     // Pi требует числовые ставки. Для отчёта применяется только тариф из журнала PERO.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
-  if (profile.protocol === 'responses') return { ...model, api: 'openai-responses' };
+  // В Responses пропущенное strict превращает необязательные аргументы в обязательные.
+  // Pi с этой возможностью отправляет явное strict:false и исходную схему инструмента.
+  if (profile.protocol === 'responses') return { ...model, api: 'openai-responses', compat:{supportsStrictMode:true} };
   return {
     ...model, api: 'openai-completions',
     compat: {

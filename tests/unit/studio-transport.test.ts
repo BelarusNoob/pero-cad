@@ -50,6 +50,17 @@ function textEvents() {
 }
 
 describe('Серверный поток Pi', () => {
+  it('сохраняет необязательные аргументы инструмента при нормализации Responses',async()=>{
+    const mock=vi.fn<typeof fetch>(async()=>sse([...textEvents(),completed()]));
+    const tools=[{name:'search_library',description:'Поиск',parameters:{
+      type:'object',properties:{text:{type:'string'},imageIndex:{type:'integer'},size:{type:'object',properties:{width:{type:'number'}}}},
+      required:[],additionalProperties:false,
+    }}];
+    const {outcome}=startTransport(profile,connection,{...context,tools},undefined,mock);
+    expect((await outcome).status).toBe('answered');
+    const data=JSON.parse(String(mock.mock.calls[0][1]?.body));
+    expect(data.tools[0]).toMatchObject({name:'search_library',strict:false,parameters:{required:[]}});
+  });
   it.each([profile, chat])('передаёт профиль и исходные счётчики $protocol', async current => {
     const responses = current.protocol === 'responses';
     const mock = vi.fn<typeof fetch>(async () => sse(responses ? [...textEvents(), completed()] : [
