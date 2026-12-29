@@ -1,0 +1,75 @@
+import { expect, it, vi } from 'vitest';
+import { AssistantMessageEventStream, type AssistantMessage, type Context, type Model, type Api } from '@earendil-works/pi-ai';
+import { createDesigner, type Progress } from '../../studio/agent/loop.js';
+import type { Workspace } from '../../studio/agent/workspace.js';
+
+const model:Model<Api> = {id:'test',provider:'private',api:'openai-responses',baseUrl:'https://example.test',
+  name:'Test',reasoning:true,contextWindow:10000,maxTokens:4000,input:['text','image'],
+  cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};
+
+type Call = [string, Record<string,unknown>];
+function fixture(sequence:(Call|string)[]) {
+  const contexts:Context[]=[];
+  const streamFn=(_model:Model<Api>,context:Context)=>{
+    const stream=new AssistantMessageEventStream();
+    contexts.push(structuredClone(context));
+    const action=sequence.shift() ?? 'Конец';
+    const reason=typeof action==='string'?'stop':'toolUse';
+    const msg:AssistantMessage={role:'assistant',api:model.api,provider:model.provider,model:model.id,timestamp:1,
+      stopReason:reason,usage:{cacheRead:0,cacheWrite:0,input:0,output:0,totalTokens:0,cost:model.cost as AssistantMessage['usage']['cost']},
+      content:typeof action==='string'?[{type:'text',text:action}]:[
+        {type:'thinking',thinking:'внутренняя запись'},
+        {type:'toolCall',id:'call_'+contexts.length,name:action[0],arguments:action[1] as never},
+      ]};
+    stream.push({type:'start',partial:msg});
+    stream.push({type:'done',reason,message:msg});
+    stream.end();
+    return stream;
+  };
+  let width=0;
+  const build=vi.fn(async ({params}:{params:{w:number}})=>{
+    width=params.w;
+    return {id:'rev'+width,program:{source:'private-code',params},artifact:{glb:Buffer.from('glb')}};
+  });
+  const workspace={
+    build,inspect:()=>({id:'rev'+width}),measure:(ids:string[])=>({ids,width}),
+    get current(){return width?{id:'rev'+width,program:{source:'private-code'},artifact:{glb:Buffer.from('glb')}}:undefined;},
+  } as unknown as Workspace;
+  const updates:Progress[]=[];
+  const render=vi.fn(async()=>Buffer.from('png'));
+  const api=createDesigner({provider:{model,streamFn},workspace,render,onProgress:event=>{updates.push(event);}});
+  return {api,build,render,updates,contexts};
+}
+
+it('передаёт фото без подписи в Pi, результат измерения и вид возвращаются в цикл, правка не требует повторения программы',async()=>{
+  const {api,build,contexts,updates,render}=fixture([
+    ['build_model',{source:'private-code',params:{w:520}}],
+    ['measure',{ids:['lid']}],['build_model',{params:{w:555},base:'rev520'}],
+    ['render_view',{view:'top'}],'Проверил новую ширину.',
+  ]);
+  const image={type:'image',mimeType:'image/png',data:'AAEC'} as const;
+  await api.prompt({role:'user',timestamp:1,content:[image]});
+  expect(contexts).toHaveLength(5);
+  expect(contexts[0].messages.at(-1)?.content).toEqual([image]);
+  expect(build).toHaveBeenCalledTimes(2);
+  expect(build.mock.calls[1][0]).toEqual({params:{w:555},base:'rev520'});
+  expect(JSON.stringify(contexts[2].messages.at(-1))).toContain('520');
+  expect(render).toHaveBeenCalledOnce();
+  expect(contexts[4].messages.at(-1)?.content).toEqual(expect.arrayContaining([
+    {type:'image',mimeType:'image/png',data:Buffer.from('png').toString('base64')},
+  ]));
+  expect(JSON.stringify(updates)).not.toMatch(/внутренняя запись|private-code|AAEC/);
+  expect(updates.filter(e=>e.type==='tool_start')).toHaveLength(4);
+  expect(api.state.messages.at(-1)?.content).toEqual([{type:'text',text:'Проверил новую ширину.'}]);
+});
+
+it('обычное сообщение без команд остаётся целым, уточнение не запускает сборку',async()=>{
+  const {api,build,contexts}=fixture(['Какая нужна высота?','Принял.']);
+  const input='Мне сюда что-нибудь из светлого дерева. Над краем есть скос, ручек не хочу.';
+  await api.prompt(input);
+  await api.prompt('Высота 765 мм. И пусть верх будет синим.');
+  expect(JSON.stringify(contexts[1].messages)).toContain(input);
+  expect(JSON.stringify(contexts[1].messages)).toContain('Какая нужна высота?');
+  expect(JSON.stringify(contexts[1].messages)).toContain('И пусть верх будет синим.');
+  expect(build).not.toHaveBeenCalled();
+});
