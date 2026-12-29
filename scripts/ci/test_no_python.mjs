@@ -8,10 +8,31 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
 
-test('В репозитории отсутствуют Python-файлы и манифесты Python-пакетов', () => {
+// Геометрическое ядро собирается независимо. Веб-образ и его CI остаются без Python.
+function kernelSource(path) {
+  return /^studio\/kernel\/(?:(?:pero_geometry|tests|examples)\/[a-z_][a-z0-9_]*\.py|requirements-(?:linux|win)-py312\.txt)$/u.test(path);
+}
+
+test('Вне отдельного геометрического ядра нет Python, в репозитории нет бинарных пакетов и кэша', () => {
   const files = tracked.filter(path => /\.(?:py|pyi|pyc|pyo|whl)$/iu.test(path) ||
     /(?:^|\/)(?:pyproject\.toml|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock|requirements(?:[-_.][^\/]*)?\.txt)$/iu.test(path));
-  assert.deepEqual(files, []);
+  assert.deepEqual(files.filter(path => !kernelSource(path)), []);
+  assert.ok(kernelSource('studio/kernel/pero_geometry/scene.py'));
+  for (const file of ['apps/api/model.py','studio/src/model.py','studio/kernel/pyproject.toml',
+    'studio/kernel/tests/pkg.whl','studio/kernel/pero_geometry/cache.pyc','studio/kernel/../web/tools.py'])
+    assert.ok(!kernelSource(file), file);
+});
+
+test('Веб-сборка получает только манифест студии, вычислитель в её контекст не входит', () => {
+  const docker = readFileSync(join(root, 'infra/Dockerfile.web'), 'utf8');
+  assert.deepEqual(docker.split(/\r?\n/u).filter(line => /^COPY .*studio/iu.test(line)),
+    ['COPY studio/package.json ./studio/']);
+  for (const file of ['.dockerignore', 'infra/Dockerfile.web.dockerignore']) {
+    const lines = readFileSync(join(root, file), 'utf8').split(/\r?\n/u)
+      .map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+    // Последнее правило имеет приоритет. Последующий !**/*.py открыл бы исходники.
+    assert.deepEqual(lines.slice(-3), ['!studio/', 'studio/**', '!studio/package.json']);
+  }
 });
 
 const command = /(?:^|[\s\/'"=:])(?:python(?:3(?:\.\d+)?)?|pip(?:3(?:\.\d+)?)?)(?=$|[\s'":@])/u;
