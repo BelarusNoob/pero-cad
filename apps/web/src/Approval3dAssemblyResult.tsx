@@ -2,6 +2,7 @@ import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
 import type { AssemblyReport, AssemblySelection } from './approval3d-assembly-api';
 import { decimal, pairLabels, xyz, type PairLabel } from './Approval3dAssemblyChoices';
 import { Approval3dAssemblyMap } from './Approval3dAssemblyMap';
+import { EnvelopeResult } from './Approval3dAssemblyEnvelope';
 
 type Props = { scene: ApprovalScene; report: AssemblyReport; selection: AssemblySelection };
 const title = ({ name, place }: PairLabel) => name + (place ? '. ' + place : '');
@@ -60,11 +61,12 @@ export function AssemblyResult({ scene, report, selection }: Props) {
         Деталей эскиза {report.parts}, движений {report.motions}.</p>
     </section> : <Problems report={report} labels={labels} perPair={perPair} scene={scene} />}
     {joints && <p>Других контактов вне проверки {joints.uncheckedContacts.length}. Крепления для них не заданы.</p>}
+    <EnvelopeResult report={report} />
     {review && <Approval3dAssemblyMap key={report.planSha256} scene={scene} report={report} />}
     {placements.length > 0 && <details className="assembly-points">
       <summary>Координаты и габариты, мм</summary>
       <p>Эскиз по осям X, Y, Z — {[dimensions.width, dimensions.height, dimensions.depth].map(decimal).join(' × ')} мм.</p>
-      {bounds && <p>Сборка с головками — {bounds.assembly.max.map((v, i) =>
+      {bounds && <p>{report.envelope ? 'Сборка с учётом границ контроля' : 'Сборка с головками'} — {bounds.assembly.max.map((v, i) =>
         decimal(v - bounds.assembly.min[i])).join(' × ')} мм.</p>}
       <p>Мировые точки входа и направления осей. По каждой установке можно сверить точные значения.</p>
       <div className="assembly-table">
@@ -87,6 +89,12 @@ export function AssemblyResult({ scene, report, selection }: Props) {
     </details>}
     {review && <>
       <Materials selection={selection} />
+      {report.envelope && <details className="assembly-points">
+        <summary>Сверить отпечатки SHA-256</summary>
+        <p>Образец<br /><code>{report.referenceSha256}</code></p>
+        <p>План креплений<br /><code>{report.planSha256}</code></p>
+        <p>Проверочная сборка<br /><code>{report.candidateSha256}</code></p>
+      </details>}
       <p className="assembly-note">Проверены расчётные оси. Присадка, монтажные связи и работа механизмов требуют
         проверки в БАЗИСе. Выпуск в цех заблокирован.</p>
     </>}

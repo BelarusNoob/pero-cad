@@ -32,6 +32,8 @@ export type AssemblyReport = Pick<Plan, 'samples' | 'pairs' | 'placements' | 'is
     decisionId?: string;
     planSha256?: string;
     candidateSha256?: string;
+    envelope?: AssemblyQuery['envelope'];
+    offsets?: AssemblyQuery['offsets'];
     joints?: JointReport;
     bounds?: ReturnType<typeof verifyAssemblyGeometry>['bounds'];
     controlDimensions?: Omit<NonNullable<SketchReport['controlDimensions']>[number], 'id' | 'label'>[];
@@ -128,10 +130,13 @@ async function prepare(input: AssemblyRevision, original: Buffer, request: Assem
   if (request.sketchSha256 && request.sketchSha256 !== sketchSha256)
     throw new WebError(422, 'Отпечаток эскиза B3D не совпал с заданием.');
   const { samples, pairs, placements, mounts, issues } = planAssembly(sketch, reference, request);
+  const envelope = mounts.length ? request.envelope : undefined;
   const binding = request.revisionId ? { revisionId: request.revisionId, decisionId: request.decisionId } : {};
   const report: AssemblyReport = {
     version: 1, kind: 'approval-assembly', status: 'incomplete',
     referenceSha256: request.referenceSha256, sketchSha256, ...binding, samples, pairs, placements, issues,
+    // Сверяем исходные отступы без допуска на пересчёт координат в мировую систему.
+    ...(envelope && { envelope, offsets: request.offsets }),
     dimensions, parts, motions, carcassThicknessMm: carcass.thicknessMm,
     ...(controlDimensions && { controlDimensions: controlDimensions.map(({ id, label, ...measurement }) => measurement) }),
     releaseAllowed: false, physicalDrillingVerified: false, connectionsVerified: false, materialCompatibilityVerified: false,
@@ -139,6 +144,7 @@ async function prepare(input: AssemblyRevision, original: Buffer, request: Assem
       'ПРОВЕРКА. Заданные соединения. До производства нужна проверка',
       'Для остальных стыков крепление не задано. Боковины, основания, кромку и остальную фурнитуру нужно проверить отдельно.',
       'Сверьте материалы обеих плит и применимость крепежа. Состав материалов и качество фактуры автоматически не проверяются.',
+      ...(envelope ? ['В файле сохранены определения отверстий. Объёмная модель крепежа отсутствует. Учитывается габарит, введённый сотрудником.'] : []),
       'Границы крепежа учитывают геометрию B3D. Размеры реального изделия и прочность соединений нужно подтвердить отдельно.',
       'Проверяется ход деталей эскиза возле крепежа. Движения сохранены в свойствах. Механизмы и присадку нужно проверить в БАЗИСе.',
     ],
@@ -162,15 +168,17 @@ function checkCandidate(prepared: Awaited<ReturnType<typeof prepare>>, request: 
       placements.some((p, i) => p.ownerUid !== mounts[i].ownerUid)) throw invalid();
 
   // Запись не получает общих изменяемых данных с независимой проверкой.
+  const selection = request.envelope && { sample, envelope: request.envelope };
   let bytes: Buffer;
   try {
-    bytes = writeJointAssembly(Buffer.from(sketch.bytes), Buffer.from(reference), structuredClone(mounts));
+    bytes = writeJointAssembly(Buffer.from(sketch.bytes), Buffer.from(reference), structuredClone(mounts), structuredClone(selection));
   } catch {
+    if (selection) throw new WebError(422, 'Не удалось перенести крепёж без сетки. Проверьте каталог, оси и подтверждённый габарит.');
     throw new WebError(422, 'Не удалось перенести крепёж. Проверьте обозначение в каталоге и объёмную сетку ' +
       'или выберите другой образец с теми же толщинами плит.');
   }
   if (!bytes.length || bytes.length > maxBytes) throw invalid();
-  verifyJointAssembly(sketch.bytes, reference, mounts, bytes);
+  verifyJointAssembly(sketch.bytes, reference, mounts, bytes, selection);
   const candidateSha256 = digest(bytes);
   const joints = compareApprovalJoints(reference, bytes, {
     version: 1, confirmed: true, referenceSha256, candidateSha256, ...binding, placements,
@@ -184,10 +192,12 @@ function checkCandidate(prepared: Awaited<ReturnType<typeof prepare>>, request: 
     return;
   }
   if (joints.checked !== mounts.length || joints.placements.length !== mounts.length ||
-      joints.placements.some((p, i) => p.status !== 'matched' || !p.hasMesh || p.ownerUid !== mounts[i].ownerUid))
+      joints.placements.some((p, i) => p.status !== 'matched' || p.hasMesh !== (selection === undefined) ||
+        p.ownerUid !== mounts[i].ownerUid))
     throw invalid();
   const measured = verifyAssemblyGeometry(bytes, input.scene as ApprovalScene, sketch, requested,
-    sketch.report.sectionAxes ? { recipe: input.recipe, confirmed: parseRequirements(input.requirements)?.sectionAxes } : undefined);
+    sketch.report.sectionAxes ? { recipe: input.recipe, confirmed: parseRequirements(input.requirements)?.sectionAxes } : undefined,
+    selection && { reference, selection, placements });
   report.bounds = measured.bounds;
   if (measured.issues.length || measured.motionIssues.length) {
     issues.push(...measured.issues, ...measured.motionIssues);

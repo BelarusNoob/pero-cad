@@ -33,7 +33,13 @@ export function registerApproval3dAssemblyRoutes(
         const revisionId = id(request.params.revisionId, 'Редакция не найдена.');
         const decisionId = id(request.params.decisionId, 'Решение не найдено.');
         if (request.url.includes('?')) throw new WebError(400, 'Передайте задание без дополнительных параметров адреса.');
-        const release = claimExport(owner, 'assembly');
+        let release;
+        try { release = claimExport(owner, 'assembly'); }
+        catch (error) {
+          // При занятом экспортёре можно повторить запрос с тем же выбором.
+          if (error instanceof WebError && error.statusCode === 409) reply.header('X-Pero-Assembly-Busy', '1');
+          throw error;
+        }
         try {
           const selected = { owner, projectId, revisionId };
           const source = await store.assemblySource(selected, decisionId);
@@ -42,9 +48,6 @@ export function registerApproval3dAssemblyRoutes(
           const input = parseAssemblyInput(command, build ? 'build' : 'preview');
           if (input.revisionId !== revisionId || input.decisionId !== decisionId)
             throw new WebError(422, 'Выберите ту же редакцию и решение сотрудника.');
-          if (!build && (input.sample || input.targets || input.offsets || input.sketchSha256) &&
-              !(input.sample && input.targets && input.offsets && input.sketchSha256))
-            throw new WebError(422, 'Укажите образец крепежа, стыки, отступы и отпечаток эскиза вместе.');
           const result = build
             ? await exportApprovalAssembly(source.revision, reference, input, exportB3d)
             : { report: await previewApprovalAssembly(source.revision, reference, input, exportB3d) };

@@ -1,7 +1,9 @@
 import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
 import type { AssemblyPair, AssemblySample } from './approval3d-assembly-api';
+import { EnvelopeFields } from './Approval3dAssemblyEnvelope';
+import { canSelect, type Fields } from './approval3d-assembly-form';
 
-export type Fields = { sample?: AssemblySample; pairs: AssemblyPair[]; start: string; end: string };
+export type { Fields } from './approval3d-assembly-form';
 export type PairLabel = { pair: AssemblyPair; name: string; place: string };
 // Убираем лишь шум преобразования координат при показе. Расчёт и отступы сохраняют исходную точность.
 export function decimal(n: number) {
@@ -16,7 +18,7 @@ export function assemblyGroups(samples: AssemblySample[]) {
   const groups = new Map<string, AssemblySample[]>();
   for (const s of samples) {
     const key = JSON.stringify([s.fastId, s.faceMm, s.edgeMm, s.throughDiameterMm, s.edgeDiameterMm,
-      s.edgeDepthMm, s.secondaryStart, s.hasMesh, s.faceMaterial, s.edgeMaterial]);
+      s.edgeDepthMm, s.secondaryStart, s.hasMesh, s.acceptsEnvelope, s.faceMaterial, s.edgeMaterial]);
     const group = groups.get(key) ?? [];
     group.push(s);
     groups.set(key, group);
@@ -56,6 +58,8 @@ function SampleFacts({ sample: s, thickness }: { sample: AssemblySample; thickne
   const material = (value: string) => value === 'Сверьте в БАЗИСе' ? 'материал неизвестен' : value;
   const fromFace = s.secondaryStart === 'face';
   return <>
+    {!s.hasMesh && <p className="assembly-note">В образце есть оси сверления. Объём крепежа в файле отсутствует.
+      {!s.acceptsEnvelope && ' Схема крепежа без сетки не поддерживается. Выберите другой образец.'}</p>}
     <dl className="assembly-stats">
       <div><dt>Пласть</dt><dd>{mm(s.faceMm)}, {material(s.faceMaterial)}</dd></div>
       <div><dt>Торец</dt><dd>{mm(s.edgeMm)}, {material(s.edgeMaterial)}</dd></div>
@@ -64,8 +68,6 @@ function SampleFacts({ sample: s, thickness }: { sample: AssemblySample; thickne
     </dl>
     <p>Вторая ось начинается {fromFace ? 'на наружной пласти' : 'на стыке плит'}.
       {fromFace && ' Полная длина ' + mm(s.faceMm + s.edgeDepthMm) + ' с учётом прохода через первую плиту.'}</p>
-    {!s.hasMesh && <p className="assembly-note">Нет объёмной сетки крепежа. Габарит головки неизвестен.
-      Для копии выберите образец с сеткой.</p>}
     {(s.faceMm !== thickness || s.edgeMm !== thickness) && <p className="assembly-note">
       Толщина не совпадает. Для обеих плит нужен образец на {mm(thickness)}.</p>}
   </>;
@@ -91,7 +93,8 @@ export function AssemblyChoices({ samples, thickness, labels, fields, change }: 
           {samples.length === 1 ? <p>Вход в образце, мм<br />{xyz(group[0].entry)}</p> :
             <div className="assembly-positions" role="group" aria-label={`Вход в образце в миллиметрах, вариант ${i + 1}`}>
               {group.map((s, j) => <label key={s.ownerUid} className="engineering-check">
-                <input type="radio" name="assembly-sample" checked={s === sample} onChange={() => change({ sample: s })} />
+                <input type="radio" name="assembly-sample" disabled={!canSelect(s, thickness)}
+                  checked={s === sample} onChange={() => change({ sample: s })} />
                 <span>Место {j + 1} в варианте {i + 1}<small>{xyz(s.entry)} мм</small></span>
               </label>)}
             </div>}
@@ -126,5 +129,6 @@ export function AssemblyChoices({ samples, thickness, labels, fields, change }: 
       <p>Отсчёт от краёв общего участка плит. Оставьте второе поле пустым для одной точки на стык.
         С двумя отступами получится по две точки.</p>
     </section>
+    {sample?.acceptsEnvelope && canSelect(sample, thickness) && <EnvelopeFields fields={fields} change={change} />}
   </>;
 }

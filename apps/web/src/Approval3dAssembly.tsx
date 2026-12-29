@@ -7,6 +7,7 @@ import { assemblyBlock, assemblyOffset, assemblySample, downloadAssembly, previe
 import type { AssemblyContext, AssemblyReport, AssemblySource } from './approval3d-assembly-api';
 import { AssemblyChoices, mm, pairLabels, type Fields } from './Approval3dAssemblyChoices';
 import { AssemblyResult } from './Approval3dAssemblyResult';
+import { canSelect, editFields, selectionFor } from './approval3d-assembly-form';
 
 type Props = { project: PhotoModel; current: Decision | null; onUnavailable: (reason: ApiError) => void };
 type FormProps = { ctx: AssemblyContext; onUnavailable: Props['onUnavailable'] };
@@ -17,14 +18,6 @@ const progress = {
   calculate: 'Сверяем стыки, оси и ход деталей…',
   download: 'Повторно проверяем сборку и файл…',
 };
-
-function selectionFor(choices: AssemblyReport, { sample, pairs, start, end }: Fields) {
-  const startMm = assemblyOffset(start), endMm = assemblyOffset(end);
-  if (!sample || !sample.hasMesh || sample.faceMm !== choices.carcassThicknessMm ||
-      sample.edgeMm !== choices.carcassThicknessMm || !pairs.length || !startMm || (end.trim() && !endMm) ||
-      pairs.length * (endMm ? 2 : 1) > 512) return;
-  return { choices, pairs, sample, offsets: { startMm, ...(endMm && { endMm }) } };
-}
 
 function saveFile(file: File) {
   const link = document.createElement('a');
@@ -51,7 +44,10 @@ function AssemblyForm({ ctx, onUnavailable }: FormProps) {
   const selection = choices && selectionFor(choices, fields);
   const count = fields.pairs.length * (fields.end.trim() ? 2 : 1);
 
-  useLayoutEffect(() => () => pending.current?.abort(), []);
+  useLayoutEffect(() => () => {
+    pending.current?.abort();
+    pending.current = null;
+  }, []);
   function focus(target: HTMLElement | null) {
     if (target) {
       target.focus({ preventScroll: true });
@@ -63,7 +59,10 @@ function AssemblyForm({ ctx, onUnavailable }: FormProps) {
   useLayoutEffect(() => { if (error || receipt) focus(notice.current); }, [error, receipt]);
 
   function change(patch: Partial<Fields>) {
-    setFields(prev => ({ ...prev, ...patch }));
+    pending.current?.abort();
+    pending.current = null;
+    setAction(undefined);
+    setFields(prev => editFields(prev, patch));
     setReport(undefined);
     setAccepted(false);
     setError('');
@@ -108,7 +107,8 @@ function AssemblyForm({ ctx, onUnavailable }: FormProps) {
         const first = await previewAssembly(ctx, source, signal);
         signal.throwIfAborted();
         setChoices(first);
-        setFields({ ...initial, sample: first.samples.length === 1 ? first.samples[0] : undefined });
+        const only = first.samples.length === 1 && first.samples[0];
+        setFields({ ...initial, sample: only && canSelect(only, first.carcassThicknessMm) ? only : undefined });
       } else if (step === 'calculate' && source && selection) {
         const plan = await previewAssembly(ctx, source, signal, selection);
         signal.throwIfAborted();
@@ -190,7 +190,7 @@ function AssemblyForm({ ctx, onUnavailable }: FormProps) {
           <input type="checkbox" checked={accepted} disabled={!!action} onChange={event => setAccepted(event.target.checked)} />
           Материалы обеих плит и крепёж проверены
         </label>
-        <p>Подтверждаю образец и все выбранные места для решения №{ctx.decision.number}.
+        <p>Подтверждаю образец и план креплений для решения №{ctx.decision.number}.
           Для повторной проверки перед скачиванием образец отправится ещё раз.</p>
         <div className="assembly-toolbar"><strong>Установок {report.placements.length}</strong>
           <button type="button" className="button primary" disabled={!accepted || !!action}
@@ -212,7 +212,8 @@ export function Approval3dAssembly({ project, current, onUnavailable }: Props) {
   </div>;
   return <details className="approval-assembly" open={open}>
     <summary onClick={event => { event.preventDefault(); setOpen(value => !value); }}>Крепёж по образцу</summary>
-    {open && <AssemblyForm ctx={{ projectId: project.id, revision: project.revision, decision: current }}
+    {open && <AssemblyForm key={[project.id, project.revision.id, current.id].join('/')}
+      ctx={{ projectId: project.id, revision: project.revision, decision: current }}
       onUnavailable={onUnavailable} />}
   </details>;
 }

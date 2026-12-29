@@ -1,4 +1,5 @@
 import { requireAssembly as ensure, type AssemblyTree, type Tags } from './approval-b3d-assembly-codec.js';
+import { roundoff } from './approval-b3d-axes-clip.js';
 import { coordinate } from './approval-b3d-bounds.js';
 import { nativeChild, nativeFrame, nativeProperties, nativeValue, type NativeNode } from './native-artifact.js';
 
@@ -122,6 +123,46 @@ function technicalName(value: unknown, surface: boolean) {
 const integerFields = new Set(['FastID', 'DatumMode', 'ParamType', 'Color', 'RotEdgeIndex', 'RotTriIndex',
   'RotHoleIndex', 'SalonType', 'DrillMode', 'Tag']);
 
+function exactFields(node: NativeNode, tags: Tags, expected: Record<string, number>) {
+  fields(node, Object.keys(expected));
+  ensure(tags.get(node) === 0 && node.children.every(n =>
+    tags.get(n) === expected[n.name] && (expected[n.name] === 0 || !n.children.length)));
+}
+
+// Узкая форма исходного владельца. В новую сборку записываем штатный
+// пустой Params, поэтому это условие относится только к образцу.
+export function checkEnvelopeOwner(node: NativeNode, tags: Tags) {
+  exactFields(node, tags, { Type: 4, Name: 6, ID: 4, Trans: 0, Params: 0, FastID: 4, SalonType: 3 });
+  exactFields(field(node, 'Trans'), tags, { X: 5, Y: 5, Z: 5, Rx: 5, Ry: 5, Rz: 5, Rw: 5 });
+  const params = field(node, 'Params');
+  exactFields(params, tags, { User: 0 });
+  exactFields(field(params, 'User'), tags, {});
+}
+
+// Отсутствие объёма устанавливаем по полному составу полей, включая
+// их порядок. Пустые TriData, Edges и другие секции сюда не подходят.
+export function checkEnvelopeEntry(entry: NativeNode, tags: Tags) {
+  technicalName(nativeValue(entry, 'Name'), false);
+  exactFields(entry, tags, {
+    Name: 6, FastID: 4, DatumMode: 3, ParamType: 3, ParamOffset: 5,
+    MinX: 5, MinY: 5, MinZ: 5, MaxX: 5, MaxY: 5, MaxZ: 5, Holes: 0, RotHoleIndex: 4, RotEdgeIndex: 4,
+  });
+  ensure(nativeValue(entry, 'DatumMode') === 3 && nativeValue(entry, 'ParamType') === 1 &&
+    nativeValue(entry, 'RotHoleIndex') === -1 && nativeValue(entry, 'RotEdgeIndex') === -1);
+  const holes = field(entry, 'Holes');
+  fields(holes, ['Hole', 'Hole']);
+  holes.children.forEach((hole, index) => {
+    exactFields(hole, tags, { X: 5, Y: 5, Z: 5, DirX: 5, DirY: 5, DirZ: 5, Radius: 5, Depth: 5, DrillMode: 3 });
+    ensure(nativeValue(hole, 'DrillMode') === index + 1 && nativeValue(hole, 'DirX') === 1 &&
+      nativeValue(hole, 'DirY') === 0 && nativeValue(hole, 'DirZ') === 0 &&
+      nativeValue(hole, 'Y') === 0 && nativeValue(hole, 'Z') === 0);
+  });
+  const [first, second] = holes.children;
+  const depth = nativeValue(first, 'Depth'), joint = nativeValue(second, 'X'), offset = nativeValue(entry, 'ParamOffset');
+  ensure(nativeValue(first, 'X') === 0 && coordinate(depth) && coordinate(joint) && coordinate(offset) &&
+    Math.abs(depth - joint) <= roundoff && Math.abs(offset - joint) <= roundoff);
+}
+
 // Вторая наблюдаемая форма после сохранения в БАЗИС 10.13. Проверяем
 // всю запись в исходном порядке, в том числе разрядность целых полей.
 function checkSplitSurfaceEntry(entry: NativeNode, tags: Tags) {
@@ -150,10 +191,9 @@ function checkSplitSurfaceEntry(entry: NativeNode, tags: Tags) {
     nativeValue(first, 'X') === nativeValue(second, 'X') && nativeValue(first, 'Y') === nativeValue(second, 'Y'));
 }
 
-export function copyCatalogTags(entry: NativeNode, source: Tags, target: Tags) {
-  technicalName(nativeValue(entry, 'Name'), false);
-  // Сетка прочитана и проверена readJointModel. Имена могут находиться
-  // и внутри двоичной записи, поэтому сверяем каждую секцию TriData.
+// После проекции проверяем только короткий вариант Edges. Для этого
+// достаточно заголовка TriData и полей записи, без обхода поверхностей.
+export function checkCatalogEdgeWord(entry: NativeNode, source: Tags) {
   const mesh = nativeValue(entry, 'TriData');
   ensure(Buffer.isBuffer(mesh));
   const edges = nativeValue(entry, 'Edges');
@@ -165,6 +205,14 @@ export function copyCatalogTags(entry: NativeNode, source: Tags, target: Tags) {
     else ensure(word === 0 || (word === 9 && surfaces === 1 && !nativeChild(entry, 'RotEdgeIndex') &&
       nativeValue(entry, 'RotTriIndex') === 1));
   }
+  return mesh;
+}
+
+export function copyCatalogTags(entry: NativeNode, source: Tags, target: Tags) {
+  technicalName(nativeValue(entry, 'Name'), false);
+  // Сетка прочитана и проверена readJointModel. Имена могут находиться
+  // и внутри двоичной записи, поэтому сверяем каждую секцию TriData.
+  const mesh = checkCatalogEdgeWord(entry, source);
   let at = 4;
   for (let i = 0; i < mesh.readUInt32LE(); i++) {
     const end = at + 4 + 2 * mesh.readUInt32LE(at);
@@ -173,6 +221,15 @@ export function copyCatalogTags(entry: NativeNode, source: Tags, target: Tags) {
     at += 4 + mesh.readUInt32LE(at) * 112;
   }
   ensure(at === mesh.length);
+  transferTags(entry, source, target);
+}
+
+export function copyEnvelopeTags(entry: NativeNode, source: Tags, target: Tags) {
+  checkEnvelopeEntry(entry, source);
+  transferTags(entry, source, target);
+}
+
+function transferTags(entry: NativeNode, source: Tags, target: Tags) {
   function visit(n: NativeNode) {
     const tag = source.get(n);
     ensure(tag !== undefined && tag <= 7 && (tag !== 6 || n.name === 'Name') &&

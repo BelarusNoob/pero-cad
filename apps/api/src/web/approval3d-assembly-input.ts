@@ -1,4 +1,5 @@
 import { types } from 'node:util';
+import { parseJointEnvelope, type JointEnvelope } from '../../../../packages/web-model/src/approval-b3d-assembly-envelope.js';
 import type { JointSample } from '../../../../packages/web-model/src/approval-b3d-joint-job.js';
 import { WebError } from './types.js';
 
@@ -10,6 +11,7 @@ export type AssemblyQuery = {
   revisionId?: string;
   decisionId?: string;
   sample?: JointSample;
+  envelope?: JointEnvelope;
   offsets?: { startMm: number; endMm?: number };
   targets?: AssemblyTarget[];
 };
@@ -20,8 +22,9 @@ export type AssemblyConfirmation = AssemblyQuery &
 type Mode = 'preview' | 'build';
 const limit = 256 * 1024;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu;
-const fields = ['version', 'referenceSha256', 'sketchSha256', 'revisionId', 'decisionId', 'sample', 'offsets', 'targets'];
+const fields = ['version', 'referenceSha256', 'sketchSha256', 'revisionId', 'decisionId', 'sample', 'offsets', 'targets', 'envelope'];
 const sampleKeys = ['ownerUid', 'faceUid', 'edgeUid'];
+const distances = ['startMm', 'endMm', 'diameterMm', 'projectionMm', 'insertionMm'];
 
 function valid(ok: unknown): asserts ok {
   if (!ok) throw new WebError(422, 'Проверьте поля и значения задания проверочной сборки.');
@@ -105,8 +108,13 @@ export function checkAssemblyInput(input: unknown, mode: Mode): AssemblyQuery | 
   }
   if ('targets' in job) result.targets = targets(job.targets, result.offsets?.endMm === undefined ? 1 : 2);
   const { sample, offsets, targets: selected, sketchSha256 } = result;
-  if ((sample || offsets || selected) && !sketchSha256)
-    throw new WebError(422, 'Для выбора соединений укажите SHA-256 исходного эскиза.');
+  if ((sample || offsets || selected || sketchSha256 || 'envelope' in job) &&
+      !(sample && offsets && selected && sketchSha256))
+    throw new WebError(422, 'Укажите в задании установку образца, стыки, отступы и SHA-256 эскиза вместе.');
+  if ('envelope' in job) {
+    try { result.envelope = parseJointEnvelope(job.envelope); }
+    catch { throw new WebError(422, 'Проверьте и подтвердите наружный диаметр, выступ и глубину крепежа в миллиметрах.'); }
+  }
   if (mode === 'build') {
     valid(job.confirmed === true && job.materialConfirmed === true && sample && offsets && selected && sketchSha256);
     const confirmed = { ...result, sample, offsets, targets: selected, sketchSha256,
@@ -119,12 +127,12 @@ export function checkAssemblyInput(input: unknown, mode: Mode): AssemblyQuery | 
 }
 
 // Сравнение десятичной записи до и после чтения не позволяет незаметно
-// округлить отступ. Концевые нули и эквивалентная экспонента допустимы.
+// округлить размер. Концевые нули и эквивалентная экспонента допустимы.
 function decimal(text: string) {
   const [mantissa, exponent = '0'] = text.toLowerCase().split('e');
   const [whole, fraction = ''] = mantissa.split('.');
   const digits = (whole + fraction).replace(/^0+/u, '');
-  return digits.replace(/0+$/u, '') + 'e' + (digits.length - fraction.length + Number(exponent));
+  return digits ? digits.replace(/0+$/u, '') + 'e' + (digits.length - fraction.length + Number(exponent)) : '0';
 }
 
 export function parseAssemblyInput(text: string, mode: 'build'): AssemblyConfirmation;
@@ -136,7 +144,7 @@ export function parseAssemblyInput(text: string, mode: Mode): AssemblyQuery | As
     const parsed = JSON.parse(text, (key, value, context?: { source?: string }) => {
       const source = context?.source ?? '';
       if (sampleKeys.includes(key) || key === 'version') valid(/^[1-9]\d*$/u.test(source));
-      if (key === 'startMm' || key === 'endMm')
+      if (distances.includes(key))
         valid(typeof value === 'number' && Number.isFinite(value) && source.length <= 64 &&
           decimal(source) === decimal(String(value)));
       return value;

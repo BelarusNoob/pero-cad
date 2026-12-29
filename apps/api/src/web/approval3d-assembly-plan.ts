@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import type { JointMount } from '../../../../packages/web-model/src/approval-b3d-assembly.js';
 import { fileView } from '../../../../packages/web-model/src/approval-b3d-assembly-codec.js';
+import { supportsManualEnvelope } from '../../../../packages/web-model/src/approval-b3d-assembly-envelope.js';
 import { roundoff } from '../../../../packages/web-model/src/approval-b3d-axes-clip.js';
+import { projectEnvelopeGeometry } from '../../../../packages/web-model/src/approval-b3d-joint-envelope.js';
 import { checkJointGeometry, type JointMeasurement } from '../../../../packages/web-model/src/approval-b3d-joint-geometry.js';
 import type { JointPlacement, JointSample } from '../../../../packages/web-model/src/approval-b3d-joint-job.js';
 import { JointModelError, readJointModel, type JointModel } from '../../../../packages/web-model/src/approval-b3d-joint-model.js';
@@ -19,7 +21,7 @@ export type AssemblySketch = Awaited<ReturnType<typeof exportApprovalSketch>>;
 type Materials = { faceMaterial: string; edgeMaterial: string };
 export type AssemblySample = JointSample & Materials & {
   fastId: number; entry: Vec3;
-  hasMesh: boolean; faceMm: number; edgeMm: number; throughDiameterMm: number;
+  hasMesh: boolean; acceptsEnvelope?: true; faceMm: number; edgeMm: number; throughDiameterMm: number;
   edgeDiameterMm: number; edgeDepthMm: number; secondaryStart: 'face' | 'edge';
 };
 export type AssemblyPair = AssemblyTarget & Materials & {
@@ -36,7 +38,8 @@ function referenceMaterial(value: string | undefined) {
   return value && technical.test(value) ? value : 'Сверьте в БАЗИСе';
 }
 
-function checkedSamples({ projection: p, links, meshes, materials }: JointModel) {
+function checkedSamples(source: JointModel) {
+  const { projection: p, links, meshes, materials } = source;
   if (links.size > 512 || links.size * (p.panels.length + p.axes.length + p.obstacles.length) > 1_000_000)
     throw new WebError(422, 'Превышен предел числа проверок крепежа в образце.');
   const samples: AssemblySample[] = [];
@@ -57,8 +60,10 @@ function checkedSamples({ projection: p, links, meshes, materials }: JointModel)
       continue;
     }
     const { face, edge, secondaryStart } = result.measurement;
+    const hasMesh = meshes.has(id);
     samples.push({ ...sample, fastId: id, entry: result.measurement.entry,
-      hasMesh: meshes.has(id), faceMm: face.thicknessMm, edgeMm: edge.thicknessMm,
+      hasMesh, ...(!hasMesh && supportsManualEnvelope(source, sample) && { acceptsEnvelope: true as const }),
+      faceMm: face.thicknessMm, edgeMm: edge.thicknessMm,
       throughDiameterMm: face.diameterMm, edgeDiameterMm: edge.diameterMm, edgeDepthMm: edge.depthMm, secondaryStart,
       faceMaterial: referenceMaterial(materials.get(faceUid)), edgeMaterial: referenceMaterial(materials.get(edgeUid)) });
     measurements.set(ownerUid, result.measurement);
@@ -67,7 +72,7 @@ function checkedSamples({ projection: p, links, meshes, materials }: JointModel)
 }
 
 function propose(sketch: AssemblySketch, reference: Buffer, query: AssemblyQuery): Plan {
-  const { sample, offsets, targets } = query;
+  const { sample, offsets, targets, envelope } = query;
   const source = readJointModel(reference, 0);
   const { samples, measurements, failure } = checkedSamples(source);
   const { choices, maxUid, thicknessMm } = sketchContacts(sketch);
@@ -78,7 +83,12 @@ function propose(sketch: AssemblySketch, reference: Buffer, query: AssemblyQuery
   if (!samples.length) issues.push('В образце нет подходящих проверенных установок.' + (failure ? ' ' + failure : ''));
   else if (!sample) issues.push('Выберите установку крепежа в образце.');
   else if (!selected) issues.push('В образце не подтверждено указанное сочетание крепежа, пласти и торца.');
-  else if (!selected.hasMesh) issues.push('Для выбранного образца нет сетки крепежа. Габарит головки не подтверждён.');
+  else if (selected.hasMesh && envelope)
+    issues.push('В образце есть объёмная сетка крепежа. Уберите ручной габарит и повторите проверку.');
+  else if (!selected.hasMesh && !selected.acceptsEnvelope)
+    issues.push('Для выбранного образца без сетки не удалось подтвердить тип крепежа. Выберите другой образец.');
+  else if (!selected.hasMesh && !envelope)
+    issues.push('В образце нет сетки крепежа. Подтвердите охватывающий диаметр, выступ и глубину от наружной пласти.');
   else if (selected.faceMm !== thicknessMm || selected.edgeMm !== thicknessMm)
     issues.push('Толщина пласти или торца не совпадает с толщиной плит выбранного образца.');
   if (!choices.length) issues.push('В корпусе нет доступных стыков боковин с дном или крышкой.');
@@ -86,6 +96,7 @@ function propose(sketch: AssemblySketch, reference: Buffer, query: AssemblyQuery
   if (!offsets) issues.push('Укажите отступы от границ общего участка плит.');
   if (!selected || !sample || !targets || !offsets || issues.length) return plan;
 
+  if (envelope) projectEnvelopeGeometry(source, { sample, envelope });
   const measurement = measurements.get(sample.ownerUid)!;
   const frame = source.projection.frames.get(sample.ownerUid)!;
   const edge = source.projection.panels.find(p => p.uid === sample.edgeUid)!;

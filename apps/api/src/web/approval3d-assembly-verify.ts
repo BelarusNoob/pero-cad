@@ -1,9 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { EnvelopeSelection } from '../../../../packages/web-model/src/approval-b3d-assembly-envelope.js';
+import { projectEnvelopeGeometry, worldEnvelopeCorners } from '../../../../packages/web-model/src/approval-b3d-joint-envelope.js';
+import { checkPlacementFields, type JointPlacement } from '../../../../packages/web-model/src/approval-b3d-joint-job.js';
+import { readJointModel } from '../../../../packages/web-model/src/approval-b3d-joint-model.js';
 import { projectJointGeometry } from '../../../../packages/web-model/src/approval-b3d-joint-projection.js';
 import { readApproval } from '../../../../packages/web-model/src/approval-b3d-model.js';
-import { framePoint } from '../../../../packages/web-model/src/frames.js';
 import { nativeProperties, nativeValue } from '../../../../packages/web-model/src/native-artifact.js';
-import type { Frame, Vec3 } from '../../../../packages/web-model/src/spec.js';
+import type { Vec3 } from '../../../../packages/web-model/src/spec.js';
 import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { measureControlDimensions } from '../../../../scripts/approval3d/geometry-controls.mjs';
 import type { SectionAxis } from '../../../../scripts/approval3d/section-axes.mjs';
@@ -30,23 +33,25 @@ function union(boxes: readonly Bounds[]): Bounds {
   return { min, max };
 }
 
-// Огибающая №272 содержит сетку головки, заявленные границы и оба канала.
-// Учитываем восемь углов в фактической мировой позе каждой установки.
-function worldBounds(box: Bounds, frame: Frame) {
-  const limits = [box.min, box.max];
-  const corners: Bounds[] = [];
-  for (const x of limits) for (const y of limits) for (const z of limits) {
-    const point = framePoint(frame, [x[0], y[1], z[2]]);
-    corners.push({ min: point, max: point });
+type ManualEnvelope = { reference: Buffer; selection: EnvelopeSelection; placements: readonly JointPlacement[] };
+
+function projectCandidate(candidate: Buffer, manual?: ManualEnvelope) {
+  if (manual !== undefined) {
+    checkPlacementFields(manual, ['reference', 'selection', 'placements']);
+    const { reference, selection, placements } = manual;
+    const model = readJointModel(candidate, placements.length);
+    const source = readJointModel(reference, 1);
+    return { model, ...projectEnvelopeGeometry(source, selection, { model, placements }) };
   }
-  return union(corners);
+  const model = readApproval(candidate, 'projection');
+  for (const entry of model.catalog.values()) ensure(Buffer.isBuffer(nativeValue(entry, 'TriData')));
+  return { model, projection: projectJointGeometry(model), localEnvelope: undefined, issues: [] as string[] };
 }
 
 export function verifyAssemblyGeometry(candidate: Buffer, source: ApprovalScene, sketch: AssemblySketch,
     requested: { width: number; height: number; depth: number },
-    sections?: { recipe: unknown; confirmed?: SectionAxis[] }) {
-  const model = readApproval(candidate, 'projection');
-  const { frames, envelopes } = projectJointGeometry(model);
+    sections?: { recipe: unknown; confirmed?: SectionAxis[] }, manual?: ManualEnvelope) {
+  const { model, projection: { frames, envelopes }, localEnvelope, issues } = projectCandidate(candidate, manual);
   const { carcass, controlDimensions } = sketch.report;
   ensure(carcass && frames.size > 0 && frames.size <= 512 && frames.size === envelopes.size);
   const { scene } = sketchGeometry(source, carcass.members);
@@ -69,7 +74,7 @@ export function verifyAssemblyGeometry(candidate: Buffer, source: ApprovalScene,
       ...(original.motion && { motionId: original.motion }) };
   });
   ensure(parts.length === source.parts.length &&
-    model.summary.objects === parts.length + frames.size + (scene.groups?.length ?? 0) + 1);
+    model.members.size === parts.length + frames.size + (scene.groups?.length ?? 0) + 1);
   const measured = new Map(parts.map(p => [p.partId, p]));
   const controls = measureControlDimensions(source, measured);
   if (sections) ensure(isDeepStrictEqual(
@@ -84,12 +89,11 @@ export function verifyAssemblyGeometry(candidate: Buffer, source: ApprovalScene,
   const sketchBounds = union(parts);
   const body = union(parts.filter(p => !p.handle));
   const handles = parts.filter(p => p.handle);
-  const issues: string[] = [];
   const mounts = Array.from(frames, ([uid, frame]) => {
     const envelope = envelopes.get(uid), member = model.members.get(uid);
     const fastId = nativeValue(member?.node, 'FastID');
     ensure(envelope && typeof fastId === 'number');
-    const box = worldBounds(envelope, frame);
+    const box = union(worldEnvelopeCorners(envelope, frame).map(point => ({ min: point, max: point })));
     for (const i of axes) {
       if (box.min[i] < sketchBounds.min[i] - .001 || box.max[i] > sketchBounds.max[i] + .001)
         issues.push('Крепёж ' + uid + ' выходит за габарит изделия по оси ' + 'XYZ'[i] + ' с учётом головки.');
@@ -104,6 +108,7 @@ export function verifyAssemblyGeometry(candidate: Buffer, source: ApprovalScene,
         Math.abs(size - targets[i]) > .001 || Math.abs(size - (sketchBounds.max[i] - sketchBounds.min[i])) > .001)
       issues.push('Полный габарит сборки по оси ' + 'XYZ'[i] + ' расходится с замером или эскизом.');
   }
-  const bounds = { sketch: sketchBounds, body, ...(handles.length && { handles: union(handles) }), assembly, parts, mounts };
+  const bounds = { sketch: sketchBounds, body, ...(handles.length && { handles: union(handles) }), assembly, parts, mounts,
+    ...(localEnvelope && { localEnvelope }) };
   return { bounds, issues, motionIssues: checkAssemblyMotion(moving, mounts) };
 }

@@ -62,7 +62,11 @@ function Pair({ view, index, select }: { view: JointView; index: number; select:
 function Section({ view }: { view: JointView }) {
   const { face, edge, secondaryStart } = view.measurement;
   const nested = secondaryStart === 'face';
-  const scale = Math.min(228 / (face.depthMm + edge.depthMm), 86 / edge.thicknessMm);
+  const { outline } = view;
+  const scale = outline ? Math.min(228 / (outline.to - outline.from),
+    54 / Math.max(-outline.top, outline.bottom, edge.thicknessMm / 2)) :
+    Math.min(228 / (face.depthMm + edge.depthMm), 86 / edge.thicknessMm);
+  const outside = -(outline?.from ?? 0) * scale;
   const seam = face.depthMm * scale, end = seam + edge.depthMm * scale;
   const radius = face.diameterMm * scale / 2, inner = edge.diameterMm * scale / 2;
   const sideHeight = view.side.size[1] * scale, shelfHeight = edge.thicknessMm * scale;
@@ -71,7 +75,7 @@ function Section({ view }: { view: JointView }) {
     <strong>Разрез по оси спереди</strong>
     <svg viewBox="0 -64 300 128" role="img" aria-label={'Вход ' + (view.sign === 1 ? 'слева' : 'справа') +
       (nested ? '. Обе оси от наружной пласти' : '. Вторая ось от стыка')}>
-      <g transform={view.sign === 1 ? 'translate(32 0)' : 'translate(268 0) scale(-1 1)'}>
+      <g transform={view.sign === 1 ? `translate(${32 + outside} 0)` : `translate(${268 - outside} 0) scale(-1 1)`}>
         <g stroke="#5d736f">
           <rect y={view.sideY * scale - sideHeight / 2} width={seam} height={sideHeight} fill={colors[5]}/>
           <rect x={seam} y={-shelfHeight / 2} width={view.shelf.size[0] * scale}
@@ -82,10 +86,14 @@ function Section({ view }: { view: JointView }) {
         {nested && <path d={`M0,${-inner} H${seam} M0,${inner} H${seam}`}
           fill="none" stroke="#154d42" strokeDasharray="3 3"/>}
         <path d={`M${seam},${-radius} V${radius} M0,0 H${end}`} stroke="#526962" strokeDasharray="4 3"/>
-        <path d="M-27 0 H-4 M-13 -6 L-4 0 L-13 6" fill="none" stroke="#b53a11" strokeWidth="3"/>
+        {outline && <rect x={-outside} y={outline.top * scale}
+          width={(outline.to - outline.from) * scale} height={(outline.bottom - outline.top) * scale}
+          stroke="#932f0f" fill="none" strokeWidth="2" strokeDasharray="7 3" />}
+        <path transform={`translate(${-outside} 0)`} d="M-27 0 H-4 M-13 -6 L-4 0 L-13 6" fill="none" stroke="#b53a11" strokeWidth="3"/>
         <circle cx={end} cy="0" r="3" fill="#b53a11"/>
       </g>
     </svg>
+    {outline && <div className="assembly-outline">Граница контроля показана пунктиром вокруг каналов</div>}
     <div className="axis-measure">Боковина Ø {mm(face.diameterMm)}, проход {mm(face.depthMm)}</div>
     <div className="axis-measure">{edgeName} Ø {mm(edge.diameterMm)}, в торце {mm(edge.depthMm)}</div>
     <p>Вторая ось от {nested ? 'наружной пласти' : 'стыка'} на {mm(view.secondLength)}.
