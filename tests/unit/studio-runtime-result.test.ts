@@ -47,6 +47,20 @@ function slide() {
 }
 
 describe('Ответ изолированного расчёта геометрии', () => {
+  it('сохраняет независимую ось вращения и отклоняет неоднозначный ход',()=>{
+    const source=slide();
+    const {linearMotion,...base}=source.groups[0];
+    const rotationMotion={origin:[20,20,20],axis:[0,1,0],angleDegrees:-95.5};
+    const scene={...source,groups:[{...base,rotationMotion}]};
+    expect(parse(scene).scene.groups).toEqual(scene.groups);
+    expect(()=>parse({...source,groups:[{...base,rotationMotion,linearMotion}]})).toThrow();
+    expect(()=>parse({...source,groups:[base]})).toThrow();
+    for(const patch of [{axis:[0,0,0]},{angleDegrees:0},{angleDegrees:361},{angleDegrees:-.01},
+      {origin:[0,1_000_000,0]}]){
+      expect(()=>parse({...scene,groups:[{...base,rotationMotion:{...rotationMotion,...patch}}]})).toThrow();
+    }
+  });
+
   it('сохраняет геометрию, не приписывает кромке ширину и самостоятельно считает детали', () => {
     const scene = corner();
     expect(parse(scene)).toStrictEqual({ scene, info: { partCount: 1 } });

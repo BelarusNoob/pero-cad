@@ -3,6 +3,6 @@
 from .profile import Arc, Band, Circle, Line, Pocket
 from .scene import Model, Scene
 from .solids import Turned
-from .motion import Slide
+from .motion import Hinge, Slide
 
-__all__ = ["Arc", "Band", "Circle", "Line", "Model", "Pocket", "Scene", "Slide", "Turned"]
+__all__ = ["Arc", "Band", "Circle", "Hinge", "Line", "Model", "Pocket", "Scene", "Slide", "Turned"]

@@ -80,6 +80,141 @@ fn invalid_linear_motion_is_not_dropped() {
     assert!(native::build(&parsed).is_err());
 }
 
+fn rotating_group() -> serde_json::Value {
+    let mut scene = linear_group();
+    let group = &mut scene["groups"][0];
+    group.as_object_mut().unwrap().remove("linearMotion");
+    group["rotationMotion"] = json!({
+        "origin": [100, 50, 0],
+        "axis": [10, -20, 50],
+        "angleDegrees": -97.5
+    });
+    scene
+}
+
+#[test]
+fn rotation_motion_uses_the_world_offset_of_all_ancestors() {
+    let mut scene = rotating_group();
+    scene["groups"][0]["parentId"] = json!("carcass");
+    scene["groups"].as_array_mut().unwrap().push(json!({
+        "id":"carcass", "name":"Корпус", "moduleId":"panel-module",
+        "translation":[-80, 14, 8]
+    }));
+    let file = export(&scene.to_string());
+    let parts = objects(&file);
+    assert_eq!(parts.len(), 4);
+    assert!(parts[..3].iter().all(|n| n.int("Type") == Some(1005)));
+    assert!(parts[0].get("Anim").is_none());
+    assert!(parts[1].get("Anim").is_none());
+    assert!(parts[3].get("Anim").is_none());
+    let motion = parts[2].get("Anim").unwrap();
+    assert_eq!(motion.int("AnimType"), Some(1));
+    assert_eq!(motion.f64("Limit"), Some(-97.5));
+    assert!(motion.get("Shift").is_none());
+    let point = |name| {
+        let p = motion.get(name).unwrap();
+        ["x", "y", "z"].map(|coord| p.f64(coord).unwrap())
+    };
+    assert_eq!(point("AxisStart"), [170.0, 31.0, 4.0]);
+    assert_eq!(point("AxisEnd"), [180.0, 11.0, 54.0]);
+}
+
+#[test]
+fn rotation_and_linear_motion_are_independent_across_groups() {
+    for angle in [0.1, -0.1, 90.0, 360.0, -360.0] {
+        let mut scene = rotating_group();
+        scene["groups"][0]["rotationMotion"]["angleDegrees"] = json!(angle);
+        let mut other = linear_group();
+        other["groups"][0]["id"] = json!("drawer");
+        other["panels"][0]["id"] = json!("second");
+        other["panels"][0]["groupId"] = json!("drawer");
+        for key in ["groups", "panels"] {
+            scene[key]
+                .as_array_mut()
+                .unwrap()
+                .push(other[key][0].take());
+        }
+        let file = export(&scene.to_string());
+        let motions: Vec<_> = objects(&file)
+            .iter()
+            .filter_map(|n| n.get("Anim"))
+            .collect();
+        assert_eq!(motions.len(), 2);
+        let rotation = motions
+            .iter()
+            .find(|m| m.int("AnimType") == Some(1))
+            .unwrap();
+        let linear = motions
+            .iter()
+            .find(|m| m.int("AnimType") == Some(2))
+            .unwrap();
+        assert_eq!(rotation.f64("Limit"), Some(angle));
+        assert!(linear.get("Limit").is_none());
+        assert_eq!(linear.get("AxisEnd").unwrap().f64("z"), Some(-338.0));
+    }
+}
+
+#[test]
+fn rotation_must_be_an_object_if_supplied() {
+    for rotation in [
+        json!(null),
+        json!([[0, 0, 0], [1, 0, 0], 95]),
+        json!({"origin":[0,0,0],"axis":[0,1,0]}),
+        json!({"origin":[0,0,0],"axis":[0,1,0],"angleDegrees":95,"shift":4}),
+    ] {
+        let mut scene = rotating_group();
+        scene["groups"][0]["rotationMotion"] = rotation;
+        assert!(serde_json::from_value::<Scene>(scene).is_err());
+    }
+}
+
+#[test]
+fn invalid_rotation_is_never_silently_removed() {
+    for (field, value) in [
+        ("axis", json!([0, 0, 0])),
+        ("axis", json!([0, 0, 1e-9])),
+        // Мировая конечная точка выходит за пределы, хотя локальная допустима.
+        ("axis", json!([999_905, 0, 0])),
+        ("axis", json!([999_999, 0, 0])),
+        ("origin", json!([1_000_001, 50, 0])),
+        ("angleDegrees", json!(0)),
+        ("angleDegrees", json!(0.099)),
+        ("angleDegrees", json!(-0.099)),
+        ("angleDegrees", json!(360.001)),
+        ("angleDegrees", json!(-360.001)),
+    ] {
+        let mut scene = rotating_group();
+        scene["groups"][0]["rotationMotion"][field] = value;
+        let parsed: Scene = serde_json::from_value(scene).unwrap();
+        assert!(
+            native::build(&parsed).is_err(),
+            "{field}: {:?}",
+            parsed.groups[0].rotation_motion
+        );
+    }
+    let mut mixed = rotating_group();
+    mixed["groups"][0]["linearMotion"] = json!({"origin":[0,0,0],"delta":[0,0,-1]});
+    let parsed: Scene = serde_json::from_value(mixed).unwrap();
+    assert!(native::build(&parsed).is_err());
+    let mut empty = rotating_group();
+    empty["panels"][0]["groupId"] = serde_json::Value::Null;
+    let parsed: Scene = serde_json::from_value(empty).unwrap();
+    assert!(native::build(&parsed).is_err());
+}
+
+#[test]
+fn rotation_accepts_exact_minimum_axis_length_at_origin() {
+    let mut scene = rotating_group();
+    scene["groups"][0]["translation"] = json!([0, 0, 0]);
+    scene["groups"][0]["rotationMotion"] = json!({
+        "origin":[0,0,0], "axis":[0,1e-8,0], "angleDegrees":0.1
+    });
+    let file = export(&scene.to_string());
+    let motion = objects(&file)[1].get("Anim").unwrap();
+    assert_eq!(motion.get("AxisEnd").unwrap().f64("y"), Some(1e-8));
+    assert_eq!(motion.f64("Limit"), Some(0.1));
+}
+
 #[test]
 fn editable_panel_uses_native_10_13_fields() {
     let file = export(include_str!("../fixtures/panel.json"));

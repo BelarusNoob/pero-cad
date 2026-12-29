@@ -15,7 +15,12 @@ const rotation = z.tuple([mm, mm, mm, mm]).refine(q => Math.abs(Math.hypot(...q)
 const frame = z.object({ origin: xyz, rotation }).strict();
 const motion = z.object({ origin: xyz, delta: xyz }).strict().refine(({ origin, delta }) =>
   Math.hypot(...delta) > EPS && delta.every((amount, axis) => Math.abs(origin[axis] + amount) <= 1_000_000));
-const group = z.object({ ...link, linearMotion: motion }).strict();
+const swing = z.object({origin:xyz,axis:xyz,angleDegrees:z.number().finite()}).strict()
+  .refine(({origin,axis,angleDegrees})=>Math.hypot(...axis)>=1e-8 &&
+    Math.abs(angleDegrees)>=.1 && Math.abs(angleDegrees)<=360 &&
+    axis.every((v,i)=>Math.abs(origin[i]+v)<=1_000_000));
+const group = z.object({...link,linearMotion:motion.optional(),rotationMotion:swing.optional()}).strict()
+  .refine(g=>!!g.linearMotion!==!!g.rotationMotion);
 type Point = z.infer<typeof point>;
 const distance = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const endpoints = { start: point, end: point };

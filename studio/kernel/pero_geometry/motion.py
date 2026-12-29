@@ -1,4 +1,4 @@
-"""Поступательный ход одной жёсткой группы без вращения."""
+"""Независимые перемещения и повороты жёстких групп."""
 from copy import deepcopy
 from dataclasses import dataclass
 from math import hypot
@@ -7,24 +7,19 @@ from .placement import bounds
 from .profile import EPS, number, point, require, text
 
 
-@dataclass(frozen=True)
-class Slide:
+class MovingGroup:
     moving_ids: tuple[str, ...]
-    offset: tuple[float, float, float]
 
-    def __post_init__(self):
+    def _validate_ids(self):
         require(isinstance(self.moving_ids, tuple) and self.moving_ids,
                 "Укажите детали подвижной группы")
         require(len({text(k) for k in self.moving_ids}) == len(self.moving_ids),
                 "Повторная деталь в подвижной группе")
-        object.__setattr__(self, "offset", tuple(point(self.offset, 3)))
-        require(hypot(*self.offset) > EPS, "Нулевой ход группы")
 
     def _check(self, bodies):
         require(all(k in bodies for k in self.moving_ids), "Не найдены все детали подвижной группы")
 
-    def attach(self, source: dict, group_id: str, name: str, *, origin) -> dict:
-        """Новая сцена с линейным ходом выбранных деталей одного модуля."""
+    def _attach(self, source, group_id, name, **movement):
         text(group_id)
         scene = deepcopy(source)
         groups = scene.setdefault("groups", [])
@@ -37,12 +32,58 @@ class Slide:
         for key in self.moving_ids:
             part = by_id[key]
             require("groupId" not in part and part["moduleId"] == module,
-                    "Для линейного хода укажите свободные детали одного модуля")
+                    "Для движения укажите свободные детали одного модуля")
             part["groupId"] = group_id
         scene["explicitGroupFrames"] = True
-        groups.append(dict(id=group_id, moduleId=module, name=text(name),
-                           linearMotion=dict(origin=point(origin, 3), delta=list(self.offset))))
+        groups.append(dict(id=group_id, moduleId=module, name=text(name), **movement))
         return scene
+
+
+@dataclass(frozen=True)
+class Hinge(MovingGroup):
+    """Поворот вокруг мировой оси. Угол в градусах, знак по правилу правой руки."""
+
+    moving_ids: tuple[str, ...]
+    origin: tuple[float, float, float]
+    axis: tuple[float, float, float]
+    angle_degrees: float
+
+    def __post_init__(self):
+        self._validate_ids()
+        object.__setattr__(self, "origin", tuple(point(self.origin, 3)))
+        object.__setattr__(self, "axis", tuple(point(self.axis, 3)))
+        require(0.1 <= abs(number(self.angle_degrees)) <= 360, "Проверьте угол поворота")
+        require(hypot(*self.axis) >= 1e-8, "Нулевая ось поворота")
+        self._end()
+
+    def _end(self):
+        return tuple(number(a + b) for a, b in zip(self.origin, self.axis))
+
+    def attach(self, source: dict, group_id: str, name: str) -> dict:
+        return self._attach(source, group_id, name, rotationMotion=dict(
+            origin=list(self.origin), axis=list(self.axis), angleDegrees=self.angle_degrees))
+
+    def pose(self, bodies, fraction: float):
+        self._check(bodies)
+        require(0 <= number(fraction) <= 1, "Положение вне заданного хода")
+        return {k: body.rotate(self.origin, self._end(), self.angle_degrees * fraction)
+                if k in self.moving_ids else body.copy() for k, body in bodies.items()}
+
+
+@dataclass(frozen=True)
+class Slide(MovingGroup):
+    moving_ids: tuple[str, ...]
+    offset: tuple[float, float, float]
+
+    def __post_init__(self):
+        self._validate_ids()
+        object.__setattr__(self, "offset", tuple(point(self.offset, 3)))
+        require(hypot(*self.offset) > EPS, "Нулевой ход группы")
+
+    def attach(self, source: dict, group_id: str, name: str, *, origin) -> dict:
+        """Новая сцена с линейным ходом выбранных деталей одного модуля."""
+        return self._attach(source, group_id, name,
+                            linearMotion=dict(origin=point(origin, 3), delta=list(self.offset)))
 
     def pose(self, bodies, fraction: float):
         """Отдельная копия тел при доле хода от 0 до 1."""
