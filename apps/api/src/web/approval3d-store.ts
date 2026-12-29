@@ -3,6 +3,9 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Pool } from 'pg';
 import { compile, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { parseSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
+import { isKnowledgeBrief } from '../../../../scripts/approval3d/knowledge-brief.js';
+import type { KnowledgeSelection } from './approval3d-knowledge-binding.js';
+import type { KnowledgeProvider } from './approval3d-knowledge-config.js';
 import { checkApproval } from './approval3d-ai.js';
 import {
   deepSeekId, isReasoningEffort, parseApprovalInference, type ApprovalInference, type ReasoningEffort,
@@ -84,6 +87,7 @@ export function sketchFromRow(row: SketchRow) {
 
 export type ApprovalImage = { id?: string; name: string; mime: string; bytes: Buffer };
 type Prepared = InferenceDetails & {
+  knowledge?: KnowledgeSelection;
   note: string; model: Approval; images: ApprovalImage[]; base?: Base & { scene: ApprovalScene };
   quick: boolean; requirements?: ApprovalRequirements;
 };
@@ -114,7 +118,7 @@ function canResize(scene: ApprovalScene, data: unknown, recipe: unknown) {
 }
 
 export class Approval3dStore {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool, private readonly knowledge?: KnowledgeProvider) {}
 
   async list(owner: string) {
     const { rows } = await this.pool.query<Summary>(`
@@ -127,13 +131,15 @@ export class Approval3dStore {
   async read(owner: string, projectId: string, revisionId?: string) {
     const { rows } = await this.pool.query<Summary & Omit<Revision, 'id'> & InferenceRow & {
       revisionId: string; scene: ApprovalScene | null; baseScene: ApprovalScene | null; requirements: ApprovalRequirements | null;
-      basis: unknown; recipe: unknown; hasRecipe: boolean;
+      basis: unknown; recipe: unknown; hasRecipe: boolean; knowledge: unknown; knowledgeMode: unknown;
     }>(`
       SELECT ${projectFields}, r.id AS "revisionId", r.number, r.note, r.answer, r.created_at AS "createdAt",
              r.spec @> '{"_approvalQuick":true}'::jsonb AS quick, ${inferenceFields},
              CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.spec -> '_approvalRequirements' END AS requirements,
              CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN ${plainSpec} END AS basis,
              CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.spec -> '_approvalRecipe' END AS recipe,
+             CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.spec -> '_approvalKnowledge' END AS knowledge,
+             CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.spec ->> '_approvalKnowledgeMode' END AS "knowledgeMode",
              r.spec ? '_approvalRecipe' AS "hasRecipe",
              b.scene AS "baseScene",
              CASE WHEN r.id=COALESCE($3::uuid,p.current_id) THEN r.scene END AS scene
@@ -154,8 +160,16 @@ export class Approval3dStore {
       return { id: revisionId, number, note, answer, createdAt, ...(quick && { quick }), ...savedInference(row) };
     });
     if (support.deskSupport) revisions[selected].answer = supportAnswer(revisions[selected].answer, support.deskSupport);
+    const { knowledge, knowledgeMode } = rows[selected];
+    const execution = revisions[selected].inference?.execution;
+    // У неполной настройки нет режима. Можно показать только сам факт недоступности.
+    const showKnowledge = execution !== 'local' && execution !== 'import' &&
+      this.knowledge?.allowed(owner) && isKnowledgeBrief(knowledge) &&
+      (this.knowledge.mode === undefined ? knowledgeMode === null && knowledge.status === 'unavailable'
+        : knowledgeMode === this.knowledge.mode);
     const revision = {
       ...revisions[selected], ...support, scene, actual: actualMeasurements(scene), layout: measureLayout(scene),
+      ...(showKnowledge && { knowledge }),
       ...(canResize(scene, basis, recipe) && { canResize: true }),
       ...(sectionAxes.length > 0 && { sectionAxes }),
       ...(carcass && { carcass: { thicknessMm: carcass.thicknessMm, panelCount: carcass.panelCount },
@@ -249,7 +263,7 @@ export class Approval3dStore {
   }
 
   private async save(owner: string, key: string, revisionId: string, prepared: Prepared) {
-    const { note, model, images, base, quick } = prepared;
+    const { note, model, images, base, quick, knowledge } = prepared;
     let { requirements } = prepared;
     const { inference, reasoningEffort } = checkedInference(prepared.inference, prepared.reasoningEffort);
     if (base?.scene.controlDimensions) checkControlRevision(base.scene, model.scene);
@@ -300,6 +314,9 @@ export class Approval3dStore {
         ...(requirements && { _approvalRequirements: requirements }),
         ...(inference && { _approvalInference: inference }),
         ...(reasoningEffort && { _approvalReasoningEffort: reasoningEffort }),
+        ...(knowledge && isKnowledgeBrief(knowledge.brief) && {
+          _approvalKnowledge: knowledge.brief, _approvalKnowledgeMode: knowledge.mode,
+        }),
       };
       await client.query(`
         INSERT INTO cad_approval3d_revisions (id,project_id,number,base_id,note,answer,spec,scene,image_ids)

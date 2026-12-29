@@ -1,0 +1,44 @@
+.photo-knowledge {
+  margin-top: 12px;
+  padding-inline: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 14px;
+  white-space: normal;
+}
+.photo-knowledge summary {
+  cursor: pointer;
+  padding-block: 10px;
+  border-radius: 4px;
+}
+.photo-knowledge summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.photo-knowledge summary::marker { color: var(--muted); }
+.photo-knowledge > summary span { display: block; margin-top: 2px; color: var(--muted); }
+.photo-knowledge[open] { padding-bottom: 12px; }
+.photo-knowledge section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.photo-knowledge h4 { margin-block: 0; font-size: 15px; font-weight: 650; }
+.photo-knowledge h4 span {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 550;
+  background: var(--accent-surface);
+}
+.photo-knowledge p + p, .photo-knowledge h4 + p { margin-top: 5px; }
+.photo-knowledge-source { color: var(--muted); font-size: 13px; }
+.photo-knowledge table {
+  margin-block: 5px;
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.photo-knowledge :is(th, td) { padding: 2px 4px; text-align: right; }
+.photo-knowledge th { font-weight: 450; }
+.photo-knowledge th:first-child { text-align: left; }
+.photo-knowledge thead { font-size: 13px; color: var(--muted); background: var(--accent-surface); }
+.photo-knowledge td strong { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.photo-knowledge-parts summary { font-weight: 550; padding-bottom: 4px; }
+.photo-knowledge-parts p { font-size: 13px; }

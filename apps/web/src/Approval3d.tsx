@@ -1,5 +1,5 @@
 import { Switch } from '@mantine/core';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, Box, ChevronRight, FileJson, History, ImagePlus, LoaderCircle, MessageSquare, Plus, X } from 'lucide-react';
 import { ApiError, errorText } from './api';
 import { listApprovalProfiles, listModels, makeTurn, photoTypes, readModel, sendTurn } from './approval3d-api';
@@ -8,6 +8,7 @@ import { deepSeekId } from '../../../scripts/approval3d/model-profiles.js';
 import { Inference, initialModel, ModelPicker, type ModelChoice } from './Approval3dModels';
 import { supportWarning } from './approval3d-support';
 import { Approval3dEngineering } from './Approval3dEngineering';
+import { Approval3dKnowledge } from './Approval3dKnowledge';
 import { Approval3dProduction } from './Approval3dProduction';
 import { Approval3dParameters, changedParameters, type ParameterView } from './Approval3dParameters';
 import { Dialog } from './Dialog';
@@ -17,6 +18,7 @@ import { useCadRead } from './use-cad-read';
 import type { SessionExpired } from './use-cad-read';
 import { useCadMutation } from './use-cad-mutation';
 import './approval3d.css';
+import './approval3d-knowledge.css';
 import './approval3d-sections.css';
 import './approval3d-production.css';
 
@@ -77,12 +79,13 @@ function Start({ onAdd, disabled }: { onAdd: () => void; disabled: boolean }) {
   </section>;
 }
 
-function Turn({ item }: { item: PhotoRevision }) {
+function Turn({ item, children }: { item: PhotoRevision; children?: ReactNode }) {
   return <article className="photo-turn">
     <p>{item.note}</p>
     <h3><Box size={16} />PERO <span>Редакция {item.number}</span></h3>
     <p>{item.answer}</p>
     <Inference inference={item.inference} reasoningEffort={item.reasoningEffort} />
+    {children}
   </article>;
 }
 
@@ -266,7 +269,10 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
           {revision?.deskSupport && earlier?.length ? <details key={revision.id} className="photo-past">
             <summary>Предыдущие сообщения</summary>{earlier}
           </details> : earlier}
-          {revision && <Turn item={revision} />}
+          {revision && <Turn item={revision}>
+            <Approval3dKnowledge key={revision.id} knowledge={revision.knowledge} actual={revision.actual}
+              sources={revision.scene.dimensionSources} />
+          </Turn>}
           {revision && warning && !revision.answer.includes(warning) &&
             <p className="photo-support-warning">{warning}</p>}
           {revision?.deskSupport && revision.deskSupport.status !== 'confirmed' &&

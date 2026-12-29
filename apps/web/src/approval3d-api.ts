@@ -1,5 +1,6 @@
 import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
 import type { ApprovalLayout } from '../../../scripts/approval3d/geometry-layout.mjs';
+import { isKnowledgeBrief, type KnowledgeBrief } from '../../../scripts/approval3d/knowledge-brief.js';
 import {
   approvalProfiles, checkedApprovalInference, deepSeekId, isReasoningEffort,
   type ApprovalInference, type ApprovalProfile, type ApprovalProfileId, type ReasoningEffort,
@@ -35,6 +36,7 @@ export type PhotoModel = PhotoProject & {
   revisions: PhotoRevision[];
   revision: PhotoRevision & {
     scene: ApprovalScene;
+    knowledge?: KnowledgeBrief;
     canResize?: true;
     requirements?: PhotoRequirements;
     sectionAxes?: SectionAxisReport[];
@@ -99,13 +101,27 @@ function validProject(project: PhotoModel) {
     && listed.inference?.profileId === revision.inference?.profileId;
 }
 
+// Неисправная подсказка не мешает открыть саму модель. Сводка принадлежит
+// только запрошенной редакции и никогда не восстанавливается из списка.
+function checkedKnowledge(project: PhotoModel) {
+  const { revision, revisions } = project;
+  for (const item of revisions) {
+    if ('knowledge' in item) delete item.knowledge;
+  }
+  const execution = revision.inference?.execution;
+  if (execution === 'local' || execution === 'import' || !isKnowledgeBrief(revision.knowledge)) {
+    delete revision.knowledge;
+  }
+  return project;
+}
+
 export async function readModel(id: string, revision: string | undefined, signal: AbortSignal) {
   const query = revision ? '?revisionId=' + encodeURIComponent(revision) : '';
   const { project } = await request<{ project: PhotoModel }>('/approval3d/projects/' + encodeURIComponent(id) + query, { signal });
   if (!validProject(project) || project.id !== id || project.revision.id !== (revision ?? project.currentId)) {
     throw new ApiError(200, 'Не удалось подтвердить выбранную редакцию.');
   }
-  return { project };
+  return { project: checkedKnowledge(project) };
 }
 
 export const photoTypes = ['image/jpeg', 'image/png', 'image/webp'];
@@ -195,5 +211,5 @@ export async function sendTurn(body: Awaited<ReturnType<typeof makeTurn>>, key: 
     || (source && (source.execution === 'import') !== imported)
     || (revision.number === 1 && !imported && selected && source?.execution !== 'provider')
     || (source?.execution === 'provider' && source.actual !== selected)) throw invalid;
-  return { project };
+  return { project: checkedKnowledge(project) };
 }

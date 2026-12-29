@@ -16,6 +16,7 @@ import {
 import type { Approval3dStore, ApprovalImage } from './approval3d-store.js';
 import { registerApproval3dSketchRoutes } from './approval3d-sketch-routes.js';
 import { registerApproval3dKnowledgeRoutes } from './approval3d-knowledge-routes.js';
+import { bindKnowledge } from './approval3d-knowledge-binding.js';
 import { createApprovalExportGate } from './approval3d-export-gate.js';
 import type { WebOptions } from './config.js';
 import { digest } from './storage.js';
@@ -35,6 +36,8 @@ const largePhoto = () => new WebError(413, 'Размер каждого изоб
 
 function checkUploadedModel(value: unknown) {
   checkImportLimits(value);
+  if (value && typeof value === 'object' && Object.hasOwn(value, 'knowledge'))
+    throw new WebError(422, 'Уберите служебные данные об образцах из файла изделия или рецепта.');
   // Парсер spec пропускает неизвестные поля. Выбор модели относится только к самому заданию.
   if (value && typeof value === 'object' &&
       ['profileId', 'inference', 'reasoningEffort', 'reasoning_effort'].some(key => Object.hasOwn(value, key)))
@@ -103,8 +106,10 @@ export function registerApproval3dRoutes(
     const owner = await requireOwner(request);
     const projectId = id(request.params.id, 'Проект не найден.');
     const revisionId = request.query.revisionId;
-    return { project: await store.read(owner, projectId,
-      revisionId === undefined ? undefined : id(revisionId, 'Редакция не найдена.')) };
+    const project = await store.read(owner, projectId,
+      revisionId === undefined ? undefined : id(revisionId, 'Редакция не найдена.'));
+    if (project.revision?.knowledge && await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к проекту изменился.');
+    return { project };
   });
 
   app.post<{ Body: Record<string, unknown> }>('/approval3d/turn', { bodyLimit: 28 * 1024 * 1024 }, async request => {
@@ -148,11 +153,15 @@ export function registerApproval3dRoutes(
     };
     const project = await store.turn(owner, key, hash, async revisionId => {
       const source = base && await store.source(owner, base);
+      const samples = knowledge && bindKnowledge(owner, knowledge);
       const previousProfile = source?.inference?.profileId;
       const turn = revisionId ? models?.bind({
         owner, key, revisionId, selected, reasoningEffort, previous: previousProfile, previousReasoningEffort: source?.reasoningEffort,
         imported: importSpec !== undefined || importRecipe !== undefined,
-        fallback: invoke, beforeCall: verifyOwner,
+        fallback: invoke, beforeCall: async () => {
+          await verifyOwner();
+          samples?.beforeCall();
+        },
       }) : undefined;
       if (!turn && (models || selected || previousProfile)) throw new WebError(403, 'Выбранная модель недоступна.');
       const instructionText = normalizeSectionWidth(section.instruction, source?.scene);
@@ -243,6 +252,7 @@ export function registerApproval3dRoutes(
         }
       } else {
         model = await generateApproval({
+          knowledge: samples,
           instruction: !changeSupport && resize && changedRequirements?.carcassThicknessMm !== undefined ? '' : task,
           ...(moving && { previousDeskSupport: source.deskSupport }),
           previous: source?.spec, signal: AbortSignal.timeout(300_000),
@@ -266,12 +276,13 @@ export function registerApproval3dRoutes(
       await verifyOwner();
       return {
         note: instruction ? note : changeSupport ? supportDescription(choice) : note || task || 'Подтверждение параметров модели',
-        model, images, inference: turn?.inference(), reasoningEffort: turn?.reasoningEffort(),
+        model, images, inference: turn?.inference(), reasoningEffort: turn?.reasoningEffort(), knowledge: samples?.selection(),
         requirements: measured ? { ...requirements, width } : requirements,
         base: base && source ? { ...base, scene: source.scene } : undefined,
         quick: quick === true && importSpec === undefined && importRecipe === undefined,
       };
     }, !!selected);
+    if (project.revision?.knowledge) await verifyOwner();
     return { project };
   });
 }
