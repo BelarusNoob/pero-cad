@@ -50,6 +50,7 @@ export type StudioBackend={
   exporter:string;
   resolveProfile:(workspaceId:string,userId:string,id:string)=>Profile;
   resolver:SecretResolver;
+  mayRun?:(scope:SessionKey,userId:string)=>Promise<boolean>;
   library?:Library;
   references?:readonly Reference[];
   fetchImpl?:typeof fetch;
@@ -62,7 +63,7 @@ export function openItem(scope:SessionKey,backend:StudioBackend){
   const journal=new SessionJournal(backend.pool);
   const archive=new SessionArchive(backend.privateArchive);
   const session=new DesignSession(key,{
-    journal,archive,library:backend.library,references:backend.references,
+    journal,archive,library:backend.library,references:backend.references,mayRun:backend.mayRun,
     workspace:previous=>new Workspace(createKernel(backend.kernel),backend.exporter,previous),
     provider:job=>createProvider({
       ledger,resolver:backend.resolver,fetchImpl:backend.fetchImpl,

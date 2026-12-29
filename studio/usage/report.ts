@@ -102,15 +102,22 @@ function csvCell(value: Cell) {
   return /[;"]/.test(safe) ? '"' + safe.replaceAll('"', '""') + '"' : safe;
 }
 
-function checkedUrl(value: string) {
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+function checkedUrl(value: string | null, item: string, revision: string) {
+  // У старых испытаний сохранён код редакции, но нет доступного рабочего диалога.
+  if (value === null) return null;
   const url = URL.parse(value);
-  if (!url || !/^https?:\/\/[^/]/i.test(value) || /[\s\p{C}\\?#]/u.test(value) || url.username || url.password) {
+  const query = value.indexOf('?');
+  const studioLink = query < 0 || (uuid.test(item) && uuid.test(revision) &&
+    value.slice(query) === '?item=' + item + '&revision=' + revision);
+  if (!url || !/^https?:\/\/[^/]/i.test(value) || /[\s\p{C}\\#]/u.test(value) || url.username || url.password || !studioLink) {
     throw new Error('Для выгрузки нужна прямая ссылка на редакцию без параметров доступа.');
   }
   return url.href;
 }
 
-export function expenseCsv(records: readonly Expense[], revisionUrl: (itemId: string, revisionId: string) => string): string {
+export function expenseCsv(records: readonly Expense[], revisionUrl: (itemId: string, revisionId: string) => string | null): string {
   const columns: Record<string, (record: Expense) => Cell> = {
     'Рабочая область': r => r.workspaceId,
     'Пользователь': r => r.userId,
@@ -118,7 +125,8 @@ export function expenseCsv(records: readonly Expense[], revisionUrl: (itemId: st
     'Попытка': r => r.id,
     'Изделие': r => r.itemId,
     'Редакция': r => r.revisionId,
-    'Ссылка на редакцию': r => r.itemId && r.revisionId ? checkedUrl(revisionUrl(r.itemId, r.revisionId)) : null,
+    'Ссылка на редакцию': r => r.itemId && r.revisionId
+      ? checkedUrl(revisionUrl(r.itemId, r.revisionId), r.itemId, r.revisionId) : null,
     'Операция': r => r.operation,
     'Исполнитель': r => r.role,
     'Поставщик': r => r.provider,

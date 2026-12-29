@@ -1,4 +1,7 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { Thumbnails } from './thumbnails.js';
+import { StudioAccess, type Access, type Actor } from './access.js';
+import { registerExpenses } from './expenses.js';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { userMessage } from '../agent/dialog.js';
@@ -11,9 +14,14 @@ import { SessionJournal } from '../agent/journal.js';
 import { openItem, type StudioBackend } from '../agent/service.js';
 import type { Snapshot } from '../agent/workspace.js';
 
-type Service = {
+export type TeamIdentity={
+  invites:ReadonlyMap<string,string>;
+  systemAdministratorOwners?:ReadonlySet<string>;
+  currentSession:(request:FastifyRequest)=>Promise<{kind:string;owner_key:string;invite_hash?:string|null}|null>;
+};
+type Service = ({team:TeamIdentity;userId?:never;admin?:never}|{team?:never;userId:string;admin?:boolean}) & {
   workspaceId: string;
-  userId: string;
+  origin?:string;
   backend: StudioBackend;
   profiles: { id: string; title: string; reasoning?: string }[];
   onReport?: () => Promise<void>;
@@ -99,6 +107,7 @@ const listing = `
   WITH initial AS (
     SELECT DISTINCT ON (item_id) item_id, coalesce(event->'input'->>'text',event->>'text') AS title
     FROM studio_session_events WHERE workspace_id=$1 AND event->>'kind'='input'
+      AND ($2::text[] IS NULL OR item_id=ANY($2))
     ORDER BY item_id,seq
   ), latest AS (
     SELECT DISTINCT ON (item_id) item_id, event->>'revisionId' AS revision
@@ -112,15 +121,34 @@ const listing = `
 
 /** Идентификаторы пользователя и рабочей области задаёт авторизованный сервер, не тело запроса. */
 export function registerApi(app:FastifyInstance, service:Service) {
-  const {workspaceId,userId,backend}=service;
+  const {workspaceId,backend}=service;
+  const security=new StudioAccess(backend.pool);
+  const people=new WeakMap<FastifyRequest,Actor>();
+  const roles=new WeakMap<FastifyRequest,Access>();
+  const authorize=async(request:FastifyRequest):Promise<Actor|null>=>{
+    if(!service.team)return {workspaceId,userId:service.userId,admin:!!service.admin};
+    const identity=await service.team.currentSession(request);
+    if(!identity || identity.kind!=='invite' || !identity.invite_hash ||
+       service.team.invites.get(identity.owner_key)!==identity.invite_hash)return null;
+    return {workspaceId,userId:identity.owner_key,admin:service.team.systemAdministratorOwners?.has(identity.owner_key)===true};
+  };
+  const forbidden=(reply:FastifyReply)=>reply.code(403).send({error:'Недостаточно прав на это действие.'});
+  const thumbnails=new Thumbnails();
   const profiles=service.profiles.map(({id,title,reasoning})=>({id,title,reasoning}));
   const titles=new Map<string,string>();
   const archive=new SessionArchive(backend.privateArchive);
   const journal=new SessionJournal(backend.pool);
   const root='/studio-api/items';
   const directory=createHash('sha256').update(workspaceId).digest('hex');
-  registerViewer(app,{root:join(backend.privateArchive,'incoming',directory),skpConverter:service.skpConverter});
-  const open=(itemId:string)=>openItem({workspaceId,itemId},backend);
+  const {team}=service;
+  const secured:StudioBackend=team?{...backend,mayRun:async(scope,userId)=>{
+    if(!team.invites.has(userId) || scope.workspaceId!==workspaceId)return false;
+    const admin=team.systemAdministratorOwners?.has(userId)===true;
+    const role=await security.permission({workspaceId,userId,admin},scope.itemId);
+    if(!role || role==='viewer')return false;
+    return backend.mayRun?backend.mayRun(scope,userId):true;
+  }}:backend;
+  const open=(itemId:string)=>openItem({workspaceId,itemId},secured);
   const workers=new Set<Promise<void>>();
   const run=(item:ReturnType<typeof open>)=>{
     const job=item.work()
@@ -131,6 +159,31 @@ export function registerApi(app:FastifyInstance, service:Service) {
   };
 
   app.register(async routes=>{
+    routes.addHook('onRequest',async(request,reply)=>{
+      const actor=await authorize(request);
+      if(!actor)return reply.code(401).send({error:'Войдите по действующему приглашению.'});
+      people.set(request,actor);
+      reply.header('Cache-Control','private, no-store');
+    });
+    routes.addHook('preHandler',async(request,reply)=>{
+      const raw=(request.params as {id?:string}).id;
+      if(raw===undefined)return;
+      const id=uuid.parse(raw);
+      const actor=people.get(request)!;
+      const access=service.team?await security.permission(actor,id):'owner';
+      const route=request.routeOptions.url??'';
+      if(!access){
+        // Первичная отправка создаёт изделие. Попытка присвоить существующий id блокируется при claim.
+        if(route.endsWith('/:id/messages'))return;
+        return missing(reply);
+      }
+      if(route.endsWith('/:id/access') && access!=='owner' && access!=='admin')return forbidden(reply);
+      if(access==='viewer' && (request.method==='POST' || route.endsWith('/b3d') ||
+        route.includes('/images/')))return forbidden(reply);
+      roles.set(request,access);
+    });
+    registerViewer(routes,{root:join(backend.privateArchive,'incoming',directory),skpConverter:service.skpConverter});
+    if(service.origin)registerExpenses(routes,{authorize,pool:backend.pool,origin:service.origin});
     routes.addHook('onClose',async()=>{await Promise.allSettled([...workers]);});
     routes.setErrorHandler((error,_,reply)=>{
       const code=error instanceof Error && 'statusCode' in error ? error.statusCode:undefined;
@@ -139,13 +192,54 @@ export function registerApi(app:FastifyInstance, service:Service) {
       return reply.code(500).send({error:'Не удалось обработать запрос студии.'});
     });
 
-    routes.get(root,async()=>{
-      const {rows}=await backend.pool.query<Row>(listing,[workspaceId]);
+    const principal=({userId,admin}:Actor)=>({userId,admin});
+    if(team)routes.get('/studio-api/session',async req=>principal(people.get(req)!));
+
+    routes.get(root,async request=>{
+      const actor=people.get(request)!;
+      const allowed=service.team?await security.list(actor):null;
+      const {rows}=await backend.pool.query<Row>(listing,[workspaceId,allowed?[...allowed.keys()]:null]);
       const items=rows.filter(row=>uuid.safeParse(row.item_id).success).map(row=>{
-        const caption=titles.get(row.item_id+'/'+row.revision) ?? row.title?.trim().replace(/\s+/gu,' ').slice(0,100);
-        return {id:row.item_id, title:caption||'Изделие по фото',updatedAt:row.updated.toISOString()};
+        const access=allowed?.get(row.item_id)??'owner';
+        const cached=titles.get(row.item_id+'/'+row.revision);
+        const caption=cached ?? (access==='viewer'?'Общее изделие':row.title?.trim().replace(/\s+/gu,' ').slice(0,100));
+        return {id:row.item_id,title:caption||'Изделие по фото',updatedAt:row.updated.toISOString(),access,
+          revisionId:row.revision??undefined};
       });
-      return {items,profiles};
+      return {items,profiles,admin:actor.admin && !!service.origin,team:!!team,principal:team?principal(actor):undefined};
+    });
+
+    async function directoryFor(actor:Actor,id:string){
+      if(!service.team)return {members:[]};
+      const current=new Map((await security.grants(actor,id)).map(g=>[g.userId,g.role]));
+      const owner=await security.owner(actor,id);
+      const members=[...service.team.invites.keys()]
+        .filter(userId=>userId!==owner && !service.team?.systemAdministratorOwners?.has(userId))
+        .map(userId=>({userId,name:userId.replace(/^employee:/,''),role:current.get(userId)??null}));
+      return {members};
+    }
+    routes.get<{Params:{id:string}}>(root+'/:id/access',async req=>
+      directoryFor(people.get(req)!,req.params.id));
+    routes.post<{Params:{id:string}}>(root+'/:id/access',async(req,reply)=>{
+      const actor=people.get(req)!;
+      const {id}=req.params;
+      const {userId,role}=z.object({userId:z.string().min(1),role:z.enum(['viewer','editor']).nullable()}).strict().parse(req.body);
+      if(!service.team || !service.team.invites.has(userId) ||
+        service.team.systemAdministratorOwners?.has(userId) || userId===await security.owner(actor,id))return invalid(reply);
+      await security.grant(actor,id,userId,role);
+      return directoryFor(actor,id);
+    });
+    routes.get<{Params:{id:string;rev:string}}>(root+'/:id/revisions/:rev/thumbnail',async(req,reply)=>{
+      const {id,rev}=req.params;
+      const key=id+'/'+uuid.parse(rev);
+      const bytes=await thumbnails.get(key,async()=>{
+        const source=await open(id).session.restore(rev).catch(()=>undefined);
+        if(!source?.snapshot)return;
+        titles.set(key,source.snapshot.artifact.scene.name);
+        return source.snapshot.artifact.glb;
+      });
+      if(!bytes)return missing(reply);
+      return reply.type('image/webp').send(bytes);
     });
 
     routes.get<{Params:{id:string};Querystring:{after?:string}}>(root+'/:id',async request=>{
@@ -153,6 +247,8 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const scope={workspaceId,itemId};
       const session=open(itemId).session;
       const after=index.parse(request.query.after??'0');
+      const access=roles.get(request);
+      if(access==='viewer')return {events:[],active:false,revisions:await session.revisions(),access};
       const log=await journal.read(scope);
       const queued=new Set<unknown>();
       let running=false;
@@ -172,15 +268,19 @@ export function registerApi(app:FastifyInstance, service:Service) {
         }
         events.push(eventRow.parse({...row,seq,at}));
       }
-      return {events,revisions:await session.revisions(),active:running||queued.size>0};
+      return {events,revisions:await session.revisions(),active:running||queued.size>0,access:service.team?access:undefined};
     });
 
     routes.post<{Params:{id:string}}>(root+'/:id/messages',async(request,reply)=>{
-      const item=open(uuid.parse(request.params.id));
+      const itemId=uuid.parse(request.params.id);
+      const item=open(itemId);
+      const actor=people.get(request)!;
+      const {userId}=actor;
       const data=message.parse(request.body);
       if(!profiles.some(p=>p.id===data.profile))return invalid(reply);
       try {userMessage(data.input,Date.now());} catch {return invalid(reply);}
       for(const image of data.input.images??[])if(!await imageBytes(image))return invalid(reply);
+      if(service.team && !roles.has(request) && (data.baseRevisionId || data.input.notes?.length))return missing(reply);
       for(const revision of new Set(data.input.notes?.map(n=>n.revisionId))){
         const previous=await item.session.restore(revision).catch(()=>undefined);
         if(!previous?.snapshot)return missing(reply);
@@ -188,6 +288,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
         const ids=new Set([...panels,...solids??[]].map(p=>p.id));
         if(data.input.notes?.some(n=>n.revisionId===revision && !ids.has(n.partId)))return invalid(reply);
       }
+      if(service.team && !await security.claim(actor,itemId))return missing(reply);
       try {await item.session.send({...data,userId});}
       catch(error){
         if(error instanceof Error && error.message==='Номер сообщения уже использован для другого запроса.')

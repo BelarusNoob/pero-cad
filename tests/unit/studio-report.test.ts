@@ -175,6 +175,18 @@ describe('Единый CSV расходов', () => {
     expect(expenseCsv(records, () => url)).toContain(';' + url + ';');
   });
 
+  it('разрешает только адрес подтверждённой редакции студии с двумя UUID и пустую ссылку архива',()=>{
+    const item='1e426850-935e-4e00-b4d3-bc799cdbff31';
+    const revision='bb9c78e0-8d70-4ff7-abfb-e3cca15d112c';
+    const entries=[expense('a',{itemId:item,revisionId:revision})];
+    const url='https://example.test/api/web/studio/?item='+item+'&revision='+revision;
+    expect(expenseCsv(entries,()=>url)).toContain(';'+url+';');
+    expect(expenseCsv(entries,()=>null)).toContain(';'+item+';'+revision+';;');
+    for(const bad of [url+'&access=demo',url+'#private',url.replace(item,revision),url+'?',url.replace('item=','item=1')]){
+      expect(()=>expenseCsv(entries,()=>bad)).toThrow(/ссылк/i);
+    }
+  });
+
   it('отклоняет экспорт попыток из разных областей, в том числе с разными идентификаторами', () => {
     const records = [expense('a'), expense('b', { workspaceId: 'other' })];
     expect(() => expenseCsv(records, link)).toThrow(/област/);

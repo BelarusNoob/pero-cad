@@ -16,7 +16,7 @@ const create={name:'build_model',arguments:{source:'пример'}};
 const built=(id:string)=>({name:'build_model',arguments:{source:id}});
 type Action = string | typeof question | typeof create;
 
-function setup(actions:Action[]){
+function setup(actions:Action[],mayRun?:(scope:SessionKey,userId:string)=>Promise<boolean>){
   const entries:Entry[]=[];
   const data = new Map<string,Parameters<SessionArchive['save']>[1]>();
   const contexts:Context[]=[];
@@ -61,7 +61,7 @@ function setup(actions:Action[]){
     id:source,parentId:previous?.id??null,program:{source,params:{}},
   } as Snapshot));
   const provider=vi.fn(()=>({model,streamFn}));
-  const session=(key:SessionKey=scope)=>new DesignSession(key,{archive,journal,provider,
+  const session=(key:SessionKey=scope)=>new DesignSession(key,{archive,journal,provider,mayRun,
     workspace:(previous?:Snapshot)=>{
       let current=previous;
       return {
@@ -112,6 +112,66 @@ it('принимает уточнение до запуска устаревше
   expect(JSON.stringify(contexts[1])).not.toContain('Поменяй ножки');
   expect(JSON.stringify(contexts[2])).toContain('Поменяй ножки');
   expect(provider).toHaveBeenCalledTimes(2);
+});
+
+it.each(['отозван доступ','проверка недоступна'])('до запуска очереди перепроверяет автора и пропускает снятый ход, если %s',async reason=>{
+  let canEdit=true;
+  const mayRun=vi.fn(async(_scope:SessionKey,userId:string)=>{
+    if(userId!=='editor' || canEdit)return true;
+    if(reason==='проверка недоступна')throw new Error('Временный сбой');
+    return false;
+  });
+  const {session,contexts,intercept,provider,entries}=setup(['Начал','Завершил'],mayRun);
+  const owner=session();
+  await owner.send(command('1','Собери комод'));
+  intercept(async()=>{
+    if(contexts.length!==1)return;
+    await session().send({...command('2','Сними ручки'),userId:'editor'});
+    await session().send(command('3','Сделай корпус белым','queue'));
+    canEdit=false;
+  });
+  await owner.work();
+  expect(provider).toHaveBeenCalledTimes(2);
+  expect(mayRun.mock.calls).toEqual([[scope,'owner'],[scope,'editor'],[scope,'owner']]);
+  const cancelled=entries.find(e=>e.event.kind==='start' && e.event.id==='2')!.event.jobId;
+  expect(await owner.events()).toContainEqual(expect.objectContaining({kind:'end',jobId:cancelled,status:'cancelled'}));
+  expect(contexts[1].messages.filter(m=>m.role==='user').map(m=>m.content))
+    .toEqual(['Собери комод','Сделай корпус белым']);
+  canEdit=true;
+  await session().work();
+  expect(provider).toHaveBeenCalledTimes(2);
+});
+
+it.each([true,false])('перед повтором потерянного хода проверяет автора и его уточнения, доступ редактора %s',async allowed=>{
+  let canEdit=true;
+  const {session,entries,intercept,contexts}=setup(['Потерянный ответ','Готово'],async(_,userId)=>userId==='owner' || canEdit);
+  await session().send({...command('1','Сделай выше'),userId:'editor'});
+  intercept(async()=>{
+    if(contexts.length!==1)return;
+    const run=entries.find(e=>e.event.kind==='start')!;
+    await session().send({...command('2','Убери полку'),userId:'editor'});
+    await session().interruptLostWorker(String(run.event.jobId));
+  });
+  await session().work();
+  canEdit=allowed;
+  await session().send(command('3','Сделай двери белыми'));
+  await session().work();
+  expect(contexts[1].messages.filter(m=>m.role==='user').map(m=>m.content))
+    .toEqual(allowed?['Сделай выше','Убери полку','Сделай двери белыми']:['Сделай двери белыми']);
+});
+
+it('не подмешивает в оплаченный ход чужое уточнение с устаревшей привязкой к нему',async()=>{
+  const {session,entries,intercept,contexts}=setup(['Готово'],async(_,userId)=>userId==='owner');
+  await session().send(command('1','Сделай комод'));
+  intercept(async()=>{
+    if(contexts.length!==1)return;
+    await session().send({...command('2','Убери ручки'),userId:'editor'});
+    // Старое событие, записанное до разделения авторов уточнений.
+    entries.at(-1)!.event.join=entries.find(e=>e.event.kind==='start')!.event.jobId;
+  });
+  await session().work();
+  expect(contexts).toHaveLength(1);
+  expect(JSON.stringify((await session().restore()).history)).not.toContain('Убери ручки');
 });
 
 it('отмена с другой вкладки исключает поздний ответ и повторный запуск',async()=>{
