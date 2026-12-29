@@ -169,12 +169,16 @@ const preserve = new RegExp('(?: ?[,;.!—–-] ?| )(?:и )?(?:' + [
   '(?:не трогай|сохрани) (?:все )?остальное',
 ].join('|') + ')$', 'u');
 
-export function dimensionCommand(instruction: string, scene: ApprovalScene, requirePreservation = false) {
+export function dimensionCommand(instruction: string, scene: ApprovalScene, requirePreservation = false, recipe?: unknown) {
   const command = instruction.trim().replace(/\s+/gu, ' ').replace(/ ?[.!]$/u, '').toLowerCase().replaceAll('ё', 'е');
   const measurements = command.replace(preserve, '');
   const keepRest = measurements !== command;
   if (requirePreservation && !keepRest) return;
-  const phrases = normalizeSectionWidth(measurements, scene).split(/ ?[,;](?!\d) ?| и /u);
+  const input = recipe as Recipe | undefined;
+  const desk = input?.kind === 'desk' && input.desk;
+  const normalized = desk && !desk.perpendicular && (!desk.wing || desk.wing === 'none')
+    ? measurements.replace(/(?:общая |общую )?(высот[ау]) стола(?=(?: до|:| =)? \d)/gu, '$1') : measurements;
+  const phrases = normalizeSectionWidth(normalized, scene).split(/ ?[,;](?!\d) ?| и /u);
   if (phrases.length > 3 || phrases.some(phrase => !measure.test(phrase))) return;
   const result: Envelope = {};
   const actual = overallSize(scene);

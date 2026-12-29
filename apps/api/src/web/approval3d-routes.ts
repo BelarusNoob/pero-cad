@@ -176,7 +176,7 @@ export function registerApproval3dRoutes(
       // При повторной отправке старой формы явная команда меняет общий габарит.
       // Если сотрудник изменил и поле, ниже сверяем оба новых значения.
       const edit = source && !added.length && importSpec === undefined
-        ? dimensionCommand(command.instruction, source.scene, !source.recipe) : undefined;
+        ? dimensionCommand(command.instruction, source.scene, !source.recipe, source.recipe) : undefined;
       const dimensions = edit?.sizes;
       for (const axis of ['width', 'height', 'depth'] as const) {
         const field = form?.[axis];
@@ -232,6 +232,9 @@ export function registerApproval3dRoutes(
       const resize = actual && changedRequirements && (changedAxes?.length || newThickness || (['width', 'height', 'depth'] as const).some(key =>
         changedRequirements[key] !== undefined && (!task || Math.abs(changedRequirements[key] - actual[key]) > 0.001)));
       const images = [...(source?.images ?? []), ...incoming].slice(-maxImages);
+      const previousFlushPedestal = source?.deskSupport && source.images.length && base && !incoming.length && importSpec === undefined
+        && (edit || !text) && changedRequirements?.height !== undefined && changedRequirements.height !== source.scene.size[1]
+        ? await store.previousFlushPedestal(owner, base, source) : undefined;
       let model: Awaited<ReturnType<typeof generateApproval>>;
       if (importRecipe !== undefined) {
         model = importApprovalRecipe(importRecipe, task, requirements);
@@ -243,7 +246,7 @@ export function registerApproval3dRoutes(
         }
         model = checkImportedRevision(source?.spec, checkApproval(importSpec), task, requirements, changedRequirements);
       } else if (!changeSupport && source?.recipe && resize && requirements) {
-        model = resizeApprovalRecipe(source.spec, source.recipe, requirements);
+        model = resizeApprovalRecipe(source.spec, source.recipe, requirements, undefined, previousFlushPedestal);
       } else if (!changeSupport && !task && source && !newThickness) {
         try {
           model = { ...checkFileRequirements(checkApproval(source.spec), requirements, undefined, source.recipe), recipe: source.recipe };
@@ -257,7 +260,7 @@ export function registerApproval3dRoutes(
           knowledge: samples,
           instruction: !changeSupport && resize && changedRequirements?.carcassThicknessMm !== undefined ? '' : task,
           ...(moving && { previousDeskSupport: source.deskSupport }),
-          previous: source?.spec, signal: AbortSignal.timeout(300_000),
+          previous: source?.spec, previousFlushPedestal, signal: AbortSignal.timeout(300_000),
           invoke: turn ? async call => {
             const reply = await turn.invoke(call);
             await verifyOwner();

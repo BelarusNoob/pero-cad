@@ -8,6 +8,7 @@ import { visibleBrief } from './approval3d-maker-advice.js';
 import type { KnowledgeSelection } from './approval3d-knowledge-binding.js';
 import type { KnowledgeProvider } from './approval3d-knowledge-config.js';
 import { checkApproval } from './approval3d-ai.js';
+import { photoDeskOrigin, type DeskRevision } from './approval3d-desk-origin.js';
 import {
   deepSeekId, isReasoningEffort, parseApprovalInference, type ApprovalInference, type ReasoningEffort,
 } from './approval3d-model-profiles.js';
@@ -222,6 +223,33 @@ export class Approval3dStore {
       WHERE project_id=$1 AND id=ANY($2::uuid[]) ORDER BY array_position($2,id)
     `, [base.projectId, image_ids])).rows : [];
     return { spec, recipe, images, scene, requirements: requirements ?? undefined, deskSupport, ...savedInference(rows[0]) };
+  }
+
+  async previousFlushPedestal(owner: string, base: Base, source: { recipe: unknown; scene: ApprovalScene; images: ApprovalImage[] }) {
+    // Идём только по выбранной ветке. Убывание номера исключает цикл при повреждении истории.
+    const { rows } = await this.pool.query<DeskRevision>(`
+      WITH RECURSIVE branch AS (
+        SELECT r.id,r.base_id,r.number FROM cad_approval3d_revisions r
+        JOIN cad_approval3d_projects p ON p.id=r.project_id
+        WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
+        UNION ALL
+        SELECT r.id,r.base_id,r.number FROM cad_approval3d_revisions r
+        JOIN branch b ON b.base_id=r.id AND r.number<b.number WHERE r.project_id=$2
+      )
+      SELECT r.id,r.base_id,r.note,r.image_ids,t.request_key,${sketchFields},r.spec -> '_approvalInference' AS inference
+      FROM branch b JOIN cad_approval3d_revisions r ON r.id=b.id
+      JOIN cad_approval3d_turns t ON t.owner_key=$1 AND t.project_id=$2 AND t.revision_id=r.id
+      ORDER BY r.number
+    `, [owner, base.projectId, base.revisionId]);
+    const selected = rows.at(-1);
+    if (selected?.id !== base.revisionId || !isDeepStrictEqual(selected.scene, source.scene)
+        || !isDeepStrictEqual(selected.recipe, source.recipe)) return;
+    const origin = photoDeskOrigin(rows, source.images);
+    if (!origin) return;
+    const { rows: [last] } = await this.pool.query<{ state: string; actual: string | null }>(`
+      SELECT state,actual FROM cad_approval3d_provider_attempts WHERE turn_hash=$1 ORDER BY attempt DESC LIMIT 1
+    `, [approvalTurnHash(owner, origin.key)]);
+    if (last?.state === 'answered' && last.actual === origin.profile) return true as const;
   }
 
   async turn(owner: string, key: string, hash: string, prepare: (revisionId?: string) => Promise<Prepared>, explicitProfile = false) {
