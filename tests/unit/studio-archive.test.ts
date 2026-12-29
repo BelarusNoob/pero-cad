@@ -1,0 +1,109 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Message } from '@earendil-works/pi-ai';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { SessionArchive } from '../../studio/agent/archive.js';
+import type { Snapshot } from '../../studio/agent/workspace.js';
+
+let root: string;
+let archive: SessionArchive;
+const scope = {workspaceId:'team', itemId:'изделие/../верх'};
+const sha = (v: string | Buffer) => createHash('sha256').update(v).digest('hex');
+const history: Message[] = [
+  {role:'system',content:'Справка',timestamp:0},
+  {role:'user',timestamp:1,content:[{type:'image',mimeType:'image/png',data:'AAEC'}]},
+  {role:'assistant',timestamp:2,api:'openai-responses',provider:'one',model:'test',stopReason:'toolUse',
+    usage:{input:1,output:2,cacheRead:0,cacheWrite:0,totalTokens:3,
+      cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},
+    content:[{type:'toolCall',id:'call',name:'measure',arguments:{ids:['top']}}]},
+  {role:'toolResult',toolCallId:'call',toolName:'measure',isError:false,timestamp:3,
+    content:[{type:'text',text:'430 мм'}]},
+];
+
+beforeEach(async()=>{
+  root = await mkdtemp(join(tmpdir(),'pero-archive-'));
+  archive = new SessionArchive(root);
+});
+afterEach(async()=>{ await rm(root,{recursive:true,force:true}); });
+
+it('восстанавливает историю с изображениями и инструментами после перезапуска, без имени изделия в пути',async()=>{
+  const ref = await archive.save(scope,{history});
+  expect(ref).toMatch(/^[a-f0-9]{64}$/);
+  expect(await new SessionArchive(root).load(scope,ref)).toEqual({history});
+  const files = await readdir(root);
+  expect(files).toHaveLength(1);
+  expect(files[0]).not.toMatch(/team|изделие|верх/);
+  if(process.platform!=='win32') expect((await stat(join(root,files[0]))).mode & 0o077).toBe(0);
+});
+
+it('не раскрывает историю другой рабочей области или изделия и не принимает путь вместо ссылки',async()=>{
+  const ref=await archive.save(scope,{history});
+  for(const other of [{...scope,itemId:'other'}, {...scope,workspaceId:'other'}]){
+    await expect(archive.load(other,ref)).rejects.toThrow();
+    expect(await archive.save(other,{history})).not.toBe(ref);
+  }
+  for(const bad of ['../'+ref, ref+'/../'+ref,ref+'\n',ref.toUpperCase()])
+    await expect(archive.load(scope,bad)).rejects.toThrow();
+});
+
+it('сохраняет параллельные повторы одним файлом и не заменяет прошлую редакцию новой',async()=>{
+  const first=await Promise.all(Array.from({length:6},()=>archive.save(scope,{history})));
+  expect(new Set(first).size).toBe(1);
+  const ref=await archive.save(scope,{history:history.slice(0,2)});
+  expect(ref).not.toEqual(first[0]);
+  expect((await archive.load(scope,first[0])).history).toHaveLength(4);
+  expect(await readdir(root)).toHaveLength(2);
+});
+
+it('проверяет целостность всего архива, в том числе истории, без выдачи внутренних путей',async()=>{
+  const ref=await archive.save(scope,{history});
+  const path=join(root,(await readdir(root))[0]);
+  const data=await readFile(path);
+  const offset=data.indexOf(Buffer.from('430'));
+  expect(offset).toBeGreaterThan(0);
+  data[offset]=0x35;
+  await writeFile(path,data);
+  await expect(archive.load(scope,ref)).rejects.toThrow('Архив сессии недоступен или повреждён.');
+  await expect(archive.save(scope,{history})).rejects.toThrow();
+  expect(await readFile(path)).toEqual(data);
+  expect(await readdir(root)).toHaveLength(1);
+});
+
+// Здесь проверяется перенос байтов, не парсинг формата B3D.
+function fixture(): Snapshot {
+  const b3d=Buffer.from([0,5,8,255]);
+  const glb=Buffer.from([2,0,17,255,1]);
+  const scene={name:'Модель',units:'mm'};
+  const hashes={b3d:sha(b3d),glb:sha(glb),scene:sha(JSON.stringify(scene))};
+  return {id:'one',parentId:null,program:{source:'raise ValueError()',params:{w:430}},
+    result:{status:'calculated'},artifact:{b3d,glb,scene,hashes,issues:[]}} as unknown as Snapshot;
+}
+
+it('сохраняет программу как данные вместе с B3D, GLB и сценой и защищает от последующих изменений буферов',async()=>{
+  const snapshot=fixture();
+  const saved=archive.save(scope,{history,snapshot});
+  snapshot.artifact.b3d[0]=42;
+  snapshot.program.params.w=70;
+  const ref=await saved;
+  const loaded=await archive.load(scope,ref);
+  expect(loaded).toEqual({history,snapshot:fixture()});
+  expect(Buffer.isBuffer(loaded.snapshot?.artifact.b3d)).toBe(true);
+  expect(Buffer.isBuffer(loaded.snapshot?.artifact.glb)).toBe(true);
+  loaded.snapshot!.artifact.glb[1]=99;
+  expect((await archive.load(scope,ref)).snapshot).toEqual(fixture());
+  const path=join(root,(await readdir(root))[0]);
+  const data=await readFile(path);
+  data[data.length-1]^=1;
+  await writeFile(path,data);
+  await expect(archive.load(scope,ref)).rejects.toThrow();
+});
+
+it.each(['b3d','glb','scene'] as const)('отвергает подмену %s в исходной сборке до публикации файла',async key=>{
+  const snapshot=fixture();
+  if(key==='scene') snapshot.artifact.scene.name='Другая сцена';
+  else snapshot.artifact[key][1]^=1;
+  await expect(archive.save(scope,{history,snapshot})).rejects.toThrow('Не удалось сохранить архив сессии.');
+  expect(await readdir(root)).toEqual([]);
+});
