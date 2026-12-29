@@ -1,17 +1,19 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
-  Box, Check, ChevronDown, ClipboardPenLine, Download, Eye, Grid2X2, History,
+  Blend, Box, Check, ChevronDown, ClipboardPenLine, Columns2, Download, Eye, EyeOff, Grid2X2, History, RotateCcw,
   Info, Layers, LoaderCircle, MessageSquare, Minus, PanelLeft, PanelLeftClose, Plus, Ruler, Scan, Search, X,
 } from 'lucide-react';
 import type { Motion, Point3 } from '../artifacts';
 import type { CameraAction } from '../types';
 import { Tool, useDismiss } from '../controls';
 import type { CanvasProps, LiveArtifact, Revision } from './types';
+import { Changes } from './Changes';
+import { Measure } from './Measure';
 import './canvas.css';
 
 const View = lazy(() => import('../scene/ArtifactView').then(m => ({ default: m.ArtifactView })));
-type Menu = 'details' | 'versions' | 'camera' | 'motions' | 'parts';
-const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
+type Menu = 'details' | 'versions' | 'camera' | 'motions' | 'parts' | 'changes';
+const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
 
 function dimensions({ min, max }: { min: Point3; max: Point3 }) {
   return [0, 2, 1].map(i => format.format(max[i] - min[i])).join(' × ') + ' мм';
@@ -34,9 +36,9 @@ function motionLabels(motions: Motion[]) {
   });
 }
 
-function Versions({ revisions, revisionId, onRevision, active, toggle }: {
+function Versions({ revisions, revisionId, onRevision, active, toggle, compare }: {
   revisions: Revision[]; revisionId?: string; onRevision: CanvasProps['onRevision'];
-  active: boolean; toggle: () => void;
+  active: boolean; toggle: () => void; compare?: () => void;
 }) {
   const numbers = new Map(revisions.map((revision, i) => [revision.id, i + 1]));
   const number = numbers.get(revisionId ?? '');
@@ -48,6 +50,7 @@ function Versions({ revisions, revisionId, onRevision, active, toggle }: {
       </button>
       {active && <div className="lc-menu lc-editions" role="group" aria-label="История редакций">
         <h2>История редакций</h2>
+        {compare && <button className="lc-compare" onClick={compare}><Columns2 size={16}/>Сравнить редакции</button>}
         {revisions.slice().reverse().map(v => {
           const parent = v.parentId && numbers.get(v.parentId);
           return <button key={v.id} aria-pressed={v.id === revisionId} onClick={() => {
@@ -78,8 +81,9 @@ function Details({ artifact }: { artifact: LiveArtifact }) {
   );
 }
 
-function PartList({ artifact, selected, pick }: {
+function PartList({ artifact, selected, pick, hiddenIds, transparentIds }: {
   artifact: LiveArtifact; selected: string | null; pick: (id: string) => void;
+  hiddenIds: ReadonlySet<string>; transparentIds: ReadonlySet<string>;
 }) {
   const [query, setQuery] = useState('');
   const term = query.trim().toLocaleLowerCase('ru-RU');
@@ -92,9 +96,12 @@ function PartList({ artifact, selected, pick }: {
           value={query} onChange={event => setQuery(event.target.value)} />
       </label>
       {matches.map(p => (
-        <button key={p.id} aria-pressed={p.id === selected} onClick={() => pick(p.id)}>
+        <button key={p.id} aria-pressed={p.id === selected} onClick={() => pick(p.id)}
+          title={hiddenIds.has(p.id) ? 'Показать и выбрать деталь' : undefined}>
           <span>{p.name}<small>{p.material}<br />{dimensions(p)}</small></span>
-          {p.id === selected && <Check size={16} />}
+          {hiddenIds.has(p.id) ? <EyeOff size={16} aria-label="Скрыта" />
+            : transparentIds.has(p.id) ? <Blend size={16} aria-label="Прозрачная" />
+            : p.id === selected && <Check size={16} />}
         </button>
       ))}
       {!matches.length && <p>Ничего не найдено</p>}
@@ -150,13 +157,27 @@ function Waiting({ active, loading, missing, viewer }: {
   );
 }
 
-function Model({ artifact, dark, revisionId, onPin, viewer, chatHidden, onToggleChat, requestedView, menu, toggle, dismiss }: {
-  artifact: LiveArtifact; dark: boolean; revisionId: string; onPin: CanvasProps['onPin']; viewer?: boolean;
+function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, viewer,
+  chatHidden, onToggleChat, requestedView, menu, toggle, dismiss }: {
+  artifact: LiveArtifact; itemId: string; revisions: Revision[]; selected: string | null; pick: (sourceId: string | null) => void;
+  dark: boolean; revisionId: string; onPin: CanvasProps['onPin']; viewer?: boolean;
   chatHidden: boolean; onToggleChat: () => void; requestedView?: CanvasProps['requestedView'];
   menu: Menu | null; toggle: (menu: Menu) => void; dismiss: () => void;
 }) {
   const [opened, setOpened] = useState(() => new Set<string>());
-  const [selected, setSelected] = useState<string | null>(null);
+  const [hiddenIds, setHiddenIds] = useState(() => new Set<string>());
+  const [transparentIds, setTransparentIds] = useState(() => new Set<string>());
+  const [measuredIds, setMeasuredIds] = useState(() => new Set<string>());
+  function select(id: string | null) {
+    const next = id ? artifact.parts.find(p => p.id === id) : undefined;
+    if (next && hiddenIds.has(next.id)) {
+      const shown = new Set(hiddenIds);
+      shown.delete(next.id);
+      setHiddenIds(shown);
+    }
+    if (!next) setMeasuredIds(new Set());
+    pick(next?.sourceId ?? null);
+  }
   const [grid, setGrid] = useState(false);
   const [xray, setXray] = useState(false);
   const [measure, setMeasure] = useState(false);
@@ -189,17 +210,24 @@ function Model({ artifact, dark, revisionId, onPin, viewer, chatHidden, onToggle
   return <>
     <Suspense fallback={<div className="loading">Загружаем модель…</div>}>
       <View artifact={artifact} dark={dark} opened={opened} selected={selected}
-        onSelect={setSelected} xray={xray} grid={grid} dimensions={measure} camera={camera} />
+        onSelect={select} xray={xray} grid={grid} dimensions={measure} camera={camera}
+        hiddenIds={hiddenIds} transparentIds={transparentIds} measuredIds={measuredIds} viewKey={itemId} />
     </Suspense>
     <div className="lc-side">
       <div className="lc-bar lc-stack" data-menu="">
         <Tool icon={Layers} label="Детали" active={menu === 'parts'} onClick={() => toggle('parts')} />
-        {menu === 'parts' && <PartList artifact={artifact} selected={selected} pick={id => {
-          setSelected(id);
-          dismiss();
-        }} />}
+        {menu === 'parts' && <PartList artifact={artifact} selected={selected}
+          hiddenIds={hiddenIds} transparentIds={transparentIds} pick={id => {
+            select(id);
+            dismiss();
+          }} />}
         <Tool icon={Grid2X2} label="Сетка" active={grid} onClick={() => setGrid(!grid)} />
         <Tool icon={Eye} label="Рентген" active={xray} onClick={() => setXray(!xray)} />
+        {(hiddenIds.size > 0 || transparentIds.size > 0) && <Tool icon={RotateCcw} label="Показать все детали" onClick={() => {
+          setHiddenIds(new Set());
+          setTransparentIds(new Set());
+          setXray(false);
+        }} />}
       </div>
       <div className="lc-bar lc-stack">
         <Tool icon={Plus} label="Приблизить" onClick={() => move('zoom-in')} />
@@ -208,20 +236,44 @@ function Model({ artifact, dark, revisionId, onPin, viewer, chatHidden, onToggle
         {!viewer && !chatHidden && <Tool icon={PanelLeftClose} label="Развернуть модель" onClick={onToggleChat} />}
       </div>
     </div>
-    {part && !menu && <div className="lc-part lc-bar" role="group" aria-label="Выбранная деталь">
+    {menu === 'changes' && <Changes itemId={itemId} revisionId={revisionId} revisions={revisions}
+      onSelect={sourceId => select(artifact.parts.find(p => p.sourceId === sourceId)?.id ?? null)} onClose={dismiss} />}
+    {part && <div className="lc-part lc-bar" role="group" aria-label="Выбранная деталь" hidden={!!menu}>
       <div className="lc-part-text">
         <strong title={part.name}>{part.name}</strong>
-        <span title={part.material}>{part.material}</span>
-        <span>{dimensions(part)}</span>
+        <div className="lc-material">
+          <span className="lc-sample" aria-hidden="true" style={{ backgroundColor: part.color }} />
+          <span title={part.material}>{part.material}</span>
+        </div>
+        <span title="Габариты детали по осям изделия в закрытом положении">{dimensions(part)}</span>
       </div>
-      {moving && <button className="lc-action" onClick={() => toggleMotion(moving.id)}>
-        {opened.has(moving.id) ? 'Закрыть' : 'Открыть'}
-      </button>}
-      {!viewer && <button className="lc-action lc-pin" title="Добавить пометку" aria-label="Добавить пометку"
-        onClick={() => onPin({revisionId, partId: part.sourceId, name: part.name})}>
-        <ClipboardPenLine size={17} /><span>Пометка</span>
-      </button>}
-      <Tool icon={X} label="Снять выбор" onClick={() => setSelected(null)} />
+      <div className="lc-part-actions">
+        <Tool icon={EyeOff} label="Скрыть деталь" onClick={() => {
+          setHiddenIds(new Set(hiddenIds).add(part.id));
+          const transparent = new Set(transparentIds);
+          transparent.delete(part.id);
+          setTransparentIds(transparent);
+          select(null);
+        }} />
+        <Tool icon={Blend} label={transparentIds.has(part.id) ? 'Вернуть непрозрачность' : 'Сделать прозрачной'}
+          active={transparentIds.has(part.id)} onClick={() => {
+            const ids = new Set(transparentIds);
+            if (ids.has(part.id)) ids.delete(part.id);
+            else ids.add(part.id);
+            setTransparentIds(ids);
+          }} />
+        {moving && <button className="lc-action" onClick={() => toggleMotion(moving.id)}>
+          {opened.has(moving.id) ? 'Закрыть' : 'Открыть'}
+        </button>}
+        {!viewer && <button className="lc-action lc-pin" title="Добавить пометку" aria-label="Добавить пометку"
+          onClick={() => onPin({revisionId, partId: part.sourceId, name: part.name})}>
+          <ClipboardPenLine size={17} /><span>Пометка</span>
+        </button>}
+      </div>
+      <Tool icon={X} label="Снять выбор" onClick={() => select(null)} />
+      <div className="lc-measurement">
+        <Measure artifact={artifact} selected={selected} onChange={setMeasuredIds} />
+      </div>
     </div>}
     <div className="lc-bottom">
       <div className="lc-bar lc-dock" data-menu="">
@@ -257,6 +309,10 @@ function Model({ artifact, dark, revisionId, onPin, viewer, chatHidden, onToggle
 }
 
 export function Canvas(props: CanvasProps) {
+  return <ItemCanvas key={props.itemId} {...props} />;
+}
+
+function ItemCanvas(props: CanvasProps) {
   const { artifact, loading, active, revisions, revisionId, onRevision, chatHidden, onToggleChat, downloadUrl, viewer } = props;
   const [menu, setMenu] = useState<Menu | null>(null);
   const dismiss = useCallback(() => setMenu(null), []);
@@ -264,11 +320,18 @@ export function Canvas(props: CanvasProps) {
   useDismiss(dismiss);
   useEffect(dismiss, [revisionId, dismiss]);
 
+  // Идентификаторы сцены БАЗИСа могут измениться при каждой записи файла.
+  const [sourceId, pick] = useState<string | null>(null);
   const visible = artifact && revisionId && !loading;
+  const matches = visible && sourceId ? artifact.parts.filter(p => p.sourceId === sourceId) : [];
+  const selected = matches.length === 1 ? matches[0].id : null;
+  useEffect(() => {
+    if (visible && !selected && sourceId) pick(null);
+  }, [visible, selected, sourceId]);
   return (
     <section className="live-canvas" aria-label="3D-модель">
       {visible ? <Model key={revisionId} {...props} revisionId={revisionId} artifact={artifact}
-        menu={menu} toggle={toggle} dismiss={dismiss} />
+        selected={selected} pick={pick} menu={menu} toggle={toggle} dismiss={dismiss} />
         : !viewer && !loading && !revisions.length && props.referenceUrls?.length
           ? <References urls={props.referenceUrls} active={active} waitingForReply={props.waitingForReply}
               chatHidden={chatHidden} onToggleChat={onToggleChat} />
@@ -293,7 +356,8 @@ export function Canvas(props: CanvasProps) {
         </div>}
         {revisions.length > 0 && <div className="lc-files">
           <Versions revisions={revisions} revisionId={revisionId} onRevision={onRevision} active={menu === 'versions'}
-            toggle={() => toggle('versions')} />
+            toggle={() => toggle('versions')}
+            compare={visible && revisions.length > 1 ? () => toggle('changes') : undefined} />
           {visible && downloadUrl && <a className="lc-save" href={downloadUrl} download
             aria-label="Скачать B3D" title="Скачать B3D">
             <Download size={16} /><span>Скачать B3D</span>

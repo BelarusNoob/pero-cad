@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { userMessage } from '../agent/dialog.js';
+import { compare } from '../agent/compare.js';
 import { SessionArchive } from '../agent/archive.js';
 import { SessionJournal } from '../agent/journal.js';
 import { openItem, type StudioBackend } from '../agent/service.js';
@@ -216,6 +217,22 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const result=preview(data.snapshot);
       titles.set(id+'/'+revision,result.title);
       return result;
+    });
+
+    routes.get<{Params:{id:string;rev:string;before:string}}>(root+'/:id/revisions/:rev/compare/:before',async(request,reply)=>{
+      const session=open(uuid.parse(request.params.id)).session;
+      const before=uuid.parse(request.params.before),after=uuid.parse(request.params.rev);
+      const [a,b]=await Promise.all([before,after].map(id=>session.restore(id).catch(()=>undefined)));
+      if(!a?.snapshot || !b?.snapshot)return missing(reply);
+      const names=({result:{scene}}:Snapshot)=>new Map([...scene.panels,...scene.solids??[]].map(p=>[p.id,p.name]));
+      const initial=names(a.snapshot),now=names(b.snapshot);
+      const {added,removed,changed,unchanged}=compare(a.snapshot,b.snapshot);
+      return {
+        added:added.map(id=>({id,name:now.get(id)})),
+        removed:removed.map(id=>({id,name:initial.get(id)})),
+        changed:changed.map(({id,fields})=>({id,name:now.get(id),previousName:initial.get(id),fields})),
+        unchanged:unchanged.length,
+      };
     });
 
     routes.get<{Params:{id:string;rev:string}}>(root+'/:id/revisions/:rev/b3d',async(request,reply)=>{

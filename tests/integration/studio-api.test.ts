@@ -242,6 +242,19 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const other=url(randomUUID());
     expect((await app.inject({url:other+'/revisions/'+revisionId})).statusCode).toBe(404);
     expect((await app.inject({url:other+'/revisions/'+revisionId+'/b3d'})).statusCode).toBe(404);
+    const changed=structuredClone(scene);
+    changed.materials[0].color='#194E3D';
+    const newId=randomUUID();
+    const altered={...snapshot,id:newId,parentId:revisionId,artifact:await deliverArtifact(changed,exporter),
+      result:{...snapshot.result,scene:changed}};
+    const nextRef=await new SessionArchive(directory).save(scope,{history:[],snapshot:altered});
+    await journal.append(scope,3,'second',{kind:'end',jobId:'second',revisionId:newId,ref:nextRef,status:'completed',parentId:revisionId});
+    const delta=await app.inject({url:url(itemId)+'/revisions/'+newId+'/compare/'+revisionId});
+    expect(delta.statusCode).toBe(200);
+    expect(delta.json()).toEqual({added:[],removed:[],unchanged:0,changed:[
+      {id:'face',name:'Дверца',previousName:'Дверца',fields:['material']}]});
+    expect((await app.inject({url:other+'/revisions/'+newId+'/compare/'+revisionId})).statusCode).toBe(404);
+    expect((await app.inject({url:url(itemId)+'/revisions/'+newId+'/compare/'+randomUUID()})).statusCode).toBe(404);
     const submit={...command('Отделка'),input:{notes:[{revisionId,partId:'face',text:'Зелёный'}]}};
     expect((await app.inject({method:'POST',url:other+'/messages',payload:submit})).statusCode).toBe(404);
     expect((await app.inject({method:'POST',url:url(itemId)+'/messages',payload:submit})).statusCode).toBe(202);

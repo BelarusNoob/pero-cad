@@ -1,0 +1,10 @@
+.live-measure-start,.live-measure{width:100%;border-top:1px solid var(--line);font-size:13px;line-height:1.42}
+.live-measure-start{padding:9px 5px 3px;color:var(--sub)}
+.live-measure-start:hover,.live-measure button:hover{color:var(--accent)}
+.live-measure{padding:7px 5px 3px;text-align:left;overflow-wrap:anywhere;white-space:normal}
+.live-measure div{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.live-measure div span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.live-measure div button{min-width:24px;min-height:24px}
+.live-measure p,.live-measure small{color:var(--sub);margin:3px 0}
+.live-measure output{font-size:14px;font-weight:600;display:block;margin:5px 0}
+.live-measure small{font-size:12px}

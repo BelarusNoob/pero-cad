@@ -123,6 +123,12 @@
   background: var(--active);
   color: var(--text);
 }
+.lc-editions .lc-compare {
+  justify-content: flex-start;
+  font-weight: 500;
+  gap: 8px;
+  color: var(--accent);
+}
 .lc-editions {
   top: calc(100% + 9px);
   right: 0;
@@ -190,23 +196,48 @@
   left: 50%;
   transform: translateX(-50%);
 }
+.lc-part[hidden] { display: none; }
 .lc-part {
   bottom: 116px;
-  width: max-content;
-  max-width: calc(100% - 104px);
-  padding: 8px 6px 8px 15px;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  width: min(568px, 100cqw - 144px);
+  max-height: calc(100cqh - 214px);
+  padding: 9px 7px 7px 14px;
+  gap: 7px;
   font-size: 13px;
   line-height: 1.35;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  box-shadow: 0 4px 24px #1916040b, var(--shadow);
 }
-.lc-part-text { min-width: 0; padding-right: 5px; }
-.lc-part-text > * {
+.lc-part-text { min-width: 0; }
+.lc-part-text > *, .lc-part-text .lc-material > span:last-child {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   display: block;
 }
-.lc-part-text span { color: var(--sub); font-size: 12px; }
+.lc-part-text span {
+  color: var(--sub);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.lc-part-text .lc-material { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+.lc-sample {
+  width: 11px;
+  height: 11px;
+  flex: 0 0 auto;
+  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--text) 20%, transparent);
+}
+.lc-part-actions { display: flex; align-items: center; gap: 3px; }
+.lc-part-actions .icon[aria-pressed=true], .lc-part-actions button:hover {
+  background: var(--active);
+  color: var(--text);
+}
+.lc-measurement { grid-column: 1 / -1; padding-right: 6px; min-width: 0; }
 .lc-action {
   flex-shrink: 0;
   min-height: 34px;
@@ -369,6 +400,19 @@
   .lc-save span { display: none; }
   .lc-name h1 { font-size: 24px; }
 }
+@container model (max-width: 645px) {
+  .lc-part {
+    width: min(420px, 100cqw - 24px);
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px;
+    padding: 8px;
+  }
+  .lc-part-text { padding-left: 4px; }
+  .lc-part-actions { grid-row: 2; grid-column: 1 / -1; }
+  .lc-part-actions button.lc-pin { margin-left: auto; }
+  .lc-part > .icon { grid-row: 1; grid-column: 2; align-self: start; }
+  .lc-measurement { padding: 0; }
+}
 @container model (max-width: 610px) {
   .lc-top { inset: 14px 11px auto 13px; }
   .lc-current, .lc-chat, .lc-save { height: 35px; }
@@ -385,14 +429,25 @@
   .lc-dock .lc-choose { margin-left: -1px; }
   .lc-bottom { bottom: 14px; }
   .lc-bottom p { font-size: 11px; white-space: normal; max-width: 270px; text-align: center; }
-  .lc-part { bottom: 105px; max-width: calc(100% - 24px); gap: 3px; padding-left: 10px; }
+  .lc-part {
+    bottom: 112px;
+    left: 10px;
+    transform: none;
+    max-width: calc(100% - 68px);
+    gap: 3px;
+  }
   .lc-action { padding: 0 6px; }
-  .lc-pin > span { display: none; }
+  .lc-measurement .live-measure { font-size: 12px; line-height: 1.32; }
+  .lc-measurement .live-measure output { font-size: 13px; }
+  .lc-part-actions { justify-content: space-between; }
 }
 @container model (max-width: 460px) {
   .lc-status span, .lc-view span { display: none; }
   .lc-info { position: absolute; left: 0; top: 100%; margin-top: 4px; }
   .lc-details { top: calc(100% + 28px); }
+}
+@container model (max-width: 390px) {
+  .lc-pin > span { display: none; }
 }
 @container model (max-width: 370px) {
   .lc-current > svg:first-child, .lc-view svg:last-child { display: none; }
@@ -404,8 +459,21 @@
   .lc-stack .icon { width: 28px; height: clamp(24px, 7cqh, 32px); }
   .lc-bottom { bottom: 10px; }
   .lc-bottom p { display: none; }
-  .lc-part { bottom: 65px; left: 10px; transform: none; max-width: calc(100% - 70px); }
+  .lc-part {
+    bottom: 65px;
+    left: 10px;
+    transform: none;
+    max-width: calc(100% - 70px);
+    max-height: calc(100cqh - 144px);
+  }
   .lc-menu { max-height: min(45cqh, 280px); }
   .lc-wait .lc-figure { height: 50px; width: 50px; }
   .lc-wait .lc-figure svg { width: 24px; height: 24px; }
+}
+@container model (max-height: 345px) {
+  .lc-side { flex-direction: row; top: 54%; }
+  .lc-parts { right: calc(100% + 6px); width: min(276px, 100cqw - 108px); }
+  .lc-stack { position: relative; }
+  .lc-part { max-width: calc(100% - 104px); }
+  .lc-pin > span { display: none; }
 }

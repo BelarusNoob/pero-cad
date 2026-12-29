@@ -28,6 +28,7 @@ export type ChatProps={
   partLabel?:(id:string,revisionId:string)=>string;
 };
 export type CanvasProps={
+  itemId:string;
   viewer?:boolean;
   referenceUrls?:string[];
   waitingForReply?:boolean;
