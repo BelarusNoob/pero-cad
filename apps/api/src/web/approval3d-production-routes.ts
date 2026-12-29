@@ -33,7 +33,7 @@ function snapshot({ reference, ...fields }: ProductionKit) {
 }
 
 // Фиксируем именно тот образец, который запросил расчёт. До выдачи сверяем и карточку, и сами байты.
-function watchKit(provider: ProductionKitProvider | undefined, owner: string) {
+export function watchKit(provider: ProductionKitProvider | undefined, owner: string) {
   let selected: ReturnType<typeof snapshot> | undefined;
   const allowed = () => provider?.allowed(owner) === true;
   const kit = provider && {

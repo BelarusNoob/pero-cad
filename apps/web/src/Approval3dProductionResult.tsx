@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { Download, LoaderCircle } from 'lucide-react';
 import type { ProductionReport, ProductionSample } from '../../../scripts/approval3d/production';
 import { canDownloadProduction, type ProductionConsent } from './approval3d-production-api';
 import { mm } from './Approval3dAssemblyChoices';
-import { B3dOpening } from './Approval3dSketch';
+import { B3dOpening, doorOpeningWarning } from './Approval3dSketch';
+import type { RunnerAssemblyProps } from './Approval3dRunnerAssembly';
+
+const RunnerAssembly = lazy(() => import('./Approval3dRunnerAssembly'));
 
 const direction = { front: 'вперёд', left: 'влево', right: 'вправо', mixed: 'в разные стороны' };
 
@@ -66,9 +69,9 @@ function Sample({ kit, materials }: { kit: ProductionSample; materials: Producti
   </section>;
 }
 
-type Props = { report: ProductionReport; busy: boolean; onDownload: (consent: ProductionConsent) => void };
+type Props = { report: ProductionReport; busy: boolean; onDownload: (consent: ProductionConsent) => void; runner?: RunnerAssemblyProps };
 
-function Confirm({ report, busy, onDownload }: Props) {
+function Confirm({ report, busy, onDownload, runner }: Props) {
   const [consent, setConsent] = useState<ProductionConsent>({
     dimensions: false, sample: false, material: false, opening: false,
   });
@@ -78,19 +81,28 @@ function Confirm({ report, busy, onDownload }: Props) {
       onChange={event => setConsent({ ...consent, [key]: event.currentTarget.checked })} />
     {label}
   </label>;
-  return <fieldset disabled={busy}>
-    <h3>Подтверждаю для этой проверочной сборки</h3>
-    {check('dimensions', 'Сверил габариты с ручками и толщину корпуса.')}
-    {!!(report.drawers || report.doors || report.unclassified) &&
-      check('opening', report.unclassified ? 'Сверил количество и ход подвижных деталей.' : 'Сверил количество и способ открывания.')}
-    {check('sample', 'Выбираю образец «' + report.kit.label + '» с указанными отступами.')}
-    {check('material', 'Крепёж применим к материалам всех указанных стыков.')}
-    <button type="button" className="button primary" disabled={busy || !canDownloadProduction(report, consent)}
-      onClick={() => onDownload(consent)}>
-      {busy ? <><LoaderCircle className="spin" size={17} />Проверяем файл…</>
-        : <><Download size={17} aria-hidden="true" />Скачать проверочную сборку B3D</>}
-    </button>
-  </fieldset>;
+  const ready = canDownloadProduction(report, consent);
+  return <>
+    <fieldset disabled={busy || runner?.busy} data-production-consent="">
+      <h3>{runner ? 'Подтверждаю для обоих вариантов сборки' : 'Подтверждаю для этой проверочной сборки'}</h3>
+      {check('dimensions', 'Сверил габариты с ручками и толщину корпуса.')}
+      {!!(report.drawers || report.doors || report.unclassified) &&
+        check('opening', report.unclassified ? 'Сверил количество и ход подвижных деталей.' : 'Сверил количество и способ открывания.')}
+      {check('sample', 'Выбираю образец «' + report.kit.label + '» с указанными отступами.')}
+      {check('material', 'Крепёж применим к материалам всех указанных стыков.')}
+    </fieldset>
+    <div className="engineering-section">
+      {runner && <><h3>Без направляющих, с открыванием ящиков</h3><B3dOpening freeOnly={false} /></>}
+      <button type="button" className={runner ? 'button secondary' : 'button primary'} disabled={busy || runner?.busy || !ready}
+        onClick={() => onDownload(consent)}>
+        {busy ? <><LoaderCircle className="spin" size={17} />Проверяем файл…</>
+          : <><Download size={17} aria-hidden="true" />Скачать проверочную сборку B3D</>}
+      </button>
+    </div>
+    {runner && <Suspense fallback={<p role="status">Загружаем форму проверки…</p>}>
+      <RunnerAssembly key={ready ? runner.choice.article : ''} {...runner} disabled={busy || !ready} consent={consent} />
+    </Suspense>}
+  </>;
 }
 
 export function ProductionResult(props: Props) {
@@ -109,7 +121,8 @@ export function ProductionResult(props: Props) {
         {!!unclassified?.slides && <span>Линейных движений {unclassified.slides}</span>}
         {!!unclassified?.hinges && <span>Поворотных движений {unclassified.hinges}</span>}
       </div>
-      {report.status === 'review' && !!(drawers || doors || unclassified) &&
+      {report.status === 'review' && doors > 0 && <div className="engineering-questions">{doorOpeningWarning}</div>}
+      {!props.runner && report.status === 'review' && !!(drawers || doors || unclassified) &&
         <B3dOpening freeOnly={!drawers && !doors} />}
     </div>
     {report.status === 'review' && <dl className="engineering-measures">
@@ -119,7 +132,7 @@ export function ProductionResult(props: Props) {
     </dl>}
     {kit ? <Sample kit={kit} materials={materials} /> : <p>Эталонный крепёж не подобран.</p>}
     <section className="engineering-section">
-      <h3>До выпуска в цех</h3>
+      <h3>{props.runner ? 'До выпуска в цех проверьте узлы базовой сборки без направляющих' : 'До выпуска в цех'}</h3>
       <ul>{report.outstanding.map((note, i) => <li key={i}>{note}</li>)}
         {!!counts.otherContacts && <li>Осталось проверить другие контакты деталей. Всего {counts.otherContacts}.</li>}
       </ul>

@@ -19,14 +19,14 @@ const rotation = z.tuple([coordinate, coordinate, coordinate, coordinate])
 const bbox = z.object({ min: vector, max: vector }).strict()
   .refine(({ min, max }) => min.every((v, i) => v <= max[i]));
 const ids = (n: number) => z.array(uid).length(n);
-const item = z.object({
+export const runnerItem = z.object({
   maker: z.string().min(1).max(48).regex(/^[a-zа-яё0-9]+(?:[ -][a-zа-яё0-9]+)*$/iu),
   article: z.string().min(1).max(48).regex(/^[a-zа-яё0-9]+(?:[./_-][a-zа-яё0-9]+)*$/iu),
   nominalMm: length,
 }).strict();
 const index = z.object({
   version: z.literal(1), kind: z.literal('drawer-runner-templates'), releaseAllowed: z.literal(false),
-  manifestSha256: digest, items: z.array(item).length(2),
+  manifestSha256: digest, items: z.array(runnerItem).length(2),
 }).strict();
 
 const base = {

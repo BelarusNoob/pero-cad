@@ -68,7 +68,7 @@
 .production ul { font-size: 13px; padding-left: 18px; margin: 0; }
 .production li + li { margin-top: 4px; }
 .production fieldset { gap: 4px; border-top: 1px solid var(--line); padding-top: 10px; }
-.production fieldset .button { margin-top: 8px; min-height: 44px; }
+.production .engineering-section .button { min-height: 44px; }
 .production .button svg, .production .photo-wait svg { flex-shrink: 0; }
 .runner-picker, .runner-options, .runner-option {
   display: grid;
@@ -119,11 +119,22 @@
 .runner-comparison tbody th { color: var(--muted); font-weight: 400; }
 .runner-comparison tbody tr > * { border-top: 1px solid var(--line); }
 .runner-comparison td strong { color: var(--ink); }
-.runner-picker :is(button, input, summary):focus-visible {
+.runner-assembly { border-top: 1px solid var(--line); padding-top: 12px; }
+.runner-assembly h3 { color: var(--ink); }
+.runner-assembly .engineering-questions { font-size: 13px; }
+.runner-assembly .engineering-questions strong { color: var(--warning); }
+.runner-assembly .engineering-check { padding: 5px 0; }
+.runner-downloads {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.production :is(button, input, summary):focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 3px;
 }
 @media (max-width: 560px) {
+  .runner-downloads { grid-template-columns: minmax(0, 1fr); }
   .runner-measures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .runner-toolbar .button { width: 100%; min-height: 44px; }
   .runner-option { padding: 9px; }
