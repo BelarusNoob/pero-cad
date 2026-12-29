@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
-import type { ApprovalProfileId } from './approval3d-model-profiles.js';
+import type { ApprovalProfileId, OpenAiDailyLimit } from './approval3d-model-profiles.js';
 import { WebError } from './types.js';
 
 type Turn = { owner: string; key: string; revisionId: string };
@@ -32,7 +32,7 @@ export function approvalBudget(pool: Pool, { owner, key, revisionId }: Turn) {
     }
   }
 
-  async function reserve(id: ApprovalProfileId, attempt: number, dailyLimit?: number) {
+  async function reserve(id: ApprovalProfileId, attempt: number, dailyLimit?: OpenAiDailyLimit) {
     const client = await pool.connect().catch(() => { throw unavailable(); });
     try {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
@@ -54,15 +54,16 @@ export function approvalBudget(pool: Pool, { owner, key, revisionId }: Turn) {
       if (last ? last.run_id !== run || last.attempt !== attempt - 1 || last.profile_id !== id ||
           !['answered', 'invalid'].includes(last.state) : attempt !== 1) throw repeatedCall();
 
+      // Пропускать проверку числа отправок OpenAI разрешает только явный выбор администратора.
       const reserved = await client.query(`
         INSERT INTO cad_approval3d_provider_attempts (turn_hash, attempt, run_id, profile_id)
-        SELECT $1, $2, $3, $4 WHERE NOT starts_with($4, 'openai:') OR (
+        SELECT $1, $2, $3, $4 WHERE NOT starts_with($4, 'openai:') OR $6::boolean OR (
           SELECT count(*) FROM cad_approval3d_provider_attempts
           WHERE starts_with(profile_id, 'openai:')
             AND reserved_at >= date_trunc('day', statement_timestamp(), 'UTC')
             AND reserved_at < date_trunc('day', statement_timestamp(), 'UTC') + interval '24 hours'
         ) < $5::integer
-      `, [hash, attempt, run, id, dailyLimit]);
+      `, [hash, attempt, run, id, typeof dailyLimit === 'number' ? dailyLimit : null, dailyLimit === 'unlimited']);
       if (reserved.rowCount !== 1) throw new WebError(429, 'Суточный предел отправок в OpenAI исчерпан. Повторите после полуночи по UTC.');
       await client.query('COMMIT');
     } catch (error) {
