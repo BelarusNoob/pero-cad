@@ -12,7 +12,7 @@ export type EventRow = {seq:number;at:string;kind:'input'|'start'|'stop'|'end'|'
   id?:string;mode?:'now'|'queue';jobId?:string;revisionId?:string;status?:'questions'|'completed'|'failed'|'unknown'|'cancelled';
   input?:Omit<Input,'images'> & {images?:{index:number;mimeType:string}[]};activity?:Activity;
   questions?:Question[];answer?:string;profile?:string;parentId?:string|null;baseRevisionId?:string};
-export type ItemSummary = {id:string;title:string;updatedAt:string};
+export type ItemSummary = {id:string;title:string;updatedAt:string;revisionId?:string;access:'owner'|'editor'|'viewer'|'admin'};
 export type AgentProfile = {id:string;title:string;reasoning?:string};
 export type LiveArtifact = Omit<Artifact,'b3d'|'parts'> & {b3d:string;parts:(Artifact['parts'][number]&{sourceId:string})[]};
 export type ChatProps={

@@ -85,6 +85,63 @@ describe.skipIf(!db)('Локальный API студии', () => {
     if (directory) await rm(directory, { recursive: true, force: true });
   });
 
+  it('проверяет приглашения на каждом запросе, разделяет просмотр, правки и отзыв',async()=>{
+    const team=Fastify();
+    const id=randomUUID();
+    const staff=['author','colleague','boss'];
+    const headers=(name:string)=>({cookie:'synthetic='+name});
+    const details=(name:string)=>team.inject({url:url(id),headers:headers(name)});
+    const members=(name:string)=>team.inject({url:url(id)+'/access',headers:headers(name)});
+    const change=(name:string,role:string|null)=>team.inject({method:'POST',url:url(id)+'/access',
+      headers:headers(name),payload:{userId:'employee:colleague',role}});
+    const submit=(name:string)=>team.inject({method:'POST',url:url(id)+'/messages',
+      headers:headers(name),payload:command('Первая проба')});
+    const invites=new Map(staff.map(s=>['employee:'+s,'invite-'+s]));
+    const users=new Set(['employee:boss']);
+    const backend:StudioBackend={pool,privateArchive:directory,exporter,fetchImpl,
+      kernel:{runtime:'vm',image:'sha256:'+'1'.repeat(64)},
+      resolveProfile:()=>({provider:'sample',version:'a',protocol:'chat',baseUrl:vendor,secretRef:privateMarker,
+        model:'studio-test',images:true,maxOutput:1024,contextWindow:8192,tariff:null}),
+      resolver:async()=>({provider:'sample',baseUrl:vendor,apiKey:privateMarker})};
+    registerApi(team,{workspaceId:'team',profiles:[profile],backend,origin:'https://studio.example/',
+      team:{invites,systemAdministratorOwners:users,currentSession:async req=>{
+        const value=req.headers.cookie?.split('=')[1];
+        if(!value)return null;
+        return {owner_key:'employee:'+value,kind:value==='demo'?'demo':'invite',invite_hash:'invite-'+value};
+      }}});
+    try{
+      expect((await details('demo')).statusCode).toBe(401);
+      expect((await team.inject({url:'/studio-api/session',headers:headers('author')})).json())
+        .toEqual({userId:'employee:author',admin:false});
+      expect((await submit('author')).statusCode).toBe(202);
+      await vi.waitFor(async()=>expect((await details('author')).json().active).toBe(false));
+      expect((await team.inject({url:'/studio-api/items',headers:headers('colleague')})).json().items).toHaveLength(0);
+      expect((await team.inject({url:'/studio-api/items',headers:headers('boss')})).json().items).toHaveLength(1);
+      expect((await members('author')).json().members).toContainEqual({userId:'employee:colleague',name:'colleague',role:null});
+      expect((await details('colleague')).statusCode).toBe(404);
+      expect((await submit('colleague')).statusCode).toBe(404);
+      expect((await change('author','viewer')).statusCode).toBe(200);
+      expect((await details('colleague')).json()).toMatchObject({access:'viewer',events:[]});
+      expect((await submit('colleague')).statusCode).toBe(403);
+      expect((await team.inject({method:'POST',url:url(id)+'/stop',headers:headers('colleague')})).statusCode).toBe(403);
+      expect((await change('author','editor')).statusCode).toBe(200);
+      expect((await change('colleague','viewer')).statusCode).toBe(403);
+      expect((await submit('colleague')).statusCode).toBe(202);
+      await vi.waitFor(async()=>expect((await details('author')).json().active).toBe(false));
+      expect((await details('author')).json().events.filter((e:{kind:string})=>e.kind==='input')).toHaveLength(2);
+      const jobs=await pool.query('SELECT user_id FROM studio_usage_jobs WHERE workspace_id=$1 AND item_id=$2 ORDER BY user_id',['team',id]);
+      expect(jobs.rows).toEqual([{user_id:'employee:author'},{user_id:'employee:colleague'}]);
+      expect((await team.inject({url:'/studio-api/expenses',headers:headers('colleague')})).statusCode).toBe(403);
+      expect((await team.inject({url:'/studio-api/expenses',headers:headers('boss')})).statusCode).toBe(200);
+      expect((await change('author',null)).statusCode).toBe(200);
+      expect((await details('colleague')).statusCode).toBe(404);
+      invites.delete('employee:author');
+      expect((await team.inject({url:'/studio-api/session',headers:headers('author')})).statusCode).toBe(401);
+      expect((await details('author')).statusCode).toBe(401);
+      expect((await details('boss')).statusCode).toBe(200);
+    }finally{await team.close();}
+  });
+
   it('передаёт изображение без подписи, сохраняет историю, не повторяет платный ход при повторной доставке', async () => {
     const id = randomUUID();
     const picture = await sharp({ create: { width: 3, height: 2, channels: 3, background: '#eab675' } }).png().toBuffer();

@@ -1,0 +1,144 @@
+.studio-sharing {
+  position: fixed;
+  inset: 0;
+  width: min(520px, calc(100vw - 28px));
+  max-width: none;
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  border: 1px solid var(--line);
+  padding: 0;
+  border-radius: 20px;
+  color: var(--text);
+  background: var(--page);
+  box-shadow: 0 15px 70px #17191e26;
+  overscroll-behavior: contain;
+}
+.studio-sharing::backdrop {background:#19181152}
+.studio-sharing .share-body {
+  display:flex;
+  flex-direction:column;
+  max-height:min(640px, calc(100dvh - 30px));
+  padding:22px;
+  font-size:14px;
+}
+.studio-sharing p,.studio-sharing h2 {margin:0}
+.studio-sharing header {
+  display:flex;
+  justify-content:space-between;
+  align-items:flex-start;
+  gap:12px;
+}
+.studio-sharing header div,.share-identity {min-width:0}
+.studio-sharing h2 {font:500 27px/1.2 Georgia,serif;letter-spacing:-.4px}
+.studio-sharing header p {
+  margin-top:5px;
+  color:var(--sub);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.share-search,.studio-sharing li {
+  display:flex;
+  align-items:center;
+  gap:12px;
+  min-width:0;
+}
+.share-search {
+  margin:20px 0 10px;
+  padding:9px 13px;
+  border-radius:10px;
+  border:1px solid var(--line);
+  background:var(--surface);
+  color:var(--sub);
+}
+.share-search input {width:100%; min-width:0; border:0; padding:0; background:none; color:var(--text)}
+.share-search input:focus-visible {outline:none}
+.share-search:focus-within {border-color:var(--accent)}
+.studio-sharing ul {
+  padding:0;
+  margin:0;
+  list-style:none;
+  min-height:58px;
+  overflow:auto;
+  scrollbar-width:thin;
+}
+.studio-sharing li {padding:10px 4px; min-height:58px}
+.studio-sharing li+li {border-top:1px solid var(--line)}
+.share-avatar {
+  display:grid;
+  place-items:center;
+  flex-shrink:0;
+  color:var(--sub);
+  background:var(--active);
+  border-radius:50%;
+  width:34px;
+  height:34px;
+}
+.share-identity {flex:1}
+.share-identity strong,.share-identity small,.studio-sharing footer strong {
+  display:block;
+  white-space:nowrap;
+  text-overflow:ellipsis;
+  overflow:hidden;
+}
+.share-identity strong,.studio-sharing footer strong {font-weight:600}
+.share-identity small,.share-not-found {color:var(--sub)}
+.share-access {position:relative}
+.share-access select {
+  appearance:none;
+  padding:7px 29px 7px 10px;
+  cursor:pointer;
+  border:1px solid var(--line);
+  border-radius:9px;
+  font-size:13px;
+  background:var(--surface);
+  color:var(--text);
+}
+.share-access svg {
+  color:var(--sub);
+  pointer-events:none;
+  position:absolute;
+  right:9px;
+  top:50%;
+  transform:translateY(-50%);
+}
+.share-access select:hover:not(:disabled),.share-changed select {border-color:var(--accent)}
+.share-access select:disabled {color:var(--sub);cursor:default}
+.studio-sharing footer {
+  border-top:1px solid var(--line);
+  margin-top:9px;
+  padding-top:14px;
+}
+.share-status {display:flex;align-items:center;gap:7px}
+.studio-sharing footer p {font-size:13px;color:var(--sub)}
+.share-actions {display:flex;justify-content:flex-end;gap:7px;margin-top:12px}
+.share-actions button,.studio-sharing .share-primary {padding:9px 14px;border-radius:10px}
+.share-actions button:hover:not(.share-primary) {background:var(--soft)}
+.studio-sharing .share-primary {background:var(--text);color:var(--page);font-weight:600}
+.studio-sharing .share-primary:hover:not(:disabled){filter:brightness(1.15)}
+.share-empty {
+  display:grid;
+  justify-items:center;
+  gap:9px;
+  margin:0;
+  padding:40px 12px 28px;
+  text-align:center;
+  color:var(--sub);
+}
+.share-empty p {max-width:320px}
+.share-empty strong {color:var(--text);font-size:16px;font-weight:600}
+@media (max-width:420px) {
+  .studio-sharing .share-body {padding:15px}
+  .studio-sharing h2 {font-size:23px}
+  .share-avatar {display:none}
+  .studio-sharing li {gap:6px;padding-inline:0}
+  .share-actions button,.studio-sharing .share-primary {padding-inline:10px}
+}
+@media (max-height:450px) {
+  .studio-sharing .share-body {padding-block:12px}
+  .studio-sharing h2 {font-size:21px}
+  .share-search {margin:8px 0 4px;padding-block:5px}
+  .studio-sharing footer {margin-top:5px;padding-top:7px}
+  .share-actions {margin-top:5px}
+  .share-empty {padding:12px}
+}

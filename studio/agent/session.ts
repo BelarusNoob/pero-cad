@@ -22,6 +22,7 @@ type Job = SessionKey & {jobId:string;userId:string;profile:string;operation:'cr
 type Services = {
   journal: Pick<SessionJournal,'append'|'read'>;
   archive: Pick<SessionArchive,'save'|'load'>;
+  mayRun?:(scope:SessionKey,userId:string)=>Promise<boolean>;
   provider:(job:Job)=>ReturnType<typeof createProvider>;
   workspace:(previous?:Snapshot)=>Workspace;
   library?: Library;
@@ -66,7 +67,9 @@ function state(entries:Entry[]) {
         }else if(active?.jobId===event.jobId && event.status!=='cancelled'){
           // Предъявляем эти требования лишь со следующим заданием. Новый платный ход не создаём.
           if(inputs.get(active.id)?.baseRevisionId!==undefined)unapplied.length=0;
-          unapplied.push(...Array.from(inputs.values()).filter(m=>m.id===active?.id || m.join===event.jobId));
+          const author=inputs.get(active.id)?.userId;
+          unapplied.push(...Array.from(inputs.values()).filter(m=>m.id===active?.id ||
+            (m.join===event.jobId && m.userId===author)));
         }
         if(event.jobId===active?.jobId)active=undefined;
         break;
@@ -217,11 +220,29 @@ export class DesignSession {
     return msg;
   }
 
+  private async mayRun(userId:string) {
+    if(!this.services.mayRun)return true;
+    try { return await this.services.mayRun({...this.scope},userId)===true; }
+    catch { return false; }
+  }
+
   private async run({jobId,id}:Run) {
     const start=await this.current();
     if(start.active?.jobId!==jobId)return;
     const first=start.inputs.get(id)!;
-    const unapplied=first.baseRevisionId===undefined ? start.unapplied : [];
+    // Пока команда ждала, автор мог лишиться доступа. Отмена исключает её из повторной подачи.
+    if(!await this.mayRun(first.userId)){
+      await this.update(s=>s.active?.jobId===jobId ?
+        {key:'end/'+jobId,event:{kind:'end',jobId,status:'cancelled'}}:undefined);
+      return;
+    }
+    // После сбоя в журнале могли остаться невыполненные запросы других сотрудников.
+    const previous=first.baseRevisionId===undefined ? start.unapplied : [];
+    const authors=new Map([[first.userId,true]]);
+    for(const {userId} of previous){
+      if(!authors.has(userId))authors.set(userId,await this.mayRun(userId));
+    }
+    const unapplied=previous.filter(m=>authors.get(m.userId));
     const base=first.baseRevisionId??unapplied[0]?.baseRevisionId;
     const prior=await this.restoreFrom(start,base);
     const workspace=this.services.workspace(prior.snapshot);
@@ -239,7 +260,8 @@ export class DesignSession {
     const incoming=await Promise.all([...unapplied,first].map(m=>this.readInput(m)));
     incoming.forEach(remember);
     const taken=new Set<string>();
-    const pending=(s:State)=>Array.from(s.inputs.values()).filter(m=>m.join===jobId && !taken.has(m.id));
+    const pending=(s:State)=>Array.from(s.inputs.values()).filter(m=>
+      m.join===jobId && m.userId===first.userId && !taken.has(m.id));
     const valid=(s:State)=>s.active?.jobId===jobId && !s.stop;
     let cursor=start.seq;
     const agent=createDesigner({provider,workspace,history:prior.history,library:this.services.library,
