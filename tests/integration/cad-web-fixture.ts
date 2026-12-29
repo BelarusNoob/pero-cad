@@ -21,7 +21,7 @@ const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 export const cadWebEnabled = Boolean(database && hasB3dExporter);
 export const cadWebPrefix = '/api/web/cad';
 
-export function useCadWebFixture(productionKit?: WebOptions['productionKit']) {
+export function useCadWebFixture(productionKit?: WebOptions['productionKit'], knowledge?: WebOptions['knowledge']) {
   const schema = 'cad_import_http_' + randomUUID().replaceAll('-', '');
   let admin: pg.Pool;
   let pool: pg.Pool;
@@ -50,7 +50,7 @@ export function useCadWebFixture(productionKit?: WebOptions['productionKit']) {
       pool,
       web: {
         demoEnabled: false, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: false,
-        cadObjectRoot, productionKit,
+        cadObjectRoot, productionKit, knowledge,
         invites: new Map([['employee:alice', digest('test-invite-alice')], ['employee:bob', digest('test-invite-bob')]]),
         systemAdministratorOwners: new Set(['employee:alice', 'employee:bob']),
         runtime: {
