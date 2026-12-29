@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Box, House, Moon, PenTool, Search, SquarePen, Sun, X } from 'lucide-react';
 import { Brief } from './Brief';
 import { Desk } from './Desk';
 import { openLibrary, sample } from './library';
+import type { Artifact } from './artifacts';
+
+const Artifacts = lazy(() => import('./ProofViewer').then((m) => ({ default: m.ProofViewer })));
+const bundle: Artifact[] = JSON.parse(document.getElementById('pero-artifacts')?.textContent || '[]');
 
 const tabs = [
   { title: 'Главная', icon: House },
@@ -31,7 +35,12 @@ export function Brand() {
 }
 
 export function App() {
-  const [page, setPage] = useState<Page>('Создание');
+  const [page, setPage] = useState<Page>(bundle.length ? 'Просмотр' : 'Создание');
+  const reviewing = page === 'Просмотр' && bundle.length > 0;
+  const [visited, setVisited] = useState(!reviewing);
+  useEffect(() => {
+    if (!reviewing) setVisited(true);
+  }, [reviewing]);
   const [dark, setDark] = useState(() => {
     try {
       return localStorage.getItem('pero.studio.theme') === 'dark';
@@ -137,25 +146,37 @@ export function App() {
           />
         </div>
       )}
-      <div className="work-pane" hidden={page === 'Главная' || (page === 'Создание' && creating)}>
-        <Desk
-          key={item.id}
-          item={item}
-          viewer={page === 'Просмотр'}
-          dark={dark}
-          create={start}
-          history={() => {
-            setQuery('');
-            dialog.current?.showModal();
-          }}
-          persist={(session) =>
-            setLibrary((prev) => ({
-              ...prev,
-              items: prev.items.map((it) => (it.id === item.id ? { ...it, session } : it)),
-            }))
-          }
-        />
-      </div>
+      {bundle.length > 0 && (
+        <div className="work-pane" hidden={!reviewing}>
+          <Suspense fallback={<div className="loading">Открываем файл…</div>}>
+            <Artifacts items={bundle} dark={dark} />
+          </Suspense>
+        </div>
+      )}
+      {visited && (
+        <div
+          className="work-pane"
+          hidden={reviewing || page === 'Главная' || (page === 'Создание' && creating)}
+        >
+          <Desk
+            key={item.id}
+            item={item}
+            viewer={page === 'Просмотр'}
+            dark={dark}
+            create={start}
+            history={() => {
+              setQuery('');
+              dialog.current?.showModal();
+            }}
+            persist={(session) =>
+              setLibrary((prev) => ({
+                ...prev,
+                items: prev.items.map((it) => (it.id === item.id ? { ...it, session } : it)),
+              }))
+            }
+          />
+        </div>
+      )}
       {warning && (
         <div role="alert" className="storage-warning">
           <span>{warning}</span>
