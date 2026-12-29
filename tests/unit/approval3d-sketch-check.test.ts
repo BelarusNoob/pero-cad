@@ -7,6 +7,8 @@ import { type Scene, WebError } from '../../apps/api/src/web/types.js';
 import { describe, expect, it, vi } from 'vitest';
 import { checkApproval } from '../../apps/api/src/web/approval3d-ai.js';
 import { exportApprovalSketch } from '../../apps/api/src/web/approval3d-sketch.js';
+import { sketchGeometry } from '../../apps/api/src/web/approval3d-sketch-geometry.js';
+import { verifySketch } from '../../apps/api/src/web/approval3d-sketch-verify.js';
 
 function revision() {
   const spec = { name: 'Пробный шкаф', size: [520, 720, 420],
@@ -94,6 +96,27 @@ const executable = process.env.BAZIS_B3D_EXPORTER ?? fileURLToPath(new URL(
 const rust = b3dExport(executable);
 
 describe.skipIf(!hasB3dExporter)('Обратное чтение полученного эскиза B3D', () => {
+  it('принимает старый и новый эскиз для чтения, но требует от Rust исходный статический файл', async () => {
+    const input = revision();
+    const { scene } = sketchGeometry(input.scene);
+    const raw = await rust(scene);
+    const output = await exportApprovalSketch(input, async () => raw);
+    expect(Object.keys(output).sort()).toEqual(['bytes', 'incompleteSize', 'report']);
+    expect(output.bytes.equals(raw)).toBe(false);
+    expect(output.report.warnings.join(' ')).toMatch(/анимаци/iu);
+    expect(verifySketch(output.bytes, scene, input.scene)).toEqual(verifySketch(raw, scene, input.scene));
+    await expect(exportApprovalSketch(input, async () => output.bytes)).rejects.toThrow(/обратную проверку/iu);
+  });
+
+  it('выдаёт байты Rust без изменений для неподвижной модели', async () => {
+    const input = checkApproval({ name: 'Полка', size: [400, 18, 200],
+      parts: [{ id: 'shelf', name: 'Полка', size: [400, 18, 200], min: [0, 0, 0], material: 'oak' }] });
+    const raw = await rust(sketchGeometry(input.scene).scene);
+    const output = await exportApprovalSketch(input, async () => raw);
+    expect(output.bytes.equals(raw)).toBe(true);
+    expect(output.report.motions).toBe(0);
+  });
+
   it.each([0, 1, 2])('сверяет начало и конец подтверждённого габарита по оси %i', async axis => {
     const center = [60, 60, 60];
     center[axis] += .009;
@@ -107,7 +130,7 @@ describe.skipIf(!hasB3dExporter)('Обратное чтение полученн
 
   it('проверяет постоянное изображение заголовка и служебное имя документа', async () => {
     const input = revision();
-    const { bytes } = await exportApprovalSketch(input, rust);
+    const bytes = await rust(sketchGeometry(input.scene).scene);
     const png = bytes.indexOf(Buffer.from('89504e470d0a1a0a', 'hex'));
     expect(png).toBeGreaterThan(0);
     const empty = Buffer.from(bytes);
@@ -186,7 +209,7 @@ describe.skipIf(!hasB3dExporter)('Обратное чтение полученн
 
   it('обнаруживает обрыв файла и данные после сжатого документа', async () => {
     const input = revision();
-    const { bytes } = await exportApprovalSketch(input, rust);
+    const bytes = await rust(sketchGeometry(input.scene).scene);
     for (const damaged of [bytes.subarray(0, -4), Buffer.concat([bytes, Buffer.of(1)])])
       await expect(exportApprovalSketch(input, async () => damaged)).rejects.toThrow(/обратную проверку/iu);
   });
@@ -211,7 +234,7 @@ describe.skipIf(!hasB3dExporter)('Обратное чтение полученн
   it('отклоняет подмену другой редакцией и лишнюю присадку', async () => {
     const { spec, scene } = revision();
     const painted = checkApproval({ ...spec, overrides: { 'case.left': { material: 'white' } } });
-    const { bytes } = await exportApprovalSketch(painted, rust);
+    const bytes = await rust(sketchGeometry(painted.scene).scene);
     await expect(exportApprovalSketch({ spec, scene }, async () => bytes)).rejects.toThrow(/обратную проверку/iu);
     let produced = false;
     await expect(exportApprovalSketch({ spec, scene }, async model => {

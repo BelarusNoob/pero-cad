@@ -93,7 +93,7 @@ function validPanelProperties(node: NativeNode) {
 // до расчёта отрезков. Обычная и нативная карты работают без этих дополнений.
 type JointShapes = { rounded: ReadonlyMap<number, Stock>; obstacles: ReadonlySet<number> };
 
-function collect({ members, catalog, summary, tree }: ReturnType<typeof readApproval>, shapes?: JointShapes) {
+function collect({ members, catalog, summary, tree, animations }: ReturnType<typeof readApproval>, shapes?: JointShapes) {
   if (!tree.valid || summary.duplicates || summary.misplaced || summary.objects !== members.size)
     throw new Error('Неоднозначное дерево объектов B3D.');
   const warnings = new Set<string>();
@@ -117,7 +117,7 @@ function collect({ members, catalog, summary, tree }: ReturnType<typeof readAppr
     if ((type === 2001 || type === 2004) && shapes?.obstacles.has(uid)) continue;
     // Проверяем знакомую структуру объекта отдельно от определений и обработки.
     const base = { ...node, children: node.children.filter(c => c.name !== 'Holes' && !(type === 4002 && treatments.includes(c.name))) };
-    if (!supported(base, type)) warnings.add('Есть скрытые объекты или неподдержанные свойства модели.');
+    if (!supported(base, type, animations)) warnings.add('Есть скрытые объекты или неподдержанные свойства модели.');
     if (type !== 4002 && type !== 3001 && !groupTypes.has(type)) continue;
     if (!positioned(node, world) || mirrored(node)) {
       warnings.add('Часть объектов исключена из-за положения, видимости или зеркального отражения.');

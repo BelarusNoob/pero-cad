@@ -36,7 +36,7 @@ test('выдаёт сборку без сетки только после под
     const folder = join(root, 'v001')
     mkdirSync(folder)
     const spec = {name: 'Cabinet', size: [720, 812, 450], cabinets: [
-      {id: 'box', thickness: 16, sections: [{rows: [{kind: 'open'}]}]},
+      {id: 'box', thickness: 16, handle: 'none', sections: [{rows: [{kind: 'drawer', count: 2}]}]},
     ]}
     const scene = compile(spec)
     const metadata = {version: 'v001', name: scene.name, sources: [], createdAt: new Date().toISOString()}
@@ -76,6 +76,12 @@ test('выдаёт сборку без сетки только после под
     }
     write(confirmation)
     assert.deepEqual(run(build), plan)
-    assert.equal(sha(readFileSync(output)), plan.candidateSha256)
+    const result = readFileSync(output)
+    assert.equal(sha(result), plan.candidateSha256)
+    assert.equal(plan.joints.candidateSha256, plan.candidateSha256)
+    const {readApproval} = await tsImport('../../packages/web-model/src/approval-b3d-model.ts', import.meta.url)
+    const {members} = readApproval(result, 'projection')
+    const animations = [...members.values()].flatMap(({node}) => node.children.filter(child => child.name === 'Anim'))
+    assert.deepEqual(animations.map(a => a.children.find(child => child.name === 'AnimType')?.value), [2, 2])
     assert.equal(plan.releaseAllowed, false)
   })

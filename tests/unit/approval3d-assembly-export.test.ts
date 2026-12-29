@@ -5,7 +5,8 @@ import { previewApprovalAssembly, exportApprovalAssembly } from '../../apps/api/
 import { compile } from '../../scripts/approval3d/geometry.mjs';
 import { makeAssemblyFixture, assemblySample } from '../../scripts/acceptance/fixtures/approval-assembly.mjs';
 import { makeWorkshopB3dFixture } from '../../scripts/acceptance/fixtures/workshop-b3d.mjs';
-import { nativeChild } from '../../packages/web-model/src/native-artifact.js';
+import { nativeChild, nativeProperties, nativeValue } from '../../packages/web-model/src/native-artifact.js';
+import { readApproval } from '../../packages/web-model/src/approval-b3d-model.js';
 import { hasB3dExporter, exportB3dBytesForTest } from '../../packages/web-model/tests/b3d-test-helper.js';
 import type { Scene } from '../../packages/web-model/src/spec.js';
 import { exportApprovalSketch } from '../../apps/api/src/web/approval3d-sketch.js';
@@ -88,6 +89,59 @@ function withLid() {
 }
 
 describe.skipIf(!hasB3dExporter)('Проверочная сборка из редакции', () => {
+  it('привязывает выбор и сборку к выданному эскизу с ходом, сохраняя UID и оси после установки крепежа', async () => {
+    const { spec, requirements } = withLid();
+    function moving(degrees: number) {
+      const source = { ...spec, size: [960, 810, 470], parts: [{ ...spec.parts[0], size: [960, 20, 470] }],
+        cabinets: [{ ...spec.cabinets[0], size: [948, 790, 470], handle: 'bar',
+          sections: [{ rows: [{ kind: 'drawer', count: 2 }] },
+            { rows: [{ kind: 'door', hinge: 'pair', angle: degrees * Math.PI / 180 }] }] }] };
+      return { spec: source, scene: compile(source), requirements: { ...requirements, width: 960, depth: 500 } };
+    }
+    const input = moving(80);
+    let raw = '';
+    const sketch = await exportApprovalSketch(input, async scene => {
+      const bytes = await rust(scene);
+      raw = hash(bytes);
+      return bytes;
+    });
+    const sketchSha256 = hash(sketch.bytes);
+    assert.notEqual(sketchSha256, raw);
+    assert.equal(sketch.report.sha256, sketchSha256);
+    const query = { ...initial, sketchSha256, sample: assemblySample, offsets: { startMm: 84 },
+      targets: [{ cabinetId: 'cab', faceId: 'cab.left', edgeId: 'cab.top' }] };
+    await assert.rejects(previewApprovalAssembly(input, reference, { ...query, sketchSha256: raw }, rust),
+      { statusCode: 422, message: /отпечаток/iu });
+    const plan = await previewApprovalAssembly(input, reference, query, rust);
+    assert.equal(plan.status, 'review', plan.issues.join(' '));
+    const copy = await exportApprovalAssembly(input, reference, {
+      ...query, confirmed: true, materialConfirmed: true, planSha256: plan.planSha256,
+    }, rust);
+    assert.equal(hash(copy.bytes), plan.candidateSha256);
+    assert.equal(plan.joints?.candidateSha256, plan.candidateSha256);
+    assert.equal(copy.report.sketchSha256, sketchSha256);
+    assert.equal(copy.report.planSha256, plan.planSha256);
+    function tracks(bytes: Buffer) {
+      return [...readApproval(bytes, 'projection').members].flatMap(([uid, { node }]) => {
+        const anim = nativeChild(node, 'Anim');
+        return anim ? [{ uid, id: nativeProperties(node).get('PERO_GROUP_ID'), anim }] : [];
+      });
+    }
+    const moves = tracks(copy.bytes);
+    assert.deepEqual(moves, tracks(sketch.bytes));
+    assert.deepEqual(moves.map(m => nativeValue(m.anim, 'AnimType')).sort(), [1, 1, 2, 2]);
+    const changed = moving(70);
+    const next = { ...query, sketchSha256: hash((await exportApprovalSketch(changed, rust)).bytes) };
+    const other = await previewApprovalAssembly(changed, reference, next, rust);
+    assert.equal(other.status, 'review');
+    assert.notEqual(other.sketchSha256, plan.sketchSha256);
+    assert.notEqual(other.candidateSha256, plan.candidateSha256);
+    assert.notEqual(other.planSha256, plan.planSha256);
+    await assert.rejects(exportApprovalAssembly(changed, reference, {
+      ...next, confirmed: true, materialConfirmed: true, planSha256: plan.planSha256,
+    }, rust), { statusCode: 422, message: /план/iu });
+  });
+
   it('проверяет неполный габарит и допускает ручку, заполняющую подтверждённую глубину', async () => {
     const { spec, requirements } = withLid();
     for (const [width, depth] of [[680, 470], [680, 500], [700, 470]]) {

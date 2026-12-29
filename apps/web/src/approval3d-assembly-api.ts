@@ -59,7 +59,7 @@ export type AssemblyReport = Safety & {
   };
 };
 type Revision = Pick<PhotoModel['revision'],
-  'id' | 'number' | 'scene' | 'actual' | 'requirements' | 'carcass' | 'deskSupport' | 'deskSupportBlocked'>;
+  'id' | 'number' | 'scene' | 'actual' | 'freeMotionCount' | 'requirements' | 'carcass' | 'deskSupport' | 'deskSupportBlocked'>;
 export type AssemblyContext = { projectId: string; revision: Revision; decision: Decision };
 export type AssemblySource = { file: File; hash: string };
 export type AssemblySelection = {

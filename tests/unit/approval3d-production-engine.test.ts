@@ -9,6 +9,7 @@ import { assemblySample, makeAssemblyFixture } from '../../scripts/acceptance/fi
 import { envelopeSample, makeEnvelopeFixture, manualEnvelope } from '../../packages/web-model/tests/approval-b3d-assembly-envelope-fixture.js';
 import { b3dExport } from '../../apps/api/src/web/export.js';
 import { readJointModel } from '../../packages/web-model/src/approval-b3d-joint-model.js';
+import { nativeChild, nativeValue } from '../../packages/web-model/src/native-artifact.js';
 import { actualMeasurements } from '../../apps/api/src/web/approval3d-requirements.js';
 import { isProductionConfirmation, isProductionReport, prepareProduction, type ProductionContext, type ProductionReport } from '../../apps/api/src/web/approval3d-production.js';
 import type { ProductionKit } from '../../apps/api/src/web/approval3d-production-catalog.js';
@@ -213,6 +214,12 @@ native('выдаёт повторно проверенные определен�
     assert.equal(model.links.size, report.counts.mounts);
     assert.equal(model.projection.axes.length, report.counts.holes);
     assert.equal(model.meshes.size, thickness === 16 ? 1 : 0);
+    const animations = [...model.members.values()].flatMap(({ node }) => {
+      const animation = nativeChild(node, 'Anim');
+      return animation ? [nativeValue(animation, 'AnimType')] : [];
+    });
+    assert.deepEqual(animations.sort(), thickness === 16 ? [] : [1, 1, 2, 2, 2, 2, 2, 2, 2]);
+    assert.doesNotMatch(report.outstanding.join(' '), /нет .*анимации/iu);
   }
 });
 

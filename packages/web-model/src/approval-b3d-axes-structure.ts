@@ -70,7 +70,8 @@ const panel = section({
 const objects = new Map<number, Rule>([
   [4002, panel], [3001, fitting], [2004, body], [999, body], [10000, mesh], [2001, sweep],
 ]);
-export function validNativeMember(node: NativeNode, type: number) {
+export function validNativeMember(node: NativeNode, type: number, animations?: ReadonlySet<NativeNode>) {
+  if (type === 1005 && nativeChild(node, 'Anim')) return supported(node, type, animations);
   if (groupTypes.has(type)) return group(node);
   return objects.get(type)?.(node) ?? supported(node, type);
 }

@@ -13,7 +13,7 @@ import { parseEngineering, prepareDecision, type EngineeringDecision } from './a
 import type { ProductionKitProvider } from './approval3d-production-catalog.js';
 import { assemblyIssue, describeSample, outstanding } from './approval3d-production-report.js';
 import { assertRequirements, parseRequirements } from './approval3d-requirements.js';
-import { exportApprovalSketch } from './approval3d-sketch.js';
+import { prepareApprovalSketch } from './approval3d-sketch.js';
 import { checkDeskSupport } from './approval3d-support-model.js';
 import { WebError, type WebRuntime } from './types.js';
 
@@ -138,7 +138,7 @@ export async function prepareProduction(input: ProductionContext, provider: Prod
         : { localRevisionSha256: canonicalHash(context) }),
     };
     failure = 'Эскиз B3D не прошёл проверку. Сверьте габариты с ручками, состав деталей и открывание.';
-    const sketch = await exportApprovalSketch(source, exportB3d);
+    const { sketch, staticBytes } = await prepareApprovalSketch(source, exportB3d);
     if (sketch.report.parts !== report.parts || sketch.report.motions !== revision.scene.motions.length ||
         sketch.report.carcass?.thicknessMm !== thicknessMm ||
         axes.some(key => Math.abs(report.dimensions[key] - sketch.report.dimensions[key]) > 1e-8)) return blocked(failure);
@@ -153,8 +153,8 @@ export async function prepareProduction(input: ProductionContext, provider: Prod
     const query = { version: 1, referenceSha256, sketchSha256: sketch.report.sha256, sample, offsets, targets,
       ...(envelope && { envelope }), ...(decision && { revisionId, decisionId: decision.id }) };
 
-    // Все проходы перечитывают и проверяют одни и те же байты этого запроса.
-    const sameSketch = async () => Buffer.from(sketch.bytes);
+    // Каждый проход снова проверяет исходный файл Rust и сверяет хеш эскиза после записи движений.
+    const sameSketch = async () => Buffer.from(staticBytes);
     failure = 'Сверьте образец крепежа, свободное место под головку и положение точек на каждом стыке.';
     const preview = await previewApprovalAssembly(source, reference, query, sameSketch);
     const description = describeSample(kit, preview);

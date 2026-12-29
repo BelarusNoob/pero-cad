@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { describe, it } from 'vitest';
 import { planAssembly } from '../../apps/api/src/web/approval3d-assembly-plan.js';
 import { verifyAssemblyGeometry } from '../../apps/api/src/web/approval3d-assembly-verify.js';
-import { exportApprovalSketch } from '../../apps/api/src/web/approval3d-sketch.js';
+import { prepareApprovalSketch } from '../../apps/api/src/web/approval3d-sketch.js';
+import { attachApprovalMotions } from '../../packages/web-model/src/approval-b3d-motion.js';
 import { writeJointAssembly } from '../../packages/web-model/src/approval-b3d-assembly.js';
 import { projectEnvelopeGeometry } from '../../packages/web-model/src/approval-b3d-joint-envelope.js';
 import { readJointModel } from '../../packages/web-model/src/approval-b3d-joint-model.js';
@@ -26,7 +27,7 @@ async function build({ mesh = false, distances = [70], sides = ['left'], motion,
       ...(motion ? [{ id: 'trim', name: 'Trim', material: 'steel', size: [1, 4, 1], min: [2.3, 6, 62.4], motion: 'm' }] : [])],
     ...(motion && { motions: [{ id: 'm', name: 'Motion', ...motion }] }) };
   const scene = compile(spec);
-  const sketch = await exportApprovalSketch({ spec, scene, requirements }, rust);
+  const { sketch, staticBytes } = await prepareApprovalSketch({ spec, scene, requirements }, rust);
   const reference = mesh ? makeAssemblyFixture({ thickness: 16 }) : makeEnvelopeFixture();
   const sample = mesh ? assemblySample : envelopeSample;
   const selection = { sample, envelope };
@@ -36,7 +37,8 @@ async function build({ mesh = false, distances = [70], sides = ['left'], motion,
     targets: sides.map(side => ({ cabinetId: 'cab', faceId: 'cab.' + side, edgeId: 'cab.base' })) };
   const { mounts, placements, issues } = planAssembly(sketch, reference, query);
   assert.deepEqual(issues, []);
-  const candidate = writeJointAssembly(sketch.bytes, reference, mounts, mesh ? undefined : selection);
+  const assembled = writeJointAssembly(staticBytes, reference, mounts, mesh ? undefined : selection);
+  const candidate = motion ? attachApprovalMotions(assembled, scene, 'assembly') : assembled;
   const manual = { reference, selection, placements };
   const check = (args?: Parameters<typeof verifyAssemblyGeometry>[5]) =>
     verifyAssemblyGeometry(candidate, scene, sketch, requirements, undefined, args);

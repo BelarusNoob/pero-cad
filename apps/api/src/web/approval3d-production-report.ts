@@ -13,9 +13,9 @@ export function outstanding({ dimensionsProposed, drawers, doors, unclassified }
     const forms = new Intl.PluralRules('ru').select(drawers);
     const pairs = forms === 'one' ? 'пару' : forms === 'few' ? 'пары' : 'пар';
     notes.push('Ящиков ' + drawers + '. Требуется проверить ' + drawers + ' ' + pairs +
-      ' направляющих, зазоры, ход и присадку. В сборке нет направляющих и анимации выдвижения в БАЗИСе.');
+      ' направляющих, зазоры, ход и присадку. Направляющие в сборку не входят.');
   }
-  if (doors) notes.push('Распашных створок ' + doors + '. Подберите петли, проверьте их количество, открывание и присадку.');
+  if (doors) notes.push('Распашных створок ' + doors + '. Петли в сборку не входят. Подберите их и проверьте количество, открывание и присадку.');
   if (unclassified)
     notes.push('Назначение отдельных движений не подтверждено. Уточните механизм, ход и крепление подвижных деталей.');
   return notes;

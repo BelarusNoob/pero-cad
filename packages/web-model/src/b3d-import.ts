@@ -1,4 +1,5 @@
 import { createFastenerCatalog, readFastenerCatalogReference, type B3dCatalogEntry } from './b3d-fastener-catalog.js';
+import { ApprovalImportTags, approvalSlide, readApprovalAnimations } from './b3d-approval-import.js';
 import { readB3dBendSurface } from './b3d-bend-surface.js';
 import { readB3dCamera } from './b3d-camera.js';
 import { readB3dComplexExtrusion } from './b3d-extrusion-reference.js';
@@ -450,11 +451,16 @@ function validateModernBody(node: NativeNode, type: 2001 | 2004) {
   }
 }
 
-function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureList?: NativeNode) {
+function collectObjects(model: NativeNode, profile: B3dImportProfile, tags: ApprovalImportTags, furnitureList?: NativeNode) {
   const objects: NativeObject[] = [], idCounts = new Map<number, number>();
   const dimensions: (Pick<NativeObject, 'id' | 'path'> & { geometry: DimensionGeometry })[] = [];
   const rootFrame: Frame = { origin: [0, 0, 0], rotation: identity };
   const modern = profile !== '10.13';
+  const approval = modern ? undefined : readApprovalAnimations(model, tags);
+  if (!modern && tags.animations && !approval && nativeProperties(model.children[0]).get('PERO_MODULE_ID') === 'sketch')
+    badNative('движение эскиза требует проверенной группы 1005.');
+  if (approval && (tags.models !== 1 || tags.animations !== approval.size))
+    badNative('лишняя модель или движение вне группы эскиза.');
   const objectLimit = modern ? 5000 : 3000;
   let visited = 0, unresolvedB3dFasteners = 0;
   let catalogId: number | undefined;
@@ -486,8 +492,10 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
       }
       const body = modern && (sourceType === 2001 || sourceType === 2004);
       if (body) validateModernBody(node, sourceType);
+      // Нормализуем лишь тип контейнера просмотра. Декодер движения читает исходный Type.
+      const legacyType = approval && sourceType === 1005 ? 4001 : sourceType;
       const type = modern && !catalogReference && !body && !referenceContour && sourceType !== 9000 && sourceType !== 10000
-        ? previewObjectType(node, sourceType, parentType, profile) : sourceType;
+        ? previewObjectType(node, sourceType, parentType, profile) : legacyType;
       if (type === undefined && modern) continue;
       if (!(type === 3001 || type === 4001 || type === 4002 || type === 2001 || type === 2004 ||
         type === 9000 || type === 10000 || (referenceContour && (type === 2002 || type === 8100)))) return badObjectType(type);
@@ -522,7 +530,7 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
   const objectId = ({ id, path }: Pick<NativeObject, 'id' | 'path'>) =>
     id !== undefined && idCounts.get(id) === 1 ? 'b3d-' + id : 'b3d-path-' + path;
   const authoredDimensions: AuthoredDimension[] = dimensions.map(dimension => ({ id: objectId(dimension), ...dimension.geometry }));
-  return { objects, objectId, authoredDimensions, unresolvedB3dFasteners };
+  return { objects, objectId, authoredDimensions, unresolvedB3dFasteners, approval };
 }
 
 /** Собирает сцену просмотра из нативных деталей подтверждённых профилей B3D. */
@@ -532,16 +540,19 @@ export function importB3d(bytes: Buffer, name: string): Scene {
 
 export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene: Scene; nativeMeshes: B3dViewMesh[] } {
   if (bytes.length > 250 * 1024 * 1024) badNative('файл превышает допустимый размер 250 МиБ.');
-  return assembleB3dImport(readNativePreviewModel(bytes), name);
+  const tags = new ApprovalImportTags();
+  return assembleB3dImport(readNativePreviewModel(bytes, tags), name, tags);
 }
 
 export async function importB3dFileWithNativeMeshes(path: string, scratchFile: string, name: string) {
-  return assembleB3dImport(await readNativePreviewFile(path, scratchFile), name);
+  const tags = new ApprovalImportTags();
+  return assembleB3dImport(await readNativePreviewFile(path, scratchFile, tags), name, tags);
 }
 
-function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType<typeof readNativePreviewModel>, name: string):
+function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType<typeof readNativePreviewModel>, name: string,
+  tags: ApprovalImportTags):
   { scene: Scene; nativeMeshes: B3dViewMesh[] } {
-  const { objects, objectId, authoredDimensions, unresolvedB3dFasteners } = collectObjects(model, profile, furnitureList);
+  const { objects, objectId, authoredDimensions, unresolvedB3dFasteners, approval } = collectObjects(model, profile, tags, furnitureList);
   const title = label(name, 'Импортированная модель');
   const materials = new Map<string, Material>();
   const checkedTextures = new Map<string, boolean>();
@@ -732,8 +743,11 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
     ...(unresolvedB3dSweepBodies && { unresolvedB3dSweepBodies }),
     ...(unresolvedB3dFasteners && { unresolvedB3dFasteners }) };
   const motionSources = objects.map(object => ({ id: objectId(object), parentId: object.parent && objectId(object.parent),
+    approvalDelta: approval && approvalSlide(object.node, approval),
     properties: object.properties, node: object.node, frame: object.frame }));
-  const nativeMotions = profile === '23.15' ? readNativeB3dMotions(scene, motionSources) : [];
+  const nativeMotions = profile === '23.15' || approval ? readNativeB3dMotions(scene, motionSources) : [];
+  if (approval && nativeMotions.length !== approval.size)
+    badNative('не все движения эскиза укладываются в ограничения импорта.');
   const moving = new Set(nativeMotions.flatMap(motion => motion.tracks.flatMap(track => track.partIds)));
   const estimates = inferB3dDrawerMotions(scene, motionSources)
     .filter(motion => !motion.tracks.some(track => track.partIds.some(id => moving.has(id))))
