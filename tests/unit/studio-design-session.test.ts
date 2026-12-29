@@ -3,7 +3,7 @@ import { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-s
 import type { Context, AssistantMessage, Model, Api } from '@earendil-works/pi-ai';
 import { DesignSession } from '../../studio/agent/session.js';
 import { JournalConflict, type Entry, type SessionKey } from '../../studio/agent/journal.js';
-import type { Workspace } from '../../studio/agent/workspace.js';
+import type { Snapshot, Workspace } from '../../studio/agent/workspace.js';
 import type { SessionArchive } from '../../studio/agent/archive.js';
 
 const model:Model<Api> = {id:'test',provider:'private',api:'openai-responses',baseUrl:'https://example.test',
@@ -13,6 +13,7 @@ const scope={workspaceId:'a',itemId:'lamp'};
 const command=(id:string,text:string,mode:'now'|'queue'='now')=>({id,input:{text},userId:'owner',profile:'writer',mode});
 const question={name:'ask_user',arguments:{questions:[{question:'Высота?',options:['720','750']}]}};
 const create={name:'build_model',arguments:{source:'пример'}};
+const built=(id:string)=>({name:'build_model',arguments:{source:id}});
 type Action = string | typeof question | typeof create;
 
 function setup(actions:Action[]){
@@ -56,10 +57,20 @@ function setup(actions:Action[]){
     });
     return stream;
   };
-  const build=vi.fn(async()=>{throw new Error('Не выполнять устаревшее построение');});
+  const build=vi.fn((source:string,previous?:Snapshot)=>({
+    id:source,parentId:previous?.id??null,program:{source,params:{}},
+  } as Snapshot));
   const provider=vi.fn(()=>({model,streamFn}));
   const session=(key:SessionKey=scope)=>new DesignSession(key,{archive,journal,provider,
-    workspace:()=>({build,inspect:()=>({})} as unknown as Workspace)});
+    workspace:(previous?:Snapshot)=>{
+      let current=previous;
+      return {
+        get current(){return current;},
+        build:async({source}:{source:string})=>current=build(source,current),
+        inspect:()=>({id:current?.id}),
+      } as unknown as Workspace;
+    },
+  });
   return {session,entries,data,contexts,build,provider,intercept(fn:()=>Promise<void>){beforeReply=fn;}};
 }
 
@@ -178,4 +189,111 @@ it('восстанавливает из событий пометки, отве�
   await expect(afterReload.image('photo',2)).rejects.toThrow();
   await expect(session({...scope,workspaceId:'b'}).image('photo',0)).rejects.toThrow();
   await expect(session({...scope,itemId:'other'}).image('photo',0)).rejects.toThrow();
+});
+
+it('ответвляет от первого завершения без более поздних вопросов и сохраняет исходную ветку',async()=>{
+  const {session,entries,contexts,build}=setup([
+    built('a'),'Собрал полку',question,'Ответ принят',built('b'),'Второй вариант',
+    built('c'),'Третий вариант',
+  ]);
+  const owner=session();
+  await owner.send(command('1','Собери полку'));
+  await owner.work();
+  const origin=await owner.restore();
+  await owner.send(command('2','Уточни высоту'));
+  await owner.work();
+  await owner.send(command('3','750 мм'));
+  await owner.work();
+  expect((await owner.restore()).history.length).toBeGreaterThan(origin.history.length);
+  await owner.send(command('4','Добавь перегородку'));
+  await owner.work();
+  const branch={...command('5','Покрась в синий'),baseRevisionId:'a'};
+  await Promise.all([session().send(branch),owner.send(branch)]);
+  await session().work();
+  expect(build.mock.calls.map(([id,prev])=>[id,prev?.id])).toEqual([['a',undefined],['b','a'],['c','a']]);
+  expect(contexts.at(-2)?.messages.filter(m=>m.role==='user').map(m=>m.content))
+    .toEqual(['Собери полку','Покрась в синий']);
+  const reopened=session();
+  expect(await reopened.restore('a')).toEqual(origin);
+  expect((await reopened.restore('b')).snapshot).toMatchObject({id:'b',parentId:'a'});
+  expect((await reopened.restore()).snapshot).toMatchObject({id:'c',parentId:'a'});
+  const ends=entries.filter(e=>e.event.kind==='end');
+  expect(await reopened.revisions()).toEqual([0,3,4].map((at,i)=>({
+    id:['a','b','c'][i],parentId:i?'a':null,jobId:ends[at].event.jobId,seq:ends[at].seq,
+  })));
+  await expect(owner.send({...branch,baseRevisionId:'b'})).rejects.toThrow();
+  await expect(owner.send(command('5','Покрась в синий'))).rejects.toThrow();
+  await owner.send(branch);
+  await owner.work();
+  expect(build).toHaveBeenCalledTimes(3);
+});
+
+it('не отправляет команды другой редакции в уже запущенное построение',async()=>{
+  const {session,intercept,contexts,build}=setup([built('a'),'Первая',built('b'),'Вторая',built('c'),'Третья']);
+  const owner=session();
+  await owner.send(command('1','Стол'));
+  await owner.work();
+  intercept(async()=>{
+    if(contexts.length===3)await session().send({...command('3','Низ чёрный'),baseRevisionId:'a'});
+  });
+  await owner.send(command('2','Верх белый'));
+  await owner.work();
+  expect(build.mock.calls.map(([id,prev])=>[id,prev?.id])).toEqual([['a',undefined],['b','a'],['c','a']]);
+  expect(JSON.stringify(contexts[3])).not.toContain('Низ чёрный');
+  expect(JSON.stringify(contexts[4])).not.toContain('Верх белый');
+});
+
+it('отделяет промежуточный снимок от открываемого родителя и поддерживает старые записи',async()=>{
+  const {session,entries}=setup([built('tmp1'),built('a'),'Первая',built('tmp2'),built('b'),'Вторая']);
+  const owner=session();
+  for(const id of ['1','2']){
+    await owner.send(command(id,'Сделай вариант '+id));
+    await owner.work();
+  }
+  const ends=entries.filter(e=>e.event.kind==='end');
+  expect(ends.map(e=>e.event.parentId)).toEqual([null,'a']);
+  expect((await owner.restore('a')).snapshot?.parentId).toBe('tmp1');
+  expect((await owner.restore('b')).snapshot?.parentId).toBe('tmp2');
+  const expected=ends.map((e,i)=>({id:i?'b':'a',parentId:i?'a':null,jobId:e.event.jobId,seq:e.seq}));
+  expect(await owner.revisions()).toEqual(expected);
+  for(const e of ends)delete e.event.parentId;
+  expect(await session().revisions()).toEqual(expected);
+  await expect(owner.restore('tmp1')).rejects.toThrow();
+  await expect(owner.send({...command('3','Измени'),baseRevisionId:'tmp2'})).rejects.toThrow();
+});
+
+it('проверяет доступ к редакции по изделию и рабочей области до постановки в очередь',async()=>{
+  const {session,entries,contexts}=setup([built('a'),'Готово']);
+  await session().send(command('1','Полка'));
+  await session().work();
+  const length=entries.length;
+  for(const key of [{...scope,itemId:'другое'},{...scope,workspaceId:'другое'}]){
+    const other=session(key);
+    expect(await other.revisions()).toEqual([]);
+    await expect(other.restore('a')).rejects.toThrow();
+    await expect(other.send({...command('2','Поменяй цвет'),baseRevisionId:'a'})).rejects.toThrow();
+  }
+  await expect(session().send({...command('3','Измени'),baseRevisionId:''})).rejects.toThrow();
+  await expect(session().send({...command('3','Измени'),baseRevisionId:'unknown'})).rejects.toThrow();
+  expect(entries).toHaveLength(length);
+  expect(contexts).toHaveLength(2);
+});
+
+it('явный возврат не включает пожелания из сорванного хода другой ветки',async()=>{
+  const {session,contexts,entries,intercept}=setup([built('a'),'Первая','Отменённая','Новая']);
+  const owner=session();
+  await owner.send(command('1','Полка'));
+  await owner.work();
+  intercept(async()=>{
+    if(contexts.length!==3)return;
+    const run=[...entries].reverse().find(e=>e.event.kind==='start')!;
+    await owner.send(command('3','Ножки из латуни'));
+    await session().interruptLostWorker(String(run.event.jobId));
+  });
+  await owner.send(command('2','Сделай выше'));
+  await owner.work();
+  await owner.send({...command('4','Окрась дно'),baseRevisionId:'a'});
+  await owner.work();
+  expect(contexts[3]?.messages.filter(m=>m.role==='user').map(m=>m.content))
+    .toEqual(['Полка','Окрась дно']);
 });

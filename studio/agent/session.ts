@@ -9,12 +9,13 @@ import type { Library } from '../library/tools.js';
 import type { Reference } from '../library/references.js';
 import type { createProvider } from '../provider/agent.js';
 
-type Command = {id:string; input:Input; mode:'now'|'queue'; userId:string; profile:string};
+type Command = {id:string; input:Input; mode:'now'|'queue'; userId:string; profile:string; baseRevisionId?:string};
+type Revision = {id:string; parentId:string|null; jobId:string; seq:number};
 type Posted = Omit<Command,'input'> & {kind:'input'; digest:string; ref:string; join:string|null;
   input:Omit<Input,'images'> & {images?:{index:number;mimeType:string}[]}};
 type Run = {kind:'start';jobId:string;id:string};
 type End = {kind:'end';jobId:string;status:'cancelled'|'unknown'|'completed'|'questions'|'failed';
-  answer?:string; revisionId?:string; ref?:string; questions?:Questions};
+  answer?:string; revisionId?:string; parentId?:string|null; ref?:string; questions?:Questions};
 type Checkpoint = {kind:'checkpoint';jobId:string;ref:string;revisionId:string};
 type Event = Posted | Run | End | Checkpoint | {kind:'stop';jobId:string} | {kind:'progress';jobId:string;activity:Progress};
 type Job = SessionKey & {jobId:string;userId:string;profile:string;operation:'create'|'edit'};
@@ -36,6 +37,8 @@ function state(entries:Entry[]) {
   const inputs=new Map<string,Posted>();
   const queue=new Map<string,Posted>();
   const unapplied:Posted[]=[];
+  const revisions=new Map<string,Revision & {ref:string}>();
+  let head:string|null=null;
   for (const row of entries) {
     const event=row.event as Event;
     switch(event.kind) {
@@ -48,22 +51,38 @@ function state(entries:Entry[]) {
       case 'checkpoint': draft=event; break;
       case 'end':
         if(event.ref){
+          const id=event.revisionId;
+          // У старых записей родитель не записан, поэтому восстанавливаем путь по порядку завершений.
+          // Повторные ответы и вопросы об одной и той же сборке не сдвигают точку ответвления.
+          if(id && event.status==='completed' && !revisions.has(id)){
+            const parentId=event.parentId===undefined ? head : event.parentId;
+            revisions.set(id,{id,parentId,jobId:event.jobId,seq:row.seq,ref:event.ref});
+          }
+          if(id && revisions.has(id))head=id;
+          else if(event.parentId!==undefined)head=event.parentId;
           latest=event;
           if(event.revisionId===draft?.revisionId)draft=undefined;
           unapplied.length=0;
         }else if(active?.jobId===event.jobId && event.status!=='cancelled'){
           // Предъявляем эти требования лишь со следующим заданием. Новый платный ход не создаём.
+          if(inputs.get(active.id)?.baseRevisionId!==undefined)unapplied.length=0;
           unapplied.push(...Array.from(inputs.values()).filter(m=>m.id===active?.id || m.join===event.jobId));
         }
         if(event.jobId===active?.jobId)active=undefined;
         break;
     }
   }
-  return {seq:entries.at(-1)?.seq??0,inputs,queue,active,latest,stop,unapplied,draft};
+  return {seq:entries.at(-1)?.seq??0,inputs,queue,active,latest,stop,unapplied,draft,revisions,head};
 }
 
 type State=ReturnType<typeof state>;
 type Write={key:string; event:Event};
+
+function revision(s:State,id:string) {
+  const found=s.revisions.get(id);
+  if(!found)throw new Error('В этом изделии нет такой завершённой редакции.');
+  return found;
+}
 
 // Работник выбирает профиль по разрешённому идентификатору, хранилище артефактов закрыто от браузера.
 export class DesignSession {
@@ -87,11 +106,17 @@ export class DesignSession {
   }
 
   async send(command:Command) {
-    const {id,input,mode,userId,profile}=structuredClone(command);
+    const {id,input,mode,userId,profile,baseRevisionId}=structuredClone(command);
     if(!id.trim() || id.length>200 || !userId.trim() || !profile.trim() || !['now','queue'].includes(mode))
       throw new Error('Проверьте реквизиты сообщения.');
     const msg=userMessage(input,Date.now());
-    const digest=createHash('sha256').update(JSON.stringify([userId,profile,mode,msg.content])).digest('hex');
+    // Сохраняем прежний отпечаток команды без указания исходной редакции.
+    const identity=[userId,profile,mode,msg.content];
+    if(baseRevisionId!==undefined){
+      revision(await this.current(),baseRevisionId);
+      identity.push(baseRevisionId);
+    }
+    const digest=createHash('sha256').update(JSON.stringify(identity)).digest('hex');
     const {images,...rest}=input;
     const visible={...rest,images:images?.map(({mimeType},index)=>({index,mimeType}))};
     // Время доставки содержится в журнале. Повтор создаёт тот же адрес вложения.
@@ -103,9 +128,9 @@ export class DesignSession {
         return;
       }
       const first=s.active && s.inputs.get(s.active.id);
-      const join=mode==='now' && !s.stop && first?.profile===profile && first.userId===userId
+      const join=baseRevisionId===undefined && mode==='now' && !s.stop && first?.profile===profile && first.userId===userId
         ? s.active?.jobId??null : null;
-      return {key:'input/'+id,event:{kind:'input',id,profile,mode,userId,join,ref,digest,input:visible}};
+      return {key:'input/'+id,event:{kind:'input',id,profile,mode,userId,join,ref,digest,input:visible,baseRevisionId}};
     });
   }
 
@@ -134,9 +159,22 @@ export class DesignSession {
     if(draft)return (await this.services.archive.load(this.scope,draft.ref)).snapshot;
   }
 
-  async restore() {
-    const {latest}=await this.current();
-    return latest?.ref ? this.services.archive.load(this.scope,latest.ref) : {history:[],snapshot:undefined};
+  async revisions():Promise<Revision[]> {
+    const {revisions}=await this.current();
+    return Array.from(revisions.values(),({ref,...record})=>record);
+  }
+
+  private async restoreFrom(s:State,revisionId?:string) {
+    const ref=revisionId===undefined ? s.latest?.ref : revision(s,revisionId).ref;
+    if(!ref)return {history:[],snapshot:undefined};
+    const data=await this.services.archive.load(this.scope,ref);
+    if(revisionId!==undefined && data.snapshot?.id!==revisionId)
+      throw new Error('Архив не соответствует выбранной редакции.');
+    return data;
+  }
+
+  async restore(revisionId?:string) {
+    return this.restoreFrom(await this.current(),revisionId);
   }
 
   async stop() {
@@ -183,7 +221,9 @@ export class DesignSession {
     const start=await this.current();
     if(start.active?.jobId!==jobId)return;
     const first=start.inputs.get(id)!;
-    const prior=await this.restore();
+    const unapplied=first.baseRevisionId===undefined ? start.unapplied : [];
+    const base=first.baseRevisionId??unapplied[0]?.baseRevisionId;
+    const prior=await this.restoreFrom(start,base);
     const workspace=this.services.workspace(prior.snapshot);
     const provider=this.services.provider({...this.scope,userId:first.userId,profile:first.profile,jobId,
       operation:prior.snapshot?'edit':'create'});
@@ -196,7 +236,7 @@ export class DesignSession {
       }
     }
     prior.history.forEach(remember);
-    const incoming=await Promise.all([...start.unapplied,first].map(m=>this.readInput(m)));
+    const incoming=await Promise.all([...unapplied,first].map(m=>this.readInput(m)));
     incoming.forEach(remember);
     const taken=new Set<string>();
     const pending=(s:State)=>Array.from(s.inputs.values()).filter(m=>m.join===jobId && !taken.has(m.id));
@@ -296,7 +336,13 @@ export class DesignSession {
           done.status=waiting?'questions':'completed';
           done.questions=waiting;
           if(last?.role==='assistant')done.answer=last.content.filter(c=>c.type==='text').map(c=>c.text).join('');
-          done.revisionId=snapshot?.id;
+          if(snapshot){
+            done.revisionId=snapshot.id;
+            // Внутри одного хода за снимком может идти ещё один черновик. У открываемой
+            // редакции родитель — исходная видимая версия хода. Цепочка снимков остаётся в архиве.
+            const known=start.revisions.get(snapshot.id);
+            done.parentId=known ? known.parentId : base??start.head;
+          }
         }
         try {await this.append(current,{key:'end/'+jobId,event:done});return;}
         catch(error){if(!(error instanceof JournalConflict))throw error;}
