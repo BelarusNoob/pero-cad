@@ -10,6 +10,7 @@ export const partNames: Record<string, string> = {
   top: 'Крышка',
   left: 'Левая боковина',
   right: 'Правая боковина',
+  divider: 'Центральная перегородка',
   base: 'Дно',
   back: 'Задняя стенка',
   legs: 'Опоры',

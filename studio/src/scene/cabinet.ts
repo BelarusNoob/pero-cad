@@ -130,6 +130,12 @@ function surface(name: Surface, geometry: BufferGeometry) {
   return mesh;
 }
 
+export function selectablePart(hit: Object3D) {
+  const id = hit.parent?.name;
+  if (hit.name === 'interior' || (hit.name === 'metal' && id !== 'legs')) return null;
+  return id ?? null;
+}
+
 export function createCabinet() {
   const model = new Group();
   function part(id: string, ...meshes: Mesh[]) {
@@ -140,8 +146,8 @@ export function createCabinet() {
     return group;
   }
   part('top', surface('panel', board([1400, 24, 426], [0, 788, -12], 4)));
-  part('base', surface('panel', board([1384, 24, 416], [0, 180, -13], 3, 0.82)),
-    surface('interior', board([20, 584, 377], [0, 484, -19.5], 1, 0.14)));
+  part('base', surface('panel', board([1384, 24, 416], [0, 180, -13], 3, 0.82)));
+  part('divider', surface('panel', board([20, 584, 377], [0, 484, -19.5], 1, 0.14)));
   const back = board([1334, 584, 12], [0, 484, -215]);
   const { color, normal } = back.attributes;
   for (let i = 0; i < color.count; i++) {

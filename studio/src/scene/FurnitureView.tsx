@@ -5,7 +5,7 @@ import {
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { CameraAction, ViewProps } from '../types.js';
-import { createCabinet, slide, travel } from './cabinet.js';
+import { createCabinet, selectablePart, slide, travel } from './cabinet.js';
 import { dimensionLines } from './dimensions.js';
 import { decorate, grainTexture, lightStudio } from './studioLight.js';
 
@@ -134,7 +134,9 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
     const ray = new Raycaster();
     ray.setFromCamera(pointer, camera);
     const hit = ray.intersectObjects(surfaces, false)[0];
-    state.onSelect(hit?.object.parent?.name ?? null, event.shiftKey || event.ctrlKey || event.metaKey);
+    const id = hit ? selectablePart(hit.object) : null;
+    if (hit && !id) return;
+    state.onSelect(id, event.shiftKey || event.ctrlKey || event.metaKey);
   }
 
   controls.addEventListener('change', schedule);

@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
-import { Box3, DataTexture, Mesh, MeshStandardMaterial, Vector3 } from 'three';
+import { Box3, DataTexture, Mesh, MeshStandardMaterial, Raycaster, Vector3 } from 'three';
 import { test } from 'vitest';
-import { createCabinet, slide } from '../../studio/src/scene/cabinet.js';
+import { createCabinet, selectablePart, slide } from '../../studio/src/scene/cabinet.js';
 import { decorate } from '../../studio/src/scene/studioLight.js';
 import { partNames, type ViewProps } from '../../studio/src/types.js';
 
@@ -54,6 +54,43 @@ test('Ручка, короб и рифлёный фасад выдвигаютс
   assert.deepEqual(new Box3().setFromObject(neighbor, true), fixed);
   slide(drawer, 0);
   assert.deepEqual(bounds(), closed);
+});
+
+test('Открытый ящик позволяет выбрать и перекрасить перегородку отдельно от дна', () => {
+  const model = createCabinet();
+  slide(model.getObjectByName('drawer-2')!, 1);
+  model.updateMatrixWorld();
+  const origin = new Vector3(2000, 1500, 3650);
+  const ray = new Raycaster(origin, new Vector3(10, 749, 142).sub(origin).normalize());
+  const divider = ray.intersectObject(model)[0].object;
+  assert.equal(selectablePart(divider), 'divider');
+  assert.equal(partNames.divider, 'Центральная перегородка');
+  const base = model.getObjectByName('base')!.getObjectByName('panel');
+  assert.ok(divider instanceof Mesh && base instanceof Mesh);
+  const texture = new DataTexture();
+  const state: ViewProps = {
+    finish: 'oak', accents: { divider: 'sage' },
+    grid: false, dimensions: false, dark: false, xray: false,
+    camera: { mode: 'home', seq: 0 }, opened: ['drawer-2'], selected: [], onSelect() {},
+  };
+  decorate(base, texture, state);
+  decorate(divider, texture, state);
+  assert.equal(divider.material.map, null);
+  assert.equal(base.material.map, texture);
+  decorate(divider, texture, { ...state, xray: true });
+  assert.equal(selectablePart(ray.intersectObject(model)[0].object), 'divider');
+});
+
+test('При выборе отделки ручка и короб не подменяют фасад, опоры доступны', () => {
+  const model = createCabinet();
+  slide(model.getObjectByName('drawer-2')!, 1);
+  model.updateMatrixWorld();
+  const hit = (origin: Vector3, direction = new Vector3(0, 0, -1)) =>
+    selectablePart(new Raycaster(origin, direction).intersectObject(model)[0].object);
+  assert.equal(hit(new Vector3(343.5, 677, 1000)), null);
+  assert.equal(hit(new Vector3(343.5, 1000, 320), new Vector3(0, -1, 0)), null);
+  assert.equal(hit(new Vector3(343.5, 730, 1000)), 'drawer-2');
+  assert.equal(hit(new Vector3(604, 80, 1000)), 'legs');
 });
 
 test('Рентген убирает текстуру и запечённые тени, выключение возвращает отделку каждого фасада', () => {
