@@ -199,6 +199,9 @@ rust('прикрепляет обе стороны ко всем ящикам, �
     assert.equal(hinges.length, 1);
     assert.equal(nativeProperties(hinges[0]).get('PERO_GROUP_ID'), 'motion.door');
     assert.equal(nativeValue(field(hinges[0], 'Anim'), 'Limit'), 90);
+    const shift = field(field(hinges[0], 'Anim'), 'Shift');
+    assert.equal(tree.tags.get(shift), 5);
+    assert.equal(shift.value, 0);
     assert.equal(list.filter(n => nativeValue(n, 'Type') === 8100).length, 8);
     assert.equal(field(tree.document, 'FurnList').children.length, 9);
     assert.equal(nativeFrame(byName(list, 'middle')).origin[2], opened ? 125 : 0);
@@ -212,6 +215,25 @@ rust('прикрепляет обе стороны ко всем ящикам, �
     assert.equal(field(attached, 'Objs').children.length, 6);
   }
   assert.deepEqual([sha(input.base), sha(input.sample)], before);
+});
+
+rust('требует явного нуля двери и на входе, и в обеих позах с направляющими', () => {
+  const input = fixture(), result = installRunnerAssembly(input);
+  function withoutShift(bytes: Buffer) {
+    const tree = readTree(bytes);
+    const door = field(tree.document, 'Model').children.flatMap(parts)
+      .find(n => nativeProperties(n).get('PERO_GROUP_ID') === 'motion.door')!;
+    const anim = field(door, 'Anim');
+    anim.children = anim.children.filter(c => c.name !== 'Shift');
+    return encodeTree(tree);
+  }
+  const old = { ...input, base: withoutShift(input.base) };
+  assert.throws(() => installRunnerAssembly(old));
+  for (const pose of ['closed', 'open'] as const) {
+    const altered = withoutShift(result[pose]);
+    assert.throws(() => verifyRunnerAssembly(input, pose, altered));
+    assert.throws(() => verifyRunnerAssembly(old, pose, altered));
+  }
 });
 
 rust('отклоняет изменения обеих поз, включая прежние крепления, отделку, ссылки и типы', () => {

@@ -6,7 +6,7 @@ import { invalidatesProduction, ProductionTemporaryError, type ProductionConsent
 import type { RunnerChoice } from './approval3d-runner-api';
 import { prepareRunnerAssembly, type RunnerAssembly, type RunnerPose } from './approval3d-runner-assembly-api';
 import { axisExact, axisModelText } from './approval3d-sections';
-import { doorOpeningWarning, saveFile } from './Approval3dSketch';
+import { doorOpeningLimits, saveFile } from './Approval3dSketch';
 import type { SessionExpired } from './use-cad-read';
 
 export type RunnerAssemblyProps = {
@@ -39,7 +39,7 @@ export function RunnerFiles({ report, doors, confirmed, disabled, onConfirm, onD
       <div>Возможно пересечение заднего зацепа со стенкой. Присадки под винты клипс нет.
         Сквозное сверление по этим осям не задано.</div>
       <div>Проверьте работу доводчика и остальные стыки.</div>
-      {doors > 0 && <div>{doorOpeningWarning}</div>}
+      {doors > 0 && <div>{doorOpeningLimits}</div>}
     </div>
     <label className="engineering-check">
       <input type="checkbox" name="runnerTrialConfirmed" checked={confirmed} disabled={disabled}

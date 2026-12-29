@@ -108,7 +108,7 @@ export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement
   // В одиночном модуле эскиза 1005 проверяем и отсутствие обязательного Anim.
   // У старых статических сборок в корне дополнительно стоят установки 3001.
   const animations = profile === '10.13' && purpose !== 'comparison' && (animationCount || model.children.length === 1)
-    ? readApprovalAnimations(model, tags) : undefined;
+    ? readApprovalAnimations(model, tags)?.animations : undefined;
   if (animations && animations.size !== animationCount) tree.valid = false;
   const members = new Map<number, Member>(), catalog = new Map<number, NativeNode>();
   const drills = new Map<number, NativeNode[]>(), ambiguous = new Set<number>();

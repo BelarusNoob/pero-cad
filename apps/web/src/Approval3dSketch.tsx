@@ -10,8 +10,8 @@ import type { SessionExpired } from './use-cad-read';
 type Warnings = Awaited<ReturnType<typeof readSketch>>['warnings'];
 type Result = { name: string; warnings: Warnings };
 
-export const doorOpeningWarning = 'Петли не установлены. При открывании в БАЗИС 10 возможен сдвиг двери на 18 мм. ' +
-  'Не используйте открытую дверь для разметки.';
+const animationLimits = 'Анимация не подтверждает наличие механизма, отсутствие столкновений или готовность к производству.';
+export const doorOpeningLimits = 'Петли не установлены. ' + animationLimits;
 
 export function B3dOpening({ freeOnly }: { freeOnly: boolean }) {
   return <details>
@@ -111,8 +111,9 @@ export function Approval3dSketch({ project, disabled, onExpired }: {
       <details>
         <summary>Что переносится в БАЗИС</summary>
         <p>Детали с номинальными размерами и группы.{handles && ' Ручки переданы геометрией.'}
-          {motions > 0 ? ' Сдвиги и повороты сохраняются в свойствах групп и воспроизводятся в БАЗИСе.'
+          {motions > 0 ? ' Сдвиги и повороты сохраняются в свойствах групп и в анимации БАЗИСа.'
             : ' В свойствах групп сохранены параметры деталей.'}</p>
+        {motions > 0 && <p>{animationLimits}</p>}
         <p>Заданные радиусы сохраняются в плоскости контура панелей. По толщине углы прямые.
           Цвет и фактура зависят от базы материалов БАЗИСа.</p>
       </details>

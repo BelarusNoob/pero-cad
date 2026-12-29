@@ -9,6 +9,22 @@ function renderWarnings(importWarnings: Scene['importWarnings'], unresolvedB3dFa
   return renderToStaticMarkup(createElement(ImportMachiningNotice, { scene }));
 }
 
+it('предупреждает о приблизительном открывании только для отмеченного поворота двери', () => {
+  const scene: Scene = { name: 'Шкаф', units: 'mm', modules: [], materials: [], panels: [], motions: [
+    { id: 'door', label: 'Дверь', kind: 'door', base: 0,
+      tracks: [{ type: 'hinge', partIds: ['a'], axis: [0, 1, 0], pivot: [0, 0, 0], angleDegrees: 90 }] },
+    { id: 'drawer', label: 'Ящик', kind: 'drawer', base: 0,
+      tracks: [{ type: 'slide', partIds: ['b'], offset: [0, 0, 310] }] },
+  ] };
+  const view = (estimatedMotionIds?: string[]) => renderToStaticMarkup(createElement(ImportMachiningNotice, {
+    scene: { ...scene, estimatedMotionIds },
+  }));
+  expect(view(['door'])).toContain('Открывание дверей показано приблизительно');
+  expect(view(['door', 'drawer'])).toContain('Проверьте ход в БАЗИСе');
+  expect(view()).toBe('');
+  expect(view(['drawer', 'unknown'])).toBe('');
+});
+
 describe('предупреждения об импортированных обработках', () => {
   it('показывает кромочные записи отдельно от пазов на той же панели', () => {
     const markup = renderWarnings([

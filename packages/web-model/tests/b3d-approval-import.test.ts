@@ -59,13 +59,14 @@ function cabinet(handles = true) {
   drawer.children.splice(-2, 0, node('Anim', undefined, 0, [node('AnimType', 2, 3),
     vector('AxisStart', 200, 95, z), vector('AxisEnd', 100, 99, z + 225.5)]));
   door.children.splice(-2, 0, node('Anim', undefined, 0, [node('AnimType', 1, 3),
-    vector('AxisStart', 5, 395, 300), vector('AxisEnd', 5, 205, 300), node('Limit', 90)]));
+    vector('AxisStart', 5, 395, 300), vector('AxisEnd', 5, 205, 300), node('Limit', 90), node('Shift', 0)]));
   return { tree, original, source };
 }
 
 rust('читает оба движения 10.13 из буфера и файла с теми же UID, ручками, ходом и осью двери', async () => {
-  const { tree, original } = cabinet();
+  const { tree, original, source } = cabinet();
   const bytes = encodeTree(tree);
+  assert.deepEqual(attachApprovalMotions(original, source, 'sketch'), bytes);
   const scene = importB3d(bytes, 'Тумба');
   assert.equal(importB3d(original, 'Тумба').motions, undefined);
   assert.equal(scene.estimatedMotionIds, undefined);
