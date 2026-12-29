@@ -14,6 +14,10 @@ test('новая студия собирается отдельно и не по
   expect(JSON.parse(read('package-lock.json')).packages.studio.name).toBe(studio.name);
   const dockerfile = read('infra/Dockerfile.web');
   expect(dockerfile.split('npm ci')[0]).toContain('COPY studio/package.json ./studio/');
-  expect(dockerfile).not.toContain('COPY studio/src');
+  const runtime=dockerfile.split('\nFROM ').at(-1)!;
+  expect(runtime).not.toContain('COPY studio/src');
+  expect(runtime).toContain('COPY --from=site /app/studio/dist/ ./studio/dist/');
+  expect(runtime).toContain('COPY --from=site /app/apps/web/dist/ ./apps/web/dist/');
+  expect(dockerfile).toContain('--workspace @pero/studio -- vite build --base=./');
   expect(read('apps/web/index.html')).not.toContain('studio/src');
 });
