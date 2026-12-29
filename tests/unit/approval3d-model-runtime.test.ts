@@ -7,6 +7,7 @@ import {
 
 const ai = 'openai:gpt-6.3-astra';
 const go = 'go:glm-5.3-flash';
+const deepSeek = 'go:deepseek-v4.1-flash';
 const settings = {
   PERO_APPROVAL3D_PROFILE_OWNERS: 'qa, qa2', PERO_APPROVAL3D_PROFILES: [ai, go].join(','),
   PERO_APPROVAL3D_OPENAI_API_KEY: 'mock-ai', PERO_APPROVAL3D_OPENAI_MAX_CALLS: '1000',
@@ -19,6 +20,38 @@ const binding = {
   beforeCall: async () => assert.fail('Неожиданная отправка'),
 };
 const call = { messages: [], tools: [], session: 'test', deadline: Date.now() + 60000 };
+
+it('закрепляет уровень за выбором DeepSeek, не меняя профиль, список или сведения об исполнителе', async () => {
+  const config = approvalProfileConfig({ ...settings, PERO_APPROVAL3D_PROFILES: [deepSeek, ai, go].join(',') })!;
+  const models = createApprovalModels(pool, config);
+  const previous = { previous: deepSeek, previousReasoningEffort: 'max' } as const;
+  const turns = (['low', 'high', 'max'] as const).map(reasoningEffort =>
+    models.bind({ ...binding, ...previous, selected: deepSeek, reasoningEffort }));
+  assert.deepEqual(turns.map(turn => turn.reasoningEffort()), ['low', 'high', 'max']);
+  const inherited = models.bind({ ...binding, ...previous });
+  assert.equal(inherited.reasoningEffort(), 'max');
+  assert.deepEqual(inherited.inference(), { execution: 'local', profileId: deepSeek });
+  await assert.rejects(inherited.invoke(call), { statusCode: 422 });
+  for (const selected of [go, ai, deepSeek] as const) {
+    assert.equal(models.bind({ ...binding, ...previous, selected }).reasoningEffort(), undefined);
+  }
+  assert.equal(models.list(binding.owner)[0].effort, 'low');
+  assert.equal(config.connection(binding.owner, deepSeek)?.profile.effort, 'low');
+});
+
+it('проверяет уровень до допуска и требует явный выбор DeepSeek, даже если его выбрали ранее', () => {
+  const models = createApprovalModels(pool, approvalProfileConfig(settings));
+  for (const selected of [go, ai, undefined] as const) {
+    for (const reasoningEffort of ['low', 'high', 'max'] as const) {
+      assert.throws(() => models.bind({ ...binding, previous: deepSeek, selected, reasoningEffort }), { statusCode: 400 });
+    }
+  }
+  for (const value of ['medium', 'HIGH', 'max ', '', null, {}, ['high'], 1, true]) {
+    assert.throws(() => models.bind({ ...binding, selected: deepSeek, reasoningEffort: value as 'high' }), { statusCode: 400 });
+  }
+  assert.throws(() => models.bind({ ...binding, selected: deepSeek, reasoningEffort: 'high' }), { statusCode: 403 });
+  assert.throws(() => models.bind({ ...binding, previous: go, previousReasoningEffort: 'high' }), { statusCode: 500 });
+});
 
 it('открывает список только указанным сотрудникам и возвращает только публичные свойства', () => {
   const config = approvalProfileConfig(settings);

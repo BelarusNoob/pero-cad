@@ -1,7 +1,8 @@
 import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
 import type { ApprovalLayout } from '../../../scripts/approval3d/geometry-layout.mjs';
 import {
-  approvalProfiles, checkedApprovalInference, type ApprovalInference, type ApprovalProfile, type ApprovalProfileId,
+  approvalProfiles, checkedApprovalInference, deepSeekId, isReasoningEffort,
+  type ApprovalInference, type ApprovalProfile, type ApprovalProfileId, type ReasoningEffort,
 } from '../../../scripts/approval3d/model-profiles.js';
 import { ApiError, json, request } from './api';
 import { changedSupport } from './approval3d-support';
@@ -9,10 +10,11 @@ import type { SectionAxis, SectionAxisReport } from '../../../scripts/approval3d
 import { changedAxes } from './approval3d-sections';
 
 export type PhotoProject = { id: string; name: string; updatedAt: string; currentId: string };
-export type { ApprovalInference, ApprovalProfile, ApprovalProfileId };
+export type { ApprovalInference, ApprovalProfile, ApprovalProfileId, ReasoningEffort };
 export type PhotoRevision = {
   id: string; number: number; note: string; answer: string; createdAt: string; quick?: boolean;
   inference?: ApprovalInference;
+  reasoningEffort?: ReasoningEffort;
 };
 type PhotoMeasurements = {
   width?: number; depth?: number; height?: number;
@@ -71,7 +73,8 @@ function validRevision(item: PhotoRevision) {
   return typeof item?.id === 'string' && !!item.id.trim() && Number.isSafeInteger(item.number) && item.number > 0
     && typeof item.note === 'string' && typeof item.answer === 'string'
     && (item.quick === undefined || typeof item.quick === 'boolean')
-    && (item.inference === undefined || !!checkedApprovalInference(item.inference));
+    && (item.inference === undefined || !!checkedApprovalInference(item.inference))
+    && (item.reasoningEffort === undefined || (item.inference?.profileId === deepSeekId && isReasoningEffort(item.reasoningEffort)));
 }
 
 function validProject(project: PhotoModel) {
@@ -92,6 +95,7 @@ function validProject(project: PhotoModel) {
   return ids.has(project.currentId) && listed?.number === revision.number
     && listed.note === revision.note && listed.answer === revision.answer && !!listed.quick === !!revision.quick
     && listed.inference?.execution === revision.inference?.execution
+    && listed.reasoningEffort === revision.reasoningEffort
     && listed.inference?.profileId === revision.inference?.profileId;
 }
 
@@ -138,7 +142,7 @@ async function readImport(file: File) {
 }
 
 export async function makeTurn(project: PhotoModel | undefined, text: string, photos: File[], model?: File,
-  quick = false, requirements?: PhotoRequirements, profileId?: ApprovalProfileId) {
+  quick = false, requirements?: PhotoRequirements, profileId?: ApprovalProfileId, reasoningEffort?: ReasoningEffort) {
   const instruction = text.trim();
   // Не дублируем прежний выбор при замене опоры командой в чате.
   if (requirements?.deskSupport && !changedSupport(requirements.deskSupport, project?.revision.requirements?.deskSupport)) {
@@ -155,10 +159,13 @@ export async function makeTurn(project: PhotoModel | undefined, text: string, ph
     if (project || photos.length) throw new ApiError(400, 'Откройте модель для нового изделия без фото.');
     return { ...task, ...await readImport(model) };
   }
+  if (reasoningEffort !== undefined && (profileId !== deepSeekId || !isReasoningEffort(reasoningEffort))) {
+    throw new ApiError(400, 'Проверьте модель и уровень рассуждения.');
+  }
   const images = photos.length ? await Promise.all(photos.map(async file =>
     ({ name: file.name, mime: file.type, data: await imageData(file) }))) : undefined;
   return { ...task, images, projectId: project?.id, baseRevisionId: project?.revision.id,
-    ...(quick && { quick: true }), ...(profileId && { profileId }) };
+    ...(quick && { quick: true }), ...(profileId && { profileId }), ...(reasoningEffort && { reasoningEffort }) };
 }
 
 export function approvalKey(key: string) {
@@ -168,7 +175,7 @@ export function approvalKey(key: string) {
 }
 
 export async function sendTurn(body: Awaited<ReturnType<typeof makeTurn>>, key: string, signal: AbortSignal,
-  previous?: ApprovalProfileId) {
+  previous?: ApprovalProfileId, previousReasoningEffort?: ReasoningEffort) {
   const { project } = await request<{ project: PhotoModel }>('/approval3d/turn', { ...json(body, approvalKey(key)), signal });
   // Успех HTTP без подтверждения оставляет прежний ключ для безопасного повтора.
   const invalid = new ApiError(200, 'Не удалось подтвердить редакцию и модель ИИ. Проверьте проект.');
@@ -181,9 +188,12 @@ export async function sendTurn(body: Awaited<ReturnType<typeof makeTurn>>, key: 
   } else if (revision.number !== 1) throw invalid;
   const imported = 'importSpec' in body || 'importRecipe' in body;
   const selected = 'profileId' in body ? body.profileId : undefined;
+  const effort = 'profileId' in body && body.profileId ? body.reasoningEffort : previousReasoningEffort;
   const source = revision.inference;
   if (!!revision.quick !== ('quick' in body && !!body.quick) || source?.profileId !== (selected ?? previous)
+    || revision.reasoningEffort !== effort
     || (source && (source.execution === 'import') !== imported)
+    || (revision.number === 1 && !imported && selected && source?.execution !== 'provider')
     || (source?.execution === 'provider' && source.actual !== selected)) throw invalid;
   return { project };
 }

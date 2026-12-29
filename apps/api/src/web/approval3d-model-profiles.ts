@@ -1,9 +1,11 @@
 import {
   approvalProfiles as profiles, checkedApprovalInference, type ApprovalInference, type ApprovalProfile, type ApprovalProfileId,
+  deepSeekId, isReasoningEffort, type ReasoningEffort,
 } from '../../../../scripts/approval3d/model-profiles.js';
 import { WebError } from './types.js';
 
-export type { ApprovalInference, ApprovalProfile, ApprovalProfileId };
+export { deepSeekId, isReasoningEffort };
+export type { ApprovalInference, ApprovalProfile, ApprovalProfileId, ReasoningEffort };
 
 function profile(value: unknown) {
   return profiles.find(item => item.id === value);
@@ -14,6 +16,12 @@ export function parseApprovalProfileId(value: unknown): ApprovalProfileId | unde
   const found = profile(value);
   if (!found) throw new WebError(400, 'Выберите модель ИИ из списка.');
   return found.id;
+}
+
+export function parseApprovalReasoningEffort(value: unknown, profileId?: ApprovalProfileId): ReasoningEffort | undefined {
+  if (value === undefined) return;
+  if (profileId === deepSeekId && isReasoningEffort(value)) return value;
+  throw new WebError(400, 'Выберите допустимый уровень рассуждения для DeepSeek V4.1 Flash.');
 }
 
 export function parseApprovalInference(value: unknown): ApprovalInference | undefined {

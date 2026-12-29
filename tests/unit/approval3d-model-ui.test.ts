@@ -66,6 +66,26 @@ it('передаёт только явный выбор независимо о�
   await assert.rejects(api.makeTurn(undefined, '', [], file({ _approvalInference: { profileId: paid.id } })));
 });
 
+it('передаёт уровень только при явном выборе DeepSeek, в том числе в быстром режиме', async () => {
+  const task = (id?: api.ApprovalProfileId, effort?: api.ReasoningEffort, quick = false, file?: File) =>
+    api.makeTurn(undefined, 'Тумба', [], file, quick, {}, id, effort);
+  for (const reasoningEffort of ['low', 'high', 'max'] as const) {
+    for (const quick of [false, true]) {
+      const body = await task(go.id, reasoningEffort, quick);
+      assert.deepEqual(JSON.parse(JSON.stringify(body)), {
+        instruction: 'Тумба', profileId: go.id, reasoningEffort, ...(quick && { quick }),
+      });
+    }
+    for (const id of [undefined, paid.id, 'go:glm-5.3-flash'] as const) {
+      await assert.rejects(task(id, reasoningEffort), /уровень/iu);
+    }
+  }
+  await assert.rejects(task(go.id, 'medium' as api.ReasoningEffort), /уровень/iu);
+  const spec = { size: [800, 900, 400], parts: [] };
+  const file = new File([JSON.stringify(spec)], 'test.json');
+  assert.deepEqual(await task(go.id, 'max', true, file), { instruction: 'Тумба', importSpec: spec });
+});
+
 it('читает только разрешённые модели без отправки, повторов и кэша', async () => {
   const original = globalThis.fetch;
   const controller = new AbortController();
@@ -117,6 +137,32 @@ it('показывает группы, выбор и оплату только �
   assert.doesNotMatch(revoked, /По умолчанию|Выберите другую модель/);
 });
 
+it('предлагает высокий уровень только у доступного DeepSeek и восстанавливает сохранённый выбор', async () => {
+  const { ModelPicker, initialModel } = await import('../../apps/web/src/Approval3dModels.js');
+  const render = (items: api.ApprovalProfile[], revision?: api.PhotoRevision) =>
+    renderToStaticMarkup(createElement(ModelPicker, {
+      profiles: items, ...initialModel(items, revision), previous: revision?.inference?.profileId,
+      disabled: false, onChange() {},
+    }));
+  const saved = project('a', { execution: 'local', profileId: go.id }).revision;
+  for (const revision of [undefined, saved, project('a').revision]) {
+    const form = render(profiles, revision);
+    assert.match(form, /value="go:deepseek-v4.1-flash" selected/);
+    assert.match(form, /aria-label="Уровень рассуждения"/);
+    assert.match(form, /Низкий.*value="high" selected="">Высокий.*Максимальный/);
+  }
+  for (const reasoningEffort of ['low', 'max'] as const) {
+    assert.ok(render(profiles, { ...saved, reasoningEffort }).includes('value="' + reasoningEffort + '" selected'));
+  }
+  assert.equal(render([]), '');
+  assert.match(render([paid]), /value="" selected/);
+  assert.match(render([paid], saved), /Модель недоступна/);
+  assert.doesNotMatch(render([paid], saved), /Уровень рассуждения/);
+  const other = render(profiles, project('a', { execution: 'local', profileId: paid.id }).revision);
+  assert.match(other, /value="openai:gpt-6-luna" selected/);
+  assert.doesNotMatch(other, /Уровень рассуждения/);
+});
+
 it('подписывает фактическое исполнение каждой редакции, не подставляет имя из выбора или режима', async () => {
   const { Inference } = await import('../../apps/web/src/Approval3dModels.js');
   const render = (inference?: api.ApprovalInference) => renderToStaticMarkup(createElement(Inference, { inference }));
@@ -129,6 +175,21 @@ it('подписывает фактическое исполнение кажд�
     { execution: 'provider', actual: go.id, profileId: paid.id }] as const) {
     assert.match(render(inference), /Нет данных о модели ИИ/);
     assert.doesNotMatch(render(inference), /GPT|GLM|DeepSeek/);
+  }
+});
+
+it('показывает запрошенный уровень только у ответа DeepSeek', async () => {
+  const { Inference } = await import('../../apps/web/src/Approval3dModels.js');
+  const render = (inference: api.ApprovalInference, reasoningEffort?: api.ReasoningEffort) =>
+    renderToStaticMarkup(createElement(Inference, { inference, reasoningEffort }));
+  const provider = { execution: 'provider', actual: go.id, profileId: go.id } as const;
+  assert.match(render(provider, 'low'), /Запрошен низкий уровень рассуждения/);
+  assert.match(render(provider, 'high'), /Запрошен высокий уровень рассуждения/);
+  assert.match(render(provider, 'max'), /Запрошен максимальный уровень рассуждения/);
+  assert.doesNotMatch(render(provider), /уровень/);
+  for (const inference of [{ execution: 'local', profileId: go.id }, { execution: 'import', profileId: go.id },
+    { execution: 'provider', actual: paid.id, profileId: paid.id }] as const) {
+    assert.doesNotMatch(render(inference, 'max'), /уровень/);
   }
 });
 
@@ -153,6 +214,84 @@ it('не принимает подменённую или неподтвержд
       api.sendTurn(local, '0'.repeat(32), new AbortController().signal, previous);
     await assert.rejects(repeat(), /подтвердить/iu);
     assert.deepEqual((await repeat(paid.id)).project.revision.inference, inference);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+it('требует ответ выбранной модели для первой редакции по фото и допускает импорт без ИИ', async () => {
+  const original = globalThis.fetch;
+  const signal = new AbortController().signal;
+  const send = (body: Parameters<typeof api.sendTurn>[0]) => api.sendTurn(body, '0'.repeat(32), signal);
+  const photo = {
+    instruction: 'Тумба', images: [{ name: 'test.png', mime: 'image/png', data: 'AQ==' }],
+    projectId: undefined, baseRevisionId: undefined, profileId: go.id, reasoningEffort: 'high' as const,
+  };
+  const first = (inference: api.ApprovalInference, reasoningEffort?: api.ReasoningEffort) => {
+    const data = project('a', inference);
+    data.currentId = 'a';
+    data.revisions = [{ ...data.revisions[0], reasoningEffort }];
+    data.revision.reasoningEffort = reasoningEffort;
+    return data;
+  };
+  let next = first({ execution: 'local', profileId: go.id }, 'high');
+  globalThis.fetch = async () => Response.json({ project: next });
+  try {
+    await assert.rejects(send(photo), reason => reason instanceof ApiError && unconfirmedResponse(reason));
+    next = first({ execution: 'provider', profileId: go.id, actual: go.id }, 'high');
+    await send(photo);
+    next = first({ execution: 'import' });
+    const file = new File([JSON.stringify({ size: [800, 900, 400], parts: [] })], 'test.json');
+    await send(await api.makeTurn(undefined, '', [], file, false, {}, go.id, 'high'));
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+it('сверяет уровень редакции с историей и с запросом, учитывает наследование при локальной правке', async () => {
+  const original = globalThis.fetch;
+  const signal = new AbortController().signal;
+  const response = (inference: api.ApprovalInference, reasoningEffort?: api.ReasoningEffort) => {
+    const data = project('b', inference);
+    data.revision.reasoningEffort = reasoningEffort;
+    data.revisions[1].reasoningEffort = reasoningEffort;
+    return data;
+  };
+  const provider = { execution: 'provider', actual: go.id, profileId: go.id } as const;
+  const local = { execution: 'local', profileId: go.id } as const;
+  const read = () => api.readModel('project', 'b', signal);
+  const explicit = await api.makeTurn(project('a'), 'Уточнить цвет', [], undefined, false, {}, go.id, 'max');
+  const old = await api.makeTurn(project('a'), 'Уточнить цвет', [], undefined, false, {}, go.id);
+  const edit = await api.makeTurn(project('a'), 'Изменить ширину', []);
+  const send = (body = explicit) => api.sendTurn(body, '0'.repeat(32), signal, go.id, 'high');
+  let next = response(provider, 'max');
+  globalThis.fetch = async () => Response.json({ project: next });
+  try {
+    assert.equal((await send()).project.revision.reasoningEffort, 'max');
+    await assert.rejects(send(old));
+    next = response(provider);
+    await assert.rejects(send());
+    await send(old);
+    next = response(local, 'high');
+    await assert.rejects(send(), reason => reason instanceof ApiError && unconfirmedResponse(reason));
+    await send(edit);
+    next = response(local, 'max');
+    await send();
+    await assert.rejects(send(edit));
+    next.revisions[1].reasoningEffort = 'high';
+    await assert.rejects(read());
+    await assert.rejects(send());
+    for (const inference of [{ execution: 'unknown' }, { execution: 'local', profileId: paid.id },
+      { execution: 'provider', profileId: paid.id, actual: paid.id }] as const) {
+      next = response(inference, 'max');
+      await assert.rejects(read());
+    }
+    next = response(provider, 'max');
+    for (const invalid of ['medium', 1, null, {}, ['high']]) {
+      Object.assign(next.revisions[0], { inference: local, reasoningEffort: invalid });
+      await assert.rejects(read());
+      await assert.rejects(send());
+    }
   } finally {
     globalThis.fetch = original;
   }

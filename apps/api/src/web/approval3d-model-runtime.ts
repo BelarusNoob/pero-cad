@@ -2,7 +2,10 @@ import type { Pool } from 'pg';
 import { callModel } from '../../../../packages/web-model/src/go.js';
 import { isProviderError, tokenCount } from '../../../../packages/web-model/src/model-limit.js';
 import { approvalBudget, repeatedCall, type Receipt } from './approval3d-model-budget.js';
-import type { ApprovalInference, ApprovalProfileConfig, ApprovalProfileId } from './approval3d-model-profiles.js';
+import {
+  deepSeekId, isReasoningEffort, parseApprovalReasoningEffort,
+  type ApprovalInference, type ApprovalProfileConfig, type ApprovalProfileId, type ReasoningEffort,
+} from './approval3d-model-profiles.js';
 import { callApprovalProfile, type ApprovalTransportResult } from './approval3d-model-transport.js';
 import { WebError } from './types.js';
 
@@ -10,9 +13,14 @@ export * from './approval3d-model-profiles.js';
 
 type Binding = {
   owner: string; key: string; revisionId: string; selected?: ApprovalProfileId; previous?: ApprovalProfileId;
+  reasoningEffort?: ReasoningEffort; previousReasoningEffort?: ReasoningEffort;
   imported: boolean; fallback?: typeof callModel; beforeCall: () => Promise<void>;
 };
-export type ApprovalTurnModel = { invoke: typeof callModel; inference: () => ApprovalInference };
+export type ApprovalTurnModel = {
+  invoke: typeof callModel;
+  inference: () => ApprovalInference;
+  reasoningEffort: () => ReasoningEffort | undefined;
+};
 export type ApprovalModels = ReturnType<typeof createApprovalModels>;
 
 function verified(receipt: unknown, selected: ApprovalProfileId): receipt is Receipt {
@@ -22,8 +30,15 @@ function verified(receipt: unknown, selected: ApprovalProfileId): receipt is Rec
 }
 
 export function createApprovalModels(pool: Pool, config?: ApprovalProfileConfig) {
-  function bind({ owner, key, revisionId, selected, previous, imported, fallback, beforeCall }: Binding): ApprovalTurnModel {
+  function bind({
+    owner, key, revisionId, selected, previous, reasoningEffort, previousReasoningEffort, imported, fallback, beforeCall,
+  }: Binding): ApprovalTurnModel {
     const profileId = selected ?? previous;
+    parseApprovalReasoningEffort(reasoningEffort, selected);
+    if (previousReasoningEffort !== undefined && (previous !== deepSeekId || !isReasoningEffort(previousReasoningEffort))) {
+      throw new WebError(500, 'Не удалось проверить сохранённый уровень рассуждения.');
+    }
+    const effort = selected ? reasoningEffort : previousReasoningEffort;
     if (selected && selected !== previous && !config?.connection(owner, selected)) {
       throw new WebError(403, 'Эта модель ИИ недоступна. Выберите другую модель из списка.');
     }
@@ -69,7 +84,7 @@ export function createApprovalModels(pool: Pool, config?: ApprovalProfileConfig)
           // Даже если чтение квитанции задержалось, учитываем выход сотрудника.
           await beforeCall();
           return confirm;
-        });
+        }, effort);
       } catch (error) {
         if (reserved) {
           const details = isProviderError(error) && error.code === 'MODEL_INVALID' && 'details' in error && error.details;
@@ -91,7 +106,7 @@ export function createApprovalModels(pool: Pool, config?: ApprovalProfileConfig)
       closed = input.stage !== 'reference';
       return result.message;
     };
-    return { invoke, inference: () => ({ ...inference }) };
+    return { invoke, inference: () => ({ ...inference }), reasoningEffort: () => effort };
   }
 
   return { list: (owner: string) => config?.list(owner) ?? [], bind };
