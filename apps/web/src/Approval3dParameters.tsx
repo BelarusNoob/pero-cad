@@ -93,7 +93,19 @@ type Props = {
   disabled: boolean;
 };
 
-export function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
+export function roundDraft(revision: PhotoModel['revision'], text: string, value = revision.requirements) {
+  const { actual, layout, scene } = revision;
+  if (!actual || actual.drawerDirection !== 'front' || !actual.drawers || actual.drawers > 4 || actual.doors
+    || layout?.diameter != null || layout?.openCells || layout?.drawerRows?.some(n => n !== 1)
+    || revision.deskSupport || scene.controlDimensions?.length || value?.deskSupport || value?.sectionAxes?.length
+    || value?.carcassThicknessMm || value?.drawerBox) return;
+  const instruction = 'Сделай тумбу круглой, если смотреть сверху.';
+  if (text.includes(instruction)) return;
+  const draft = text ? text + '\n' + instruction : instruction;
+  if (draft.length <= 8000) return draft;
+}
+
+export function Comparison({ revision, onRound }: { revision: PhotoModel['revision']; onRound?: () => void }) {
   const { actual, requirements, changes, layout, carcass, deskSupport } = revision;
   const warning = supportWarning(revision);
   const thickness = carcass && Number.isInteger(carcass.panelCount) && carcass.panelCount > 0 && validThickness(carcass.thicknessMm)
@@ -112,6 +124,8 @@ export function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
   }
   return <>
     <h3>Редакция {revision.number}</h3>
+    {layout?.diameter != null && <p><strong>Круглый корпус</strong>. Диаметр {describe('width', layout.diameter)} без ручек.</p>}
+    {onRound && <button type="button" className="button secondary" onClick={onRound}>Добавить в чат «Круглый корпус»</button>}
     {warning && <strong className="photo-support-warning">{warning}</strong>}
     {actual || carcass || requirements?.carcassThicknessMm != null || deskSupport ? <table>
       <thead><tr><th>Параметр</th><th>Задано</th><th>По модели</th></tr></thead>
@@ -122,7 +136,8 @@ export function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
           <td>{deskSupport.kind === 'wall' ? 'Крепление не показано'
             : deskSupport.kind ? supportText({ kind: deskSupport.kind, side: deskSupport.side }) : 'Не определено'}</td>
         </tr>}
-        {fields.map(([key, label]) => (actual || key === 'carcassThicknessMm') && <tr key={key}>
+        {fields.map(([key, label]) => (actual || key === 'carcassThicknessMm')
+          && !(layout?.diameter && key === 'carcassThicknessMm' && !requirements?.carcassThicknessMm) && <tr key={key}>
           <th scope="row">{label}</th>
           <td>{requested(key)}</td>
           <td>{key === 'carcassThicknessMm' ? thickness : describe(key, actual?.[key])}</td>
@@ -261,6 +276,7 @@ export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disab
   const [axisWidth, setAxisWidth] = useState(value.width);
   const [series, setSeries] = useState({ drawerRows: value.drawerRows, doorRows: value.doorRows, openColumns: value.openColumns });
   const noDrawers = zeroDrawers || series.drawerRows?.length === 0;
+  const round = revision?.layout?.diameter != null;
   const saved = revision?.requirements;
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -279,7 +295,9 @@ export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disab
   }
   return <form className="photo-parameters" onSubmit={apply} onChange={() => setError(undefined)}>
     {revision && <SupportField revision={revision} value={value} error={error} />}
-    <p>{revision?.deskSupport
+    <p>{round
+      ? 'Укажите диаметр без ручек и высоту вместе с основанием. Полную глубину вводите только при наличии замера с ручками.'
+      : revision?.deskSupport
       ? 'Чтобы изменить опору без ИИ, нажмите «Применить», затем «Отправить» без фото и сообщения.'
       : revision?.sectionAxes?.length
       ? 'Для пересчёта без ИИ измените разбивку, габариты или толщину корпуса. Нажмите «Применить», затем «Отправить» без фото и сообщения.'
@@ -288,9 +306,9 @@ export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disab
       : saved && Object.keys(saved).length
         ? 'Прежние значения можно изменить. Оставьте их, если правка их не касается.'
         : 'Заполните только известные параметры. Если ящиков или створок нет, укажите 0.'}</p>
-    {fields.map(([key, label]) => <Fragment key={key}>
+    {fields.map(([key, label]) => !(round && key === 'carcassThicknessMm' && !value.carcassThicknessMm) && <Fragment key={key}>
       <label>
-        {label}{dimension(key) && ', мм'}
+        {round && key === 'width' ? 'Диаметр корпуса' : label}{dimension(key) && ', мм'}
         <input name={key} inputMode={dimension(key) ? 'decimal' : 'numeric'} autoFocus={!revision?.deskSupport && key === 'width'}
           defaultValue={value[key] == null ? '' : format(value[key])}
           onChange={key === 'drawers' ? event => setZeroDrawers(/^0+$/.test(event.target.value.trim()))
@@ -311,16 +329,18 @@ export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disab
     <label>Выдвижение ящиков
       <select name="drawerDirection" disabled={noDrawers} defaultValue={value.drawerDirection ?? saved?.drawerDirection ?? ''}>
         {!saved?.drawerDirection && <option value="">Не задано</option>}
-        {Object.entries(directions).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+        {Object.entries(directions).map(([key, label]) => (!round || key === 'front') && <option value={key} key={key}>{label}</option>)}
       </select>
     </label>
-    <p>{noDrawers ? 'При нуле ящиков направление не сохраняется.'
+    <p>{round ? 'В круглом корпусе от одного до четырёх ящиков. Они выдвигаются к зрителю.'
+      : noDrawers ? 'При нуле ящиков направление не сохраняется.'
       : 'Для обычной тумбы выберите «К зрителю». Для боковой тумбы стола укажите направление вдоль стола с места сидящего.'}</p>
     {revision?.canEditDrawerBox && <DrawerBoxFields revision={revision} draft={value.drawerBox} error={error} />}
     {!revision && <SupportField value={value} error={error} />}
     <details open={layoutFields.some(([key]) => value[key] != null)}>
       <summary>Ряды, ручки и ячейки</summary>
-      <p id="rows-hint">Перечислите ряды сверху вниз через пробел или запятую. Если сверху три ящика, а снизу два, введите <strong>3&nbsp;2</strong>.</p>
+      <p id="rows-hint">{round ? 'В каждом ряду по одному ящику. Перечислите единицы через пробел по числу рядов.'
+        : <>Перечислите ряды сверху вниз через пробел или запятую. Если сверху три ящика, а снизу два, введите <strong>3&nbsp;2</strong>.</>}</p>
       <p id="columns-hint">Укажите число ячеек в каждом открытом столбце слева направо. Закрытые секции пропустите. Если ячеек нет, введите 0.</p>
       {layoutFields.map(([key, label]) => {
         const parts = isSeries(key) ? series[key] : undefined;
@@ -345,7 +365,9 @@ export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disab
 
 export type ParameterView = 'compare' | 'edit' | undefined;
 
-export function Approval3dParameters(props: Props & { view: ParameterView; setView: (view: ParameterView) => void }) {
+export function Approval3dParameters(props: Props & {
+  view: ParameterView; setView: (view: ParameterView) => void; onRound?: () => void;
+}) {
   const { view, setView } = props;
   const close = () => setView(undefined);
   const count = Object.keys(props.value).length;
@@ -356,7 +378,7 @@ export function Approval3dParameters(props: Props & { view: ParameterView; setVi
     </button>
     {view && <Dialog title="Параметры изделия" onClose={close} wide={!!props.revision?.sectionAxes?.length}>
       {view === 'compare' && props.revision ? <div className="photo-parameters">
-        <Comparison revision={props.revision} />
+        <Comparison revision={props.revision} onRound={props.disabled ? undefined : props.onRound} />
         <button type="button" className="button primary" onClick={() => setView('edit')}>Изменить параметры</button>
       </div> : <Editor key={props.revision?.id} {...props} onClose={close} />}
     </Dialog>}

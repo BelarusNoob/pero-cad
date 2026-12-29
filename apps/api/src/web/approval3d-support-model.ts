@@ -114,7 +114,7 @@ export function checkDeskSupport(model: Model, choice?: DeskSupport, engineering
     if (!isDeepStrictEqual(compile(spec), scene)) throw new Error();
     if (recipe != null) checkRecipe({ spec, scene }, recipe);
     if (input?.kind !== 'desk') {
-      if (input?.kind === 'case' || cabinetOnly(spec, scene)) return;
+      if (input?.kind === 'case' || input?.kind === 'round' || cabinetOnly(spec, scene)) return;
       throw new WebError(422, unknown);
     }
     if (!input.desk || !inspect(scene).ok) throw new Error();

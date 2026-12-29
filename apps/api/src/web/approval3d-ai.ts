@@ -7,6 +7,8 @@ import { parseProviderJson } from '../../../../packages/web-model/src/provider-j
 import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
 import { statedCaseworkDepthDatum } from '../../../../packages/web-model/src/dimensions.js';
 import { compile, inspect, overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { isRoundCase, normalizeRoundCase, type RoundCaseRecipe } from '../../../../scripts/approval3d/round-case.mjs';
+import { checkRoundInput, roundContext, roundDetails, roundDiameter, roundDrawerCommand, roundInstructions, roundIntent, roundObservation, withoutDiameters } from './approval3d-ai-round.js';
 import { recipeSections, recipeSpec } from '../../../../scripts/approval3d/recipe.mjs';
 import { parseSpec, type ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { sizeLabels } from '../../../../scripts/approval3d/viewer-dimensions.mjs';
@@ -453,6 +455,7 @@ export function importApprovalRecipe(value: unknown, instruction = '', requireme
   try {
     const support = deskSupportInstruction(instruction, requirements?.deskSupport);
     if (support.deskSupport) requirements = { ...requirements, deskSupport: support.deskSupport };
+    if (isRoundCase(value)) value = normalizeRoundCase(value);
     const spec = readRecipeSpec(value);
     const recipe = value as Recipe;
     const { size: [width, height, depth], depthToBody, depthToFront, frontDepth } = recipe;
@@ -535,9 +538,51 @@ export function automaticPedestal(current: { spec: WebApprovalSpec; scene: Appro
   return { recipe: automatic, thickness: top.size[1] };
 }
 
+function checkedRound(recipe: RoundCaseRecipe, requirements?: ApprovalRequirements, prior?: WebApprovalSpec) {
+  const spec = readRecipeSpec(recipe);
+  if (prior) {
+    spec.materials = prior.materials;
+    spec.overrides = prior.overrides;
+  }
+  const model = checkApproval(spec);
+  assertRequirements(model.scene, requirements);
+  const next = withRecipe(model, recipe);
+  next.answer = 'Круглая тумба. Диаметр корпуса ' + formatMm(recipe.size[0]) + '.\n' + next.answer;
+  return next;
+}
+
+function resizeRound(current: ReturnType<typeof checkApproval>, value: unknown, fields: ApprovalRequirements) {
+  checkRecipe(current, value);
+  const measurements = applyRequirements(measuredSizes('', current.spec, true), fields, changedDimensions(current, fields),
+    current.scene, true, '');
+  checkRoundInput(measurements, fields, current.spec);
+  try {
+    const source = normalizeRoundCase(value);
+    const width = measurements.sizes.width ?? source.size[0];
+    const height = measurements.sizes.height ?? source.size[1];
+    const updated = normalizeRoundCase({
+      ...source, size: [width, height, width], drawerCount: fields.drawers ?? source.drawerCount,
+      dimensionSources: { ...current.scene.dimensionSources,
+        ...(fields.width !== undefined && { width: 'confirmed', depth: measurements.sizes.depth !== undefined ? 'confirmed' : 'calculated' }),
+        ...(fields.height !== undefined && { height: 'confirmed' }) },
+      ...(measurements.overallDepth !== undefined && { confirmedOverallDepth: measurements.overallDepth }),
+    });
+    const next = checkedRound(updated, fields, current.spec);
+    checkControlRevision(current.scene, next.scene);
+    if (source.drawerCount === updated.drawerCount) {
+      checkPreservedResize(current.scene, next.scene, { width, height, depth: width + updated.pullProjection });
+    }
+    return next;
+  } catch (error) {
+    if (error instanceof WebError) throw error;
+    throw new WebError(422, error instanceof Error ? error.message : 'Уточните размеры круглой тумбы.');
+  }
+}
+
 function resizeFromRecipe(current: ReturnType<typeof checkApproval>, value: unknown, requirements: ApprovalRequirements,
   announce = true, previousFlushPedestal?: true) {
   const fields = parseRequirements(requirements);
+  if (fields && isRoundCase(value)) return resizeRound(current, value, fields);
   if (!fields || (!fields.deskSupport && fields.carcassThicknessMm === undefined && !axes.some(key => fields[key] !== undefined)))
     throw new WebError(422, 'Укажите ширину, высоту, полную глубину с ручками или толщину корпуса.');
   if (fields.sectionAxes && (value as Recipe)?.kind !== 'case')
@@ -658,6 +703,18 @@ async function runApproval({
   };
   const current = previous == null ? undefined : checkBasis(previous, recipe);
   const prior = current?.spec;
+  const round = isRoundCase(recipe);
+  const plan = roundIntent(instruction, round);
+  const changePlan = !round && plan === 'round';
+  const details = round || changePlan ? roundDetails(instruction) : undefined;
+  if (round && current) {
+    checkRecipe(current, recipe);
+    if (plan === 'other') throw new RevisionMismatch('Изменение круглой тумбы на другой тип изделия пока недоступно.');
+    if (!hasNewImages) {
+      const drawers = roundDrawerCommand(instruction, current.scene);
+      if (drawers !== undefined) return resizeRound(current, recipe, { ...requirements, drawers });
+    }
+  }
   const requested = requirements?.carcassThicknessMm;
   const supportChange = changedRequirements?.deskSupport;
   const sectionAxes = requirements?.sectionAxes;
@@ -709,10 +766,10 @@ async function runApproval({
     return withRecipe(next, mirrored.recipe);
   }
   const canResize = !!recipe || requested !== undefined;
-  const edit = current && !hasNewImages ? dimensionCommand(instruction, current.scene, !canResize, recipe) : undefined;
+  const edit = current && !changePlan && !hasNewImages ? dimensionCommand(instruction, current.scene, !canResize, recipe) : undefined;
   if (edit && !canResize)
     throw new WebError(422, 'Без сохранённого рецепта нельзя гарантировать сохранение конструкции. Загрузите рецепт изделия.');
-  if (current && canResize && !hasNewImages) {
+  if (current && canResize && !changePlan && !hasNewImages) {
     const text = edit?.sizes;
     if (text) {
       const actual = overallSize(current.scene);
@@ -732,7 +789,7 @@ async function runApproval({
       const next = !recipe && requested !== undefined
         ? resizeFull(current, fields, requested)
         : resizeFromRecipe(current, recipe, fields, !!requirements || Object.keys(text ?? {}).length > 1, previousFlushPedestal);
-      if (edit?.keepRest) checkPreservedResize(current.scene, next.scene, edit.sizes);
+      if (edit?.keepRest && !round) checkPreservedResize(current.scene, next.scene, edit.sizes);
       return next;
     }
     if (changeAxes)
@@ -745,9 +802,26 @@ async function runApproval({
   const fast = compactMode ?? (process.env.PERO_APPROVAL3D_COMPACT === '1');
   const compact = !current && (!!sectionAxes || ((fast || !!requirements?.deskSupport) && images.length > 0));
   if (compact || (fast && current)) checkSupportedShape(instruction);
-  const measurements = applyRequirements(measuredSizes(instruction, prior, fast), requirements, changedRequirements,
-    current?.scene, fast, instruction);
+  const allowRound = plan !== 'other' && requestedKind(instruction) !== 'desk'
+    && ((!current && images.length > 0) || changePlan || round);
+  const measureText = details ? withoutDiameters(details.remaining) : instruction;
+  const measurements = applyRequirements(measuredSizes(measureText, prior, fast), requirements, changedRequirements,
+    current?.scene, fast, measureText);
   const { sizes, overallDepth, frontDepth, hasMeasurement } = measurements;
+  if (changePlan || round) {
+    const diameter = roundDiameter(instruction);
+    if (diameter !== undefined) {
+      if (sizes.width !== undefined && sizes.width !== diameter)
+        throw new WebError(422, 'Ширина и диаметр тумбы расходятся. Укажите один размер.');
+      sizes.width = diameter;
+    }
+    checkRoundInput(measurements, requirements, prior);
+    if (changePlan && current && !current.scene.motions.some(m => m.kind === 'slide') && !requirements?.drawers)
+      throw new RevisionMismatch('Уточните число выдвижных ящиков круглой тумбы.');
+    if (changePlan && current && ((recipe as Recipe)?.kind === 'desk' || current.scene.motions.some(m => m.kind !== 'slide') ||
+        prior?.overrides && Object.keys(prior.overrides).length))
+      throw new RevisionMismatch('Уточните перенос створок, опор стола или индивидуальной отделки на круглую тумбу.');
+  }
   if (current && recipe && !hasNewImages && !hasMeasurement) {
     const painted = exactTopTint(recipe, current, instruction);
     if (painted) {
@@ -755,8 +829,8 @@ async function runApproval({
       return withRecipe(checkApproval(painted), recipe);
     }
   }
-  const structure = current && revisionStructure(instruction, current.scene);
-  const local = (fast || structure?.kind === 'pedestal') && current && recipe
+  const structure = current && !changePlan ? revisionStructure(instruction, current.scene) : undefined;
+  const local = !round && !changePlan && (fast || structure?.kind === 'pedestal') && current && recipe
     ? reviseRecipe(recipe, instruction, current, measurements) : undefined;
   if (local && current) {
     checkRecipe(current, recipe, measuredSizes('', prior, true));
@@ -770,11 +844,11 @@ async function runApproval({
       return withRecipe(next, local.recipe);
     }
   }
-  const scope = current && !structure ? finishScope(current.scene, instruction, fast, hasMeasurement) : undefined;
-  const reference = current && recipe && (hasMeasurement || structure) && structure?.kind !== 'pedestal'
+  const scope = current && !changePlan && !structure ? finishScope(current.scene, instruction, fast, hasMeasurement) : undefined;
+  const reference = !round && !changePlan && current && recipe && (hasMeasurement || structure) && structure?.kind !== 'pedestal'
     ? local ?? resizeReference(current, recipe, instruction, measurements) : undefined;
   if (reference && !local && current) checkRecipe(current, recipe, measuredSizes('', prior, true));
-  const scopedFinish = explicitProfile && !hasNewImages && !hasMeasurement && !!scope?.targets;
+  const scopedFinish = (explicitProfile || round) && !hasNewImages && !hasMeasurement && !!scope?.targets;
   const targets = scopedFinish ? scope?.targets : hasMeasurement ? undefined : scope?.fronts;
   const finish = (source: ReturnType<typeof checkApproval>, patch: unknown) => {
     let changed: ReturnType<typeof checkApproval>;
@@ -792,7 +866,12 @@ async function runApproval({
     const tint = exactTint(current.scene, targets, instruction);
     if (tint) return finish(current, tint);
   }
+  if (round && !targets && !hasNewImages && plan !== 'round')
+    throw new RevisionMismatch('Для круглой тумбы укажите отдельно диаметр, высоту, число ящиков или цвет одного фасада.');
+  const requireRound = (changePlan || round) && !targets;
   const content: unknown[] = [{ type: 'text', text: instruction }];
+  if (allowRound && !current && !requireRound)
+    content.push({ type: 'text', text: 'Прежде чем выбирать конструкцию, сравни вид сверху по форме обода и изгибу швов на всех фото. Для единого круглого корпуса с радиусными ящиками нужен только kind="round".' });
   if (requirements && !scopedFinish) content.push({ type: 'text', text: requirementPrompt(requirements) });
   if (compact && sectionAxes) {
     const rows = sectionAxes.map(({ kind, row, xMm }) => {
@@ -807,14 +886,14 @@ async function runApproval({
       controlDimensions: _controls, ...shape } = current.spec;
     const parts = targets ?? current.scene.parts.filter(p => p.id.endsWith('.face'));
     content.push(targets ? { type: 'text', text: 'Палитра\n' + JSON.stringify(current.scene.materials) }
-      : { type: 'text', text: 'Текущая редакция изделия\n' + JSON.stringify(shape) });
+      : { type: 'text', text: 'Текущая редакция изделия\n' + JSON.stringify(requireRound ? (round ? recipe : roundContext(current.scene)) : shape) });
     const label = scopedFinish && !scope?.fronts ? 'Детали' : 'Фасады';
-    content.push({ type: 'text', text: label + ' [id, название, материал, центр XYZ]\n'
+    if (!requireRound) content.push({ type: 'text', text: label + ' [id, название, материал, центр XYZ]\n'
       + JSON.stringify(parts.map(p => [p.id, p.name, p.material, p.center])) });
   }
   if (!scopedFinish && Object.keys(sizes).length) content.push({ type: 'text', text: 'Подтверждённые габариты, мм\n' + JSON.stringify(sizes) });
   if (!scopedFinish && frontDepth !== undefined) content.push({ type: 'text', text: 'Замер до наружной плоскости закрытых фасадов ' + formatMm(frontDepth) + '. Крышка и ручки могут выступать.' });
-  if (current && hasMeasurement) content.push({ type: 'text', text: 'Есть новый замер. Верни полный spec с учётом всех правок, включая отделку и зависимые детали.' });
+  if (current && hasMeasurement && !requireRound) content.push({ type: 'text', text: 'Есть новый замер. Верни полный spec с учётом всех правок, включая отделку и зависимые детали.' });
   if (!scopedFinish && overallDepth !== undefined) content.push({ type: 'text', text: 'Полная глубина с выступающими ручками ' + formatMm(overallDepth)
     + (compact ? '. Включи её в size без пересчёта.' : '. Учитывай вылет ручек отдельно от size.') });
   const photos = scopedFinish ? [] : images;
@@ -826,7 +905,7 @@ async function runApproval({
   const search = { instruction, previous: prior, withImages: !!images.length };
   if (knowledge) {
     if (!targets && (!scope || hasMeasurement)) {
-      let previousKind: Recipe['kind'] | undefined;
+      let previousKind: 'case' | 'desk' | undefined;
       if (current && recipe && typeof recipe === 'object' && 'kind' in recipe && (recipe.kind === 'desk' || recipe.kind === 'case')) {
         try {
           checkRecipe(current, recipe);
@@ -838,7 +917,7 @@ async function runApproval({
       const hint = await knowledge.prepare({ ...search, sizes, frontDepth, overallDepth, requirements, previousKind });
       if (hint) content.push(hint);
     }
-  } else if (!targets) {
+  } else if (!targets && !requireRound) {
     const examples = await analogs({
       ...search, sizes: compact && overallDepth ? { ...sizes, depth: overallDepth } : sizes,
       signal, invoke: call => invoke(call).catch(providerFailure), session, deadline, content: [...content], compact,
@@ -846,8 +925,10 @@ async function runApproval({
     if (examples) content.push({ type: 'text', text: 'Аналоги PERO для гипотез о скрытом наполнении. Не копируй их размеры, проверь видимые детали по фото.\n' + JSON.stringify(examples) });
   }
   const offerCase = !current && !compact && images.length > 0 && requestedKind(instruction) !== 'desk';
-  const system = targets ? finishInstructions(!!scope?.fronts) : compact ? compactInstructions : instructions(offerCase);
-  const operation = targets ? 'approval3d_finish' : compact ? 'approval3d_perceive' : 'approval3d_design';
+  const ordinary = compact ? compactInstructions : instructions(offerCase);
+  const system = targets ? finishInstructions(!!scope?.fronts) : requireRound ? roundInstructions()
+    : allowRound ? roundInstructions(ordinary) : ordinary;
+  const operation = targets ? 'approval3d_finish' : compact || requireRound ? 'approval3d_perceive' : 'approval3d_design';
   let messages: unknown[] = [{ role: 'system', content: system }, { role: 'user', content }];
   let correction: ReturnType<typeof correctionFor>;
   for (let attempt = 1; ; attempt++) {
@@ -871,6 +952,26 @@ async function runApproval({
         const value = parseProviderJson(message.content);
         if (hasControlDimensions(value) || (value && typeof value === 'object' && 'spec' in value && hasControlDimensions(value.spec)))
           throw new Error('В ответе есть лишние поля. Верни только запрошенное описание изделия.');
+        if (!targets && isRoundCase(value)) {
+          if (!allowRound) throw new RevisionMismatch('Круглая тумба не соответствует заданию. Уточните форму корпуса.');
+          checkRoundInput(measurements, requirements, prior);
+          const saved = round ? normalizeRoundCase(recipe) : undefined;
+          const normalized = roundObservation(value, measurements, requirements, current?.scene,
+            (details ?? roundDetails(instruction)).values, saved);
+          if (saved && current && !hasNewImages) {
+            for (const key of ['drawerCount', 'base', 'baseHeight', 'rim', 'tips', 'handle', 'frontAngle', 'gap', 'pullProjection'] as const) {
+              if (normalized[key] !== saved[key])
+                throw new RevisionMismatch('При повторном запросе изменилась конструкция круглой тумбы. Уточните конкретный параметр.');
+            }
+          }
+          const next = checkedRound(normalized, requirements, round ? prior : undefined);
+          if (current) checkControlRevision(current.scene, next.scene);
+          checkModelMotions(instruction, next.scene, current?.scene);
+          checkFeatures(next.scene, instruction, current?.scene, requirements);
+          result = next;
+          return true;
+        }
+        if (requireRound) throw new RevisionMismatch('Нужен круглый корпус с радиусными ящиками. Верни короткий JSON с kind="round".');
         if (compact || (offerCase && (value as Recipe)?.kind === 'case')) {
           observation = attempt === 2 && correction ? correction.apply(value) : normalizeObservation(value);
           if (observation && typeof observation === 'object' && !Array.isArray(observation)) {
@@ -943,7 +1044,7 @@ async function runApproval({
           failure.mismatch = error;
           failure.reason = 'Сохрани исходные размеры деталей, зазоры и расположение швов.';
         }
-        if (compact && attempt === 1 && (message.content?.length ?? 0) < 16_000) {
+        if (!requireRound && compact && attempt === 1 && (message.content?.length ?? 0) < 16_000) {
           // Только серверные замеры. Не включаем текст отклонённого ответа в системное задание.
           failure.retry = error instanceof LayoutMismatch ? {
             full: true, apply: normalizeObservation,
@@ -974,7 +1075,7 @@ async function runApproval({
       continue;
     }
     const reason = failure?.reason ?? '';
-    if (compact || (fast && targets) || attempt === 3) {
+    if ((requireRound && attempt >= 2) || (!requireRound && compact) || (fast && targets) || attempt === 3) {
       if (failure?.mismatch) throw failure.mismatch;
       throw new WebError(502, failure?.message ?? invalidModel(reason, !!targets, compact));
     }

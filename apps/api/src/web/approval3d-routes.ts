@@ -3,6 +3,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import sharp from 'sharp';
 import { canonicalHash } from '@bazis/contracts';
 import { checkApproval, checkFileRequirements, checkImportedRevision, generateApproval, importApprovalRecipe, resizeApprovalRecipe } from './approval3d-ai.js';
+import { isRoundCase } from '../../../../scripts/approval3d/round-case.mjs';
+import { roundDrawerCommand } from './approval3d-ai-round.js';
 import { dimensionCommand } from './approval3d-ai-revision.js';
 import { drawerProfiles, type Recipe } from './approval3d-ai-recipe.js';
 import { changeDrawerBoxes, drawerBoxNote, parseDrawerBoxCommand } from './approval3d-drawer-box.js';
@@ -203,6 +205,10 @@ export function registerApproval3dRoutes(
       const edit = source && !added.length && importSpec === undefined
         ? dimensionCommand(command.instruction, source.scene, !source.recipe, source.recipe) : undefined;
       const dimensions = edit?.sizes;
+      const drawers = source && isRoundCase(source.recipe) && !added.length && importSpec === undefined
+        ? roundDrawerCommand(command.instruction, source.scene) : undefined;
+      if (drawers !== undefined && form?.drawers !== undefined && form.drawers !== source?.requirements?.drawers && drawers !== form.drawers)
+        throw new WebError(422, 'Число ящиков в сообщении и форме различается. Уточните итоговое число ящиков.');
       for (const axis of ['width', 'height', 'depth'] as const) {
         const field = form?.[axis];
         if (dimensions?.[axis] !== undefined && field !== undefined &&
@@ -210,8 +216,8 @@ export function registerApproval3dRoutes(
           throw new WebError(422, 'Замеры в тексте и параметрах расходятся.');
       }
       const width = sectionWidthFromText(command.instruction);
-      const changedRequirements = form || dimensions || changedAxes?.length || thicknessMm !== undefined || choice ? {
-        ...form, ...dimensions, ...(thicknessMm !== undefined && { carcassThicknessMm: thicknessMm }),
+      const changedRequirements = form || dimensions || drawers !== undefined || changedAxes?.length || thicknessMm !== undefined || choice ? {
+        ...form, ...dimensions, ...(drawers !== undefined && { drawers }), ...(thicknessMm !== undefined && { carcassThicknessMm: thicknessMm }),
       } : undefined;
       if (changedRequirements) {
         if (changedAxes?.length) changedRequirements.sectionAxes = changedAxes;

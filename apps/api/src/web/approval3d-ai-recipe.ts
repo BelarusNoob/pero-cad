@@ -1,4 +1,5 @@
 import { recipeSpec } from '../../../../scripts/approval3d/recipe.mjs';
+import type { RoundCaseOptions } from '../../../../scripts/approval3d/round-case.mjs';
 import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import type { ApprovalScene, CarcassMember } from '../../../../scripts/approval3d/geometry.mjs';
 import type { SectionAxis } from '../../../../scripts/approval3d/section-axes.mjs';
@@ -7,8 +8,8 @@ import { WebError } from './types.js';
 
 type Depths = { confirmedBodyDepth?: number; confirmedFrontDepth?: number; confirmedOverallDepth?: number };
 export type MeasuredSpec = ApprovalSpec & Depths;
-export type Recipe = Depths & {
-  kind: 'desk' | 'case'; name: string; size: number[];
+export type Recipe = Depths & ({ kind: 'desk' | 'case' } | ({ kind: 'round' } & Partial<RoundCaseOptions>)) & {
+  name: string; size: number[];
   carcassThicknessMm?: number;
   drawerBox?: DrawerBox;
   sectionAxes?: SectionAxis[];

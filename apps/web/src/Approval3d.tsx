@@ -11,7 +11,7 @@ import { Approval3dEngineering } from './Approval3dEngineering';
 import { Approval3dKnowledge } from './Approval3dKnowledge';
 import { Approval3dProduction } from './Approval3dProduction';
 import type { RunnerChoice } from './approval3d-runner-api';
-import { Approval3dParameters, changedParameters, type ParameterView } from './Approval3dParameters';
+import { Approval3dParameters, changedParameters, roundDraft, type ParameterView } from './Approval3dParameters';
 import { Dialog } from './Dialog';
 import { Approval3dShare } from './Approval3dShare';
 import { Approval3dViewer } from './Approval3dViewer';
@@ -110,6 +110,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   const picker = useRef<HTMLInputElement>(null);
   const importer = useRef<HTMLInputElement>(null);
   const chat = useRef<HTMLDivElement>(null);
+  const message = useRef<HTMLTextAreaElement>(null);
   const read = useRef<AbortController | null>(null);
   const { busy, save, clearPending } = useCadMutation(onExpired, { keepUnconfirmed: true });
   const pending = busy || loading;
@@ -184,6 +185,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   }
 
   const changes = changedParameters(requirements, revision?.requirements, revision?.sectionAxes);
+  const draft = revision && parameterView === 'compare' ? roundDraft(revision, text, requirements) : undefined;
   const hasChanges = !!(files.length || modelFile || (project && (text.trim() || changes)));
   const profileId = models.data?.find(item => item.id === selected)?.id;
   // Без прежней модели сервер разрешит только локальное изменение этой редакции.
@@ -271,6 +273,12 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
           {project && <Approval3dEngineering key={project.id + project.revision.id} project={project} hasChanges={hasChanges}
             disabled={pending} onExpired={onExpired} />}
           <Approval3dParameters revision={revision} value={requirements} disabled={pending} onApply={setRequirements}
+            onRound={draft ? () => {
+              setParameterView(undefined);
+              setText(draft);
+              setPane('chat');
+              requestAnimationFrame(() => message.current?.focus());
+            } : undefined}
             view={parameterView} setView={setParameterView} />
         </div>
         <div className="photo-log scrollable" ref={chat} role="log">
@@ -329,7 +337,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
           {modelFile && <button type="button" className="photo-spec" disabled={pending} onClick={() => { setModelFile(undefined); setError(''); }}>
             <FileJson size={18} />{modelFile.name}<X size={16} />
           </button>}
-          <textarea aria-label="Сообщение" maxLength={8000} value={text} disabled={pending || !!modelFile}
+          <textarea ref={message} aria-label="Сообщение" maxLength={8000} value={text} disabled={pending || !!modelFile}
             placeholder={modelFile ? 'Откройте готовую модель' : changes ? 'Комментарий по желанию' : project ? 'Что изменить в модели?' : 'Например, комод справа, ширина 1200 мм'}
             onChange={event => setText(event.target.value)} onKeyDown={event => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && ready) {

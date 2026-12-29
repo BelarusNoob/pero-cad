@@ -1,5 +1,5 @@
 import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
-import type { ApprovalLayout } from '../../../scripts/approval3d/geometry-layout.mjs';
+import type { ApprovalLayout, MeasuredLayout } from '../../../scripts/approval3d/geometry-layout.mjs';
 import { drawerBoxSchema, type DrawerBox } from '../../../scripts/approval3d/drawer-box.mjs';
 import { isKnowledgeBrief, type KnowledgeBrief } from '../../../scripts/approval3d/knowledge-brief.js';
 import {
@@ -49,7 +49,7 @@ export type PhotoModel = PhotoProject & {
     carcass?: { thicknessMm: number; panelCount: number };
     cabinetCount?: number;
     freeMotionCount?: number;
-    layout?: ApprovalLayout;
+    layout?: MeasuredLayout;
     actual?: Required<Omit<PhotoMeasurements, 'drawerDirection'>> & {
       drawerDirection?: PhotoMeasurements['drawerDirection'] | 'mixed';
     };
