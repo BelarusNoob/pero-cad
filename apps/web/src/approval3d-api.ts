@@ -3,7 +3,7 @@ import type { ApprovalLayout } from '../../../scripts/approval3d/geometry-layout
 import { drawerBoxSchema, type DrawerBox } from '../../../scripts/approval3d/drawer-box.mjs';
 import { isKnowledgeBrief, type KnowledgeBrief } from '../../../scripts/approval3d/knowledge-brief.js';
 import {
-  approvalProfiles, checkedApprovalInference, deepSeekId, isReasoningEffort,
+  approvalProfiles, checkedApprovalInference, isReasoningEffort,
   type ApprovalInference, type ApprovalProfile, type ApprovalProfileId, type ReasoningEffort,
 } from '../../../scripts/approval3d/model-profiles.js';
 import { ApiError, json, request } from './api';
@@ -75,12 +75,34 @@ export async function listApprovalProfiles(signal: AbortSignal): Promise<Approva
   return result;
 }
 
+export type ApprovalModelLimit = {
+  id: ApprovalProfileId; maxOutputTokens: number; efforts: readonly ReasoningEffort[];
+};
+
+export async function listApprovalModelLimits(signal: AbortSignal): Promise<ApprovalModelLimit[]> {
+  const { version, items } = await request<{ version: number; items: ApprovalModelLimit[] }>(
+    '/approval3d/model-limits', { signal },
+  );
+  const invalid = new ApiError(502, 'Не удалось проверить максимум ответа модели.');
+  if (version !== 1 || !Array.isArray(items) || items.length > approvalProfiles.length) throw invalid;
+  const result: ApprovalModelLimit[] = [];
+  for (const entry of items) {
+    if (!approvalProfiles.some(model => model.id === entry?.id) || result.some(item => item.id === entry.id)) throw invalid;
+    const { id, maxOutputTokens, efforts } = entry;
+    if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens <= 0 ||
+      !Array.isArray(efforts) || !efforts.length || efforts.length > 3 || !efforts.every(isReasoningEffort) ||
+      new Set(efforts).size !== efforts.length) throw invalid;
+    result.push({ id, maxOutputTokens, efforts });
+  }
+  return result;
+}
+
 function validRevision(item: PhotoRevision) {
   return typeof item?.id === 'string' && !!item.id.trim() && Number.isSafeInteger(item.number) && item.number > 0
     && typeof item.note === 'string' && typeof item.answer === 'string'
     && (item.quick === undefined || typeof item.quick === 'boolean')
     && (item.inference === undefined || !!checkedApprovalInference(item.inference))
-    && (item.reasoningEffort === undefined || (item.inference?.profileId === deepSeekId && isReasoningEffort(item.reasoningEffort)));
+    && (item.reasoningEffort === undefined || (!!item.inference?.profileId && isReasoningEffort(item.reasoningEffort)));
 }
 
 function validProject(project: PhotoModel) {
@@ -188,13 +210,13 @@ export async function makeTurn(project: PhotoModel | undefined, text: string, ph
     if (project || photos.length) throw new ApiError(400, 'Откройте модель для нового изделия без фото.');
     return { ...task, ...await readImport(model) };
   }
-  if (reasoningEffort !== undefined && (profileId !== deepSeekId || !isReasoningEffort(reasoningEffort))) {
+  if (reasoningEffort !== undefined && (!approvalProfiles.some(item => item.id === profileId) || !isReasoningEffort(reasoningEffort))) {
     throw new ApiError(400, 'Проверьте модель и уровень рассуждения.');
   }
   const images = photos.length ? await Promise.all(photos.map(async file =>
     ({ name: file.name, mime: file.type, data: await imageData(file) }))) : undefined;
   return { ...task, images, projectId: project?.id, baseRevisionId: project?.revision.id,
-    ...(quick && { quick: true }), ...(profileId && { profileId }), ...(reasoningEffort && { reasoningEffort }) };
+    ...((profileId || quick) && { quick }), ...(profileId && { profileId }), ...(reasoningEffort && { reasoningEffort }) };
 }
 
 export function approvalKey(key: string) {

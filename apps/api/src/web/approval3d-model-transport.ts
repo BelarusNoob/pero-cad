@@ -93,8 +93,8 @@ export async function callApprovalProfile(
       check(effort === 'low' && actual.startsWith('go:') && (model === 'glm-5.3-flash' || model === 'deepseek-v4.1-flash'));
       prepared = await goRequest(model, request, apiKey, signal, reasoningEffort);
     } else {
-      check(provider === 'openai' && actual.startsWith('openai:') && effort === 'high' && reasoningEffort === undefined);
-      prepared = responsesRequest(model, request.messages);
+      check(provider === 'openai' && actual.startsWith('openai:') && effort === 'high');
+      prepared = responsesRequest(actual, request.messages, reasoningEffort === undefined ? effort : reasoningEffort);
     }
     check(Buffer.byteLength(prepared.body) <= 31 * 1024 * 1024, 'PROVIDER_CONTEXT_LIMIT');
     active();
@@ -106,9 +106,9 @@ export async function callApprovalProfile(
     confirm?.();
     reserving = false;
     const response = await prepared.send(apiKey, signal);
-    const { text, inputTokens, outputTokens } = await prepared.parse(await readReply(response, signal, provider === 'go'));
+    const { text, inputTokens, outputTokens } = await prepared.parse(await readReply(response, signal, prepared.streamOutputTokens));
     active();
-    check(Buffer.byteLength(text) <= maxSpecBytes, 'PROVIDER_OUTPUT_LIMIT');
+    check(Buffer.byteLength(text) <= maxSpecBytes, 'PROVIDER_SPEC_LIMIT');
     result = { message: { role: 'assistant', content: text }, actual, inputTokens, outputTokens };
   } catch (error) {
     if (reserving) throw error;

@@ -4,8 +4,8 @@ import { ArrowUp, Box, ChevronRight, FileJson, History, ImagePlus, LoaderCircle,
 import { ApiError, errorText } from './api';
 import { listApprovalProfiles, listModels, makeTurn, photoTypes, readModel, sendTurn } from './approval3d-api';
 import type { ApprovalProfile, PhotoModel, PhotoRequirements, PhotoRevision } from './approval3d-api';
-import { deepSeekId } from '../../../scripts/approval3d/model-profiles.js';
-import { Inference, initialModel, ModelPicker, type ModelChoice } from './Approval3dModels';
+import { Inference, initialModel, ModelSettings, type ModelChoice } from './Approval3dModels';
+import { usePwaInstall } from './pwa-install';
 import { supportWarning } from './approval3d-support';
 import { Approval3dEngineering } from './Approval3dEngineering';
 import { Approval3dKnowledge } from './Approval3dKnowledge';
@@ -91,6 +91,7 @@ function Turn({ item, children }: { item: PhotoRevision; children?: ReactNode })
 }
 
 export default function Approval3d({ onExpired }: { onExpired: SessionExpired }) {
+  const { updateReady } = usePwaInstall();
   const [project, setProject] = useState<PhotoModel>();
   const [history, setHistory] = useState(false);
   const [text, setText] = useState('');
@@ -98,6 +99,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   const [modelFile, setModelFile] = useState<File>();
   const [quick, setQuick] = useState(false);
   const [choice, setChoice] = useState<ModelChoice>();
+  const [limitsEpoch, setLimitsEpoch] = useState(0);
   const models = useCadRead<ApprovalProfile[] | null>(listApprovalProfiles, noPoll, onExpired);
   const drafts = useRef(new Map<string, Draft>());
   const [requirements, setRequirements] = useState<PhotoRequirements>({});
@@ -125,6 +127,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   }, [revision, pane, busy]);
 
   function reset(next?: PhotoModel, draft?: Draft) {
+    setLimitsEpoch(epoch => epoch + 1);
     if (next?.id !== project?.id) {
       drafts.current.clear();
       clearPending();
@@ -196,7 +199,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
       if (!modelFile && !runner) setChoice(current);
       const turn = runner && project ? await runner.preview.turn(project, runner.article, hasChanges)
         : await makeTurn(project, text, files, modelFile, quick, requirements, profileId,
-          profileId === deepSeekId ? reasoningEffort : undefined);
+          profileId ? reasoningEffort : undefined);
       if (controller.signal.aborted) return;
       const result = await save(turn, (key, signal) => sendTurn(turn, key, signal, previous, revision?.reasoningEffort));
       if (result && !controller.signal.aborted) {
@@ -211,6 +214,8 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
       if (controller.signal.aborted) return;
       if (!runner && failure instanceof ApiError && (failure.status === 403 || (failure.status === 422 && selected))) {
         models.refresh(null);
+      } else if (!runner && !modelFile && profileId && failure instanceof ApiError && failure.status === 503) {
+        setLimitsEpoch(epoch => epoch + 1);
       }
       setError(errorText(failure));
     } finally {
@@ -248,6 +253,10 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
       {project && <Approval3dProduction key={project.id + project.revision.id} project={project}
         hasChanges={hasChanges} disabled={pending} onExpired={onExpired} onApplyRunners={item => void submit(item)} />}
     </div>
+    {updateReady && window.location.pathname === '/' && <div className="photo-update" role="status">
+      <a href="/api/web/furniture?approval3d=1" target="_blank" rel="noopener noreferrer">Открыть обновлённую версию в новой вкладке</a>.
+      Черновик останется здесь.
+    </div>}
     {error && <div role="alert" className="photo-error">{error}
       <button type="button" aria-label="Закрыть сообщение" onClick={() => setError('')}><X size={18} /></button>
     </div>}
@@ -293,7 +302,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
           {models.error ? <div className="photo-ai" role="alert">
             Не удалось получить список моделей ИИ. <button type="button" onClick={() => models.refresh(null)}>Повторить</button>
           </div> : !models.data ? <small role="status">Загружаем модели ИИ…</small>
-            : <ModelPicker profiles={models.data} {...current} previous={previous} disabled={pending}
+            : <ModelSettings key={limitsEpoch} profiles={models.data} {...current} previous={previous} disabled={pending} onExpired={onExpired}
               onChange={value => { setChoice(value); setError(''); }} />}
           <Switch className="photo-quick" label={quickLabel} aria-label={quickLabel} labelPosition="left"
             description={quick ? 'Сверьте конструкцию и размеры с исходником.' : undefined}

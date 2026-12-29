@@ -269,6 +269,8 @@ export function checkImportedRevision(previous: unknown, next: ReturnType<typeof
   return updated;
 }
 
+const oversizedSpec = 'Спецификация изделия превышает лимит 512 КиБ. Упростите конструкцию или разделите её на части.';
+
 function unavailable(error: unknown, explicitProfile: boolean) {
   if (error instanceof WebError) return error;
   const provider = explicitProfile ? 'Поставщик' : 'OpenCode Go';
@@ -277,7 +279,8 @@ function unavailable(error: unknown, explicitProfile: boolean) {
     ['PROVIDER_AUTH', provider + ' отклонил доступ к выбранной модели.'],
     ['PROVIDER_RATE_LIMIT', 'Достигнут лимит запросов ' + (explicitProfile ? 'к выбранной модели' : provider) + '. Повторите попытку позже.'],
     ['PROVIDER_CONTEXT_LIMIT', 'Запрос слишком велик для модели. Уменьшите число изображений.'],
-    ['PROVIDER_OUTPUT_LIMIT', 'Ответ ИИ превысил лимит. Уточните, какое изделие нужно построить.'],
+    ['PROVIDER_OUTPUT_LIMIT', 'Модель исчерпала лимит токенов до завершения ответа. Разделите задание на несколько шагов.'],
+    ['PROVIDER_SPEC_LIMIT', oversizedSpec],
     ['PROVIDER_TIMEOUT', 'Время ожидания ответа ИИ истекло.'],
     ['PROVIDER_CANCELLED', 'Построение модели отменено.'],
     ['PROVIDER_MODEL_MISMATCH', provider + ' вернул ответ другой модели.'],
@@ -850,7 +853,7 @@ async function runApproval({
   for (let attempt = 1; ; attempt++) {
     let response: ProviderMessage | undefined;
     let candidate: string | undefined;
-    let failure: { reason: string; message?: string; mismatch?: WebError; retry?: ReturnType<typeof correctionFor> } | undefined;
+    let failure: { reason: string; tooLarge?: boolean; message?: string; mismatch?: WebError; retry?: ReturnType<typeof correctionFor> } | undefined;
     let result: Generated | undefined;
     const validate = (message: ProviderMessage) => {
       if (signal.aborted || Date.now() >= deadline) return false;
@@ -861,7 +864,10 @@ async function runApproval({
       failure = undefined;
       try {
         if (message.tool_calls?.length || typeof message.content !== 'string') throw new Error('Ожидается JSON без команд.');
-        if (Buffer.byteLength(message.content) > maxSpecBytes) throw new Error('Ответ превышает лимит 512 КиБ.');
+        if (Buffer.byteLength(message.content) > maxSpecBytes) {
+          failure = { reason: oversizedSpec, tooLarge: true };
+          return false;
+        }
         const value = parseProviderJson(message.content);
         if (hasControlDimensions(value) || (value && typeof value === 'object' && 'spec' in value && hasControlDimensions(value.spec)))
           throw new Error('В ответе есть лишние поля. Верни только запрошенное описание изделия.');
@@ -960,6 +966,7 @@ async function runApproval({
     }
     assertActive();
     if (result) return result;
+    if (failure?.tooLarge) throw new WebError(502, oversizedSpec);
     if (failure?.retry) {
       correction = failure.retry;
       const prompt = correction.full ? system + '\n' + correction.prompt : correction.prompt;

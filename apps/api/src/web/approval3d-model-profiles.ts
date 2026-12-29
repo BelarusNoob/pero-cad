@@ -20,8 +20,13 @@ export function parseApprovalProfileId(value: unknown): ApprovalProfileId | unde
 
 export function parseApprovalReasoningEffort(value: unknown, profileId?: ApprovalProfileId): ReasoningEffort | undefined {
   if (value === undefined) return;
-  if (profileId === deepSeekId && isReasoningEffort(value)) return value;
-  throw new WebError(400, 'Выберите допустимый уровень рассуждения для DeepSeek V4.1 Flash.');
+  if (profile(profileId) && isReasoningEffort(value)) return value;
+  throw new WebError(400, 'Выберите модель ИИ и допустимый уровень рассуждения.');
+}
+
+export function checkSavedReasoningEffort(value: unknown, profileId?: ApprovalProfileId): asserts value is ReasoningEffort | undefined {
+  if (value !== undefined && (!profile(profileId) || !isReasoningEffort(value)))
+    throw new WebError(500, 'Не удалось проверить сохранённый уровень рассуждения модели ИИ.');
 }
 
 export function parseApprovalInference(value: unknown): ApprovalInference | undefined {

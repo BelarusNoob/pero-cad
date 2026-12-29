@@ -30,9 +30,10 @@ export function parseReplyObject(text: string) {
   check(fields === 0);
   return record(parsed);
 }
+export const maxReceiptTokens = 2_147_483_647;
 export function tokens(input: unknown, output: unknown, total: unknown, maxOutput: number) {
   const inputTokens = tokenCount(input), outputTokens = tokenCount(output);
-  check(inputTokens && outputTokens && outputTokens <= maxOutput && inputTokens + outputTokens <= 2_147_483_647);
+  check(inputTokens && outputTokens && outputTokens <= maxOutput && inputTokens + outputTokens <= maxReceiptTokens);
   check(total === inputTokens + outputTokens);
   return { inputTokens, outputTokens };
 }
@@ -42,13 +43,17 @@ const errors = new Map([
   [413, 'PROVIDER_CONTEXT_LIMIT'], [429, 'PROVIDER_RATE_LIMIT'], [502, 'PROVIDER_UNAVAILABLE'], [503, 'PROVIDER_UNAVAILABLE'],
 ]);
 
-// Лимит применяется к фактически декодируемым байтам, включая служебные события и комментарии SSE.
-export async function readReply(response: Response, signal: AbortSignal, allowStream = false) {
+// JSON и отдельное событие ограничены независимо от общего объёма служебных записей SSE.
+const messageLimit = 16 * 1024 * 1024;
+const streamLimit = 512 * 1024 * 1024;
+export async function readReply(response: Response, signal: AbortSignal, streamOutputTokens?: number) {
   const type = response.headers.get('content-type')?.trim() ?? '';
   const format = /^(application\/json|text\/event-stream)(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.exec(type)?.[1]?.toLowerCase();
   const stream = format === 'text/event-stream';
-  const limit = 16 * 1024 * 1024;
-  if (!response.body || response.status !== 200 || response.redirected || !format || (stream && !allowStream)
+  // До 1 КиБ на токен для повторяющихся полей события, включая идентификаторы и usage.
+  const limit = stream && streamOutputTokens
+    ? Math.min(streamLimit, Math.max(messageLimit, streamOutputTokens * 1024)) : messageLimit;
+  if (!response.body || response.status !== 200 || response.redirected || !format || (stream && !streamOutputTokens)
       || Number(response.headers.get('content-length')) > limit) {
     void response.body?.cancel().catch(() => {});
     throw new TransportError(errors.get(response.status));
@@ -58,18 +63,19 @@ export async function readReply(response: Response, signal: AbortSignal, allowSt
   const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       bytes += chunk.byteLength;
-      check(bytes <= limit, 'PROVIDER_OUTPUT_LIMIT');
+      check(bytes <= limit);
       utf8.decode(chunk, { stream: true });
       controller.enqueue(chunk);
     },
     flush() { utf8.decode(); },
   }), { signal });
-  if (stream) return { stream: true as const, events: eventData(body, limit, undefined, true) };
+  if (stream) return { stream: true as const, events: eventData(body, messageLimit, undefined, true) };
   return { stream: false as const, data: parseReplyObject(await new Response(body).text()) };
 }
 
 export type ApprovalRequest = {
   body: string;
+  streamOutputTokens?: number;
   send: (key: string, signal: AbortSignal) => Promise<Response>;
   checkQuota?: () => void;
   parse: (reply: Awaited<ReturnType<typeof readReply>>) => Promise<{ text: string; inputTokens: number; outputTokens: number }>;

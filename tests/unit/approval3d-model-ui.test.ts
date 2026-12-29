@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { it } from 'vitest';
+import { approvalProfiles } from '../../scripts/approval3d/model-profiles.js';
 import * as api from '../../apps/web/src/approval3d-api.js';
 import { ApiError, unconfirmedResponse } from '../../apps/web/src/api.js';
 import { useCadMutation } from '../../apps/web/src/use-cad-mutation.js';
@@ -55,7 +56,7 @@ it('передаёт только явный выбор независимо о�
     const task = { instruction: 'Поменять цвет', requirements: { width: 900 }, ...(quick && { quick: true }) };
     for (const profileId of [paid.id, go.id, undefined]) {
       const body = await api.makeTurn(undefined, task.instruction, [], undefined, quick, task.requirements, profileId);
-      assert.deepEqual(JSON.parse(JSON.stringify(body)), profileId ? { ...task, profileId } : task);
+      assert.deepEqual(JSON.parse(JSON.stringify(body)), profileId ? { ...task, profileId, quick } : task);
       if (!profileId) assert.ok(!Object.hasOwn(body, 'profileId'));
     }
   }
@@ -66,24 +67,52 @@ it('передаёт только явный выбор независимо о�
   await assert.rejects(api.makeTurn(undefined, '', [], file({ _approvalInference: { profileId: paid.id } })));
 });
 
-it('передаёт уровень только при явном выборе DeepSeek, в том числе в быстром режиме', async () => {
+it('передаёт уровень при явном выборе каждой доступной модели, в том числе в быстром режиме', async () => {
   const task = (id?: api.ApprovalProfileId, effort?: api.ReasoningEffort, quick = false, file?: File) =>
     api.makeTurn(undefined, 'Тумба', [], file, quick, {}, id, effort);
   for (const reasoningEffort of ['low', 'high', 'max'] as const) {
     for (const quick of [false, true]) {
-      const body = await task(go.id, reasoningEffort, quick);
-      assert.deepEqual(JSON.parse(JSON.stringify(body)), {
-        instruction: 'Тумба', profileId: go.id, reasoningEffort, ...(quick && { quick }),
-      });
+      for (const { id } of approvalProfiles) {
+        const body = await task(id, reasoningEffort, quick);
+        assert.deepEqual(JSON.parse(JSON.stringify(body)), {
+          instruction: 'Тумба', profileId: id, reasoningEffort, quick,
+        });
+      }
     }
-    for (const id of [undefined, paid.id, 'go:glm-5.3-flash'] as const) {
-      await assert.rejects(task(id, reasoningEffort), /уровень/iu);
-    }
+    await assert.rejects(task(undefined, reasoningEffort), /уровень/iu);
+    await assert.rejects(task('other' as api.ApprovalProfileId, reasoningEffort), /уровень/iu);
   }
   await assert.rejects(task(go.id, 'medium' as api.ReasoningEffort), /уровень/iu);
   const spec = { size: [800, 900, 400], parts: [] };
   const file = new File([JSON.stringify(spec)], 'test.json');
   assert.deepEqual(await task(go.id, 'max', true, file), { instruction: 'Тумба', importSpec: spec });
+});
+
+it('явно выключает быстрый режим в новом задании по фото и при правке с выбранной моделью', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'FileReader');
+  class PhotoReader {
+    result = 'data:image/png;base64,AQ==';
+    onload?: () => void;
+    readAsDataURL() { this.onload?.(); }
+  }
+  Object.defineProperty(globalThis, 'FileReader', { value: PhotoReader, configurable: true });
+  try {
+    const file = new File([new Uint8Array([1])], 'test.png', { type: 'image/png' });
+    const photo = await api.makeTurn(undefined, 'Тумба', [file], undefined, false, {}, go.id, 'max');
+    assert.deepEqual(JSON.parse(JSON.stringify(photo)), {
+      instruction: 'Тумба', images: [{ name: file.name, mime: file.type, data: 'AQ==' }],
+      profileId: go.id, reasoningEffort: 'max', quick: false,
+    });
+    const edit = await api.makeTurn(project('a'), 'Уточнить цвет', [], undefined, false, {}, go.id, 'high');
+    assert.deepEqual(JSON.parse(JSON.stringify(edit)), {
+      instruction: 'Уточнить цвет', projectId: 'project', baseRevisionId: 'a',
+      profileId: go.id, reasoningEffort: 'high', quick: false,
+    });
+    assert.ok(!Object.hasOwn(await api.makeTurn(project('a'), 'Ширина 900', []), 'quick'));
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'FileReader', original);
+    else Reflect.deleteProperty(globalThis, 'FileReader');
+  }
 });
 
 it('читает только разрешённые модели без отправки, повторов и кэша', async () => {
@@ -137,7 +166,7 @@ it('показывает группы, выбор и оплату только �
   assert.doesNotMatch(revoked, /По умолчанию|Выберите другую модель/);
 });
 
-it('предлагает высокий уровень только у доступного DeepSeek и восстанавливает сохранённый выбор', async () => {
+it('предлагает высокий уровень у доступного DeepSeek и восстанавливает сохранённый выбор', async () => {
   const { ModelPicker, initialModel } = await import('../../apps/web/src/Approval3dModels.js');
   const render = (items: api.ApprovalProfile[], revision?: api.PhotoRevision) =>
     renderToStaticMarkup(createElement(ModelPicker, {
@@ -160,7 +189,7 @@ it('предлагает высокий уровень только у дост�
   assert.doesNotMatch(render([paid], saved), /Уровень рассуждения/);
   const other = render(profiles, project('a', { execution: 'local', profileId: paid.id }).revision);
   assert.match(other, /value="openai:gpt-6-luna" selected/);
-  assert.doesNotMatch(other, /Уровень рассуждения/);
+  assert.match(other, /Уровень рассуждения/);
 });
 
 it('подписывает фактическое исполнение каждой редакции, не подставляет имя из выбора или режима', async () => {
@@ -178,7 +207,7 @@ it('подписывает фактическое исполнение кажд�
   }
 });
 
-it('показывает запрошенный уровень только у ответа DeepSeek', async () => {
+it('показывает запрошенный уровень только у подтверждённого ответа выбранной модели', async () => {
   const { Inference } = await import('../../apps/web/src/Approval3dModels.js');
   const render = (inference: api.ApprovalInference, reasoningEffort?: api.ReasoningEffort) =>
     renderToStaticMarkup(createElement(Inference, { inference, reasoningEffort }));
@@ -187,8 +216,9 @@ it('показывает запрошенный уровень только у �
   assert.match(render(provider, 'high'), /Запрошен высокий уровень рассуждения/);
   assert.match(render(provider, 'max'), /Запрошен максимальный уровень рассуждения/);
   assert.doesNotMatch(render(provider), /уровень/);
+  assert.match(render({ execution: 'provider', actual: paid.id, profileId: paid.id }, 'max'), /максимальный уровень/);
   for (const inference of [{ execution: 'local', profileId: go.id }, { execution: 'import', profileId: go.id },
-    { execution: 'provider', actual: paid.id, profileId: paid.id }] as const) {
+    { execution: 'provider', actual: paid.id, profileId: go.id }] as const) {
     assert.doesNotMatch(render(inference, 'max'), /уровень/);
   }
 });
@@ -281,10 +311,16 @@ it('сверяет уровень редакции с историей и с з�
     next.revisions[1].reasoningEffort = 'high';
     await assert.rejects(read());
     await assert.rejects(send());
-    for (const inference of [{ execution: 'unknown' }, { execution: 'local', profileId: paid.id },
-      { execution: 'provider', profileId: paid.id, actual: paid.id }] as const) {
+    for (const inference of [{ execution: 'unknown' }, { execution: 'local' },
+      { execution: 'provider', profileId: paid.id, actual: go.id }] as const) {
       next = response(inference, 'max');
       await assert.rejects(read());
+    }
+    for (const { id } of approvalProfiles) {
+      next = response({ execution: 'provider', profileId: id, actual: id }, 'max');
+      assert.equal((await read()).project.revision.reasoningEffort, 'max');
+      await send(await api.makeTurn(project('a'), 'Уточнить цвет', [], undefined, false, {}, id, 'max'));
+      await assert.rejects(send(await api.makeTurn(project('a'), 'Уточнить цвет', [], undefined, false, {}, id, 'low')));
     }
     next = response(provider, 'max');
     for (const invalid of ['medium', 1, null, {}, ['high']]) {

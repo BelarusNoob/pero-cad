@@ -141,10 +141,11 @@ test.each([
   ['чрезмерный JSON', { role: 'assistant', content: ' '.repeat(525_000) + JSON.stringify(recipe) }],
   ['чрезмерная вложенность', reply({ ...recipe, bands: '['.repeat(32).split('').reduce<unknown>(value => [value], 0) })],
   ['полная схема вместо наблюдения', reply({ spec: recipe })],
-] as const)('при ошибке «%s» нет готовой модели и скрытых повторов', async (_title, message) => {
+] as const)('при ошибке «%s» нет готовой модели и скрытых повторов', async (title, message) => {
   const invoke = vi.fn(async () => message);
   const error = await generateApproval({ instruction: 'Построй тумбу', images, signal, invoke }).catch((e: unknown) => e);
   expect(error).toMatchObject({ statusCode: 502 });
+  if (title === 'чрезмерный JSON') expect(String(error)).toMatch(/спецификац.*512 КиБ/iu);
   expect(String(error)).not.toMatch(/три попытки/iu);
   expect(invoke).toHaveBeenCalledTimes(1);
 });

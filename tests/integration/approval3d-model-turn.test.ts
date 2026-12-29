@@ -135,7 +135,8 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
       }
       if (url === models && (init?.method ?? 'GET') === 'GET') return Response.json({
         data: [
-          { id: 'glm-5.3-flash', canonical_id: 'zhipuai/glm-5.3-flash', limit: { context: 64000, output: 8000 } },
+          { id: 'glm-5.3-flash', canonical_id: 'zhipuai/glm-5.3-flash', limit: { context: 64000, output: 21000 },
+            capabilities: { reasoning: { supported: true, effort: ['low', 'high', 'max'] } } },
           { id: 'deepseek-v4.1-flash', canonical_id: 'deepseek/deepseek-v4.1-flash-1214', limit: { context: 64000, output: 8000 },
             capabilities: { reasoning: { supported: true, effort: ['low', 'high', 'max'] } } },
         ],
@@ -175,6 +176,7 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
     expect(view.status).toBe(200);
     expect(await view.text()).not.toMatch(privateFields);
     expect((await request('models', undefined, guest)).status).toBe(401);
+    expect((await request('model-limits', undefined, guest)).status).toBe(401);
     if (hasB3dExporter) {
       const sketch = await request(path + '/revisions/' + revisionId + '/sketch.b3d');
       expect(sketch.status).toBe(200);
@@ -199,6 +201,39 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
     }
     expect((await request('models', undefined, { cookie: '' })).status).toBe(401);
     expect(remote).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('показывает пределы только владельцу разрешённых профилей без проверки затрат и отправки модели', async () => {
+    expect((await request('model-limits', undefined, { cookie: '' })).status).toBe(401);
+    for (const options of [{ cookie: other }, { server: disabled }]) {
+      expect(await (await request('model-limits', undefined, options)).json()).toEqual({ version: 1, items: [] });
+    }
+    expect(remote).not.toHaveBeenCalled();
+    const temporary = await login(invite);
+    remote.mockImplementationOnce(async () => {
+      await localFetch(origin + '/api/web/session', { method: 'DELETE', headers: { cookie: temporary } });
+      return Response.json({}, { status: 503 });
+    });
+    expect((await request('model-limits', undefined, { cookie: temporary })).status).toBe(401);
+    remote.mockRejectedValueOnce(new Error('mock-b'));
+    const efforts = ['low', 'high', 'max'];
+    expect(await (await request('model-limits')).json()).toEqual({ version: 1, items: [
+      { id: openai, maxOutputTokens: 128000, efforts },
+    ] });
+    expect(remote.mock.calls.map(([url]) => url)).toEqual([models, models]);
+    remote.mockClear();
+    const response = await request('model-limits');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    expect(await response.json()).toEqual({ version: 1, items: [
+      { id: openai, maxOutputTokens: 128000, efforts },
+      { id: go, maxOutputTokens: 21000, efforts },
+      { id: deepSeek, maxOutputTokens: 8000, efforts },
+    ] });
+    expect(await (await request('model-limits', undefined, { cookie: other })).json()).toEqual({ version: 1, items: [] });
+    expect(remote.mock.calls.map(([url]) => url)).toEqual([models]);
+    expect(new Headers(remote.mock.calls[0]![1]?.headers).has('authorization')).toBe(false);
     expect(legacy).not.toHaveBeenCalled();
   });
 
@@ -241,8 +276,66 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
     }
     expect(remote.mock.calls.map(([url]) => url)).toEqual([usage, models, usage, completions]);
     expect(JSON.parse(String(remote.mock.calls.at(-1)![1]!.body))).toMatchObject({
-      model: 'deepseek-v4.1-flash', reasoning_effort: reasoningEffort ?? 'low',
+      model: 'deepseek-v4.1-flash', reasoning_effort: reasoningEffort ?? 'high', max_tokens: 8000,
     });
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it.each([deepSeek, go, openai])('задаёт уровень при открытии старой редакции и смене режима для %s', async profileId => {
+    const first = await project({ importRecipe: chest, profileId });
+    const path = 'projects/' + first.id;
+    expect(first.revision).not.toHaveProperty('reasoningEffort');
+    const reply = remote.getMockImplementation()!;
+    const colors = ['#549140', '#296dc3'];
+    remote.mockImplementation(async (url, init) => {
+      if (url !== completions && url !== responses) return reply(url, init);
+      const material = colors.length === 2 ? 'sage' : 'blue';
+      const value = { overrides: { 'unit.b1.s2.r1.face': { material } }, materials: { [material]: { color: colors.shift() } } };
+      return url === responses ? openaiResponse(undefined, JSON.stringify(value)) : goResponse(profileId.slice(3), value);
+    });
+    const body = { ...base(first), profileId, quick: true, instruction: 'Перекрась правый верхний фасад в зелёный', reasoningEffort: 'max' };
+    const key = randomUUID();
+    const next = await project(body, { key });
+    expect(next.revision).toMatchObject({ reasoningEffort: 'max', inference: { execution: 'provider', actual: profileId } });
+    expect((await request('turn', { ...body, reasoningEffort: 'low' }, { key })).status).toBe(409);
+    expect((await project(body, { key })).revision).toEqual(next.revision);
+    const changed = await project({ ...base(next), profileId, quick: false, instruction: 'Перекрась правый верхний фасад в синий', reasoningEffort: 'low' });
+    expect(changed.revision.reasoningEffort).toBe('low');
+    expect((await project(path + '?revisionId=' + first.currentId)).revision).toEqual(first.revision);
+    const sent = remote.mock.calls.filter(([url]) => url === completions || url === responses);
+    expect(sent).toHaveLength(2);
+    for (const [i, [, init]] of sent.entries()) {
+      const effort = ['max', 'low'][i];
+      expect(JSON.parse(String(init!.body))).toMatchObject(profileId === openai
+        ? { reasoning: { effort }, max_output_tokens: 128000 }
+        : { reasoning_effort: effort, max_tokens: profileId === go ? 21000 : 8000 });
+    }
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it.each(['length', 'spec'])('сохраняет исходную редакцию после остановки %s и не оплачивает повтор', async cause => {
+    const first = await project({ importRecipe: chest, profileId: deepSeek });
+    const reply = remote.getMockImplementation()!;
+    remote.mockImplementation(async (url, init) => {
+      if (url !== completions) return reply(url, init);
+      return Response.json({
+        model: 'deepseek-v4.1-flash',
+        choices: [{ finish_reason: cause === 'length' ? 'length' : 'stop',
+          message: { role: 'assistant', content: cause === 'length' ? 'unfinished' : 'x'.repeat(512 * 1024 + 1) } }],
+        usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3, cost: 0 },
+      });
+    });
+    const body = { ...base(first), profileId: deepSeek, reasoningEffort: 'high', quick: false,
+      instruction: 'Перекрась правый верхний фасад в зелёный' };
+    const key = randomUUID();
+    const failure = await request('turn', body, { key });
+    expect(failure.status).toBe(503);
+    const { error } = await failure.json();
+    expect(error).toMatch(cause === 'length' ? /токен/iu : /спецификац/iu);
+    expect(error).not.toMatch(/какое изделие|unfinished|mock-b/iu);
+    expect((await request('turn', body, { key })).status).toBe(409);
+    expect(await project('projects/' + first.id)).toEqual(first);
+    expect(remote.mock.calls.map(([url]) => url)).toEqual([usage, models, usage, completions]);
     expect(legacy).not.toHaveBeenCalled();
   });
 
@@ -462,7 +555,7 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
   });
 
   it('запрещает произвольные параметры, подмену профиля в форме и импорт служебных данных', async () => {
-    for (const key of ['dailyLimit', 'PERO_APPROVAL3D_OPENAI_MAX_CALLS']) {
+    for (const key of ['dailyLimit', 'PERO_APPROVAL3D_OPENAI_MAX_CALLS', 'maxOutputTokens', 'max_tokens', 'max_output_tokens']) {
       expect((await request('turn', { images, profileId: openai, [key]: 'unlimited' })).status).toBe(400);
     }
     for (const profileId of [null, [], 3, { id: go }, '', ' ' + go, go + ' ', 'go:test', 'gpt-6.3-astra']) {
@@ -491,9 +584,7 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
     for (const reasoningEffort of [null, ['high'], 3, true, { value: 'high' }, '', ' high', 'max ', 'HIGH', 'medium']) {
       expect((await request('turn', { images, profileId: deepSeek, reasoningEffort })).status).toBe(400);
     }
-    for (const profileId of [undefined, go, openai]) {
-      expect((await request('turn', { images, profileId, reasoningEffort: 'high' })).status).toBe(400);
-    }
+    expect((await request('turn', { images, reasoningEffort: 'high' })).status).toBe(400);
     expect(await attempts()).toEqual(before);
     expect(remote).not.toHaveBeenCalled();
     expect(legacy).not.toHaveBeenCalled();
@@ -507,7 +598,7 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
     const inference = { execution: 'import', profileId: deepSeek };
     for (const data of [
       ...[null, 'medium', ['high'], 1].map(value => ({ _approvalInference: inference, _approvalReasoningEffort: value })),
-      { _approvalInference: { execution: 'local', profileId: go }, _approvalReasoningEffort: 'high' },
+      { _approvalInference: { execution: 'provider', profileId: go, actual: deepSeek }, _approvalReasoningEffort: 'high' },
       { _approvalReasoningEffort: 'high' },
     ]) {
       await pool.query("UPDATE cad_approval3d_revisions SET spec=(spec-'_approvalInference') || $2::jsonb WHERE id=$1",
