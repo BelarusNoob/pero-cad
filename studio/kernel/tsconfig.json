@@ -4,5 +4,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["readback.ts", "artifact.ts", "runtime/**/*.ts"]
+  "include": ["readback.ts", "artifact.ts", "delivery.ts", "runtime/**/*.ts"]
 }
