@@ -37,6 +37,7 @@ function setup() {
     },
     readback:{
       profile:'10.13', verified:true, complete:true, limitations:[],
+      rotations:[],
       slides:[{...motion, origin:[0,0,0], delta:[0,0,-230]}],
       parts:scene.panels.map(p=>({
         id:p.id, type:1004, bounds:{min:p.min,max:p.max}, thickness:p.id==='face'?16:18,
