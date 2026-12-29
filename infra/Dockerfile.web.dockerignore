@@ -1,6 +1,9 @@
 **
 !package.json
 !package-lock.json
+!studio/
+studio/**
+!studio/package.json
 !tsconfig*.json
 !apps/
 !apps/**

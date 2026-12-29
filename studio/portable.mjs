@@ -1,0 +1,37 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { build } from 'vite';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+
+// Сборка для проверки прототипа без Node.js, сервера и доступа к сети.
+const root = fileURLToPath(new URL('.', import.meta.url));
+const result = await build({
+  configFile: false,
+  root,
+  publicDir: false,
+  build: {
+    write: false,
+    target: 'es2022',
+    cssCodeSplit: false,
+    rollupOptions: {
+      input: join(root, 'src/main.tsx'),
+      output: { inlineDynamicImports: true, format: 'iife' },
+    },
+  },
+});
+const files = result.output;
+const js = files.find((item) => item.type === 'chunk' && item.isEntry);
+const css = files.find((item) => item.type === 'asset' && item.fileName.endsWith('.css'));
+if (!js || !css || files.length !== 2) throw Error('Есть ресурсы, которые не встроены в HTML');
+const html = await readFile(join(root, 'index.html'), 'utf8');
+const entry = '<script type="module" src="/src/main.tsx"></script>';
+if (!html.includes(entry)) throw Error('Не найдена точка входа приложения');
+const tag = '<script>' + js.code.replace(/<\/script/gi, '<\\/script') + '</script>';
+const policy =
+  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'\">";
+const portable = html
+  .replace('</head>', () => policy + '<style>' + css.source + '</style></head>')
+  .replace(entry, () => tag);
+await mkdir(join(root, 'dist'), { recursive: true });
+await writeFile(join(root, 'dist', 'pero-studio.html'), portable);
+console.log('Готово: studio/dist/pero-studio.html');

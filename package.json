@@ -6,12 +6,15 @@
   "type": "module",
   "workspaces": [
     "apps/*",
-    "packages/*"
+    "packages/*",
+    "studio"
   ],
   "engines": {
     "node": ">=22.0.0"
   },
   "scripts": {
+    "studio:dev": "npm run dev --workspace @pero/studio",
+    "studio:build": "npm run build --workspace @pero/studio",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:source": "vitest run --project source",
