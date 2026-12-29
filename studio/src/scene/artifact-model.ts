@@ -1,4 +1,4 @@
-import { Group, Matrix3, Mesh, Vector3, type Object3D } from 'three';
+import { Group, Matrix4, Mesh, Vector3, type Object3D } from 'three';
 import type { Artifact } from '../artifacts.js';
 
 export function artifactGrid(diagonal: number) {
@@ -15,7 +15,7 @@ export function artifactPart(node: Object3D | null): string | null {
   return null;
 }
 
-export function prepareArtifact(root: Group, data: Pick<Artifact, 'bounds' | 'slides' | 'parts'>) {
+export function prepareArtifact(root: Group, data: Pick<Artifact, 'bounds' | 'motions' | 'parts'>) {
   const { min, max } = data.bounds;
   const size = new Vector3(...max).sub(new Vector3(...min));
   const frame = new Group();
@@ -42,17 +42,49 @@ export function prepareArtifact(root: Group, data: Pick<Artifact, 'bounds' | 'sl
   if (new Set(surfaces.map(s => s.part.id)).size !== parts.size || !surfaces.length)
     throw new Error('В 3D отсутствуют детали изделия.');
 
-  // Вектор хода задан в осях изделия, а position узла относится к родителю.
-  const strokes = data.slides.flatMap(({ partIds, offset }) => partIds.map(id => {
-    const node = owners.get(id);
-    if (!node?.parent) throw new Error('Не найдена деталь движения.');
-    const inverse = new Matrix3().setFromMatrix4(node.parent.matrixWorld).invert();
-    const delta = new Vector3(offset[0], offset[1], -offset[2]).applyMatrix3(inverse);
-    return { node, delta, start: node.position.clone() };
-  }));
-  function pose(amount: number) {
-    for (const { node, delta, start } of strokes) {
-      node.position.copy(start).addScaledVector(delta, amount);
+  // Движения заданы в миллиметрах в осях изделия до отражения Z. Для каждого
+  // владельца сохраняем переходы между его локальными осями и системой изделия.
+  const productToWorld = new Matrix4().makeScale(1, 1, -1).setPosition(frame.position);
+  const worldToProduct = productToWorld.clone().invert();
+  const moving = new Set<string>();
+  const groups = new Set<string>();
+  const tracks = data.motions.flatMap(({ id, base, tracks }) => {
+    if (groups.has(id) || !tracks.length) throw new Error('Некорректная группа движения.');
+    groups.add(id);
+    return tracks.map(track => {
+      const members = track.partIds.map(partId => {
+        const node = owners.get(partId);
+        if (!node?.parent || moving.has(partId)) throw new Error('Неоднозначная связь детали движения.');
+        moving.add(partId);
+        const productToParent = node.parent.matrixWorld.clone().invert().multiply(productToWorld);
+        const nodeToProduct = worldToProduct.clone().multiply(node.matrixWorld);
+        node.matrixAutoUpdate = false;
+        return { node, productToParent, nodeToProduct };
+      });
+      const transform = new Matrix4();
+      if (track.type === 'slide') {
+        const [x, y, z] = track.offset;
+        return { id, base, members, matrix: (t: number) => transform.makeTranslation(t*x, t*y, t*z) };
+      }
+      const axis = new Vector3(...track.axis);
+      if (!axis.lengthSq() || !Number.isFinite(axis.lengthSq())) throw new Error('Нет оси поворота двери.');
+      axis.normalize();
+      const [x, y, z] = track.pivot;
+      const toPivot = new Matrix4().makeTranslation(-x, -y, -z);
+      const back = new Matrix4().makeTranslation(x, y, z);
+      const radians = track.angleDegrees * Math.PI / 180;
+      return { id, base, members, matrix: (t: number) =>
+        transform.makeRotationAxis(axis, t*radians).multiply(toPivot).premultiply(back) };
+    });
+  });
+  function pose(amount: number | ReadonlyMap<string, number>) {
+    for (const { id, base, members, matrix } of tracks) {
+      const fraction = typeof amount === 'number' ? amount : (amount.get(id) ?? base);
+      const movement = matrix(fraction - base);
+      for (const { node, productToParent, nodeToProduct } of members) {
+        node.matrix.copy(productToParent).multiply(movement).multiply(nodeToProduct);
+        node.matrixWorldNeedsUpdate = true;
+      }
     }
   }
   return { frame, size, surfaces, pose };

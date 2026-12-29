@@ -50,7 +50,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   scene.add(frame, grid);
   const { shadow, key } = illuminate(scene, artifact, size);
 
-  // Проекции закрытых и выдвинутых деталей учитываем при начальном кадрировании.
+  // При начальном кадрировании учитываем также ход ящика и дугу поворота двери.
   // При открывании и смене выделения камера остаётся на месте.
   const targets: Vector3[] = [];
   function includeBounds(box: Box3) {
@@ -59,19 +59,32 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
         i & 4 ? box.max.z : box.min.z));
     }
   }
+  const tracks = artifact.motions.flatMap(m => m.tracks);
+  const moving = new Set(tracks.flatMap(track => track.partIds));
+  const steps = tracks.reduce((n, track) =>
+    track.type === 'hinge' ? Math.max(n, Math.ceil(Math.abs(track.angleDegrees) / 15)) : n, 1);
+  model.pose(0);
   includeBounds(new Box3().setFromObject(frame, true));
-  const moving = new Set(artifact.slides.flatMap(s => s.partIds));
-  model.pose(1);
-  frame.updateMatrixWorld();
-  for (const { mesh, part } of surfaces) {
-    if (moving.has(part.id)) includeBounds(new Box3().setFromObject(mesh, true));
+  for (let i = 1; i <= steps && moving.size; i++) {
+    model.pose(i / steps);
+    frame.updateMatrixWorld();
+    const box = new Box3();
+    for (const { mesh, part } of surfaces) {
+      if (moving.has(part.id)) box.expandByObject(mesh);
+    }
+    includeBounds(box);
   }
   const paint = paintModel(model);
   const distance = radius * 2.6;
   let state = initial;
-  let amount = Number(initial.opened);
-  let from = amount, to = amount, start = 0, pending = 0;
-  model.pose(amount);
+  let pending = 0;
+  const fractions = new Map<string, number>();
+  const animations = artifact.motions.map(({ id }) => {
+    const value = Number(initial.opened.has(id));
+    fractions.set(id, value);
+    return { id, from: value, to: value, start: 0 };
+  });
+  model.pose(fractions);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   function schedule() {
@@ -79,12 +92,17 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   }
   function render(now: number) {
     pending = 0;
-    if (amount !== to) {
+    let changed = false;
+    for (const { id, from, to, start } of animations) {
+      if (fractions.get(id) === to) continue;
       const t = reduced.matches ? 1 : MathUtils.clamp((now - start) / 375, 0, 1);
-      amount = t === 1 ? to : MathUtils.lerp(from, to, t * t * (3 - 2 * t));
-      model.pose(amount);
-      renderer.shadowMap.needsUpdate = true;
+      fractions.set(id, t === 1 ? to : MathUtils.lerp(from, to, t * t * (3 - 2 * t)));
+      changed = true;
       if (t < 1) schedule();
+    }
+    if (changed) {
+      model.pose(fractions);
+      renderer.shadowMap.needsUpdate = true;
     }
     renderer.render(scene, camera);
     if (state.dimensions) dimensionLines(labels, camera, state.dark, size);
@@ -132,10 +150,12 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   function update(next: ArtifactViewProps) {
     if (state.camera.seq !== next.camera.seq) view(next.camera.mode);
     state = next;
-    if (to !== Number(state.opened)) {
-      from = amount;
-      to = Number(state.opened);
-      start = performance.now();
+    for (const motion of animations) {
+      const next = Number(state.opened.has(motion.id));
+      if (motion.to === next) continue;
+      motion.from = fractions.get(motion.id)!;
+      motion.to = next;
+      motion.start = performance.now();
     }
     grid.visible = state.grid;
     shadow.visible = !state.xray;

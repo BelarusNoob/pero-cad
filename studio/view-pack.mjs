@@ -34,17 +34,20 @@ export async function packArtifact(directory) {
       max: p.max,
     };
   });
-  const slides = (scene.motions ?? []).flatMap((m) =>
-    m.tracks.map(({ type, partIds, offset }) => {
-      if (type !== 'slide') throw new Error('В этой версии просмотра поддерживается только выдвижение.');
-      return { partIds, offset };
+  // Сохраняем группы целиком. В одном движении могут участвовать и дверца, и ручка.
+  const motions = (scene.motions ?? []).map(({ id, label, kind, base = 0, tracks }) => ({
+    id, label, kind, base,
+    tracks: tracks.map(({ type, partIds, offset, axis, pivot, angleDegrees }) => {
+      if (type === 'slide') return { type, partIds, offset };
+      if (type === 'hinge') return { type, partIds, axis, pivot, angleDegrees };
+      throw new Error('Неизвестный вид движения.');
     }),
-  );
+  }));
   return {
     title: scene.name,
     bounds: scene.bounds,
     parts,
-    slides,
+    motions,
     issues,
     glb: glb.toString('base64'),
     b3d: b3d.toString('base64'),
