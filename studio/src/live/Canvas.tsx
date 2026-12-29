@@ -71,8 +71,9 @@ function Versions({ revisions, revisionId, onRevision, active, toggle, compare }
 function Details({ artifact }: { artifact: LiveArtifact }) {
   return (
     <div className="lc-menu lc-details" data-menu="">
-      <h2>Эскиз для согласования</h2>
-      <p>Показаны габариты с выступающими деталями. Для изготовления ещё нужно проверить конструкцию, фурнитуру и присадку.</p>
+      <h2>{artifact.sourceFormat?'Сведения о файле':'Эскиз для согласования'}</h2>
+      <p>{artifact.sourceFormat?'Файл открыт для просмотра. Исходная модель сохранена без изменений.':
+        'Показаны габариты с выступающими деталями. Для изготовления ещё нужно проверить конструкцию, фурнитуру и присадку.'}</p>
       <p>Деталей в модели — {artifact.parts.length}. Подвижных групп — {artifact.motions.length}.</p>
       {artifact.issues.length > 0 && <ul>
         {artifact.issues.map((warning, i) => <li key={i}>{warning}</li>)}
@@ -164,7 +165,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   chatHidden: boolean; onToggleChat: () => void; requestedView?: CanvasProps['requestedView'];
   menu: Menu | null; toggle: (menu: Menu) => void; dismiss: () => void;
 }) {
-  const [opened, setOpened] = useState(() => new Set<string>());
+  const [opened, setOpened] = useState(() => new Set(artifact.motions.filter(m=>m.base===1).map(m=>m.id)));
   const [hiddenIds, setHiddenIds] = useState(() => new Set<string>());
   const [transparentIds, setTransparentIds] = useState(() => new Set<string>());
   const [measuredIds, setMeasuredIds] = useState(() => new Set<string>());
@@ -349,10 +350,18 @@ function ItemCanvas(props: CanvasProps) {
             <button data-menu="" className="lc-status" aria-label="Сведения о модели" aria-expanded={menu === 'details'}
               title="Сведения о модели" onClick={() => toggle('details')}>
               {active ? <LoaderCircle className="lc-spin" size={14} /> : <Info size={14} />}
-              <span>{active ? 'Агент работает' : 'Эскиз'}</span>
+              <span>{active ? 'Агент работает' : artifact.sourceFormat?.toUpperCase()??'Эскиз'}</span>
             </button>
           </div>
           {menu === 'details' && <Details artifact={artifact} />}
+        </div>}
+        {props.openFile && <div className="lc-file-choice">
+          <button type="button" className="lc-save" onClick={props.openFile} disabled={props.importing}
+            aria-label="Открыть файл" title="Открыть файл B3D или SKP">
+            <Box size={16}/><span>Открыть файл</span>
+          </button>
+          {props.closingFile&&<button type="button" className="icon" aria-label="Закрыть файл"
+            title="Вернуться к изделию" onClick={props.closingFile}><X size={16}/></button>}
         </div>}
         {revisions.length > 0 && <div className="lc-files">
           <Versions revisions={revisions} revisionId={revisionId} onRevision={onRevision} active={menu === 'versions'}

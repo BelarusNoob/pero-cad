@@ -1,4 +1,4 @@
-import { Vector3, type Mesh, type Raycaster } from 'three';
+import { Vector3, type LineSegments, type Mesh, type Raycaster } from 'three';
 import type { CameraAction } from '../types.js';
 import { artifactPart } from './artifact-model.js';
 
@@ -6,7 +6,7 @@ export type Preset = Exclude<CameraAction, 'zoom-in' | 'zoom-out'>;
 
 // Raycaster сам учитывает слои, но не флаг visible. Через полупрозрачную
 // деталь можно указать внутреннюю панель. При пустом фоне выбираем сам фасад.
-export function pickPart(ray: Raycaster, meshes: Mesh[], transparentIds?: ReadonlySet<string>) {
+export function pickPart(ray: Raycaster, meshes: (Mesh|LineSegments)[], transparentIds?: ReadonlySet<string>) {
   let nearest: string | null = null;
   for (const hit of ray.intersectObjects(meshes.filter(mesh => mesh.visible), false)) {
     const id = artifactPart(hit.object);

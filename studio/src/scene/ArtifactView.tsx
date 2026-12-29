@@ -6,7 +6,9 @@ import {
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { ArtifactViewProps } from '../artifacts.js';
-import { artifactGrid, prepareArtifact } from './artifact-model.js';
+import { artifactDirection, artifactGrid, prepareArtifact } from './artifact-model.js';
+import { applyGlbProjectiveTextures } from '../../../apps/web/src/three-projective-texture.js';
+import { disposeScene } from '../../../apps/web/src/three-assets.js';
 import { OrbitMemory, pickPart, type Preset } from './artifact-inspect.js';
 import { illuminate, paintModel } from './artifact-light.js';
 import { dimensionLines } from './dimensions.js';
@@ -15,19 +17,29 @@ const lastOrbit = new OrbitMemory();
 
 async function readScene(base64: string) {
   const manager = new LoadingManager();
-  manager.setURLModifier(() => { throw new Error('Внешние ресурсы в предпросмотре запрещены.'); });
+  manager.setURLModifier(path => {
+    // GLTFLoader сам создаёт URL встроенных в BIN материалов SketchUp.
+    if(path.startsWith('blob:') && new URL(path).origin===location.origin)return path;
+    throw new Error('Внешние ресурсы в предпросмотре запрещены.');
+  });
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   const gltf = await new GLTFLoader(manager).parseAsync(bytes.buffer, '');
-  return gltf.scene;
+  try {
+    applyGlbProjectiveTextures([gltf.scene]);
+    return gltf.scene;
+  }catch(error){
+    disposeScene(gltf.scene);
+    throw error;
+  }
 }
 
 function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group, initial: ArtifactViewProps) {
   const { artifact } = initial;
   const model = prepareArtifact(root, artifact);
-  const { size, frame, surfaces } = model;
-  const meshes = surfaces.map(({ mesh }) => mesh);
+  const { size, frame, primitives } = model;
+  const meshes = primitives.map(({ mesh }) => mesh);
   const context = canvas.getContext('webgl2', { alpha: true, antialias: true });
   if (!context) throw new Error('Требуется WebGL 2.');
   // При смене редакции сам холст и его контекст остаются прежними. Не переносим
@@ -73,7 +85,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     model.pose(i / steps);
     frame.updateMatrixWorld();
     const box = new Box3();
-    for (const { mesh, part } of surfaces) {
+    for (const { mesh, part } of primitives) {
       if (moving.has(part.id)) box.expandByObject(mesh);
     }
     includeBounds(box);
@@ -139,9 +151,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     }
     preset = mode;
     controls.target.set(0, size.y / 2, 0);
-    const direction = mode === 'top' ? new Vector3(0, 1, 0.00001)
-      : mode === 'front' ? new Vector3(0, 0, 1)
-      : mode === 'side' ? new Vector3(1, 0, 0) : new Vector3(0.5, 0.33, 1);
+    const direction = artifactDirection(artifact,mode);
     camera.position.copy(direction).setLength(distance).add(controls.target);
     controls.update();
     camera.updateMatrixWorld();
@@ -195,6 +205,9 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     const ray = new Raycaster();
     ray.setFromCamera(new Vector2(2 * (event.clientX - rect.left) / rect.width - 1,
       1 - 2 * (event.clientY - rect.top) / rect.height), camera);
+    // Three.js измеряет порог линий в локальных метрах GLB без масштаба родительской группы.
+    ray.params.Line.threshold=6*Math.tan(MathUtils.degToRad(camera.fov)/2)
+      *camera.position.distanceTo(controls.target)/(rect.height*1000);
     state.onSelect(pickPart(ray, meshes, state.transparentIds));
   }
 
@@ -257,9 +270,14 @@ export function ArtifactView(props: ArtifactViewProps) {
     let cancelled = false;
     setStatus('Загружаем модель…');
     readScene(props.artifact.glb).then(root => {
-      if (cancelled) return;
-      instance.current = mount(canvas.current!, labels.current!, root, latest.current);
-      setStatus('');
+      if (cancelled) {disposeScene(root);return;}
+      try{
+        instance.current = mount(canvas.current!, labels.current!, root, latest.current);
+        setStatus('');
+      }catch(error){
+        disposeScene(root);
+        throw error;
+      }
     }).catch(() => {
       if (!cancelled) setStatus('Не удалось открыть 3D. Проверьте файл и поддержку WebGL 2 в браузере.');
     });
@@ -271,7 +289,7 @@ export function ArtifactView(props: ArtifactViewProps) {
   }, [props.artifact, props.viewKey]);
 
   return <div style={{ position: 'relative', height: '100%', width: '100%', overflow: 'hidden' }}>
-    <canvas ref={canvas} aria-label="Модель из B3D" aria-description="Перетаскивайте для вращения, нажмите на деталь для выбора"
+    <canvas ref={canvas} aria-label={props.artifact.sourceFormat==='skp'?'Модель из SKP':'Модель из B3D'} aria-description="Перетаскивайте для вращения, нажмите на деталь для выбора"
       style={{ display: 'block', height: '100%', width: '100%', cursor: 'grab', opacity: status ? 0 : 1 }} />
     <canvas ref={labels} aria-hidden="true"
       style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', opacity: status ? 0 : 1 }} />

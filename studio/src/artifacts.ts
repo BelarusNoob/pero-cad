@@ -14,6 +14,8 @@ export type Motion = {
 
 export type Artifact = {
   title: string;
+  sourceFormat?: 'b3d' | 'skp';
+  referenceView?: { direction: Point3; flipDepth: boolean; perspectiveOnly?: true };
   bounds: { min: Point3; max: Point3 };
   parts: {
     id: string;

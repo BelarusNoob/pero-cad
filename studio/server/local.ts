@@ -19,7 +19,8 @@ export async function localStudio(port:number,root:string,register:(app:FastifyI
     ].join('; '));
     const site=req.headers['sec-fetch-site'];
     const write=req.method!=='GET' && req.method!=='HEAD';
-    if(req.headers.host!==host || (site && site!=='same-origin' && site!=='none' && (write||req.url!=='/')) ||
+    const navigate=req.method==='GET' && req.routeOptions.url==='/' && req.headers['sec-fetch-mode']==='navigate';
+    if(req.headers.host!==host || (site && site!=='same-origin' && site!=='none' && !navigate) ||
       (req.headers.origin && req.headers.origin!==origin) ||
       (write && (req.headers.origin!==origin || req.headers['x-pero-request']!=='1')))
       return reply.code(403).send({error:'Откройте студию на этом компьютере.'});

@@ -25,6 +25,8 @@ afterEach(async()=>{await app?.close();await rm(root,{recursive:true,force:true}
 it('отдаёт рабочую страницу и только ресурсы приложения',async()=>{
   const front=await app.inject({url:'/',headers:{host}});
   expect(front.body).toContain('pero-live');
+  const deepLink=await app.inject({url:'/?item=example',headers:{host,'sec-fetch-site':'cross-site','sec-fetch-mode':'navigate'}});
+  expect(deepLink.body).toContain('pero-live');
   expect(front.headers['content-security-policy']).toContain("frame-ancestors 'none'");
   expect((await app.inject({url:'/assets/app-test.js',headers:{host}})).body).toBe('safe');
   expect((await app.inject({url:'/accidental.json',headers:{host}})).statusCode).toBe(404);

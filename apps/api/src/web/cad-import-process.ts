@@ -38,14 +38,14 @@ function converterEnvironment() {
   }));
 }
 
-function runBounded(file: string, args: string[], timeout: number) {
-  return run(file, args, { env: converterEnvironment(), cwd: root, timeout, killSignal: 'SIGKILL',
+function runBounded(file: string, args: string[], timeout: number, signal?: AbortSignal) {
+  return run(file, args, { env: converterEnvironment(), cwd: root, signal, timeout, killSignal: 'SIGKILL',
     windowsHide: true, maxBuffer: 8_192 });
 }
 
-function runB3d(folder: string, sourceName: string, mode: 'import' | 'camera' = 'import') {
+function runB3d(folder: string, sourceName: string, mode: 'import' | 'camera' = 'import', signal?: AbortSignal) {
   return runBounded(process.execPath, ['--max-old-space-size=384', '--import', 'tsx', b3dConverter, folder,
-    sourceName, join(folder, b3dDocumentName), mode], 60_000);
+    sourceName, join(folder, b3dDocumentName), mode], 60_000, signal);
 }
 
 function b3dStatus(stdout: string) {
@@ -136,7 +136,7 @@ function skpFailure(failure: unknown) {
   return message ? 'Не удалось прочитать SKP. ' + message : undefined;
 }
 
-export function createCadImportConverter(skpConverter = process.env.BAZIS_SKP_IMPORTER || defaultSkpConverter): CadImportConvert {
+export function createCadImportConverter(skpConverter = process.env.BAZIS_SKP_IMPORTER || defaultSkpConverter, signal?: AbortSignal): CadImportConvert {
   return async job => {
     const skp = job.sourceFormat === 'skp';
     const inputName = skp ? 'source.skp' : 'source.b3d';
@@ -149,10 +149,10 @@ export function createCadImportConverter(skpConverter = process.env.BAZIS_SKP_IM
         if (skp) {
           const args = [input, glbPath, scenePath, job.sourceName];
           if (process.platform === 'linux') {
-            await runBounded('/usr/bin/prlimit', [`--as=${skpAddressSpace}`, '--cpu=90', '--', skpConverter, ...args], 110_000);
-          } else await runBounded(skpConverter, args, 110_000);
+            await runBounded('/usr/bin/prlimit', [`--as=${skpAddressSpace}`, '--cpu=90', '--', skpConverter, ...args], 110_000, signal);
+          } else await runBounded(skpConverter, args, 110_000, signal);
         } else {
-          const { stdout } = await runB3d(folder, job.sourceName);
+          const { stdout } = await runB3d(folder, job.sourceName, 'import', signal);
           const status = b3dStatus(stdout);
           if (typeof status.error === 'string') return { error: status.error };
           if (status.ok !== true) return { error: fallback };
