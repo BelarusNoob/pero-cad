@@ -1,0 +1,127 @@
+.cad-diff {
+  position: absolute;
+  right: 24px;
+  top: 72px;
+  z-index: 5;
+  width: min(348px, calc(100cqw - 24px));
+  max-height: min(610px, calc(100cqh - 94px));
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  padding: 12px 14px;
+  background: var(--page);
+  color: var(--text);
+  box-shadow: 0 10px 38px #19160414, var(--shadow);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.cad-diff > * { flex-shrink: 0; }
+.cad-diff header, .cad-diff-total, .cad-diff-total span,
+.cad-diff-select, .cad-diff-find {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.cad-diff header { justify-content: space-between; margin: -4px -6px 6px 0; }
+.cad-diff h2 { font-size: 16px; font-weight: 600; line-height: 1.25; margin: 0; }
+.cad-diff .icon { width: 31px; height: 31px; }
+.cad-diff-select { position: relative; color: var(--sub); margin-bottom: 12px; }
+.cad-diff-select select, .cad-diff-find {
+  background: var(--surface);
+  color: var(--text);
+  height: 35px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 0 10px;
+}
+.cad-diff-select select {
+  flex: 1;
+  cursor: pointer;
+  min-width: 0;
+  appearance: none;
+  padding-right: 27px;
+  text-overflow: ellipsis;
+}
+.cad-diff-select svg { position: absolute; right: 9px; pointer-events: none; }
+.cad-diff-kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.cad-diff-kinds button {
+  flex-direction: column;
+  background: var(--soft);
+  font-size: 12px;
+  border-radius: 9px;
+  gap: 2px;
+  padding: 7px 3px;
+  border: 1px solid transparent;
+}
+.cad-diff-kinds button:disabled { opacity: .7; }
+.cad-diff-kinds button[aria-pressed=true] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--page));
+}
+.cad-diff-kinds button:not(:disabled):hover,
+.cad-diff-rows button:hover { background: var(--active); }
+.cad-diff-kinds strong { font-size: 17px; font-weight: 600; }
+.cad-diff-total { margin: 6px 4px 10px; color: var(--sub); justify-content: space-between; }
+.cad-diff-find { color: var(--sub); }
+.cad-diff-find input {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  color: var(--text);
+  border: none;
+  background: none;
+}
+.cad-diff-find:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cad-diff-find input:focus-visible { outline: 0; }
+.cad-diff .cad-diff-rows {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  min-height: 64px;
+  margin: 7px -6px -4px;
+  padding: 0;
+  list-style: none;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.cad-diff-rows li > * {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  border-radius: 10px;
+  padding: 10px 8px;
+  line-height: 1.33;
+}
+.cad-diff-rows button:focus-visible { outline-offset: -2px; }
+.cad-diff-rows li + li { border-top: 1px solid var(--line); }
+.cad-diff-rows span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cad-diff-rows strong { display: block; font-size: 14px; font-weight: 500; }
+.cad-diff-rows svg, .cad-diff-rows small { color: var(--sub); }
+.cad-diff-rows button > svg:first-child { color: var(--accent); }
+.cad-diff-rows small { display: block; font-size: 12px; margin-top: 3px; }
+.cad-diff-rows small::first-letter { text-transform: uppercase; }
+.cad-diff-empty { padding: 15px 3px; margin: 0; text-align: center; color: var(--sub); }
+.cad-diff-empty button { color: var(--accent); margin: 6px 10px; }
+@container model (max-width: 810px) {
+  .cad-diff { top: 65px; right: 12px; }
+}
+@container model (max-width: 460px) {
+  .cad-diff { top: 90px; max-height: calc(100cqh - 104px); }
+  .cad-diff h2 { font-size: 15px; }
+}
+@container model (max-height: 460px) {
+  .cad-diff { top: 8px; max-height: calc(100cqh - 16px); padding: 9px 11px; }
+  .cad-diff header { margin-bottom: 3px; }
+  .cad-diff-select { margin-bottom: 4px; }
+  .cad-diff-kinds strong { font-size: 13px; }
+  .cad-diff-kinds button { padding: 4px 2px; }
+  .cad-diff-total { margin-block: 4px; }
+  .cad-diff-select select, .cad-diff-find { height: 29px; }
+  .cad-diff .cad-diff-rows { min-height: 60px; }
+}
