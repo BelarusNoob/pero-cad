@@ -1,5 +1,6 @@
 import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
 import type { ApprovalLayout } from '../../../scripts/approval3d/geometry-layout.mjs';
+import { drawerBoxSchema, type DrawerBox } from '../../../scripts/approval3d/drawer-box.mjs';
 import { isKnowledgeBrief, type KnowledgeBrief } from '../../../scripts/approval3d/knowledge-brief.js';
 import {
   approvalProfiles, checkedApprovalInference, deepSeekId, isReasoningEffort,
@@ -9,6 +10,7 @@ import { ApiError, json, request } from './api';
 import { changedSupport } from './approval3d-support';
 import type { SectionAxis, SectionAxisReport } from '../../../scripts/approval3d/section-axes.mjs';
 import { changedAxes } from './approval3d-sections';
+import { changedBox } from './approval3d-drawer-box';
 
 export type PhotoProject = { id: string; name: string; updatedAt: string; currentId: string };
 export type { ApprovalInference, ApprovalProfile, ApprovalProfileId, ReasoningEffort };
@@ -28,6 +30,7 @@ export type DeskSupportReport = {
   pedestal: DeskSide | 'none'; question?: string;
 };
 export type PhotoRequirements = PhotoMeasurements & ApprovalLayout & {
+  drawerBox?: DrawerBox;
   carcassThicknessMm?: number;
   deskSupport?: DeskSupport;
   sectionAxes?: SectionAxis[];
@@ -38,6 +41,7 @@ export type PhotoModel = PhotoProject & {
     scene: ApprovalScene;
     knowledge?: KnowledgeBrief;
     canResize?: true;
+    canEditDrawerBox?: true;
     requirements?: PhotoRequirements;
     sectionAxes?: SectionAxisReport[];
     deskSupport?: DeskSupportReport;
@@ -84,6 +88,8 @@ function validProject(project: PhotoModel) {
     || !Array.isArray(project.revisions) || !validRevision(project.revision)) return false;
   const { revisions, revision } = project;
   const { scene } = revision;
+  if (revision.canEditDrawerBox !== undefined && revision.canEditDrawerBox !== true) return false;
+  if (revision.requirements?.drawerBox !== undefined && !drawerBoxSchema.safeParse(revision.requirements.drawerBox).success) return false;
   if (!Array.isArray(scene?.size) || scene.size.length !== 3 || !scene.size.every(n => Number.isFinite(n) && n > 0)
     || !Array.isArray(scene.parts) || !Array.isArray(scene.motions) || !scene.materials) return false;
   const ids = new Set<string>();
@@ -160,6 +166,13 @@ async function readImport(file: File) {
 export async function makeTurn(project: PhotoModel | undefined, text: string, photos: File[], model?: File,
   quick = false, requirements?: PhotoRequirements, profileId?: ApprovalProfileId, reasoningEffort?: ReasoningEffort) {
   const instruction = text.trim();
+  if (requirements?.drawerBox && !changedBox(requirements.drawerBox, project?.revision.requirements?.drawerBox)) {
+    const { drawerBox, ...measurements } = requirements;
+    requirements = measurements;
+  }
+  if (requirements?.drawerBox && !project?.revision.canEditDrawerBox) {
+    throw new ApiError(400, 'Выберите редакцию с доступными параметрами коробов.');
+  }
   // Не дублируем прежний выбор при замене опоры командой в чате.
   if (requirements?.deskSupport && !changedSupport(requirements.deskSupport, project?.revision.requirements?.deskSupport)) {
     const { deskSupport, ...measurements } = requirements;
@@ -197,6 +210,9 @@ export async function sendTurn(body: Awaited<ReturnType<typeof makeTurn>>, key: 
   const invalid = new ApiError(200, 'Не удалось подтвердить редакцию и модель ИИ. Проверьте проект.');
   if (!validProject(project)) throw invalid;
   const { revision, revisions } = project;
+  if (body.requirements?.drawerBox && changedBox(body.requirements.drawerBox, revision.requirements?.drawerBox)) {
+    throw new ApiError(200, 'Не удалось подтвердить замеры коробов. Проверьте сохранённую редакцию.');
+  }
   if ('projectId' in body && body.projectId) {
     // При повторе запроса сервер может вернуть редакцию, которая уже не последняя.
     const base = revisions.find(item => item.id === body.baseRevisionId);

@@ -4,6 +4,8 @@ import sharp from 'sharp';
 import { canonicalHash } from '@bazis/contracts';
 import { checkApproval, checkFileRequirements, checkImportedRevision, generateApproval, importApprovalRecipe, resizeApprovalRecipe } from './approval3d-ai.js';
 import { dimensionCommand } from './approval3d-ai-revision.js';
+import { drawerProfiles, type Recipe } from './approval3d-ai-recipe.js';
+import { changeDrawerBoxes, drawerBoxNote, parseDrawerBoxCommand } from './approval3d-drawer-box.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
 import { parseApprovalProfileId, parseApprovalReasoningEffort } from './approval3d-model-profiles.js';
 import type { ApprovalModels } from './approval3d-model-runtime.js';
@@ -141,7 +143,19 @@ export function registerApproval3dRoutes(
     const formOnly = base && !fallback && form && Object.keys(form).length > 0;
     const note = (instruction === '' || instruction === undefined) && (fallback || formOnly)
       ? fallback ?? '' : stringValue(instruction, 'задание', 8_000);
-    const section = sectionInstruction(note, form?.sectionAxes);
+    const boxCommand = parseDrawerBoxCommand(note);
+    const editBox = boxCommand ?? form?.drawerBox;
+    const importedBox = (importRecipe as Recipe | undefined)?.drawerBox;
+    if (boxCommand && form?.drawerBox && !isDeepStrictEqual(boxCommand, form.drawerBox))
+      throw new WebError(422, 'Замеры коробов в сообщении и форме различаются. Уточните конструкцию всех ящиков.');
+    if (importSpec !== undefined && (drawerProfiles(importSpec).some(value => value !== undefined)
+        || importSpec && typeof importSpec === 'object' && Object.hasOwn(importSpec, 'drawerBox')))
+      throw new WebError(422, 'Для загрузки замеров ящиков нужен рецепт изделия с полем drawerBox.');
+    if (editBox && !base && !isDeepStrictEqual(editBox, importedBox))
+      throw new WebError(422, 'Сначала создайте черновик с ящиками или загрузите рецепт с теми же замерами коробов.');
+    if (editBox && (added.length || importSpec !== undefined || instruction && !boxCommand))
+      throw new WebError(422, 'Измените короба всех ящиков отдельным заданием без других правок и фото.');
+    const section = sectionInstruction(boxCommand ? '' : note, form?.sectionAxes);
     const { thicknessMm } = carcassInstruction(section.instruction, form?.carcassThicknessMm);
     const hash = canonicalHash({
       base, note, importSpec, ...(importRecipe !== undefined && { importRecipe }), ...(quick !== undefined && { quick }),
@@ -155,6 +169,8 @@ export function registerApproval3dRoutes(
     };
     const project = await store.turn(owner, key, hash, async revisionId => {
       const source = base && await store.source(owner, base);
+      if (source?.requirements?.drawerBox && (added.length || importSpec !== undefined))
+        throw new WebError(422, 'При замене модели нельзя подтвердить сохранённую конструкцию коробов. Создайте новый проект.');
       const samples = knowledge && bindKnowledge(owner, knowledge);
       const previousProfile = source?.inference?.profileId;
       const turn = revisionId ? models?.bind({
@@ -194,7 +210,10 @@ export function registerApproval3dRoutes(
         if (changeSupport) changedRequirements.deskSupport = choice;
         else delete changedRequirements.deskSupport;
       }
-      const requirements = mergeRequirements(source?.requirements, changedRequirements);
+      const drawerBox = editBox ?? importedBox;
+      const requirements = mergeRequirements(source?.requirements, drawerBox ? { ...changedRequirements, drawerBox } : changedRequirements);
+      if (editBox && source && !isDeepStrictEqual(requirements, { ...source.requirements, drawerBox: editBox }))
+        throw new WebError(422, 'Измените короба всех ящиков отдельно от других параметров изделия.');
       if (requirements?.sectionAxes) requireSectionWidth(requirements, source?.requirements, command.instruction);
       if (importSpec !== undefined && hasSectionAxes(source?.recipe, requirements) ||
           source && !source.recipe && requirements?.sectionAxes)
@@ -238,6 +257,8 @@ export function registerApproval3dRoutes(
       let model: Awaited<ReturnType<typeof generateApproval>>;
       if (importRecipe !== undefined) {
         model = importApprovalRecipe(importRecipe, task, requirements);
+      } else if (editBox && source && requirements) {
+        model = changeDrawerBoxes(source, requirements);
       } else if (importSpec !== undefined) {
         if (source && requested !== undefined) {
           assembleCarcass(source, requested);
@@ -280,7 +301,7 @@ export function registerApproval3dRoutes(
         model.scene.dimensionSources.width === 'confirmed' && model.scene.size[0] === width;
       await verifyOwner();
       return {
-        note: instruction ? note : changeSupport ? supportDescription(choice) : note || task || 'Подтверждение параметров модели',
+        note: instruction ? note : editBox && source ? drawerBoxNote : changeSupport ? supportDescription(choice) : note || task || 'Подтверждение параметров модели',
         model, images, inference: turn?.inference(), reasoningEffort: turn?.reasoningEffort(), knowledge: samples?.selection(),
         requirements: measured ? { ...requirements, width } : requirements,
         base: base && source ? { ...base, scene: source.scene } : undefined,

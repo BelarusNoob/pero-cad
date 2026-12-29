@@ -100,6 +100,15 @@
 .photo-parameters [role=alert] { grid-column: 1 / -1; color: var(--error); }
 .photo-parameters [aria-invalid=true] { border-color: var(--error); }
 .photo-parameters-actions { display: flex; justify-content: end; gap: 10px; margin-top: 6px; }
+.photo-parameters [data-drawer-box] { min-width: 0; overflow-wrap: anywhere; }
+.photo-parameters .photo-box-toggle { grid-template-columns: auto 1fr; gap: 10px; min-height: 36px; font-weight: 600; }
+.photo-box-toggle input { width: 20px; height: 20px; accent-color: #20493e; }
+.photo-box-sizes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 12px; }
+.photo-parameters .photo-box-bottom, .photo-parameters .photo-box-sizes label {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: end;
+}
+.photo-box-sizes input { width: 100%; }
 .photo-support { padding: 12px; border-radius: 12px; background: var(--accent-surface); }
 .photo-support p { margin-bottom: 10px; color: var(--text); }
 .photo-parameters .photo-support label { grid-template-columns: minmax(0, 1fr); font-weight: 600; }

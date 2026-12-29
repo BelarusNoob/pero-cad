@@ -12,6 +12,7 @@ export interface ApprovalSpec {
   materials?: ApprovalScene['materials'];
   cabinets?: unknown[];
   parts?: unknown[];
+  motions?: ApprovalScene['motions'];
   overrides?: Record<string, { material?: string; grain?: string; radius?: number }>;
 }
 export function parseSpec(input: unknown): ApprovalSpec;

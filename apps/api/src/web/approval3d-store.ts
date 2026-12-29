@@ -9,6 +9,7 @@ import type { KnowledgeSelection } from './approval3d-knowledge-binding.js';
 import type { KnowledgeProvider } from './approval3d-knowledge-config.js';
 import { checkApproval } from './approval3d-ai.js';
 import { photoDeskOrigin, type DeskRevision } from './approval3d-desk-origin.js';
+import { canEditDrawerBox, checkDrawerBoxes } from './approval3d-drawer-box.js';
 import {
   deepSeekId, isReasoningEffort, parseApprovalInference, type ApprovalInference, type ReasoningEffort,
 } from './approval3d-model-profiles.js';
@@ -82,6 +83,7 @@ export function sketchFromRow(row: SketchRow) {
   const { number, spec, scene, requirements, hasRequirements, hasRecipe } = row;
   checkControlledModel(row);
   const source = { number, spec, scene, ...(hasRecipe && { recipe: row.recipe }), ...(hasRequirements && { requirements }) };
+  checkDrawerBoxes(source, requirements);
   const carcass = assembleCarcass(source, requirements?.carcassThicknessMm);
   if (hasSectionAxes(source.recipe, requirements)) sectionReport(source.recipe, scene, requirements, carcass);
   return source;
@@ -154,6 +156,8 @@ export class Approval3dStore {
     const { id, name, updatedAt, currentId, scene, baseScene, requirements } = rows[selected];
     const { basis, hasRecipe } = rows[selected];
     const recipe = hasRecipe ? rows[selected].recipe : undefined;
+    checkDrawerBoxes({ spec: basis, scene, recipe }, requirements);
+    const resizable = canResize(scene, basis, recipe);
     const carcass = assembleCarcass({ spec: basis, scene, recipe }, requirements?.carcassThicknessMm);
     const sectionAxes = sectionReport(recipe, scene, requirements, carcass);
     const support = supportForOwner({ spec: basis, scene, recipe }, savedSupport(requirements));
@@ -173,7 +177,8 @@ export class Approval3dStore {
     const revision = {
       ...revisions[selected], ...support, scene, actual: actualMeasurements(scene), layout: measureLayout(scene),
       ...(visible && { knowledge: visible }),
-      ...(canResize(scene, basis, recipe) && { canResize: true }),
+      ...(resizable && { canResize: true }),
+      ...(resizable && canEditDrawerBox(recipe, scene) && { canEditDrawerBox: true }),
       ...(sectionAxes.length > 0 && { sectionAxes }),
       ...(carcass && { carcass: { thicknessMm: carcass.thicknessMm, panelCount: carcass.panelCount },
         cabinetCount: carcass.cabinetCount, freeMotionCount: carcass.freeMotionCount }),
@@ -213,6 +218,7 @@ export class Approval3dStore {
     if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
     const { spec, image_ids, requirements, scene, hasRecipe } = rows[0];
     const recipe = hasRecipe ? rows[0].recipe : undefined;
+    checkDrawerBoxes({ spec, scene, recipe }, requirements);
     const carcass = assembleCarcass({ spec, scene, recipe }, requirements?.carcassThicknessMm);
     if (hasSectionAxes(recipe, requirements)) sectionReport(recipe, scene, requirements, carcass);
     if (!checkControlledModel(rows[0]) && recipe && !isDeepStrictEqual(compile(spec), scene))
@@ -300,6 +306,7 @@ export class Approval3dStore {
     const { inference, reasoningEffort } = checkedInference(prepared.inference, prepared.reasoningEffort);
     if (base?.scene.controlDimensions) checkControlRevision(base.scene, model.scene);
     checkControlledModel(model);
+    checkDrawerBoxes(model, requirements);
     const report = checkDeskSupport(model, requirements?.deskSupport);
     if (requirements?.deskSupport) {
       if (report?.status !== 'confirmed') throw new WebError(422, 'Сверьте опору столешницы с выбранной моделью.');

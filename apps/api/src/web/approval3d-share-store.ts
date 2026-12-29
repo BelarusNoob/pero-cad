@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { checkDrawerBoxes } from './approval3d-drawer-box.js';
+import { sketchFields, type SketchRow } from './approval3d-store.js';
 import { digest } from './storage.js';
 import { WebError } from './types.js';
 
@@ -71,12 +72,13 @@ export class Approval3dShareStore {
   }
 
   async guest(hash: string) {
-    const { rows } = await this.pool.query<Discussion & { number: number; scene: ApprovalScene & { view?: unknown } }>(`
-      SELECT r.number,r.scene,${guestDiscussion}
+    const { rows } = await this.pool.query<Discussion & SketchRow>(`
+      SELECT ${sketchFields},${guestDiscussion}
       FROM cad_approval3d_shares s JOIN cad_approval3d_revisions r ON r.id=s.revision_id
       WHERE s.token_hash=$1
     `, [hash]);
     if (!rows[0]) throw unavailable();
+    checkDrawerBoxes(rows[0], rows[0].requirements);
     const { number, scene } = rows[0];
     const { name, size, dimensionSources, materials, parts, motions, view } = scene;
     return {
