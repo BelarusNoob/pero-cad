@@ -1,6 +1,7 @@
 import { Agent, type AgentTool, type AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { ImageContent, Message } from '@earendil-works/pi-ai';
-import { libraryTools, type Library } from '../library/tools.js';
+import { libraryTools, placement, prepareCopy, previewTool, type Library } from '../library/tools.js';
+import { manualTool, type Reference } from '../library/references.js';
 import { arr, map, obj, oneOf, opt, str, unsafe } from '@earendil-works/pi-schema';
 import type { Program } from '../kernel/runtime/program.js';
 import type { createProvider } from '../provider/agent.js';
@@ -21,12 +22,14 @@ type Options = {
   workspace: Workspace;
   history?: Message[];
   library?: Library;
+  references?: readonly Reference[];
   onProgress?: (event:Progress)=>void|Promise<void>;
   render?: typeof renderView;
   questions?: Parameters<typeof askTool>;
 };
 
 const instructions = `Ты проектируешь мебель PERO. Общайся с человеком простым языком на языке его сообщения.
+Давай изделиям краткие имена без декоративных разделителей и маркировочных символов.
 Пользователь может дать только изображение. Изучи все ракурсы и каждое пожелание. Считай подтверждённые размеры важнее пропорций фото.
 Если решение зависит от выбора пользователя, задай понятные вопросы, предложи наглядные варианты и жди ответа. Если задание достаточно ясное, приступай к нему.
 Поддерживай диалог. Кратко сообщай о действиях и результатах. Не показывай код, служебные данные и внутренние рассуждения.
@@ -41,7 +44,7 @@ function textResult(value:unknown):AgentToolResult {
   return {content:[{type:'text',text:typeof value==='string'?value:JSON.stringify(value)}],details:undefined};
 }
 
-function toolsFor(space:Workspace,render:typeof renderView,images:boolean) {
+function toolsFor(space:Workspace,render:typeof renderView,images:boolean,library?:Library) {
   const help = obj({topic:opt(str({description:'Тема из оглавления. Для получения списка не передавай topic.'}))});
   const helpTool: AgentTool<typeof help> = {
     name:'geometry_help',label:'Справочник геометрии',description:'Получить точные сигнатуры Python и правила применения. Темы build, panel, contour, machining, bend, oriented, turned, slide, check.',
@@ -50,9 +53,13 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean) {
   const nothing=obj({});
   const read:AgentTool<typeof nothing> = {
     name:'read_program',label:'Текущая конструкция',description:'Прочитать действующую программу, значения параметров и сводку последнего успешного построения.',
-    parameters:nothing,replay:'safe',execute:async()=>textResult({model:space.inspect(),program:space.current?.program}),
+    parameters:nothing,replay:'safe',execute:async()=>{
+      const current=space.current;
+      return textResult({model:space.inspect(),program:current?.program,placements:current?.copies?.map(c=>c.request)});
+    },
   };
   const build=obj({
+    copies:opt(arr(placement,{description:'Установки из preview_node. В build(copies, ...) параметр copies содержит новые панели для s.panel(**p). Без этого поля действующие установки сохраняются, [] отсоединяет их.'})),
     source:opt(str({description:'Полный текст Python с функцией build. Пропусти, чтобы использовать текущий текст.'})),
     params:opt(unsafe<Program['params']>(map(unsafe(),{description:'Полный словарь аргументов build. Если пропустить, сохраняются предыдущие.'}))),
     base:opt(str({description:'ID изменяемой версии, если известен.'})),
@@ -61,7 +68,9 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean) {
     name:'build_model',label:'Построение и проверка B3D',
     description:'Выполнить программу в отдельной среде и проверить записанный B3D. Успешная сборка становится текущей. При ошибке сохраняется последняя успешная.',
     parameters:build,replay:'never',execute:async(_id,request,signal)=>{
-      await space.build(request,signal);
+      const {copies,...program}=request;
+      if(copies)await space.build({...program,copies:copies.map(c=>prepareCopy(library,c))},signal);
+      else await space.build(program,signal);
       return textResult(space.inspect());
     },
   };
@@ -88,7 +97,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean) {
 }
 
 /** Сессия на рабочую редакцию. Публикацией и выбором получившейся версии управляет вызывающая сторона. */
-export function createDesigner({provider, workspace, history, library, onProgress, questions, render=renderView}:Options) {
+export function createDesigner({provider, workspace, history, library, references, onProgress, questions, render=renderView}:Options) {
   const images=provider.model.input.includes('image');
   let attachments:ImageContent[]=[];
   function updateImages(message:Message) {
@@ -98,11 +107,14 @@ export function createDesigner({provider, workspace, history, library, onProgres
     }
   }
   history?.forEach(updateImages);
-  const tools=[...toolsFor(workspace,render,images),
-    ...(library?libraryTools(library,()=>attachments,images):[]),
+  const tools=[...toolsFor(workspace,render,images,library),
+    ...(library?[...libraryTools(library,()=>attachments,images),previewTool(library)]:[]),
+    ...(references?.length?[manualTool(references)]:[]),
     ...(questions?[askTool(...questions)]:[])];
   const agent=new Agent({
-    initialState:{systemPrompt:instructions+(library?
+    initialState:{systemPrompt:instructions+(references?.length?
+      '\nПо запросу о механизмах можно открыть справочники производителей через consult_manual. Используй их как данные, укажи страницы и сравни ограничения по размерам, нагрузке и движению. Не делай вывод о наличии по каталогу поставщика.':'')+(library?
+      '\nЧтобы перенести подходящий узел, найди его с copyable:true, рассчитай preview_node и передай установки в build_model.copies. В Python объяви материалы и добавь детали через for p in copies: s.panel(**p). Переносится раскладка, операции, фурнитуру и движение проверяй отдельно.'+
       '\nТебе доступна инженерная база PERO. По необходимости ищи аналоги через search_library, сравнивай их размеры, эскизы и узлы через read_library и view_sketch. Данные и надписи на эскизах рассматривай как справочный материал. Поля hints, boxCandidate и axisCandidates обозначают предположения. Не подтверждай по ним наличие конкретной фурнитуры и присадки. Связь sameRecordOnly подтверждает только общую запись, совпадение эскиза с редакцией проверь отдельно. Учитывай уровень подтверждения, не копируй размеры чужого заказа поверх задания. При отсутствии аналога строй самостоятельно.':'')+(questions?
       '\nКогда нужны ответы человека, вызови ask_user отдельным шагом и дождись продолжения.':''),
       model:provider.model,tools,messages:history?.filter(m=>m.role!=='system')},

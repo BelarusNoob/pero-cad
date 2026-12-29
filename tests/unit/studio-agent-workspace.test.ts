@@ -48,6 +48,28 @@ function setup() {
 }
 
 describe('Рабочее состояние проектировщика',()=>{
+  it('передаёт панели копии в программу, сохраняет источник и отбрасывает неполный перенос',async()=>{
+    const {workspace,kernel}=setup();
+    const planned={
+      request:{ref:'N:s:0',origin:[0,0,0],material:'oak',prefix:'test'},
+      targets:[{source:'P:s:1',id:'top',material:'oak',plane:'xz' as const,min:[-50,110,0] as [number,number,number],
+        max:[250,128,400] as [number,number,number],thickness:18}],
+      parts:[{id:'top',name:'Крышка',material:'oak',origin:[-50,110,0],plane:'xz' as const,width:300,height:400,thickness:18}],
+      issues:['Не перенесён крепёж.'],contacts:[],size:[300,18,400] as [number,number,number],
+    };
+    const first=await workspace.build({source,copies:[planned]});
+    expect(kernel.mock.calls[0][0].params.copies).toEqual(planned.parts);
+    expect(first.copies?.[0].request.ref).toBe('N:s:0');
+    expect(first.artifact.issues).toContain('Не перенесён крепёж.');
+    planned.targets[0].max[0]++;
+    await expect(workspace.build({copies:[planned]})).rejects.toThrow(/top/);
+    expect(workspace.current?.id).toBe(first.id);
+    const kept=await workspace.build({params:{w:300}});
+    expect(kept.program.params.copies).toEqual(planned.parts);
+    const clear=await workspace.build({copies:[]});
+    expect(clear.program.params).not.toHaveProperty('copies');
+  });
+
   it('передаёт в экспорт именно рассчитанную сцену, меняет только заданные части программы',async()=>{
     const {kernel,exporter,workspace}=setup();
     expect(workspace.inspect()).toMatchObject({id:null,partCount:0,partIds:[]});

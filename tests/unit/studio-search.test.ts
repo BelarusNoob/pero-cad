@@ -34,6 +34,31 @@ function record(key:string,row:number,width:number,material:number):SnapshotData
   };
 }
 
+it('фильтрует доступные раскладки и даёт корректную ссылку и для корневой модели',()=>{
+  const data=fixture();
+  const model=data.records[0].model as B3dModel;
+  model.panels=[
+    [0,0,3,18,0,0,[0,0,0],[600,690,18],600,690],
+    [1,0,3,18,0,0,[0,0,18],[18,690,380],690,380],
+  ];
+  model.groups[0].n=[2,2];
+  model.groups[1].n=[1,1];
+  model.groups[1].box=[1];
+  const before=documents(data);
+  const hits=search(data,{copyable:true}).items;
+  expect(hits).toHaveLength(2);
+  expect(hits).toContainEqual(expect.objectContaining({ref:'M:alpha',
+    layout:{ref:'N:alpha:0',size:[600,690,398],panelCount:2,contacts:1,isBox:false}}));
+  expect(hits).toContainEqual(expect.objectContaining({ref:'N:alpha:1',
+    layout:{ref:'N:alpha:1',size:[600,690,18],panelCount:1,contacts:0,isBox:true}}));
+  expect(search(data,{copyable:true,kind:'node'}).items.map(h=>h.ref)).toEqual(['N:alpha:1']);
+  expect(search(data,{copyable:true,kind:'image'}).items).toEqual([]);
+  expect(search(data,{copyable:false})).toEqual(search(data,{}));
+  expect(documents(data)).toEqual(before);
+  model.panels[1][6][2]=5;
+  expect(search(data,{copyable:true,kind:'model'}).items).toEqual([]);
+});
+
 function fixture():SnapshotData {
   const a=record('alpha',0,600,0);
   const b=record('beta',1,710,1);

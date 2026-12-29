@@ -6,6 +6,7 @@ import { JournalConflict, type Entry, type SessionJournal, type SessionKey } fro
 import { createDesigner, type Progress } from './loop.js';
 import type { Snapshot, Workspace } from './workspace.js';
 import type { Library } from '../library/tools.js';
+import type { Reference } from '../library/references.js';
 import type { createProvider } from '../provider/agent.js';
 
 type Command = {id:string; input:Input; mode:'now'|'queue'; userId:string; profile:string};
@@ -23,6 +24,7 @@ type Services = {
   provider:(job:Job)=>ReturnType<typeof createProvider>;
   workspace:(previous?:Snapshot)=>Workspace;
   library?: Library;
+  references?:readonly Reference[];
 };
 const controllers=new Map<string,()=>void>();
 
@@ -201,6 +203,7 @@ export class DesignSession {
     const valid=(s:State)=>s.active?.jobId===jobId && !s.stop;
     let cursor=start.seq;
     const agent=createDesigner({provider,workspace,history:prior.history,library:this.services.library,
+      references:this.services.references,
       questions:[async questions=>{waiting=questions;},()=>({imageCount,hasModel:!!workspace.current})],
       onProgress:async activity=>{
         if(activity.type==='turn')waiting=undefined;
