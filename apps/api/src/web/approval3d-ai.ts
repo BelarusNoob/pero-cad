@@ -43,6 +43,7 @@ type Request = {
   images: Array<{ name: string; mime: string; data: string }>;
   previous?: unknown;
   previousDeskSupport?: DeskSupportReport;
+  previousFlushPedestal?: true;
   recipe?: unknown;
   hasNewImages?: boolean;
   signal: AbortSignal;
@@ -471,11 +472,11 @@ function checkBasis(previous: unknown, recipe: unknown) {
 }
 
 export function resizeApprovalRecipe(previous: unknown, recipe: unknown, requirements: ApprovalRequirements,
-  previousRequirements?: ApprovalRequirements) {
+  previousRequirements?: ApprovalRequirements, previousFlushPedestal?: true) {
   const current = checkBasis(previous, recipe);
   const fields = { ...requirements };
   if (fields.sectionAxes) requireSectionWidth(fields, previousRequirements);
-  const next = resizeFromRecipe(current, recipe, fields);
+  const next = resizeFromRecipe(current, recipe, fields, true, previousFlushPedestal);
   checkConstruction(next, fields);
   return explainSupport(next, fields.deskSupport, true);
 }
@@ -499,21 +500,50 @@ function resizeFull(current: ReturnType<typeof checkApproval>, fields: ApprovalR
   return next;
 }
 
-function resizeFromRecipe(current: ReturnType<typeof checkApproval>, value: unknown, requirements: ApprovalRequirements, announce = true) {
+// В черновиках по фото ИИ мог записать вычисленную высоту как число.
+// Совпадение чисел не отменяет замер. Нужны происхождение и полное
+// совпадение исходной сцены с расчётом без этого поля.
+export function automaticPedestal(current: { spec: WebApprovalSpec; scene: ApprovalScene }, value: unknown) {
+  checkRecipe(current, value);
+  const recipe = value as Recipe;
+  const { desk } = recipe;
+  if (recipe.kind !== 'desk' || !desk || desk.perpendicular || (desk.wing && desk.wing !== 'none')
+      || !('pedestalHeight' in desk)) return;
+  const top = current.scene.parts.find(part => part.id === 'top');
+  if (!top || desk.pedestalHeight !== current.scene.size[1] - top.size[1]) return;
+  if (current.scene.controlDimensions?.length
+      || (desk.pedestal !== 'both' && (!desk.support || desk.support === 'none')))
+    throw new RevisionMismatch('Сверьте опирание столешницы и контрольные размеры тумбы перед изменением высоты.');
+  const { pedestalHeight, ...rest } = desk;
+  const automatic = { ...recipe, desk: rest };
+  checkRecipe(current, automatic);
+  return { recipe: automatic, thickness: top.size[1] };
+}
+
+function resizeFromRecipe(current: ReturnType<typeof checkApproval>, value: unknown, requirements: ApprovalRequirements,
+  announce = true, previousFlushPedestal?: true) {
   const fields = parseRequirements(requirements);
   if (!fields || (!fields.deskSupport && fields.carcassThicknessMm === undefined && !axes.some(key => fields[key] !== undefined)))
     throw new WebError(422, 'Укажите ширину, высоту, полную глубину с ручками или толщину корпуса.');
   if (fields.sectionAxes && (value as Recipe)?.kind !== 'case')
     throw new WebError(422, 'Для изменения осей нужен сохранённый рецепт шкафа или комода.');
-  checkRecipe(current, value);
-  const { carcassThicknessMm, deskSupport } = fields;
-  const input = deskSupport ? applyDeskSupport(value, deskSupport) : value as Recipe;
+  const { height, carcassThicknessMm, deskSupport } = fields;
+  const heightChanged = height !== undefined && height !== current.scene.size[1];
+  const fit = heightChanged ? automaticPedestal(current, value) : undefined;
+  if (!heightChanged) checkRecipe(current, value);
+  if (fit && !previousFlushPedestal)
+    throw new RevisionMismatch('Изменится состав деталей. Уточните, должна ли высота тумбы меняться вместе с высотой стола.');
+  const source = fit?.recipe ?? value as Recipe;
+  const input = deskSupport ? applyDeskSupport(source, deskSupport) : source;
   const sections = hasSectionAxes(value, fields);
   const rebuild = sections || carcassThicknessMm !== undefined || !!deskSupport;
   const changes = rebuild ? changedDimensions(current, fields) : fields;
   const prior = measuredSizes('', current.spec, true);
   const measurements = applyRequirements(prior, fields, changes, current.scene, true, '');
   const recipe = resizeInput(input, current, changes, measurements);
+  // Сохраняем числовое поле для проверки минимальной высоты каждого яруса.
+  // Эталон в checkRevision строится независимо по формуле без этого поля.
+  if (fit) Object.assign(recipe.desk!, { pedestalHeight: height! - fit.thickness });
   if (deskSupport) {
     recipe.assumptions = otherNotes(recipe.assumptions ?? current.scene.assumptions);
     recipe.questions = otherNotes(recipe.questions ?? current.scene.questions);
@@ -565,7 +595,8 @@ function resizeFromRecipe(current: ReturnType<typeof checkApproval>, value: unkn
   };
   const next = checkApproval(spec);
   assertRequirements(next.scene, fields, measurements);
-  checkRevision(current, next.scene, '', measurements, undefined, spec, rebuild ? { recipe: input, fields: changes } : undefined);
+  checkRevision(current, next.scene, '', measurements, undefined, spec, rebuild || fit ? { recipe: input, fields: changes } : undefined);
+  if (fit) checkPreservedResize(current.scene, next.scene, fields);
   if (announce) {
     const note = deskSupport?.kind === 'wall' ? 'Крепление к стене указано. Узел крепления требует отдельной проверки.'
       : deskSupport ? 'Способ опирания сохранён.' : 'Размеры пересчитаны локально по сохранённому рецепту.';
@@ -592,7 +623,8 @@ function requestsView(instruction: string) {
 
 async function runApproval({
   instruction, images, signal, invoke: provider = callModel, previous, profile, explicitProfile = false, compact: compactMode, knowledge,
-  recipe, requirements, changedRequirements, previousRequirements, previousDeskSupport, hasNewImages = images.length > 0,
+  recipe, requirements, changedRequirements, previousRequirements, previousDeskSupport, previousFlushPedestal,
+  hasNewImages = images.length > 0,
 }: Request, deadline: number): Promise<Generated> {
   const assertActive = () => {
     if (signal.aborted || Date.now() >= deadline) throw cancellation(signal, deadline);
@@ -662,7 +694,7 @@ async function runApproval({
     return withRecipe(next, mirrored.recipe);
   }
   const canResize = !!recipe || requested !== undefined;
-  const edit = current && !hasNewImages ? dimensionCommand(instruction, current.scene, !canResize) : undefined;
+  const edit = current && !hasNewImages ? dimensionCommand(instruction, current.scene, !canResize, recipe) : undefined;
   if (edit && !canResize)
     throw new WebError(422, 'Без сохранённого рецепта нельзя гарантировать сохранение конструкции. Загрузите рецепт изделия.');
   if (current && canResize && !hasNewImages) {
@@ -684,7 +716,7 @@ async function runApproval({
       const fields = { ...requirements, ...text };
       const next = !recipe && requested !== undefined
         ? resizeFull(current, fields, requested)
-        : resizeFromRecipe(current, recipe, fields, !!requirements || Object.keys(text ?? {}).length > 1);
+        : resizeFromRecipe(current, recipe, fields, !!requirements || Object.keys(text ?? {}).length > 1, previousFlushPedestal);
       if (edit?.keepRest) checkPreservedResize(current.scene, next.scene, edit.sizes);
       return next;
     }
