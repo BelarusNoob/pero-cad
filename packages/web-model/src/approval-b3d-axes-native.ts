@@ -168,7 +168,7 @@ export function confirmNativeFrames(bytes: Buffer, model: Model, input: unknown,
     check(typeof type === 'number' && !nativeChild(node, 'ID')?.children.length &&
       (type === 3001 ? typeof fastId === 'number' && !nativeChild(node, 'FastID')?.children.length : !nativeChild(node, 'FastID')),
     'тип и идентификатор объекта');
-    check(validNativeMember(node, type), 'структуру полей объекта B3D');
+    check(validNativeMember(node, type, model.animations), 'структуру полей объекта B3D');
     const linked = typeof fastId === 'number' ? catalog.get(fastId) : undefined;
     const holes = [...list(node, 'Holes', 'Hole'), ...list(linked, 'Holes', 'Hole')];
     const group = groupTypes.has(type);

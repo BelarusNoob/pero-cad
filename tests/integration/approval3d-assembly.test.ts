@@ -17,7 +17,7 @@ import { makeAssemblyFixture, assemblySample } from '../../scripts/acceptance/fi
 import type { AssemblyReport } from '../../apps/api/src/web/approval3d-assembly.js';
 import { readJointModel, sameJointEntries } from '../../packages/web-model/src/approval-b3d-joint-model.js';
 import { readApproval } from '../../packages/web-model/src/approval-b3d-model.js';
-import { nativeValue, nativeProperties } from '../../packages/web-model/src/native-artifact.js';
+import { nativeChild, nativeValue, nativeProperties } from '../../packages/web-model/src/native-artifact.js';
 
 const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const executable = process.env.BAZIS_B3D_EXPORTER;
@@ -317,12 +317,24 @@ describe.skipIf(!database)('Проверочная сборка через HTTP 
     invoke.mockClear();
     const { report, confirmation } = await plan(f);
     expect(report.motions).toBe(2);
+    const sketch = await request(f.path.replace(/engineering$/u, 'sketch.b3d'), f.cookie);
+    expect(sketch.status).toBe(200);
+    const sketchBytes = Buffer.from(await sketch.arrayBuffer());
+    expect(hash(sketchBytes)).toBe(report.sketchSha256);
+    const original = readApproval(sketchBytes, 'projection');
     const res = await post(f, 'copy.b3d', form(confirmation));
     expect(res.status).toBe(200);
     const file = Buffer.from(await res.arrayBuffer());
     expect(hash(file)).toBe(report.candidateSha256);
     const model = readApproval(file, 'projection');
     expect(model.summary).toMatchObject({ panels: 18, placements: 4, holes: 8, issues: 0 });
+    const moving = [...model.members].filter(([, m]) => nativeChild(m.node, 'Anim'));
+    expect(moving).toHaveLength(2);
+    for (const [uid, { node }] of moving) {
+      const animation = nativeChild(node, 'Anim');
+      expect(nativeValue(animation, 'AnimType')).toBe(2);
+      expect(animation).toEqual(nativeChild(original.members.get(uid)?.node, 'Anim'));
+    }
     const moves = [...model.members.values()].map(({ node }) => nativeProperties(node).get('PHOTO_MOTION_JSON'))
       .filter((motion): motion is string => !!motion).map(motion => JSON.parse(motion));
     expect(moves).toHaveLength(2);

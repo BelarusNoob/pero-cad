@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readApprovalAnimations } from './b3d-approval-import.js';
 import { framePoint, multiplyRotation, unitQuaternion } from './frames.js';
 import { nativeChild, nativeContour, nativeFrame, nativeValue, readNativeApprovalModel, type NativeNode } from './native-artifact.js';
 import type { Frame, Vec3 } from './spec.js';
@@ -71,9 +72,10 @@ function knownList(path: string, node: NativeNode) {
 
 export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement' | 'projection' = 'comparison',
   groupFrames?: ReadonlyMap<number, Frame>, valueTypes?: WeakMap<NativeNode, number>) {
-  let duplicates = 0, misplaced = 0;
+  let duplicates = 0, misplaced = 0, animationCount = 0;
   const tree = { valid: true, panels: 0 };
   function checkSection(node: NativeNode, parent = '') {
+    if (node.name === 'Anim') animationCount++;
     if (purpose === 'projection' && node.name === 'Hole' && node.children.length > 64)
       throw new Error('Превышен предел числа полей одного отверстия B3D.');
     const path = parent + node.name.replaceAll('/', '%2F');
@@ -101,7 +103,13 @@ export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement
     }
     if (repeats && !knownList(path, node)) duplicates += repeats;
   }
-  const { model, profile, furnitureList, trailing } = readNativeApprovalModel(bytes, checkSection, false, valueTypes);
+  const tags = valueTypes ?? new WeakMap<NativeNode, number>();
+  const { model, profile, furnitureList, trailing } = readNativeApprovalModel(bytes, checkSection, false, tags);
+  // В одиночном модуле эскиза 1005 проверяем и отсутствие обязательного Anim.
+  // У старых статических сборок в корне дополнительно стоят установки 3001.
+  const animations = profile === '10.13' && purpose !== 'comparison' && (animationCount || model.children.length === 1)
+    ? readApprovalAnimations(model, tags) : undefined;
+  if (animations && animations.size !== animationCount) tree.valid = false;
   const members = new Map<number, Member>(), catalog = new Map<number, NativeNode>();
   const drills = new Map<number, NativeNode[]>(), ambiguous = new Set<number>();
   const findings: Finding[] = [], rows: [number, ...unknown[]][] = [];
@@ -282,5 +290,5 @@ export function readApproval(bytes: Buffer, purpose: 'comparison' | 'measurement
     if (!summary.holes) incomplete('Holes');
   }
   const identity = createHash('sha256').update(JSON.stringify(rows.sort((a, b) => a[0] - b[0]))).digest('hex');
-  return { members, catalog, summary, findings, identity, trailing, tree };
+  return { members, catalog, summary, findings, identity, trailing, tree, animations };
 }

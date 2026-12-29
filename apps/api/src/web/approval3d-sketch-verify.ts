@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Euler, Vector3 } from 'three';
 import { readApproval } from '../../../../packages/web-model/src/approval-b3d-model.js';
+import { recoverApprovalSketch } from '../../../../packages/web-model/src/approval-b3d-motion.js';
 import { rectangle, transformPath } from '../../../../packages/web-model/src/contours.js';
 import { framePoint, geometryBounds, identity } from '../../../../packages/web-model/src/frames.js';
 import {
@@ -138,6 +139,13 @@ export function measure(node: NativeNode, part: ScenePanel | Solid, frame: Frame
 }
 
 export function verifySketch(bytes: Buffer, scene: Scene, source: ApprovalScene, carcass?: CarcassAssembly,
+    sections?: { recipe: unknown; confirmed?: SectionAxis[] }) {
+  const original = source.motions.length ? recoverApprovalSketch(bytes, source) : bytes;
+  return verifyStaticSketch(original, scene, source, carcass, sections);
+}
+
+// На входе от Rust допустим только исходный формат, даже при совпадающем ходе.
+export function verifyStaticSketch(bytes: Buffer, scene: Scene, source: ApprovalScene, carcass?: CarcassAssembly,
     sections?: { recipe: unknown; confirmed?: SectionAxis[] }) {
   // Чтение с бюджетом узлов и проверкой конца потока предшествует общей проверке.
   readNativeApprovalModel(bytes, node => checkEnvelope(node, scene, source), true);

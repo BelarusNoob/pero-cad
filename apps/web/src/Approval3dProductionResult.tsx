@@ -3,6 +3,7 @@ import { Download, LoaderCircle } from 'lucide-react';
 import type { ProductionReport, ProductionSample } from '../../../scripts/approval3d/production';
 import { canDownloadProduction, type ProductionConsent } from './approval3d-production-api';
 import { mm } from './Approval3dAssemblyChoices';
+import { B3dOpening } from './Approval3dSketch';
 
 const direction = { front: 'вперёд', left: 'влево', right: 'вправо', mixed: 'в разные стороны' };
 
@@ -108,6 +109,8 @@ export function ProductionResult(props: Props) {
         {!!unclassified?.slides && <span>Линейных движений {unclassified.slides}</span>}
         {!!unclassified?.hinges && <span>Поворотных движений {unclassified.hinges}</span>}
       </div>
+      {report.status === 'review' && !!(drawers || doors || unclassified) &&
+        <B3dOpening freeOnly={!drawers && !doors} />}
     </div>
     {report.status === 'review' && <dl className="engineering-measures">
       <div><dt>Стыков корпуса</dt><dd>{counts.pairs}</dd></div>

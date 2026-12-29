@@ -7,6 +7,7 @@ import {
   envelopeSample, makeEnvelopeFixture, manualEnvelope,
 } from '../../packages/web-model/tests/approval-b3d-assembly-envelope-fixture.js';
 import { readApproval } from '../../packages/web-model/src/approval-b3d-model.js';
+import { nativeChild } from '../../packages/web-model/src/native-artifact.js';
 import { cadWebEnabled, useCadWebFixture } from './cad-web-fixture.js';
 
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -193,7 +194,9 @@ describe.skipIf(!cadWebEnabled)('Подготовка выбранной ред�
     })) expect(response.headers.get('x-pero-production-' + key)).toBe(value);
     const bytes = Buffer.from(await response.arrayBuffer());
     expect(hash(bytes)).toBe(report.candidateSha256);
-    expect(readApproval(bytes, 'projection').summary).toMatchObject({ placements: 8, holes: 16, worldAxes: 16, issues: 0 });
+    const { summary, members } = readApproval(bytes, 'projection');
+    expect(summary).toMatchObject({ placements: 8, holes: 16, worldAxes: 16, issues: 0 });
+    expect([...members.values()].filter(m => nativeChild(m.node, 'Anim'))).toHaveLength(report.drawers + report.doors);
     expect(read).toHaveBeenCalledWith('employee:alice', thickness);
     expect(await saved(await fetch(path + '/engineering', { headers }))).toMatchObject({ current: null, history: [] });
     expect((await saved(await fetch(projectUrl, { headers }))).project).toEqual(project);

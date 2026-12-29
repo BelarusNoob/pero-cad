@@ -8,6 +8,7 @@ import { compile } from '../../scripts/approval3d/geometry.mjs';
 import type { ProductionReport } from '../../scripts/approval3d/production.js';
 import { prepareProduction, canDownloadProduction, ProductionTemporaryError } from '../../apps/web/src/approval3d-production-api.js';
 import { ProductionResult } from '../../apps/web/src/Approval3dProductionResult.js';
+import { Approval3dSketch } from '../../apps/web/src/Approval3dSketch.js';
 
 it('предлагает отдельную подготовку только для сохранённой редакции сотрудника и сохраняет эскиз в БАЗИСе', () => {
   const view = (name = '') => readFileSync(new URL('../../apps/web/src/Approval3d' + name + '.tsx', import.meta.url), 'utf8');
@@ -118,7 +119,8 @@ it('сверяет свободное движение с редакцией и 
       report: preview.report, busy: false, onDownload: () => {},
     }));
     assert.match(markup, /линейных движений 1/iu);
-    assert.doesNotMatch(markup, /ящик|створк|в разные стороны/iu);
+    assert.match(markup, /средней кнопкой мыши по подвижной детали/u);
+    assert.doesNotMatch(markup, /ящик|створк|фасад|в разные стороны/iu);
     assert.equal(markup.match(/type="checkbox"/gu)?.length, 4);
     respond(() => new Response(JSON.stringify({ ...report, drawers: 1, drawerDirection: 'mixed' }), { headers }));
     await assert.rejects(prepareProduction({ ...moving, revision }, signal));
@@ -217,6 +219,46 @@ it('отклоняет чужой формат даже при верном SHA-
     respond(() => { cancel.abort(); return new Response(JSON.stringify(report), { headers }); });
     await assert.rejects(prepareProduction(project, cancel.signal), { name: 'AbortError' });
   }));
+
+function sketch(model: typeof scene, freeMotionCount?: number) {
+  const revision = { id: 'a', number: 1, note: '', answer: '', createdAt: '', scene: model,
+    ...(freeMotionCount !== undefined && { freeMotionCount }) };
+  return renderToStaticMarkup(createElement(Approval3dSketch, {
+    project: { id: 'p', currentId: 'a', name: model.name, updatedAt: '', revision, revisions: [revision] },
+    disabled: false, onExpired() {},
+  }));
+}
+
+it('предлагает щёлкнуть по самой полке без фасада и ручек даже при отсутствии данных о корпусе', () => {
+  const shelf = compile({ name: 'Полка', size: [400, 18, 200],
+    motions: [{ id: 'm', name: 'Ход', kind: 'slide', delta: [0, 0, 80] }],
+    parts: [{ id: 'shelf', name: 'Полка', material: 'oak', size: [400, 18, 200], min: [0, 0, 0], motion: 'm' }],
+  });
+  for (const html of [sketch(shelf), sketch(shelf, 1)]) {
+    assert.match(html, /средней кнопкой мыши по подвижной детали/u);
+    assert.doesNotMatch(html, /фасад|ручк/iu);
+  }
+});
+
+it('поясняет проверку анимации в БАЗИС 10 для подвижных эскизов и доступных сборок', () => {
+  const assembly = (value: ProductionReport) => renderToStaticMarkup(createElement(ProductionResult, {
+    report: value, busy: false, onDownload: () => {},
+  }));
+  const door = compile({ name: 'Шкаф', size: [400, 800, 300],
+    cabinets: [{ id: 'cab', sections: [{ rows: [{ kind: 'door', hinge: 'left', handle: 'bar' }] }] }],
+  });
+  assert.match(sketch(door, 0), /свойствах групп/u);
+  for (const html of [sketch(door, 0), assembly({ ...report, doors: 1 })]) {
+    assert.match(html, /анимаци/iu);
+    assert.match(html, /БАЗИС 10/u);
+    assert.match(html, /средней кнопкой мыши по фасаду/u);
+    assert.match(html, /ещё раз/u);
+    assert.match(html, /ручк/iu);
+  }
+  for (const html of [sketch(scene), assembly(report), assembly({ ...blocked, doors: 1 })]) {
+    assert.doesNotMatch(html, /анимаци|средней кнопкой|воспроизводятся в БАЗИСе/iu);
+  }
+});
 
 it('показывает реальный узел, неподтверждённые замеры и только относящиеся к изделию вопросы', () => {
   const view = (value: ProductionReport) => renderToStaticMarkup(createElement(ProductionResult, {

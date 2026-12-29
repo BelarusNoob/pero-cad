@@ -7,7 +7,7 @@ import type { NativeNode } from './native-artifact.js';
 import { motionSchema } from './spec.js';
 import type { Frame, Motion, Scene, Vec3 } from './spec.js';
 
-export type B3dMotionSource = { id: string; parentId?: string; node: NativeNode; frame: Frame };
+export type B3dMotionSource = { id: string; parentId?: string; node: NativeNode; frame: Frame; approvalDelta?: Vec3 };
 type KnownMotion = NonNullable<ImportedMotionChange['motion']>;
 type NativeMotion = KnownMotion | { kind: 'unsupported' };
 type MotionBranch = { targetId: string; motion: NativeMotion; children: MotionBranch[] };
@@ -48,7 +48,7 @@ function readMotion(object: B3dMotionSource): NativeMotion | undefined {
     return { kind: 'door', axis: offset, pivot, angleDegrees: limit };
   }
   // При сдвиге SDK задаёт перемещение вектором от начала оси к концу.
-  if (type === 2 && shift === undefined && limit === undefined) return { kind: 'drawer', offset };
+  if (type === 2 && shift === undefined && limit === undefined) return { kind: 'drawer', offset: object.approvalDelta ?? offset };
   return unsupported;
 }
 

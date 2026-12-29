@@ -184,7 +184,7 @@ function AssemblyForm({ ctx, onUnavailable }: FormProps) {
       </fieldset>}
     </div>}
     {report && selection && <div ref={result} tabIndex={-1} className="assembly-stage">
-      <AssemblyResult scene={scene} report={report} selection={selection} />
+      <AssemblyResult scene={scene} report={report} selection={selection} freeMotionCount={ctx.revision.freeMotionCount} />
       {report.status === 'review' && <section className="engineering-section assembly-confirm">
         <label className="engineering-check">
           <input type="checkbox" checked={accepted} disabled={!!action} onChange={event => setAccepted(event.target.checked)} />

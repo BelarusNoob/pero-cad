@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { attachApprovalMotions } from '../../../../packages/web-model/src/approval-b3d-motion.js';
 import { frontPlane } from './approval3d-ai-depth.js';
 import { sketchGeometry } from './approval3d-sketch-geometry.js';
-import { verifySketch } from './approval3d-sketch-verify.js';
+import { verifyStaticSketch } from './approval3d-sketch-verify.js';
 import { checkApproval } from './approval3d-ai.js';
 import { assembleCarcass, recipeThickness } from './approval3d-carcass.js';
 import { maxSpecBytes } from './approval3d-ai-limits.js';
@@ -80,10 +81,10 @@ function checkedRevision(input: SavedRevision) {
     sections, hasThickness: requested !== undefined };
 }
 
-function limitations(details: ReturnType<typeof sketchGeometry>['details'], incompleteSize: boolean) {
+function limitations(details: ReturnType<typeof sketchGeometry>['details'], incompleteSize: boolean, motions: number) {
   const warnings = [
     'Эскиз для согласования. Крепёж, соединения и присадку нужно спроектировать и проверить до изготовления.',
-    'Группы и параметры открывания сохранены в свойствах. Работу механизмов в БАЗИСе нужно проверить отдельно.',
+    ...(motions ? ['Движения групп сохранены в свойствах и в анимации БАЗИСа. Механизмы и их крепление требуют отдельной проверки.'] : []),
     'Отображение цвета и фактуры зависит от базы материалов БАЗИСа.',
     'Явные скругления заданы только в плоскости контура. По толщине детали углы прямые.',
   ];
@@ -100,6 +101,11 @@ const tooLarge = () => new WebError(413, 'Размер эскиза B3D прев
 const invalidFile = () => new WebError(422, 'Эскиз B3D не прошёл обратную проверку состава, геометрии, материалов, групп открывания и ракурса.');
 
 export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebRuntime['exportB3d']) {
+  return (await prepareApprovalSketch(input, exportB3d)).sketch;
+}
+
+// Исходные байты нужны только серверу для повторной проверки и установки крепежа.
+export async function prepareApprovalSketch(input: SavedRevision, exportB3d: WebRuntime['exportB3d']) {
   const { source, requirements, spec, incompleteSize, carcass, deskSupport, sections, hasThickness } = checkedRevision(input);
   const { scene, details } = sketchGeometry(source, carcass?.members);
   let result: Buffer;
@@ -112,10 +118,10 @@ export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebR
   }
   if (!Buffer.isBuffer(result) || result.length < 5) throw invalidFile();
   if (result.length > 32 * 1024 * 1024) throw tooLarge();
-  const bytes = Buffer.from(result);
+  const staticBytes = Buffer.from(result);
   let measured;
   try {
-    measured = verifySketch(bytes, scene, source, carcass, sections);
+    measured = verifyStaticSketch(staticBytes, scene, source, carcass, sections);
   } catch (error) {
     if (error instanceof WebError) throw error;
     throw invalidFile();
@@ -132,7 +138,18 @@ export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebR
     if (target !== undefined && !matches(i, target))
       throw new WebError(422, 'Габариты закрытого эскиза B3D с ручками расходятся с заданием.');
   });
-  const warnings = limitations(details, incompleteSize);
+  let bytes: Buffer = staticBytes;
+  const motions = source.motions.length;
+  if (motions) {
+    try {
+      // Кодек перечитывает все движения и сверяет восстановленное дерево с исходным.
+      bytes = attachApprovalMotions(Buffer.from(staticBytes), source, 'sketch');
+    } catch {
+      throw new WebError(422, 'Не удалось подтвердить анимацию эскиза B3D. Проверьте подвижные группы и их ход.');
+    }
+    if (bytes.length > 32 * 1024 * 1024) throw tooLarge();
+  }
+  const warnings = limitations(details, incompleteSize, motions);
   if (deskSupport && deskSupport.status !== 'confirmed')
     warnings.push('Опирание столешницы не подтверждено. Уточните конструкцию до проверки крепежа.');
   if (deskSupport?.kind === 'wall')
@@ -141,11 +158,11 @@ export async function exportApprovalSketch(input: SavedRevision, exportB3d: WebR
     version: 1 as const, kind: 'approval-sketch' as const, releaseAllowed: false as const,
     physicalDrillingVerified: false as const, connectionsVerified: false as const,
     sha256: createHash('sha256').update(bytes).digest('hex'),
-    parts: source.parts.length, motions: source.motions.length, dimensions, details, warnings,
+    parts: source.parts.length, motions, dimensions, details, warnings,
     ...(deskSupport && { deskSupport }),
     ...(measured.controlDimensions && { controlDimensions: measured.controlDimensions }),
     ...(measured.sectionAxes && { sectionAxes: measured.sectionAxes }),
     ...(hasThickness && measured.carcass && { carcass: measured.carcass }),
   };
-  return { bytes, report, incompleteSize };
+  return { sketch: { bytes, report, incompleteSize }, staticBytes, source };
 }

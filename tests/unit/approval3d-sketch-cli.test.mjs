@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { tsImport } from 'tsx/esm/api'
 import { compile } from '../../scripts/approval3d/geometry.mjs'
 
 const cwd = fileURLToPath(new URL('../../', import.meta.url))
@@ -97,7 +98,7 @@ test('сбой запущенной программы не раскрывает
   assert.equal(existsSync(output), false)
 })
 
-test('выдаёт только отчёт о проверенном B3D и оставляет редакцию неизменной', native, t => {
+test('выдаёт только отчёт о проверенном B3D и оставляет редакцию неизменной', native, async t => {
   const {folder, output, scene, requirements} = workspace(t)
   const snapshot = () => readdirSync(folder).map(name => readFileSync(join(folder, name)))
   const before = snapshot()
@@ -110,6 +111,11 @@ test('выдаёт только отчёт о проверенном B3D и ос
   assert.deepEqual(report.dimensions, {width: 600, height: 720, depth: 400})
   assert.equal(report.parts, scene.parts.length)
   assert.equal(report.motions, 1)
+  const {readApproval} = await tsImport('../../packages/web-model/src/approval-b3d-model.ts', import.meta.url)
+  const {members} = readApproval(bytes, 'measurement')
+  const moves = [...members.values()].flatMap(({node}) => node.children.filter(child => child.name === 'Anim'))
+  assert.equal(moves.length, report.motions)
+  assert.equal(moves[0].children.find(child => child.name === 'AnimType')?.value, 1)
   assert.ok(report.warnings.length)
   assert.deepEqual(snapshot(), before)
 })

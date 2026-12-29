@@ -100,7 +100,7 @@ export function projectJointGeometry(model: Model): JointProjection {
       continue;
     }
     if (type !== 1005 && type !== 4001 && type !== 4002 && type !== 3001) reject(uid);
-    if (!supported(node, type)) reject(uid);
+    if (!supported(node, type, model.animations)) reject(uid);
     if (type === 4002) {
       const data = nativeValue(node, 'Contour');
       if (!Buffer.isBuffer(data) || data.length < 4) reject(uid);

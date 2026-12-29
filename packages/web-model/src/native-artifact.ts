@@ -60,7 +60,8 @@ function section(bytes: SectionBytes, start: number, budget?: NodeBudget, maxBlo
     const length = uint();
     // В режиме метаданных нужные имена имеют длину не больше VersionMajor/Minor.
     const load = cameraOnly ? length <= 'VersionMajor'.length
-      : !headerOnly || length === 'Header'.length || length === 'Version'.length;
+      : !headerOnly || length === 'Header'.length || length === 'Version'.length ||
+        (!!budget?.valueTypes && (length === 'Anim'.length || length === 'Model'.length));
     return take(length, load).toString('latin1');
   });
   // В секциях эскиза Rust нулевое имя зарезервировано. Следующие имена
@@ -134,6 +135,8 @@ function readHeader(bytes: SectionBytes, budget: NodeBudget | undefined, preview
   if (header.root.name !== 'Header' || !profile ||
       !bytes.subarray(header.offset, header.offset + marker.length).equals(marker)) badNative('неверная структура документа.');
   if (profile.previewOnly) {
+    // Карта тегов обычного импорта нужна только для групп 10.13.
+    if (budget && !check) budget.valueTypes = undefined;
     if (header.largestBlob > modernPreviewBlobBytes) badNative('бинарное свойство в заголовке превышает 4 МиБ.');
     // Учитываем записи заголовка в общем лимите после определения профиля документа.
     if (budget) budget.remaining += modernPreviewNodes - legacyPreviewNodes;
@@ -194,8 +197,8 @@ export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
 }
 
 // Современные профили используются для просмотра импортированных изделий.
-export function readNativePreviewModel(bytes: Buffer): NativePreviewModel {
-  return readModel(bytes, legacyPreviewNodes, true);
+export function readNativePreviewModel(bytes: Buffer, valueTypes?: WeakMap<NativeNode, number>): NativePreviewModel {
+  return readModel(bytes, legacyPreviewNodes, true, undefined, false, valueTypes);
 }
 
 // Дополнительные ограничения сверки не меняют режимы просмотра и импорта.
@@ -259,13 +262,14 @@ export async function inflateNativeDocument(source: Readable, output: Writable, 
 }
 
 async function readFileDocument<T>(path: string, scratchFile: string,
-  read: (descriptor: number, size: number, profile: Profile, budget: NodeBudget) => T): Promise<T> {
+  read: (descriptor: number, size: number, profile: Profile, budget: NodeBudget) => T,
+  valueTypes?: WeakMap<NativeNode, number>): Promise<T> {
   const source = await open(path, 'r');
   try {
     const file = await source.stat();
     if (!file.isFile()) badNative('ожидался обычный исходный файл.');
     if (file.size > maxNativeFileBytes) badNative('файл превышает допустимый размер 250 МиБ.');
-    const budget = { remaining: legacyPreviewNodes };
+    const budget = { remaining: legacyPreviewNodes, valueTypes };
     const { profile, dataOffset } = readHeader(fileWindowBytes(source.fd, file.size), budget, true);
     if (dataOffset >= file.size) badNative('не удалось распаковать документ.');
     const scratch = await open(scratchFile, 'wx+', 0o600).catch((error: unknown) => {
@@ -298,9 +302,9 @@ export function readNativeInventoryFile(path: string, scratchFile: string): Prom
   });
 }
 
-export function readNativePreviewFile(path: string, scratchFile: string): Promise<NativePreviewModel> {
+export function readNativePreviewFile(path: string, scratchFile: string, valueTypes?: WeakMap<NativeNode, number>): Promise<NativePreviewModel> {
   return readFileDocument(path, scratchFile, (descriptor, size, profile, budget) =>
-    readDocument(readFileSpan(descriptor, 0, size), profile, budget));
+    readDocument(readFileSpan(descriptor, 0, size), profile, budget), valueTypes);
 }
 
 /** Читает камеру через файловое окно и проверяет структуру до конца документа. */

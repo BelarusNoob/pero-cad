@@ -66,6 +66,14 @@ export async function verifySketch({ page, dialog, endpoint, revision, otherId, 
   assert.match(await sketch.innerText(), /плоскости контура/);
   if (otherId) await verifyLayout('sketch-details');
   await details.click();
+  const opening = sketch.getByText('Как проверить анимацию в БАЗИС 10', { exact: true });
+  if (scene.motions.length) {
+    await opening.click();
+    assert.match(await sketch.innerText(), /средней кнопкой мыши/);
+    assert.match(await sketch.innerText(), /ещё раз/);
+    if (otherId) await verifyLayout('sketch-opening');
+    await opening.click();
+  } else assert.equal(await opening.count(), 0);
   assert.equal(requests, 0, 'Открытие сведений запустило экспорт');
 
   if (otherId) {

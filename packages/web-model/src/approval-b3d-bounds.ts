@@ -37,12 +37,13 @@ function metadata(params: NativeNode) {
 
 // Неизвестная обработка, геометрия внутри метаданных или другой вид детали
 // делают непроверяемым общий габарит, даже если остальные детали прочитаны.
-export function supported(node: NativeNode, type: number) {
+export function supported(node: NativeNode, type: number, animations?: ReadonlySet<NativeNode>) {
   const allowed = groupTypes.has(type) ? groupFields : fields.get(type);
   if (!allowed || node.value !== undefined) return false;
   if (groupTypes.has(type) && !nativeChild(node, 'Objs')?.children.length) return false;
   return node.children.every(child => {
     const { name, value, children } = child;
+    if (name === 'Anim') return type === 1005 && animations?.has(child) === true;
     if (!common.includes(name) && !allowed.includes(name)) return false;
     if (name === 'Objs') return value === undefined;
     if (name === 'Trans') return value === undefined && children.length === 7 &&
@@ -82,7 +83,7 @@ function panelBounds(node: NativeNode, frame: Frame) {
 
 // Оценка по геометрии файла в сохранённом положении. Оси THole, рамки,
 // размерные линии и служебные точки не участвуют в габарите изделия.
-function physicalSize({ members, catalog, summary }: Model): Size | undefined {
+function physicalSize({ members, catalog, summary, animations }: Model): Size | undefined {
   try {
     if (summary.issues) return;
     const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
@@ -90,7 +91,7 @@ function physicalSize({ members, catalog, summary }: Model): Size | undefined {
     const checked = new Set<number>();
     for (const { node, world } of members.values()) {
       const type = nativeValue(node, 'Type');
-      if (!world || typeof type !== 'number' || !supported(node, type)) return;
+      if (!world || typeof type !== 'number' || !supported(node, type, animations)) return;
       if ((type === 4002 || type === 3001 || groupTypes.has(type)) && !positioned(node, world)) return;
       let box;
       if (type === 4002) box = panelBounds(node, world);

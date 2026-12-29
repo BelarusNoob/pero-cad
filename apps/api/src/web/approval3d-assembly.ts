@@ -1,18 +1,18 @@
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
-import { exportApprovalSketch } from './approval3d-sketch.js';
+import { prepareApprovalSketch } from './approval3d-sketch.js';
+import { attachApprovalMotions } from '../../../../packages/web-model/src/approval-b3d-motion.js';
 import { compareApprovalJoints, type JointReport } from '../../../../packages/web-model/src/approval-b3d-joints.js';
 import { verifyJointAssembly, writeJointAssembly } from '../../../../packages/web-model/src/approval-b3d-assembly.js';
 import { fileView } from '../../../../packages/web-model/src/approval-b3d-assembly-codec.js';
 import { checkNativeLegacyHeader } from '../../../../packages/web-model/src/native-artifact.js';
-import type { ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { verifyAssemblyGeometry } from './approval3d-assembly-verify.js';
 import { checkAssemblyInput, planAssembly, type AssemblyQuery, type AssemblySketch } from './approval3d-assembly-plan.js';
 import { parseRequirements } from './approval3d-requirements.js';
 import { B3dOutputError } from './export.js';
 import { WebError, type WebRuntime } from './types.js';
 
-export type AssemblyRevision = Parameters<typeof exportApprovalSketch>[0] & {
+export type AssemblyRevision = Parameters<typeof prepareApprovalSketch>[0] & {
   revisionId?: string;
   decisionId?: string;
   // Отпечаток проверенного решения входит только в снимок для хеша плана.
@@ -119,11 +119,11 @@ async function prepare(input: AssemblyRevision, original: Buffer, request: Assem
   if (!values?.width || !values.height || !values.depth || !values.carcassThicknessMm)
     throw new WebError(422, 'Подтвердите ширину, высоту, глубину с ручками и толщину плит корпуса в форме.');
   const { width, height, depth } = values;
-  const sketch = await exportApprovalSketch(input, async scene => snapshot(await exportB3d(scene), true));
+  const { sketch, staticBytes, source } = await prepareApprovalSketch(input, async scene => snapshot(await exportB3d(scene), true));
   // В size может стоять глубина без ручек. Полный габарит с выступами уже проверен
   // по крайним точкам B3D и замерам. Блокируем пустой запас за этими границами.
   const overall = [width, height, depth];
-  if (sketch.incompleteSize && (input.scene as ApprovalScene).size.some((mm, i) => mm > overall[i] + .001))
+  if (sketch.incompleteSize && source.size.some((mm, i) => mm > overall[i] + .001))
     throw new WebError(422, 'Детали занимают только часть заявленного габарита. Уточните размеры в сохранённой редакции.');
   const { dimensions, parts, motions, controlDimensions, carcass, sha256: sketchSha256 } = sketch.report;
   if (!carcass || carcass.thicknessMm !== values.carcassThicknessMm) throw invalid();
@@ -146,10 +146,11 @@ async function prepare(input: AssemblyRevision, original: Buffer, request: Assem
       'Сверьте материалы обеих плит и применимость крепежа. Состав материалов и качество фактуры автоматически не проверяются.',
       ...(envelope ? ['В файле сохранены определения отверстий. Объёмная модель крепежа отсутствует. Учитывается габарит, введённый сотрудником.'] : []),
       'Границы крепежа учитывают геометрию B3D. Размеры реального изделия и прочность соединений нужно подтвердить отдельно.',
-      'Проверяется ход деталей эскиза возле крепежа. Движения сохранены в свойствах. Механизмы и присадку нужно проверить в БАЗИСе.',
+      motions ? 'В сборке движения групп передаются анимацией БАЗИСа. Проверьте механизмы, свободный ход и присадку.' :
+        'Проверяется ход деталей эскиза возле крепежа. Движения сохранены в свойствах. Механизмы и присадку нужно проверить в БАЗИСе.',
     ],
   };
-  return { report, mounts, sketch, reference, input, binding, requested: { width, height, depth } };
+  return { report, mounts, sketch, staticBytes, source, reference, input, binding, requested: { width, height, depth } };
 }
 
 function bounded(report: AssemblyReport) {
@@ -159,7 +160,7 @@ function bounded(report: AssemblyReport) {
 }
 
 function checkCandidate(prepared: Awaited<ReturnType<typeof prepare>>, request: AssemblyQuery): Buffer | undefined {
-  const { report, mounts, sketch, reference, input, binding, requested } = prepared;
+  const { report, mounts, sketch, staticBytes, source, reference, input, binding, requested } = prepared;
   const { issues, placements, referenceSha256 } = report;
   if (issues.length) return;
   const { targets, offsets, sample } = request;
@@ -169,16 +170,18 @@ function checkCandidate(prepared: Awaited<ReturnType<typeof prepare>>, request: 
 
   // Запись не получает общих изменяемых данных с независимой проверкой.
   const selection = request.envelope && { sample, envelope: request.envelope };
-  let bytes: Buffer;
+  let assembled: Buffer;
   try {
-    bytes = writeJointAssembly(Buffer.from(sketch.bytes), Buffer.from(reference), structuredClone(mounts), structuredClone(selection));
+    assembled = writeJointAssembly(Buffer.from(staticBytes), Buffer.from(reference), structuredClone(mounts), structuredClone(selection));
   } catch {
     if (selection) throw new WebError(422, 'Не удалось перенести крепёж без сетки. Проверьте каталог, оси и подтверждённый габарит.');
     throw new WebError(422, 'Не удалось перенести крепёж. Проверьте обозначение в каталоге и объёмную сетку ' +
       'или выберите другой образец с теми же толщинами плит.');
   }
-  if (!bytes.length || bytes.length > maxBytes) throw invalid();
-  verifyJointAssembly(sketch.bytes, reference, mounts, bytes, selection);
+  if (!assembled.length || assembled.length > maxBytes) throw invalid();
+  verifyJointAssembly(staticBytes, reference, mounts, assembled, selection);
+  const bytes = report.motions ? attachApprovalMotions(Buffer.from(assembled), source, 'assembly') : assembled;
+  if (bytes.length > maxBytes) throw invalid();
   const candidateSha256 = digest(bytes);
   const joints = compareApprovalJoints(reference, bytes, {
     version: 1, confirmed: true, referenceSha256, candidateSha256, ...binding, placements,
@@ -195,7 +198,7 @@ function checkCandidate(prepared: Awaited<ReturnType<typeof prepare>>, request: 
       joints.placements.some((p, i) => p.status !== 'matched' || p.hasMesh !== (selection === undefined) ||
         p.ownerUid !== mounts[i].ownerUid))
     throw invalid();
-  const measured = verifyAssemblyGeometry(bytes, input.scene as ApprovalScene, sketch, requested,
+  const measured = verifyAssemblyGeometry(bytes, source, sketch, requested,
     sketch.report.sectionAxes ? { recipe: input.recipe, confirmed: parseRequirements(input.requirements)?.sectionAxes } : undefined,
     selection && { reference, selection, placements });
   report.bounds = measured.bounds;

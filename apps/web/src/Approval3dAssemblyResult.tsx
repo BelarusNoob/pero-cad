@@ -3,8 +3,9 @@ import type { AssemblyReport, AssemblySelection } from './approval3d-assembly-ap
 import { decimal, pairLabels, xyz, type PairLabel } from './Approval3dAssemblyChoices';
 import { Approval3dAssemblyMap } from './Approval3dAssemblyMap';
 import { EnvelopeResult } from './Approval3dAssemblyEnvelope';
+import { B3dOpening } from './Approval3dSketch';
 
-type Props = { scene: ApprovalScene; report: AssemblyReport; selection: AssemblySelection };
+type Props = { scene: ApprovalScene; report: AssemblyReport; selection: AssemblySelection; freeMotionCount?: number };
 const title = ({ name, place }: PairLabel) => name + (place ? '. ' + place : '');
 
 function Problems({ report, labels, perPair, scene }: {
@@ -47,7 +48,7 @@ function Materials({ selection }: Pick<Props, 'selection'>) {
   </section>;
 }
 
-export function AssemblyResult({ scene, report, selection }: Props) {
+export function AssemblyResult({ scene, report, selection, freeMotionCount }: Props) {
   const { pairs, offsets } = selection;
   const labels = pairLabels(scene, report.pairs).filter(({ pair }) => pairs.some(p =>
     p.faceUid === pair.faceUid && p.edgeUid === pair.edgeUid));
@@ -58,7 +59,8 @@ export function AssemblyResult({ scene, report, selection }: Props) {
     {review ? <section className="engineering-section">
       <h3>Проверьте расположение крепежа</h3>
       <p>Выбрано стыков {pairs.length} из {report.pairs.length}. Проверено установок {placements.length}.
-        Деталей эскиза {report.parts}, движений {report.motions}.</p>
+        Деталей эскиза {report.parts}, движений в B3D {report.motions}.</p>
+      {report.motions > 0 && <B3dOpening freeOnly={freeMotionCount === undefined || freeMotionCount === report.motions} />}
     </section> : <Problems report={report} labels={labels} perPair={perPair} scene={scene} />}
     {joints && <p>Других контактов вне проверки {joints.uncheckedContacts.length}. Крепления для них не заданы.</p>}
     <EnvelopeResult report={report} />
