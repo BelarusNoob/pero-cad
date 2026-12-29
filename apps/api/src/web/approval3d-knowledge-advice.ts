@@ -2,6 +2,8 @@ import type { KnowledgeBrief, KnowledgeExample, Mechanism } from '../../../../sc
 import type { KnowledgeItem, KnowledgeQuery } from '../../../../scripts/approval3d/knowledge.js';
 import type { KnowledgeProvider } from './approval3d-knowledge-config.js';
 import { findKnowledge } from './approval3d-knowledge-routes.js';
+import { makerAdvice } from './approval3d-maker-advice.js';
+import { makerRequests } from './approval3d-maker-intent.js';
 import { buildBrief, example } from './approval3d-knowledge-brief.js';
 import { knowledgeIntent, type DesignInput } from './approval3d-knowledge-intent.js';
 
@@ -19,7 +21,10 @@ function selection(owner: string, provider: KnowledgeProvider) {
       return index;
     },
   };
-  return (fields: Omit<KnowledgeQuery, 'version'>) => findKnowledge(owner, { version: 1, limit: 4, ...fields }, source);
+  return {
+    find: (fields: Omit<KnowledgeQuery, 'version'>) => findKnowledge(owner, { version: 1, limit: 4, ...fields }, source),
+    ensureIndex: () => source.read(owner),
+  };
 }
 
 export async function knowledgeAdvice(input: AdviceInput): Promise<KnowledgeBrief | undefined> {
@@ -28,7 +33,13 @@ export async function knowledgeAdvice(input: AdviceInput): Promise<KnowledgeBrie
   const intent = knowledgeIntent(input);
   if (!intent) return;
   const { family, envelope, drawer, wanted, overview, drawers, doors } = intent;
-  const find = selection(owner, provider);
+  const { find, ensureIndex } = selection(owner, provider);
+  const requests = makerRequests(input, intent);
+  const fittingRequests = provider.mode === 'library' && provider.maker?.allowed(owner) ? requests : [];
+  // У самостоятельных коробов и движений PERO нет проверенной связи
+  // с конкретной направляющей. Не смешиваем их размеры с её характеристиками.
+  const fixedGuide = requests.some(({ query, guide }) => query.nominal !== undefined ||
+    (query.code && (guide || query.kind === 'concealed' || query.role === 'pair' || query.role === 'drawer')));
   const items: KnowledgeExample[] = [];
   const unmatched: Mechanism[] = [];
   const selected = new Map<string, KnowledgeExample>();
@@ -49,7 +60,7 @@ export async function knowledgeAdvice(input: AdviceInput): Promise<KnowledgeBrie
       if (familyOnly) report = await find({ family });
       const product = report.items.find(item => item.dimensions && item.scope !== 'component') ?? report.items[0];
       if (product) add(product, example(product, 'product', intent, familyOnly));
-    } else if (overview) {
+    } else if (overview && !fittingRequests.length) {
       for (const hypothesis of ['desk', 'dresser', 'wardrobe'] as const) {
         let report = await find({ family: hypothesis, ...envelope });
         if (!report.items.length && Object.keys(envelope).length) report = await find({ family: hypothesis });
@@ -57,7 +68,7 @@ export async function knowledgeAdvice(input: AdviceInput): Promise<KnowledgeBrie
         if (item) add(item, example(item, 'example', intent));
       }
     }
-    if (drawer) {
+    if (drawer && !fixedGuide) {
       const report = await find({ family: 'drawer', ...(family ? {} : envelope), ...intent.box });
       const construction = report.items.find(item => item.drawer);
       if (construction) add(construction, example(construction, 'drawer', intent));
@@ -68,7 +79,8 @@ export async function knowledgeAdvice(input: AdviceInput): Promise<KnowledgeBrie
     // Сначала проверяем движения, чтобы пометка без привязки не вытеснила
     // измеренный пример. Не более пяти запросов по механизмам за одно сообщение.
     const priority = (kind: Mechanism) => ['hinge', 'slide', 'drop', 'lift', 'runner'].includes(kind) ? 0 : 1;
-    const queue = wanted.filter(kind => kind !== 'concealed').sort((a, b) => priority(a) - priority(b));
+    const queue = wanted.filter(kind => kind !== 'concealed' && !(fixedGuide && kind === 'runner'))
+      .sort((a, b) => priority(a) - priority(b));
     for (const mechanism of queue.slice(0, 5)) {
       if (items.length >= 4) break;
       const travel = mechanism === 'runner' || mechanism === 'slide' ? intent.travel : undefined;
@@ -106,7 +118,10 @@ export async function knowledgeAdvice(input: AdviceInput): Promise<KnowledgeBrie
       if (!confirmed) unmatched.push(kind);
     }
     if (!provider.allowed(owner)) return;
-    return buildBrief(items, unmatched);
+    if (fittingRequests.length) await ensureIndex();
+    const fittings = await makerAdvice(owner, provider, fittingRequests);
+    if (!provider.allowed(owner)) return;
+    return buildBrief(items, unmatched, fittings);
   } catch {
     if (!provider.allowed(owner)) return;
     return { version: 1, releaseAllowed: false, status: 'unavailable', items: [] };

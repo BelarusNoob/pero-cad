@@ -15,6 +15,7 @@ import {
 } from './approval3d-requirements.js';
 import type { Approval3dStore, ApprovalImage } from './approval3d-store.js';
 import { registerApproval3dSketchRoutes } from './approval3d-sketch-routes.js';
+import { registerApproval3dMakerRoutes } from './approval3d-maker-routes.js';
 import { registerApproval3dKnowledgeRoutes } from './approval3d-knowledge-routes.js';
 import { bindKnowledge } from './approval3d-knowledge-binding.js';
 import { createApprovalExportGate } from './approval3d-export-gate.js';
@@ -94,6 +95,7 @@ export function registerApproval3dRoutes(
 ) {
   registerApproval3dSketchRoutes(app, store, requireOwner, exportB3d, claimExport);
   registerApproval3dKnowledgeRoutes(app, requireOwner, knowledge);
+  registerApproval3dMakerRoutes(app, requireOwner, knowledge);
 
   app.get('/approval3d/models', async request => {
     const owner = await requireOwner(request);

@@ -35,10 +35,16 @@ export function bindKnowledge(owner: string, provider: KnowledgeProvider) {
         const datum = frontDepth !== undefined ? 'до фасадов' : 'с ручками';
         note += ' Замер ' + datum + ' использован только как ориентир для поиска. Учитывай свесы и вылет ручек отдельно.';
       }
+      if (brief.fittings) {
+        note += ' Отдельно в fittings даны сведения изготовителей. requested указывает, что задал сотрудник для каждой позиции.' +
+          ' Остальные марки и коды только для сравнения. nominal — длина системы, travel — ход блока образца, angle — угол чашки.' +
+          ' Не переноси эти числа на проект. При unresolved или отсутствии совпадения уточни требования. Не назначай замену.';
+      }
       return { type: 'text', text: guidance + note + '\n' + JSON.stringify(brief) };
     },
     beforeCall() {
-      if (selected?.brief.status === 'supplied' && (!provider.allowed(owner) || provider.mode !== selected.mode))
+      if (selected?.brief.status === 'supplied' && (!provider.allowed(owner) || provider.mode !== selected.mode ||
+          (selected.brief.fittings && (provider.mode !== 'library' || !provider.maker?.allowed(owner)))))
         throw new WebError(403, 'Доступ к образцам изменился. Повторите задание.');
     },
     selection: () => selected,

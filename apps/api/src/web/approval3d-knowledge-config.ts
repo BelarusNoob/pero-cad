@@ -1,9 +1,11 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { readKnowledgeIndex, type KnowledgeIndex, type KnowledgeMode } from './approval3d-knowledge-index.js';
+import { makerConfig, type MakerProvider } from './approval3d-maker-config.js';
 import { checkDirectory, separate, unchanged } from './approval3d-production-catalog.js';
 
 export type KnowledgeProvider = {
+  readonly maker?: MakerProvider;
   readonly mode: KnowledgeMode | undefined;
   allowed(owner: string): boolean;
   read(owner: string): Promise<KnowledgeIndex>;
@@ -40,7 +42,7 @@ export function knowledgeConfig(
   const allowed = (owner: string) => owners?.has(owner) === true && invites.has(owner);
   const excluded = [roots.staticRoot, join(roots.staticRoot, 'assets'), roots.brandFontsRoot, roots.cadObjectRoot]
     .filter((name): name is string => !!name);
-  return Object.freeze({
+  const provider: KnowledgeProvider = {
     mode, allowed,
     async read(owner: string) {
       try {
@@ -58,5 +60,6 @@ export function knowledgeConfig(
         throw new Error('Справочник образцов недоступен.');
       }
     },
-  });
+  };
+  return Object.freeze({ ...provider, maker: makerConfig(env, provider, excluded, localFile) });
 }

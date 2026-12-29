@@ -1,6 +1,6 @@
 import type { KnowledgeItem } from '../../../../scripts/approval3d/knowledge.js';
 import {
-  isKnowledgeBrief, type KnowledgeBrief, type KnowledgeExample, type KnowledgeLimit, type Mechanism,
+  isKnowledgeBrief, type KnowledgeBrief, type KnowledgeExample, type KnowledgeFittings, type KnowledgeLimit, type Mechanism,
 } from '../../../../scripts/approval3d/knowledge-brief.js';
 import type { knowledgeIntent } from './approval3d-knowledge-intent.js';
 
@@ -60,17 +60,22 @@ export function example(item: KnowledgeItem, purpose: KnowledgeExample['purpose'
   return result;
 }
 
-export function buildBrief(items: KnowledgeExample[], unmatched: Mechanism[]): KnowledgeBrief {
+export function buildBrief(items: KnowledgeExample[], unmatched: Mechanism[], fittings?: KnowledgeFittings): KnowledgeBrief {
   const result: KnowledgeBrief = {
-    version: 1, releaseAllowed: false, status: items.length ? 'supplied' : 'noMatch',
-    items, ...(unmatched.length && { unmatched }),
+    version: 1, releaseAllowed: false, status: items.length || fittings?.items.length ? 'supplied' : 'noMatch',
+    items, ...(unmatched.length && { unmatched }), ...(fittings && { fittings }),
   };
   // При нехватке места оставляем сравниваемые узлы, сокращая только группы деталей.
   while (Buffer.byteLength(JSON.stringify(result), 'utf8') > 5000) {
     const group = items.map(i => i.panels).filter(p => p !== undefined).sort((a, b) => b.groups.length - a.groups.length)[0];
-    if (!group || group.groups.length <= 1) break;
-    group.groups.pop();
-    group.truncated = true;
+    if (group && group.groups.length > 1) {
+      group.groups.pop();
+      group.truncated = true;
+      continue;
+    }
+    const last = items.slice().reverse().find(item => item.panels);
+    if (!last) break;
+    delete last.panels;
   }
   if (!isKnowledgeBrief(result)) throw new Error('Сводка образцов недоступна.');
   return result;
