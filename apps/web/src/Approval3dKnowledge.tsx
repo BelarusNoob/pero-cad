@@ -1,6 +1,7 @@
 import type { KnowledgeBrief, KnowledgeExample, Mechanism } from '../../../scripts/approval3d/knowledge-brief.js';
 import type { Sources } from '../../../scripts/approval3d/geometry.mjs';
 import type { PhotoModel } from './approval3d-api';
+import { Approval3dMaker } from './Approval3dMaker';
 
 const mechanisms: Record<Mechanism, string> = {
   runner: 'Направляющие', concealed: 'Скрытые направляющие', hinge: 'Петли', lift: 'Подъёмный механизм',
@@ -126,11 +127,21 @@ function Example({ item, actual, sources }: ItemProps) {
   </section>;
 }
 
-function summary({ status, items, unmatched }: KnowledgeBrief) {
+function summary({ status, items, unmatched, fittings }: KnowledgeBrief) {
+  if (status !== 'supplied' && fittings?.status === 'unavailable') {
+    return 'Каталог фурнитуры недоступен. ИИ работал без образцов.';
+  }
   if (status === 'unavailable') return 'Библиотека недоступна. ИИ работал без образцов.';
+  if (status === 'noMatch' && fittings?.requirementsUnverified) return 'ИИ работал без образцов. Уточните исполнение фурнитуры.';
   if (status === 'noMatch') return 'Подходящие образцы не найдены. ИИ работал без них.';
   const count = items.length;
-  const attention = unmatched?.length || items.some(item => item.mechanism) ? 'Уточните фурнитуру.' :
+  if (fittings?.items.length) {
+    const common = count ? count + (count === 1 ? ' образец' : ' образца') + ' PERO и ' : '';
+    const maker = fittings.items.length + (fittings.items.length === 1 ? ' пример' : ' примера');
+    const check = fittings.requirementsUnverified || fittings.unresolved ? 'Уточните исполнение.' : 'Проверьте совместимость.';
+    return 'ИИ получил ' + common + maker + ' фурнитуры. ' + check;
+  }
+  const attention = fittings || unmatched?.length || items.some(item => item.mechanism) ? 'Уточните фурнитуру.' :
     items.every(item => item.basis === 'overview') ? 'Уточните тип изделия.' : 'Сверьте размеры.';
   return 'ИИ получил ' + count + (count === 1 ? ' образец. ' : ' образца. ') + attention;
 }
@@ -145,6 +156,9 @@ export function Approval3dKnowledge({ knowledge, actual, sources }: Model & { kn
   }}>
     <summary><strong>Образцы PERO</strong><span>{summary(knowledge)}</span></summary>
     <p>Монтаж и выпуск не подтверждены.</p>
+    {knowledge.fittings && (knowledge.status === 'supplied' || knowledge.fittings.status !== 'unavailable') &&
+      <Approval3dMaker fittings={knowledge.fittings} />}
+    {knowledge.fittings && (!!knowledge.items.length || knowledge.unmatched) && <h4 className="photo-knowledge-group">Конструкции PERO</h4>}
     {knowledge.unmatched && <p>Нет подтверждённых примеров по {knowledge.unmatched.length === 1 ? 'запросу' : 'запросам'}{' '}
       {knowledge.unmatched.map(kind => '«' + mechanisms[kind] + '»').join(', ')}.</p>}
     {knowledge.items.map((item, index) => <Example key={index} item={item} actual={actual} sources={sources} />)}

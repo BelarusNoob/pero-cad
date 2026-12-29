@@ -1,3 +1,4 @@
+import { isMakerSummary, type MakerSummary } from './knowledge-maker.js';
 import type { KnowledgeItem, KnowledgeQuery } from './knowledge.js';
 
 export type Mechanism = NonNullable<KnowledgeQuery['mechanism']>;
@@ -13,12 +14,21 @@ export type KnowledgeExample = Pick<KnowledgeItem, 'scope' | 'familyHint' | 'dim
   differences?: ('width' | 'height' | 'depth' | 'travel')[];
 };
 
+export type KnowledgeFittings = {
+  status: 'supplied' | 'noMatch' | 'unavailable';
+  items: MakerSummary[];
+  requested: { brand: boolean; code: boolean; nominal: boolean }[];
+  unresolved?: true;
+  requirementsUnverified?: true;
+};
+
 export type KnowledgeBrief = {
   version: 1;
   releaseAllowed: false;
   status: 'supplied' | 'noMatch' | 'unavailable';
   items: KnowledgeExample[];
   unmatched?: Mechanism[];
+  fittings?: KnowledgeFittings;
 };
 
 // Проверка одинакова для исходящего сообщения, истории и отображения.
@@ -73,15 +83,29 @@ const example = object({
   estimated: object({}, { drawers: count(128, 1), doors: count(128, 1) }),
   placements: count(5000), axisDefinitions: count(10000),
 });
+const flag = choice(true, false);
+const fittings = object({
+  status: choice('supplied', 'noMatch', 'unavailable'),
+  items: list(isMakerSummary, 2, 0),
+  requested: list(object({ brand: flag, code: flag, nominal: flag }), 2, 0),
+}, { unresolved: choice(true), requirementsUnverified: choice(true) });
+
 const brief = object({
   version: choice(1), releaseAllowed: choice(false), status: choice('supplied', 'noMatch', 'unavailable'),
   items: list(example, 4, 0),
-}, { unmatched: unique(mechanism, 13) });
+}, { unmatched: unique(mechanism, 13), fittings });
 
 export function isKnowledgeBrief(value: unknown): value is KnowledgeBrief {
   if (!brief(value)) return false;
-  const { status, items } = value as KnowledgeBrief;
-  if ((status === 'supplied') !== (items.length > 0)) return false;
+  const { status, items, fittings } = value as KnowledgeBrief;
+  if (fittings) {
+    if ((fittings.status === 'supplied') !== !!fittings.items.length ||
+        fittings.items.length !== fittings.requested.length || (fittings.unresolved && !fittings.items.length)) return false;
+    for (const [i, filter] of fittings.requested.entries()) {
+      if ((filter.code && !fittings.items[i].code) || (filter.nominal && !fittings.items[i].nominal)) return false;
+    }
+  }
+  if ((status === 'supplied') !== (items.length > 0 || fittings?.status === 'supplied')) return false;
   for (const item of items) {
     if (item.confidence === 'hint' && item.motion) return false;
     if (item.purpose === 'mechanism' && !item.mechanism) return false;

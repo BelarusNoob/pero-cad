@@ -4,6 +4,7 @@ import type { Pool } from 'pg';
 import { compile, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
 import { parseSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import { isKnowledgeBrief } from '../../../../scripts/approval3d/knowledge-brief.js';
+import { visibleBrief } from './approval3d-maker-advice.js';
 import type { KnowledgeSelection } from './approval3d-knowledge-binding.js';
 import type { KnowledgeProvider } from './approval3d-knowledge-config.js';
 import { checkApproval } from './approval3d-ai.js';
@@ -167,9 +168,10 @@ export class Approval3dStore {
       this.knowledge?.allowed(owner) && isKnowledgeBrief(knowledge) &&
       (this.knowledge.mode === undefined ? knowledgeMode === null && knowledge.status === 'unavailable'
         : knowledgeMode === this.knowledge.mode);
+    const visible = showKnowledge && this.knowledge ? await visibleBrief(knowledge, owner, this.knowledge) : undefined;
     const revision = {
       ...revisions[selected], ...support, scene, actual: actualMeasurements(scene), layout: measureLayout(scene),
-      ...(showKnowledge && { knowledge }),
+      ...(visible && { knowledge: visible }),
       ...(canResize(scene, basis, recipe) && { canResize: true }),
       ...(sectionAxes.length > 0 && { sectionAxes }),
       ...(carcass && { carcass: { thicknessMm: carcass.thicknessMm, panelCount: carcass.panelCount },
@@ -264,6 +266,8 @@ export class Approval3dStore {
 
   private async save(owner: string, key: string, revisionId: string, prepared: Prepared) {
     const { note, model, images, base, quick, knowledge } = prepared;
+    const brief = knowledge && isKnowledgeBrief(knowledge.brief) && this.knowledge?.mode === knowledge.mode && this.knowledge
+      ? await visibleBrief(knowledge.brief, owner, this.knowledge) : undefined;
     let { requirements } = prepared;
     const { inference, reasoningEffort } = checkedInference(prepared.inference, prepared.reasoningEffort);
     if (base?.scene.controlDimensions) checkControlRevision(base.scene, model.scene);
@@ -314,8 +318,8 @@ export class Approval3dStore {
         ...(requirements && { _approvalRequirements: requirements }),
         ...(inference && { _approvalInference: inference }),
         ...(reasoningEffort && { _approvalReasoningEffort: reasoningEffort }),
-        ...(knowledge && isKnowledgeBrief(knowledge.brief) && {
-          _approvalKnowledge: knowledge.brief, _approvalKnowledgeMode: knowledge.mode,
+        ...(knowledge && brief && {
+          _approvalKnowledge: brief, _approvalKnowledgeMode: knowledge.mode,
         }),
       };
       await client.query(`

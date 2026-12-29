@@ -17,6 +17,8 @@
 .photo-knowledge[open] { padding-bottom: 12px; }
 .photo-knowledge section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .photo-knowledge h4 { margin-block: 0; font-size: 15px; font-weight: 650; }
+.photo-knowledge .photo-knowledge-group { margin-top: 14px; }
+.photo-knowledge [data-maker-item] { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .photo-knowledge h4 span {
   display: inline-block;
   margin-right: 4px;
