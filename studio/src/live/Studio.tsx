@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Box, ChartColumn, House, Moon, PanelLeft, PenTool, Search, SquarePen, Sun, UsersRound, X } from 'lucide-react';
+import { ArrowUpRight, Box, ChartColumn, House, LogOut, Moon, PanelLeft, PenTool, Search, SquarePen, Sun, UsersRound, X } from 'lucide-react';
 import { Brand } from '../App';
 import { Tool } from '../controls';
 import { Chat } from './Chat';
 import { Expenses } from './Expenses';
 import { Sharing } from './Sharing';
+import { SignIn } from './SignIn';
+import { leaveStudio } from './invitation';
 import { conversation } from './ChatThread';
 import { Canvas } from './Canvas';
 import { mergeUpdates, parentToSend, prepareSend } from './state';
@@ -55,7 +57,10 @@ function Preview({item}:{item:ItemSummary}){
   </span>;
 }
 
-export function Studio(){
+export function Studio({teamPage=false}:{teamPage?:boolean}){
+  const [invitation,setInvitation]=useState<string>();
+  const [leaving,setLeaving]=useState(false);
+  const [leaveError,setLeaveError]=useState('');
   const [tab,setTab]=useState<Page>('Создание');
   const [dark,setDark]=useState(readSetting('theme')==='dark');
   const [directory,setDirectory]=useState<Directory>();
@@ -70,17 +75,21 @@ export function Studio(){
   const drawer=useRef<HTMLDialogElement>(null);
   const lookup=useRef<AbortController|null>(null);
   const signedIn=useRef<Principal|undefined>(undefined);
-  const expire=useCallback(()=>{
+  const expire=useCallback((notice='Сеанс изменился. Войдите заново.')=>{
+    const hadSession=!!signedIn.current;
     signedIn.current=undefined;
     lookup.current?.abort();
     drawer.current?.close();
     setDirectory(undefined);setOpened(undefined);setReadOnly(undefined);
     setSharing(undefined);setExpenses(false);setFilter('');setProfile('');
+    setLeaveError('');
     storeSetting('last','');
-    history.replaceState(null,'',location.pathname);
-    setErr('Сеанс изменился. Откройте студию заново по своему приглашению.');
-  },[]);
-  const refresh=useCallback(async()=>{
+    // Ссылка из отчёта должна открыть нужную редакцию после первоначального входа.
+    if(hadSession||!teamPage)history.replaceState(null,'',location.pathname);
+    if(teamPage){setInvitation(notice);setTab('Создание');setErr('');}
+    else setErr(notice);
+  },[teamPage]);
+  const refresh=useCallback(async(afterLogin=false)=>{
     lookup.current?.abort();
     lookup.current=new AbortController();
     const {signal}=lookup.current;
@@ -88,10 +97,12 @@ export function Studio(){
       const data=await request<Directory>(endpoint,{signal});
       if(signal.aborted)return;
       const prevUser=signedIn.current;
+      if(teamPage&&(!data.team||!data.principal)){expire('Войдите по личному приглашению сотрудника.');return;}
       if(prevUser && (data.principal?.userId!==prevUser.userId || data.principal.admin!==prevUser.admin)){
         expire();return;
       }
       signedIn.current=data.principal;
+      setInvitation(undefined);
       setDirectory(data);
       setProfile(prev=>data.profiles.some(p=>p.id===prev)?prev:data.profiles[0]?.id??'');
       setOpened(prev=>{
@@ -102,10 +113,23 @@ export function Studio(){
       setErr('');
     }catch(error){
       if(signal.aborted)return;
+      if(teamPage&&error instanceof RequestError&&[401,403].includes(error.status)){
+        expire(afterLogin?'Не удалось подтвердить вход. Проверьте, что браузер разрешает cookie.':
+          signedIn.current?'Сеанс завершён. Войдите заново.':'');
+        return;
+      }
       if(error instanceof RequestError&&[401,403,404].includes(error.status))expire();
+      if(afterLogin)setInvitation(undefined);
       setErr(errorText(error));
     }
-  },[expire]);
+  },[expire,teamPage]);
+  async function signOut(){
+    if(leaving)return;
+    setLeaving(true);setLeaveError('');
+    try{await leaveStudio();expire('');}
+    catch(e){setLeaveError(errorText(e));}
+    finally{setLeaving(false);}
+  }
   // Смена приглашения в другой вкладке касается и открытых диалогов, даже у пустого изделия.
   const principal=directory?.principal;
   useEffect(()=>{
@@ -159,9 +183,19 @@ export function Studio(){
   }
   const browse=()=>{setFilter('');drawer.current?.showModal();void refresh();};
   const shown=items.filter(i=>i.title.toLowerCase().includes(filter.trim().toLowerCase()));
-  return <div className={'app live'+(dark?' dark':'')}>
+  const theme='app live'+(teamPage?' team':'')+(dark?' dark':'');
+  if(teamPage&&invitation!==undefined)return <div className={theme}>
+    <SignIn notice={invitation} onSuccess={()=>refresh(true)}/>
+  </div>;
+  if(teamPage&&!directory)return <div className={theme}>
+    {err?<div className="live-error" role="alert">{err}<button onClick={()=>void refresh()}>Повторить</button></div>
+      :<div className="loading">Открываем студию…</div>}
+  </div>;
+  const logo=<><Brand/>PERO <span>CAD</span></>;
+  return <div className={theme}>
     <header className="top">
-      <div className="logo"><Brand/>PERO <span>CAD</span></div>
+      {teamPage?<a className="logo" href="/" title="К основному интерфейсу" aria-label="К основному интерфейсу PERO CAD">{logo}</a>
+        :<div className="logo">{logo}</div>}
       <nav aria-label="Разделы">{routes.map((r,i)=>{
         const Icon=icons[i];
         return <button key={r} aria-current={page===r?'page':undefined} onClick={()=>navigate(r)}><Icon size={16}/>{r}</button>;
@@ -170,8 +204,10 @@ export function Studio(){
         {directory&&!team&&<span className="prototype">Локальная студия</span>}
         {admin&&<Tool icon={ChartColumn} label="Расходы на ИИ" onClick={()=>setExpenses(true)}/>}
         <Tool icon={dark?Sun:Moon} label={dark?'Светлая тема':'Тёмная тема'} onClick={()=>setDark(!dark)}/>
+        {teamPage&&team&&<Tool icon={LogOut} label="Выйти" onClick={()=>void signOut()} disabled={leaving}/>}
       </div>
     </header>
+    {leaveError&&<div className="live-error" role="alert">{leaveError}<button onClick={()=>void signOut()}>Повторить выход</button></div>}
     {err&&<div className="live-error" role="alert">{err}<button onClick={()=>void refresh()}>Повторить</button></div>}
     {page==='Главная'&&<main className="home"><div>
       <h1>Мебель PERO</h1>

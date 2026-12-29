@@ -345,6 +345,11 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     return options.demoEnabled && cookie(request, DEMO_COOKIE) === '1' ? PUBLIC_DEMO : null;
   }
 
+  if (options.studio) {
+    const { registerStudioRoutes } = await import('./studio-routes.js');
+    await registerStudioRoutes(app, pool, options, currentSession);
+  }
+
   const canUsePlanner = (ownerKey: string) => options.systemAdministratorOwners?.has(ownerKey) === true;
 
   function requireDesigner(session: Session) {

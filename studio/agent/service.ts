@@ -54,6 +54,7 @@ export type StudioBackend=StudioStorage & {
   kernel:KernelProfile;
   resolveProfile:(workspaceId:string,userId:string,id:string)=>Profile;
   resolver:SecretResolver;
+  tariffAtCall?:(now:Date)=>NonNullable<Profile['tariff']>;
   mayRun?:(scope:SessionKey,userId:string)=>Promise<boolean>;
   library?:Library;
   references?:readonly Reference[];
@@ -70,9 +71,9 @@ function delivery(session:DesignSession,exporter:string){
 }
 
 /** Веб-процесс работает только с журналом и файлами. Настройки ВМ и провайдера здесь не используются. */
-export function openStoredItem(scope:SessionKey,storage:StudioStorage) {
+export function openStoredItem(scope:SessionKey,storage:StudioStorage,client?:PoolClient) {
   const session=new DesignSession(scope,{
-    journal:new SessionJournal(storage.pool),archive:new SessionArchive(storage.privateArchive),
+    journal:new SessionJournal(client??storage.pool),archive:new SessionArchive(storage.privateArchive),
   });
   const commands:Omit<DesignSession,'work'|'interruptLostWorker'>=session;
   return {session:commands,download:delivery(session,storage.exporter)};
@@ -88,7 +89,7 @@ export function openItem(scope:SessionKey,backend:StudioBackend,client?:PoolClie
     journal,archive,library:backend.library,references:backend.references,mayRun:backend.mayRun,
     workspace:previous=>new Workspace(createKernel(backend.kernel),backend.exporter,previous),
     provider:job=>createProvider({
-      ledger,resolver:backend.resolver,fetchImpl:backend.fetchImpl,
+      ledger,resolver:backend.resolver,fetchImpl:backend.fetchImpl,tariffAtCall:backend.tariffAtCall,
       profile:backend.resolveProfile(key.workspaceId,job.userId,job.profile),
       task:{...key,userId:job.userId,jobId:job.jobId,operation:job.operation,role:'designer',revisionId:null},
     }),

@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Pool, PoolClient } from 'pg';
 import { Thumbnails } from './thumbnails.js';
 import { StudioAccess, teamMayRun, type Access, type Actor, type TeamRoster } from './access.js';
 import { registerExpenses } from './expenses.js';
@@ -122,6 +123,21 @@ const listing = `
   SELECT initial.item_id,title,revision,updated FROM initial JOIN changed USING(item_id)
   LEFT JOIN latest USING(item_id) ORDER BY updated DESC,initial.item_id`;
 
+// Обновление не может захватить шлюз между приёмом сообщения и появлением задания в очереди.
+async function withReleaseGate(pool:Pool,save:(client:PoolClient)=>Promise<boolean>){
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const gate=await client.query('SELECT singleton FROM web_release_gate WHERE singleton AND NOT paused FOR SHARE SKIP LOCKED');
+    const accepted=gate.rowCount?await save(client):null;
+    await client.query('COMMIT');
+    return accepted;
+  }catch(error){
+    await client.query('ROLLBACK');
+    throw error;
+  }finally{client.release();}
+}
+
 /** Идентификаторы пользователя и рабочей области задаёт авторизованный сервер, не тело запроса. */
 export function registerApi(app:FastifyInstance, service:Service) {
   const {workspaceId,backend}=service;
@@ -185,6 +201,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
     routes.setErrorHandler((error,_,reply)=>{
       if(error instanceof PauseConflict)return reply.code(409).send({error:error.message});
       const code=error instanceof Error && 'statusCode' in error ? error.statusCode:undefined;
+      if(code===403)return forbidden(reply);
       if(code===413)return reply.code(413).send({error:'Вложения слишком велики. Уменьшите изображения.'});
       if(code===400 || code===415 || error instanceof z.ZodError)return invalid(reply);
       return reply.code(500).send({error:'Не удалось обработать запрос студии.'});
@@ -267,7 +284,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
       return {events,revisions,active:!!active||queued,pausedJobId,paused:paused||undefined,access:service.team?access:undefined};
     });
 
-    routes.post<{Params:{id:string}}>(root+'/:id/messages',async(request,reply)=>{
+    routes.post<{Params:{id:string}}>(root+'/:id/messages',{bodyLimit:64*1024*1024},async(request,reply)=>{
       const itemId=uuid.parse(request.params.id);
       const item=open(itemId);
       const actor=people.get(request)!;
@@ -284,9 +301,19 @@ export function registerApi(app:FastifyInstance, service:Service) {
         const ids=new Set([...panels,...solids??[]].map(p=>p.id));
         if(data.input.notes?.some(n=>n.revisionId===revision && !ids.has(n.partId)))return invalid(reply);
       }
-      if(service.team && !await security.claim(actor,itemId))return missing(reply);
-      try {await item.session.send({...data,userId});}
-      catch(error){
+      const save=async(client?:PoolClient)=>{
+        const rights=client?new StudioAccess(client):security;
+        if(service.team && !await rights.claim(actor,itemId))return false;
+        const target=client?openStoredItem({workspaceId,itemId},backend,client):item;
+        await target.session.send({...data,userId});
+        return true;
+      };
+      try{
+        const accepted=service.execution==='external' && workspaceId==='pero-staging'
+          ? await withReleaseGate(backend.pool,save):await save();
+        if(accepted===null)return reply.code(503).send({error:'Сайт обновляется. Повторите запрос через минуту.'});
+        if(!accepted)return missing(reply);
+      }catch(error){
         if(error instanceof Error && error.message==='Номер сообщения уже использован для другого запроса.')
           return reply.code(409).send({error:'Сообщение с таким номером уже было отправлено.'});
         if(error instanceof Error && error.message==='В этом изделии нет такой завершённой редакции.')return missing(reply);

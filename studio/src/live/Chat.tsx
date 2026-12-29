@@ -137,6 +137,7 @@ function Questions({list,interactive,values,change,imageId,view,chat}:{
 
 export function Chat(chat:ChatProps) {
   const {events,active,sending,pins,profiles,profile}=chat;
+  const selectedProfile=profiles.find(p=>p.id===profile);
   const {messages,versions,waiting}=useMemo(()=>conversation(events),[events]);
   const [values,setValues]=useState<{seq?:number;answers:Answers}>({answers:{}});
   const answers=values.seq===waiting?values.answers:{};
@@ -305,7 +306,11 @@ export function Chat(chat:ChatProps) {
           <button className="icon" type="button" aria-label="Прикрепить фото" title="Прикрепить фото"
             disabled={sending || pending} onClick={()=>file.current?.click()}><Paperclip/></button>
           {profiles.length>0 && <div className="lc-profile">
-            <select aria-label="Модель и уровень рассуждения" value={profile} disabled={sending || active}
+            {selectedProfile&&<div className="lc-profile-name" aria-hidden="true">
+              {displayText(selectedProfile.title)}
+              {selectedProfile.reasoning&&<small>{displayText(levels[selectedProfile.reasoning]??selectedProfile.reasoning)} уровень</small>}
+            </div>}
+            <select aria-label="Модель и уровень рассуждения" title="Модель и уровень рассуждения" value={profile} disabled={sending || active}
               onChange={e=>chat.onProfile(e.target.value)}>
               {profiles.map(p=><option key={p.id} value={p.id}>
                 {displayText(p.title)}{p.reasoning?' ('+displayText(levels[p.reasoning]??p.reasoning)+')':''}

@@ -23,6 +23,7 @@ export interface WebOptions {
   staticRoot: string;
   brandFontsRoot?: string;
   cadObjectRoot?: string;
+  studio?: { staticRoot: string; exporter: string; skpConverter?: string };
   convertCadImport?: CadImportConvert;
   readCadNativeCamera?: CadNativeCameraReader;
   assemblyPush?: AssemblyPushOptions;
@@ -87,13 +88,20 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
   const secureCookies = env.BAZIS_WEB_SESSION_SECURE
     ? env.BAZIS_WEB_SESSION_SECURE === '1'
     : new URL(publicOrigin).protocol === 'https:';
-  const exporter = env.BAZIS_B3D_EXPORTER || 'pero-b3d-export';
+  const command = env.BAZIS_B3D_EXPORTER || 'pero-b3d-export';
+  const exporter = command.includes('/') || command.includes('\\') ? resolve(root, command) : command;
   const staticRoot = resolve(root, env.BAZIS_WEB_DIST || 'apps/web/dist');
   const configuredBrandFontsRoot = env.BAZIS_WEB_BRAND_FONTS_ROOT?.trim();
   const configuredObjectRoot = env.BAZIS_CAD_OBJECT_ROOT?.trim();
   if (configuredObjectRoot !== undefined) checkCadObjectPaths(configuredObjectRoot, staticRoot);
   const brandFontsRoot = configuredBrandFontsRoot ? resolve(root, configuredBrandFontsRoot) : undefined;
   const cadObjectRoot = configuredObjectRoot === undefined ? undefined : resolve(configuredObjectRoot);
+  const studioHost = publicOrigin === 'https://cad-staging.peromebel.by' ||
+    /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(publicOrigin);
+  const studio = env.PERO_STUDIO_ENABLED === '1' && studioHost && cadObjectRoot
+    ? { staticRoot: resolve(root, 'studio/dist'), exporter, skpConverter: env.BAZIS_SKP_IMPORTER || undefined }
+    : undefined;
+  if (studio && cadObjectRoot) checkCadObjectPaths(cadObjectRoot, studio.staticRoot);
   const roots = { staticRoot, brandFontsRoot, cadObjectRoot };
   const productionKit = productionKitConfig(env, invites, roots);
   return {
@@ -104,7 +112,6 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
     productionKit, runners: runnerConfig(env, invites, roots, productionKit),
     knowledge: knowledgeConfig(env, invites, roots),
     demoEnabled: (env.WEB_DEMO_ENABLED ?? env.BAZIS_WEB_DEMO) === '1',
-    staticRoot, brandFontsRoot, cadObjectRoot,
-    exporter: exporter.includes('/') || exporter.includes('\\') ? resolve(root, exporter) : exporter,
+    staticRoot, brandFontsRoot, cadObjectRoot, exporter, studio,
   };
 }

@@ -130,6 +130,29 @@ test('считает очередь с импортами и оставляет 
   assert.match(settings.input, /\\else\nSELECT count\(\*\) FROM web_turns[^\n]+;\n\\endif/u);
 });
 
+test('учитывает студию только на staging и только после появления очереди', t => {
+  for (const staging of [true, false]) {
+    const { runtime } = fixture(t, { staging });
+    const results = ['1', 'busy'];
+    const pg = t.mock.method(runtime, 'pg', () => results.shift());
+    assert.equal(runtime.activeTurns(), 1);
+    assert.equal(runtime.gateWhenIdle(), false);
+    const [[count], [claim]] = argsOf(pg);
+    if (!staging) {
+      assert.doesNotMatch(count + claim, /studio_dispatch/u);
+      continue;
+    }
+    for (const sql of [count, claim]) {
+      assert.match(sql, /to_regclass\('public\.studio_dispatch'\) IS NOT NULL AS studio_table_exists/u);
+      assert.match(sql, /\\if :studio_table_exists\nSELECT count\(\*\) AS studio_jobs FROM public\.studio_dispatch WHERE workspace_id='pero-staging'\n\\gset\n\\else\n\\set studio_jobs 0\n\\endif/u);
+    }
+    assert.equal((count.match(/\+ :'studio_jobs'::bigint/gu) ?? []).length, 2);
+    assert.ok(claim.indexOf('FOR UPDATE SKIP LOCKED') < claim.indexOf('public.studio_dispatch'));
+    assert.ok(claim.indexOf('public.studio_dispatch') < claim.indexOf('UPDATE web_release_gate SET paused=true'));
+    assert.match(claim, /WHERE singleton AND :'studio_jobs'::bigint = 0 AND :'imports_idle'::boolean/u);
+  }
+});
+
 test('удаляет разрешение на повтор только после подтверждённого открытия шлюза', t => {
   const responses = ['t', 't', 'f'];
   const { root, runtime, command } = fixture(t, { run: () => ok(responses.shift()) });
