@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!requirements-linux-py312.txt
+!pero_geometry/
+!pero_geometry/__init__.py
+!pero_geometry/profile.py
+!pero_geometry/scene.py
