@@ -9,6 +9,7 @@ import type { Profile, SecretResolver } from './types.js';
 
 type Settings = {
   profile: Profile;
+  tariffAtCall?: (now:Date)=>NonNullable<Profile['tariff']>;
   resolver: SecretResolver;
   ledger: UsageLedger;
   task: Omit<Attempt,'id'|'provider'|'profileVersion'|'tariff'|'model'>;
@@ -40,7 +41,7 @@ const messages = {
 };
 
 /** Экземпляр на один профиль и задание. Каждая итерация Pi получает собственную попытку. */
-export function createProvider({profile: input, task: source, ledger, resolver, fetchImpl}: Settings) {
+export function createProvider({profile: input, task: source, ledger, resolver, fetchImpl, tariffAtCall}: Settings) {
   const profile = parseProfile(input);
   const model: Model<Api> = piModel(profile);
   const task = structuredClone(source);
@@ -61,8 +62,11 @@ export function createProvider({profile: input, task: source, ledger, resolver, 
       }
       if(!profile.images && hasImage(context)) return fail('Для этого задания выберите модель с поддержкой изображений.');
       const connection = await resolveConnection(profile,resolver);
+      if(profile.provider==='opencode-go'){
+        connection.headers={...connection.headers,'x-opencode-session':task.jobId,'user-agent':'pero-cad-studio/1'};
+      }
       const attempt:Attempt = {...task,id:randomUUID(),provider:profile.provider,
-        profileVersion:profile.version,tariff:profile.tariff,model:profile.model};
+        profileVersion:profile.version,tariff:tariffAtCall?.(new Date())??profile.tariff,model:profile.model};
 
       // Pi может начать выполнять инструмент сразу после done. Сначала фиксируем исход в PostgreSQL.
       const {value,expense}=await measuredCall(ledger,attempt,async()=>{

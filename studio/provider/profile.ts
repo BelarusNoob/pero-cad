@@ -65,10 +65,10 @@ export function parseProfile(value: unknown): Profile {
 export async function resolveConnection(profile: Profile, resolver: SecretResolver): Promise<Connection> {
   const active = parseProfile(profile);
   try {
-    const { provider, baseUrl, apiKey } = await resolver(active.secretRef);
+    const { provider, baseUrl, apiKey, onPaidResponse } = await resolver(active.secretRef);
     if (provider === active.provider && typeof baseUrl === 'string' && endpoint(baseUrl) === active.baseUrl
       && typeof apiKey === 'string' && /^[\x21-\x7e]+$/.test(apiKey)) {
-      return { apiKey, headers: active.headers ?? {} };
+      return { apiKey, headers: active.headers ?? {}, ...(onPaidResponse && { onPaidResponse }) };
     }
   } catch {
     // Сообщение хранилища может содержать сам ключ или адрес.

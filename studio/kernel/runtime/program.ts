@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { runContainer } from './container.js';
+import { runViaSocket } from './socket.js';
 import { parseKernelResult } from './result.js';
 
 export type KernelProfile = {
   image: string;
   runtime: 'runsc' | 'vm';
   timeoutMs?: number;
+  vmSocket?:string;
 };
 
 type InputValue = string | boolean | number | null | InputValue[] | { [key: string]: InputValue };
@@ -47,7 +49,9 @@ function packet(request: Program): Buffer {
 
 /** Профиль выбирается только доверенным процессом. Вызывающая модель передаёт программу, не профиль. */
 export function createKernel(profile: KernelProfile) {
-  const {image, runtime, timeoutMs} = profile;
+  const {image, runtime, timeoutMs, vmSocket} = profile;
+  if(vmSocket!==undefined && (runtime!=='vm' || vmSocket!=='/run/pero/kernel.sock'))
+    throw new Error('Проверьте адрес вычислителя.');
   if ((runtime !== 'runsc' && runtime !== 'vm') || typeof image !== 'string' ||
       !/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error('Не настроен изолированный вычислитель.');
   const config = Object.freeze({image,runtime,timeoutMs,maxOutputBytes:16 * 1024 * 1024});
@@ -62,7 +66,9 @@ export function createKernel(profile: KernelProfile) {
     const input = packet(request);
     const inputHash = createHash('sha256').update(input).digest('hex');
     check();
-    const raw = await runContainer(config, input, signal);
+    const raw = vmSocket
+      ? await runViaSocket(vmSocket,image,input,timeout,config.maxOutputBytes,signal)
+      : await runContainer(config, input, signal);
     check();
     const model = parseKernelResult(raw);
     const sceneHash=createHash('sha256').update(JSON.stringify(model.scene)).digest('hex');

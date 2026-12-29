@@ -99,7 +99,7 @@ function cancellation(stop: AbortSignal): DOMException {
   return stop.reason?.name === 'TimeoutError' ? stop.reason : new DOMException('Расчёт отменён', 'AbortError');
 }
 
-function exchange(child: ChildProcessWithoutNullStreams, input: Buffer, vm: boolean, limit: number, stop: AbortSignal): Promise<Buffer> {
+export function exchange(child: ChildProcessWithoutNullStreams, input: Buffer, vm: boolean, limit: number, stop: AbortSignal): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     let ready = false;
     let done = false;

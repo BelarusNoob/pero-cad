@@ -50,7 +50,7 @@ const managed=`
 // Пользователь, рабочая область и признак администратора приходят из проверенной сессии сервера.
 // Таблица прав хранит только исключения для коллег. Права владельца и администратора не делегируются.
 export class StudioAccess {
-  constructor(private readonly pool:Pool){}
+  constructor(private readonly pool:Pick<Pool,'query'>){}
 
   async permission(actor:Actor,itemId:string):Promise<Access|null>{
     check(actor,itemId);

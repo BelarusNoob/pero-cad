@@ -23,15 +23,24 @@ test('Вне отдельного геометрического ядра нет
     assert.ok(!kernelSource(file), file);
 });
 
-test('Веб-сборка получает только манифест студии, вычислитель в её контекст не входит', () => {
+test('Веб-сборка получает исходники студии из явного списка, содержимое ВМ и тестовые данные исключены', () => {
+  const directories=['agent','library','provider','usage','server','kernel','kernel/runtime'];
   const docker = readFileSync(join(root, 'infra/Dockerfile.web'), 'utf8');
   assert.deepEqual(docker.split(/\r?\n/u).filter(line => /^COPY .*studio/iu.test(line)),
-    ['COPY studio/package.json ./studio/']);
+    ['COPY studio/package.json ./studio/',
+      ...directories.map(dir=>'COPY studio/'+dir+'/*.ts /source/studio/'+dir+'/'),
+      'COPY studio/index.html studio/tsconfig.json ./studio/', 'COPY studio/src/ ./studio/src/',
+      'COPY --from=site /app/studio/dist/ ./studio/dist/']);
+  assert.match(docker,/vite build --base=\.\//u);
   for (const file of ['.dockerignore', 'infra/Dockerfile.web.dockerignore']) {
     const lines = readFileSync(join(root, file), 'utf8').split(/\r?\n/u)
       .map(line => line.trim()).filter(line => line && !line.startsWith('#'));
     // Последнее правило имеет приоритет. Последующий !**/*.py открыл бы исходники.
-    assert.deepEqual(lines.slice(-3), ['!studio/', 'studio/**', '!studio/package.json']);
+    const files=['!studio/', 'studio/**', '!studio/package.json', '!studio/index.html','!studio/tsconfig.json',
+      '!studio/src/','studio/src/**', '!studio/src/**/*.ts', '!studio/src/**/*.tsx', '!studio/src/**/*.css',
+      ...directories.flatMap(dir=>['!studio/'+dir+'/','studio/'+dir+'/**', '!studio/'+dir+'/*.ts']),
+      'studio/**/node_modules','studio/**/dist','studio/**/.tmp','studio/**/.*'];
+    assert.deepEqual(lines.slice(-files.length),files);
   }
 });
 

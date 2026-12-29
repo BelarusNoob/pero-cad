@@ -1,0 +1,108 @@
+import {join,resolve} from 'node:path';
+import {beforeEach,expect,it,vi} from 'vitest';
+import {startStaging} from '../../studio/server/startup.js';
+import {runStudioWorker} from '../../studio/server/worker.js';
+
+const call=vi.hoisted(()=>({
+  read:vi.fn(),access:vi.fn(),stat:vi.fn(),loaded:vi.fn(),connect:vi.fn(),
+  query:vi.fn(),close:vi.fn(),run:vi.fn(),ready:vi.fn(),
+}));
+vi.mock('node:fs/promises',async importOriginal=>({
+  ...await importOriginal<typeof import('node:fs/promises')>(),
+  readFile:call.read,access:call.access,lstat:call.stat,
+}));
+vi.mock('pg',()=>({default:{Pool:class{query=call.query;end=call.close;on=vi.fn();}}}));
+vi.mock('../../studio/library/files.js',()=>({loadSnapshot:call.loaded}));
+vi.mock('../../studio/library/compact.js',()=>({compactLibrary:(snapshot:unknown)=>({snapshot,visual:true})}));
+vi.mock('../../studio/provider/go.js',()=>({goBackend:call.connect}));
+vi.mock('../../studio/server/worker.js',()=>({runStudioWorker:call.run}));
+
+const env={
+  PUBLIC_API_URL:'https://cad-staging.peromebel.by',PERO_STUDIO_ENABLED:'1',
+  BAZIS_WEB_INVITES:'alice:fixture,bob:fixture-2', BAZIS_WEB_SYSADMIN_HANDLES:'alice',
+  PERO_STUDIO_KERNEL_ID:'sha256:'+'1'.repeat(64),BAZIS_CAD_OBJECT_ROOT:resolve('.tmp/objects'),
+  BAZIS_B3D_EXPORTER:resolve('.tmp/exporter'), OPENCODE_GO_API_KEY:'fixture-go',
+};
+const postgres={host:'postgres',port:5432,database:'cad',user:'fixture',password:'test'};
+const reference={manufacturer:'Фабрика',title:'Петля',url:'https://example.test/hinge',summary:'Петля',parameters:{}};
+const snapshotId='2'.repeat(64);
+const start=(edits:Partial<typeof env>={},signal=new AbortController().signal)=>
+  startStaging({...env,...edits},postgres,signal,call.ready);
+
+beforeEach(()=>{
+  vi.resetAllMocks();
+  call.query.mockResolvedValue({rowCount:1});
+  call.read.mockImplementation(async(path:string)=>path.endsWith('snapshot-id')?snapshotId+'\n':JSON.stringify([reference]));
+  call.stat.mockResolvedValue({isSocket:()=>true,isDirectory:()=>true,mode:0o700});
+  call.loaded.mockResolvedValue({data:{id:snapshotId}});
+  call.connect.mockResolvedValue({resolveProfile:vi.fn(),resolver:vi.fn(),tariffAtCall:vi.fn()});
+});
+
+it.each([{PERO_STUDIO_ENABLED:'0'},{PUBLIC_API_URL:'https://cad.peromebel.by'},
+  {PUBLIC_API_URL:'https://cad-staging.peromebel.by.other.test'},{PUBLIC_API_URL:'http://127.0.0.1'},
+  {PERO_STUDIO_KERNEL_ID:'latest'},{OPENCODE_GO_API_KEY:''},{BAZIS_WEB_INVITES:''}])(
+  'не подключает оплаченную модель без явных настроек тестового сайта %#',async edits=>{
+    await expect(start(edits)).rejects.toThrow();
+    expect(call.query).not.toHaveBeenCalled();
+    expect(call.connect).not.toHaveBeenCalled();
+    expect(call.run).not.toHaveBeenCalled();
+    expect(call.ready).not.toHaveBeenCalled();
+  });
+
+it('не создаёт таблицы и не начинает исполнение без миграции очереди',async()=>{
+  call.query.mockResolvedValueOnce({rowCount:0});
+  await expect(start()).rejects.toThrow();
+  expect(call.query).toHaveBeenCalledTimes(1);
+  expect(call.query.mock.calls[0][0]).toMatch(/^SELECT.*studio_dispatch/is);
+  expect(call.run).not.toHaveBeenCalled();
+  expect(call.ready).not.toHaveBeenCalled();
+  expect(call.close).toHaveBeenCalledOnce();
+});
+
+it('не сообщает о готовности при недоступном сокете, неправильном справочнике или снимке',async()=>{
+  call.stat.mockResolvedValueOnce({isSocket:()=>false});
+  await expect(start()).rejects.toThrow();
+  call.read.mockResolvedValueOnce(snapshotId).mockResolvedValueOnce('[{}]');
+  await expect(start()).rejects.toThrow();
+  call.loaded.mockRejectedValueOnce(Error('Снимок не найден'));
+  await expect(start()).rejects.toThrow();
+  expect(call.connect).not.toHaveBeenCalled();
+  expect(call.ready).not.toHaveBeenCalled();
+  expect(call.close).toHaveBeenCalledTimes(3);
+});
+
+it('запускает только командную очередь со снимком PERO и завершает пул по сигналу',async()=>{
+  const stop=new AbortController();
+  call.run.mockImplementation(async()=>new Promise<void>(resolve=>{
+    stop.signal.addEventListener('abort',()=>resolve(),{once:true});
+  }));
+  const ready=new Promise<void>(resolve=>call.ready.mockImplementation(()=>resolve()));
+  const worker=start({},stop.signal);
+  await Promise.race([ready,worker]);
+  expect(call.ready).toHaveBeenCalledOnce();
+  expect(call.run.mock.invocationCallOrder[0]).toBeLessThan(call.ready.mock.invocationCallOrder[0]);
+  expect(call.close).not.toHaveBeenCalled();
+  expect(call.loaded).toHaveBeenCalledWith('/run/pero-designs/evaluation',snapshotId);
+  expect(call.connect).toHaveBeenCalledWith('fixture-go');
+  const config=vi.mocked(runStudioWorker).mock.calls[0][0];
+  expect(config.workspaceId).toBe('pero-staging');
+  expect(config.team?.systemAdministratorOwners?.has('employee:alice')).toBe(true);
+  expect(config.team?.invites.get('employee:alice')).not.toBe('fixture');
+  expect(config.team?.invites.size).toBe(2);
+  expect(config.backend).toMatchObject({
+    privateArchive:join(env.BAZIS_CAD_OBJECT_ROOT,'studio-private'),exporter:env.BAZIS_B3D_EXPORTER,
+    library:{snapshot:{data:{id:snapshotId}},visual:true},references:[reference],
+    kernel:{runtime:'vm',image:env.PERO_STUDIO_KERNEL_ID,vmSocket:'/run/pero/kernel.sock',timeoutMs:480000},
+    tariffAtCall:expect.any(Function),
+  });
+  expect(config.signal).toBe(stop.signal);
+  stop.abort();
+  await worker;
+  expect(call.close).toHaveBeenCalledOnce();
+});
+
+it('до старта не обращается к провайдеру при завершении процесса',async()=>{
+  await expect(start({},AbortSignal.abort())).rejects.toThrow();
+  expect(call.connect).not.toHaveBeenCalled();
+  expect(call.ready).not.toHaveBeenCalled();
+});

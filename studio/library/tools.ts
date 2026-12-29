@@ -13,6 +13,7 @@ export type Library={
   snapshot:Awaited<ReturnType<typeof loadSnapshot>>;
   semantic?:Rank<string>;
   visual?:Rank<ImageContent>;
+  visualNote?:string;
 };
 
 const pagination={
@@ -77,6 +78,7 @@ export function libraryTools(library:Library,attachments:()=>readonly ImageConte
         if(!visual)throw new Error('Поиск по изображению недоступен.');
         try {scores.visual=await visual(image,signal);}
         catch {throw new Error('Не удалось сопоставить изображение с эскизами.');}
+        if(library.visualNote)notes.push(library.visualNote);
       }
       if(request.text){
         if(semantic){

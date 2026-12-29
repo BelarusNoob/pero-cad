@@ -17,5 +17,6 @@ export type Profile = {
   thinkingFormat?: 'openai' | 'deepseek';
 };
 
-export type Connection = {apiKey: string; headers: Record<string, string>};
-export type SecretResolver = (ref: string) => Promise<{provider: string; baseUrl: string; apiKey: string}>;
+type ResolvedKey = {apiKey:string; onPaidResponse?:()=>void};
+export type Connection = ResolvedKey & {headers: Record<string, string>};
+export type SecretResolver = (ref: string) => Promise<ResolvedKey & {provider: string; baseUrl: string}>;

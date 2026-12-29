@@ -1,0 +1,66 @@
+import {constants} from 'node:fs';
+import {access,lstat,readFile} from 'node:fs/promises';
+import {isAbsolute,join} from 'node:path';
+import pg from 'pg';
+import {ROOT_DIR,type AppConfig} from '../../apps/api/src/config.js';
+import {webConfig} from '../../apps/api/src/web/config.js';
+import {compactLibrary} from '../library/compact.js';
+import {loadSnapshot} from '../library/files.js';
+import {manualTool,type Reference} from '../library/references.js';
+import {goBackend} from '../provider/go.js';
+import {runStudioWorker} from './worker.js';
+
+const vmSocket='/run/pero/kernel.sock';
+const host='https://cad-staging.peromebel.by';
+
+// Сверяем подключение до первого задания. Миграции и подготовка общего тома остаются за веб-процессом.
+export async function startStaging(env:Record<string,string>,postgres:AppConfig['postgres'],signal:AbortSignal,
+  ready:()=>void):Promise<void>{
+  signal.throwIfAborted();
+  const image=env.PERO_STUDIO_KERNEL_ID;
+  if(env.PERO_STUDIO_ENABLED!=='1' || ![host,host+'/'].includes(env.PUBLIC_API_URL) ||
+    !/^sha256:[0-9a-f]{64}$/.test(image) || !env.OPENCODE_GO_API_KEY?.trim() ||
+    !env.BAZIS_B3D_EXPORTER || !isAbsolute(env.BAZIS_B3D_EXPORTER))
+    throw Error('Проверьте параметры тестового исполнителя.');
+
+  // Приглашения и администраторы проверяются по тем же правилам, что при входе на сайт.
+  const {invites,systemAdministratorOwners,cadObjectRoot,studio}=webConfig({
+    PERO_STUDIO_ENABLED:env.PERO_STUDIO_ENABLED,BAZIS_CAD_OBJECT_ROOT:env.BAZIS_CAD_OBJECT_ROOT,
+    BAZIS_B3D_EXPORTER:env.BAZIS_B3D_EXPORTER,BAZIS_WEB_INVITES:env.BAZIS_WEB_INVITES,
+    BAZIS_WEB_SYSADMIN_HANDLES:env.BAZIS_WEB_SYSADMIN_HANDLES,
+  },ROOT_DIR,host);
+  if(!studio || !cadObjectRoot || !invites.size)throw Error('Для тестовой студии нужны приглашения и каталог изделий.');
+
+  const pool=new pg.Pool({...postgres,max:4,connectionTimeoutMillis:10000});
+  pool.on('error',()=>console.error('Прервано подключение к хранилищу студии.'));
+  try{
+    const check=await pool.query(`SELECT 1 FROM schema_migrations
+      WHERE name='045_studio_dispatch.sql' AND to_regclass('studio_dispatch') IS NOT NULL`);
+    if(!check.rowCount)throw Error('Миграция очереди студии не установлена.');
+    const privateArchive=join(cadObjectRoot,'studio-private');
+    if(!(await lstat(vmSocket)).isSocket())throw Error('Недоступен сокет вычислителя.');
+    const folder=await lstat(privateArchive);
+    if(!folder.isDirectory() || (folder.mode&0o077)!==0)throw Error('Архив не закрыт от других пользователей.');
+    await access(privateArchive,constants.R_OK|constants.W_OK|constants.X_OK);
+    await access(studio.exporter,constants.X_OK);
+    await access(vmSocket,constants.W_OK);
+    const id=(await readFile('/run/pero-designs/snapshot-id','utf8')).trim();
+    const snapshot=await loadSnapshot('/run/pero-designs/evaluation',id);
+    const references=JSON.parse(await readFile('/run/pero-designs/references.json','utf8')) as Reference[];
+    manualTool(references);
+    const library=compactLibrary(snapshot);
+    signal.throwIfAborted();
+    const provider=await goBackend(env.OPENCODE_GO_API_KEY);
+    signal.throwIfAborted();
+    const running=runStudioWorker({
+      workspaceId:'pero-staging',team:{invites,systemAdministratorOwners},signal,
+      backend:{
+        ...provider,pool,privateArchive,exporter:studio.exporter,library,references,
+        kernel:{runtime:'vm',image,vmSocket,timeoutMs:480000},
+      },
+      onError:()=>console.error('Не удалось обработать очередь студии.'),
+    });
+    ready();
+    await running;
+  }finally{await pool.end();}
+}
