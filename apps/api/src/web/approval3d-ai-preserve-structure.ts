@@ -21,9 +21,10 @@ function count(word?: string) {
 
 // Разрешение относится к конкретной операции. Запреты и описание существующей
 // разбивки никогда не служат разрешением заменить всю конструкцию.
-export function structuralEdit(instruction: string, previous: ApprovalScene): Change | undefined {
+export function structuralEdit(instruction: string, previous: ApprovalScene, entireCommand = false): Change | undefined {
   const phrases = instruction.toLowerCase().replace(/ё/gu, 'е').split(/[,;.!?\n]|\s+и\s+(?=не\s+|сохрани|добавь|убери)/u)
     .map(value => value.trim().replace(/\s+/gu, ' '));
+  if (entireCommand && phrases.filter(Boolean).length !== 1) return;
   const result: Change[] = [];
   for (const phrase of phrases) {
     if (/(?:^|\s)не\s|сохран|оставь как|как было|без (?:измен|замен|перестро|передел|добав|удален)/u.test(phrase)) continue;
@@ -38,6 +39,7 @@ export function structuralEdit(instruction: string, previous: ApprovalScene): Ch
       ?? phrase.match(/^(?:сделай|оставь) (\d+|\p{L}+) (?:выдвижн\p{L}* )?ящик(?:а|ов)?(?: без ручек)?$/u);
     if (shelf || drawers) {
       const match = (shelf ?? drawers)!;
+      if (entireCommand && match[0] !== phrase) return;
       const n = count(match[2]);
       const delta = match[1].startsWith('добав') ? n : -n;
       result.push(n < 1 ? { kind: 'unknown' } : shelf ? { kind: 'shelf', delta, above: !!shelf[3] }

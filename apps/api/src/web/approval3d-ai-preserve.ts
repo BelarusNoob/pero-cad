@@ -71,6 +71,7 @@ export function checkMeasurementText(instruction: string, scene: ApprovalScene) 
       values[key] = sizes[key];
     }
   }
+  return values;
 }
 
 // Исключения могут стоять до или после команды. В «кроме ручки» сама

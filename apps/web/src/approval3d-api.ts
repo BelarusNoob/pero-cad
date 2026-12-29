@@ -178,7 +178,9 @@ async function readImport(file: File) {
     if ('parts' in value || 'cabinets' in value) throw invalid;
     const cabinet = value.kind === 'case' && 'bands' in value && Array.isArray(value.bands);
     const desk = value.kind === 'desk' && 'desk' in value && value.desk && typeof value.desk === 'object' && !Array.isArray(value.desk);
-    if (!cabinet && !desk) throw invalid;
+    const round = value.kind === 'round' && 'drawerCount' in value && Number.isInteger(value.drawerCount)
+      && !('bands' in value || 'desk' in value);
+    if (!cabinet && !desk && !round) throw invalid;
     return { importRecipe: value };
   }
   if (!('parts' in value || 'cabinets' in value)) throw invalid;

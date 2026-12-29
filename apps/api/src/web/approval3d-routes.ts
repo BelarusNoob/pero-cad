@@ -194,7 +194,9 @@ export function registerApproval3dRoutes(
       }) : undefined;
       if (!turn && (models || selected || previousProfile)) throw new WebError(403, 'Выбранная модель недоступна.');
       const instructionText = normalizeSectionWidth(section.instruction, source?.scene);
-      const command = deskSupportInstruction(instructionText, form?.deskSupport, source?.deskSupport);
+      const roundEdit = source && isRoundCase(source.recipe) && importSpec === undefined;
+      const command = roundEdit ? { instruction: instructionText, deskSupport: undefined }
+        : deskSupportInstruction(instructionText, form?.deskSupport, source?.deskSupport);
       const changedAxes = section.sectionAxes?.filter(row =>
         !source?.requirements?.sectionAxes?.some(saved => isDeepStrictEqual(row, saved)));
       const previous = source?.requirements?.deskSupport;
@@ -246,7 +248,10 @@ export function registerApproval3dRoutes(
         throw new WebError(422, 'Сохранённая сцена расходится с исходной схемой. Сверьте детали и габариты перед изменением толщины корпуса.');
       const compactDraft = !source && added.length > 0 && importSpec === undefined && importRecipe === undefined
         && (quick ?? process.env.PERO_APPROVAL3D_COMPACT === '1');
-      checkRequirementText(command.instruction, requirements, source?.scene, compactDraft);
+      // Свободное редактирование сверит замеры с результатом операции. Ввод
+      // может одновременно менять прежний замер и конструкцию изделия.
+      if (!roundEdit || added.length || edit || drawers !== undefined)
+        checkRequirementText(command.instruction, requirements, source?.scene, compactDraft);
       const incoming: ApprovalImage[] = [];
       for (const image of added) {
         const decoded = await decodePhoto(image);
@@ -318,7 +323,7 @@ export function registerApproval3dRoutes(
       return {
         note: instruction ? note : editBox && source ? drawerBoxNote : changeSupport ? supportDescription(choice) : note || task || 'Подтверждение параметров модели',
         model, images, inference: turn?.inference(), reasoningEffort: turn?.reasoningEffort(), knowledge: samples?.selection(),
-        requirements: measured ? { ...requirements, width } : requirements,
+        requirements: model.editRequirements ?? (measured ? { ...requirements, width } : requirements),
         base: base && source ? { ...base, scene: source.scene } : undefined,
         quick: quick === true && importSpec === undefined && importRecipe === undefined,
       };

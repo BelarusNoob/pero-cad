@@ -18,7 +18,10 @@ import type { KnowledgeBinding } from './approval3d-knowledge-binding.js';
 import { compactInstructions, compactRecipe, compactSpec, checkFeatures, checkSupportedShape, requestedKind, UnclearLayout } from './approval3d-ai-compact.js';
 import { correctionFor, normalizeObservation } from './approval3d-ai-correction.js';
 import { applyDeskMeasurements, checkedDepths, compactDepths, explicitOverallDepth, formatMm, measurementText } from './approval3d-ai-depth.js';
-import { changeMaterials, checkResizeMotions, exactTint, finishInstructions } from './approval3d-ai-edit.js';
+import { changeMaterials, checkResizeMotions, exactTint, finishInstructions, singleTint } from './approval3d-ai-edit.js';
+import { editContext, editInstructions, editTransaction } from './approval3d-ai-transaction.js';
+import { verifyIntent, type EditIntent } from './approval3d-ai-intent.js';
+import { defaultDrawerOrder, remapDrawerOverrides } from './approval3d-ai-member-map.js';
 import { reconcileApprovalLayout } from './approval3d-ai-layout.js';
 import { checkImportLimits, checkSceneLimits, maxSpecBytes } from './approval3d-ai-limits.js';
 import { dimensionCommand, exactTopTint, reviseRecipe, resizeCabinets, resizeInput } from './approval3d-ai-revision.js';
@@ -371,7 +374,8 @@ export async function generateApproval(request: Request) {
   }
   const priorDesk = request.previous && (request.recipe as Recipe)?.kind === 'desk' && /тумба|ножки|опор|рама/iu.test(original)
     ? request.previousDeskSupport ?? checkDeskSupport({ ...checkBasis(request.previous, request.recipe), recipe: request.recipe }) : undefined;
-  const support = deskSupportInstruction(original, request.requirements?.deskSupport, priorDesk);
+  const support = isRoundCase(request.recipe) ? { instruction: original, deskSupport: undefined }
+    : deskSupportInstruction(original, request.requirements?.deskSupport, priorDesk);
   if (support.deskSupport) request = {
     ...request, instruction: support.instruction,
     requirements: { ...request.requirements, deskSupport: support.deskSupport },
@@ -399,8 +403,9 @@ export async function generateApproval(request: Request) {
   });
   try {
     const model = await Promise.race([runApproval({ ...request, signal }, deadline), stopped]);
-    assertRequirements(model.scene, request.requirements);
-    checkConstruction(model, request.requirements);
+    const required = model.editRequirements ?? request.requirements;
+    assertRequirements(model.scene, required);
+    checkConstruction(model, required);
     return explainSupport(model, request.requirements?.deskSupport, true, original);
   } finally {
     clearTimeout(handle);
@@ -408,7 +413,7 @@ export async function generateApproval(request: Request) {
   }
 }
 
-type Generated = ReturnType<typeof checkApproval> & { recipe?: unknown };
+type Generated = ReturnType<typeof checkApproval> & { recipe?: unknown; editRequirements?: ApprovalRequirements };
 
 // У черновика без замера толщины роли плит всё равно должны восстанавливаться из рецепта.
 function checkConstruction(model: Generated, requirements?: ApprovalRequirements) {
@@ -567,7 +572,11 @@ function resizeRound(current: ReturnType<typeof checkApproval>, value: unknown, 
         ...(fields.height !== undefined && { height: 'confirmed' }) },
       ...(measurements.overallDepth !== undefined && { confirmedOverallDepth: measurements.overallDepth }),
     });
-    const next = checkedRound(updated, fields, current.spec);
+    const prior = source.drawerCount === updated.drawerCount ? current.spec : {
+      ...current.spec,
+      overrides: remapDrawerOverrides(current, compile(readRecipeSpec(updated)), defaultDrawerOrder(current.scene, updated.drawerCount)),
+    };
+    const next = checkedRound(updated, fields, prior);
     checkControlRevision(current.scene, next.scene);
     if (source.drawerCount === updated.drawerCount) {
       checkPreservedResize(current.scene, next.scene, { width, height, depth: width + updated.pullProjection });
@@ -704,12 +713,13 @@ async function runApproval({
   const current = previous == null ? undefined : checkBasis(previous, recipe);
   const prior = current?.spec;
   const round = isRoundCase(recipe);
-  const plan = roundIntent(instruction, round);
+  const editing = round && !!current && !hasNewImages;
+  const plan = editing ? undefined : roundIntent(instruction, round);
   const changePlan = !round && plan === 'round';
-  const details = round || changePlan ? roundDetails(instruction) : undefined;
+  const details = !editing && (round || changePlan) ? roundDetails(instruction) : undefined;
   if (round && current) {
     checkRecipe(current, recipe);
-    if (plan === 'other') throw new RevisionMismatch('Изменение круглой тумбы на другой тип изделия пока недоступно.');
+    if (!editing && plan === 'other') throw new RevisionMismatch('Изменение круглой тумбы на другой тип изделия пока недоступно.');
     if (!hasNewImages) {
       const drawers = roundDrawerCommand(instruction, current.scene);
       if (drawers !== undefined) return resizeRound(current, recipe, { ...requirements, drawers });
@@ -801,15 +811,15 @@ async function runApproval({
   }
   const fast = compactMode ?? (process.env.PERO_APPROVAL3D_COMPACT === '1');
   const compact = !current && (!!sectionAxes || ((fast || !!requirements?.deskSupport) && images.length > 0));
-  if (compact || (fast && current)) checkSupportedShape(instruction);
+  if (!editing && (compact || (fast && current))) checkSupportedShape(instruction);
   const allowRound = plan !== 'other' && requestedKind(instruction) !== 'desk'
     && ((!current && images.length > 0) || changePlan || round);
-  const measureText = details ? withoutDiameters(details.remaining) : instruction;
+  const measureText = editing ? '' : details ? withoutDiameters(details.remaining) : instruction;
   const measurements = applyRequirements(measuredSizes(measureText, prior, fast), requirements, changedRequirements,
     current?.scene, fast, measureText);
   const { sizes, overallDepth, frontDepth, hasMeasurement } = measurements;
   if (changePlan || round) {
-    const diameter = roundDiameter(instruction);
+    const diameter = editing ? undefined : roundDiameter(instruction);
     if (diameter !== undefined) {
       if (sizes.width !== undefined && sizes.width !== diameter)
         throw new WebError(422, 'Ширина и диаметр тумбы расходятся. Укажите один размер.');
@@ -829,7 +839,7 @@ async function runApproval({
       return withRecipe(checkApproval(painted), recipe);
     }
   }
-  const structure = current && !changePlan ? revisionStructure(instruction, current.scene) : undefined;
+  const structure = current && !changePlan && !editing ? revisionStructure(instruction, current.scene) : undefined;
   const local = !round && !changePlan && (fast || structure?.kind === 'pedestal') && current && recipe
     ? reviseRecipe(recipe, instruction, current, measurements) : undefined;
   if (local && current) {
@@ -844,7 +854,13 @@ async function runApproval({
       return withRecipe(next, local.recipe);
     }
   }
-  const scope = current && !changePlan && !structure ? finishScope(current.scene, instruction, fast, hasMeasurement) : undefined;
+  // В свободной правке выбор делает модель. Локально оставляем лишь
+  // однозначную смену одного оттенка с полностью разобранной командой.
+  let scope: ReturnType<typeof finishScope>;
+  if (current && !changePlan && !structure && (!editing || singleTint(instruction)?.color)) {
+    try { scope = finishScope(current.scene, instruction, fast, hasMeasurement); }
+    catch (error) { if (!editing || !(error instanceof RevisionMismatch)) throw error; }
+  }
   const reference = !round && !changePlan && current && recipe && (hasMeasurement || structure) && structure?.kind !== 'pedestal'
     ? local ?? resizeReference(current, recipe, instruction, measurements) : undefined;
   if (reference && !local && current) checkRecipe(current, recipe, measuredSizes('', prior, true));
@@ -866,13 +882,11 @@ async function runApproval({
     const tint = exactTint(current.scene, targets, instruction);
     if (tint) return finish(current, tint);
   }
-  if (round && !targets && !hasNewImages && plan !== 'round')
-    throw new RevisionMismatch('Для круглой тумбы укажите отдельно диаметр, высоту, число ящиков или цвет одного фасада.');
-  const requireRound = (changePlan || round) && !targets;
+  const requireRound = (changePlan || round) && !targets && !editing;
   const content: unknown[] = [{ type: 'text', text: instruction }];
   if (allowRound && !current && !requireRound)
     content.push({ type: 'text', text: 'Прежде чем выбирать конструкцию, сравни вид сверху по форме обода и изгибу швов на всех фото. Для единого круглого корпуса с радиусными ящиками нужен только kind="round".' });
-  if (requirements && !scopedFinish) content.push({ type: 'text', text: requirementPrompt(requirements) });
+  if (requirements && !scopedFinish && !editing) content.push({ type: 'text', text: requirementPrompt(requirements) });
   if (compact && sectionAxes) {
     const rows = sectionAxes.map(({ kind, row, xMm }) => {
       const n = xMm.length + 1;
@@ -881,7 +895,9 @@ async function runApproval({
     });
     content.push({ type: 'text', text: ['Ряды сверху вниз отдельно для каждого вида. Оси применит сервер.', ...rows].join('\n') });
   }
-  if (current) {
+  if (editing && current) {
+    content.push({ type: 'text', text: JSON.stringify(editContext(current, recipe, requirements)) });
+  } else if (current) {
     const { confirmedBodyDepth: _body, confirmedOverallDepth: _measurement, confirmedFrontDepth: _front,
       controlDimensions: _controls, ...shape } = current.spec;
     const parts = targets ?? current.scene.parts.filter(p => p.id.endsWith('.face'));
@@ -891,12 +907,14 @@ async function runApproval({
     if (!requireRound) content.push({ type: 'text', text: label + ' [id, название, материал, центр XYZ]\n'
       + JSON.stringify(parts.map(p => [p.id, p.name, p.material, p.center])) });
   }
-  if (!scopedFinish && Object.keys(sizes).length) content.push({ type: 'text', text: 'Подтверждённые габариты, мм\n' + JSON.stringify(sizes) });
-  if (!scopedFinish && frontDepth !== undefined) content.push({ type: 'text', text: 'Замер до наружной плоскости закрытых фасадов ' + formatMm(frontDepth) + '. Крышка и ручки могут выступать.' });
-  if (current && hasMeasurement && !requireRound) content.push({ type: 'text', text: 'Есть новый замер. Верни полный spec с учётом всех правок, включая отделку и зависимые детали.' });
-  if (!scopedFinish && overallDepth !== undefined) content.push({ type: 'text', text: 'Полная глубина с выступающими ручками ' + formatMm(overallDepth)
-    + (compact ? '. Включи её в size без пересчёта.' : '. Учитывай вылет ручек отдельно от size.') });
-  const photos = scopedFinish ? [] : images;
+  if (!scopedFinish && !editing) {
+    if (Object.keys(sizes).length) content.push({ type: 'text', text: 'Подтверждённые габариты, мм\n' + JSON.stringify(sizes) });
+    if (frontDepth !== undefined) content.push({ type: 'text', text: 'Замер до наружной плоскости закрытых фасадов ' + formatMm(frontDepth) + '. Крышка и ручки могут выступать.' });
+    if (current && hasMeasurement && !requireRound) content.push({ type: 'text', text: 'Есть новый замер. Верни полный spec с учётом всех правок, включая отделку и зависимые детали.' });
+    if (overallDepth !== undefined) content.push({ type: 'text', text: 'Полная глубина с выступающими ручками ' + formatMm(overallDepth)
+      + (compact ? '. Включи её в size без пересчёта.' : '. Учитывай вылет ручек отдельно от size.') });
+  }
+  const photos = scopedFinish || editing ? [] : images;
   for (const { name, mime, data } of photos) {
     if (!explicitProfile) content.push({ type: 'text', text: JSON.stringify({ name }) });
     content.push({ type: 'image_url', image_url: { url: 'data:' + mime + ';base64,' + data } });
@@ -917,7 +935,7 @@ async function runApproval({
       const hint = await knowledge.prepare({ ...search, sizes, frontDepth, overallDepth, requirements, previousKind });
       if (hint) content.push(hint);
     }
-  } else if (!targets && !requireRound) {
+  } else if (!targets && !requireRound && !editing) {
     const examples = await analogs({
       ...search, sizes: compact && overallDepth ? { ...sizes, depth: overallDepth } : sizes,
       signal, invoke: call => invoke(call).catch(providerFailure), session, deadline, content: [...content], compact,
@@ -926,9 +944,9 @@ async function runApproval({
   }
   const offerCase = !current && !compact && images.length > 0 && requestedKind(instruction) !== 'desk';
   const ordinary = compact ? compactInstructions : instructions(offerCase);
-  const system = targets ? finishInstructions(!!scope?.fronts) : requireRound ? roundInstructions()
+  const system = editing ? editInstructions : targets ? finishInstructions(!!scope?.fronts) : requireRound ? roundInstructions()
     : allowRound ? roundInstructions(ordinary) : ordinary;
-  const operation = targets ? 'approval3d_finish' : compact || requireRound ? 'approval3d_perceive' : 'approval3d_design';
+  const operation = editing ? 'approval3d_edit' : targets ? 'approval3d_finish' : compact || requireRound ? 'approval3d_perceive' : 'approval3d_design';
   let messages: unknown[] = [{ role: 'system', content: system }, { role: 'user', content }];
   let correction: ReturnType<typeof correctionFor>;
   for (let attempt = 1; ; attempt++) {
@@ -936,12 +954,16 @@ async function runApproval({
     let candidate: string | undefined;
     let failure: { reason: string; tooLarge?: boolean; message?: string; mismatch?: WebError; retry?: ReturnType<typeof correctionFor> } | undefined;
     let result: Generated | undefined;
+    let question: string | undefined;
+    let verify: EditIntent | undefined;
     const validate = (message: ProviderMessage) => {
       if (signal.aborted || Date.now() >= deadline) return false;
       let observation: unknown;
       response = message;
       candidate = undefined;
       result = undefined;
+      question = undefined;
+      verify = undefined;
       failure = undefined;
       try {
         if (message.tool_calls?.length || typeof message.content !== 'string') throw new Error('Ожидается JSON без команд.');
@@ -950,6 +972,25 @@ async function runApproval({
           return false;
         }
         const value = parseProviderJson(message.content);
+        if (editing && current) {
+          if (message.content.length < 16_000) candidate = message.content;
+          const change = editTransaction(current, recipe, value, { instruction, requirements, changedRequirements });
+          if (change.kind === 'clarify') {
+            question = change.question;
+            return true;
+          }
+          const next = checkApproval(change.spec);
+          assertRequirements(next.scene, change.requirements);
+          checkModelMotions(instruction, next.scene, current.scene);
+          checkControlRevision(current.scene, next.scene);
+          checkRecipe(next, change.recipe);
+          if (change.count) next.answer = 'Новая отделка в модели для согласования — '
+            + countLabel(change.count, 'деталь', 'детали', 'деталей') + '.\n' + next.answer;
+          result = withRecipe(next, change.recipe);
+          verify = change.intent;
+          if (change.requirements) Object.defineProperty(result, 'editRequirements', { value: change.requirements });
+          return true;
+        }
         if (hasControlDimensions(value) || (value && typeof value === 'object' && 'spec' in value && hasControlDimensions(value.spec)))
           throw new Error('В ответе есть лишние поля. Верни только запрошенное описание изделия.');
         if (!targets && isRoundCase(value)) {
@@ -958,12 +999,6 @@ async function runApproval({
           const saved = round ? normalizeRoundCase(recipe) : undefined;
           const normalized = roundObservation(value, measurements, requirements, current?.scene,
             (details ?? roundDetails(instruction)).values, saved);
-          if (saved && current && !hasNewImages) {
-            for (const key of ['drawerCount', 'base', 'baseHeight', 'rim', 'tips', 'handle', 'frontAngle', 'gap', 'pullProjection'] as const) {
-              if (normalized[key] !== saved[key])
-                throw new RevisionMismatch('При повторном запросе изменилась конструкция круглой тумбы. Уточните конкретный параметр.');
-            }
-          }
           const next = checkedRound(normalized, requirements, round ? prior : undefined);
           if (current) checkControlRevision(current.scene, next.scene);
           checkModelMotions(instruction, next.scene, current?.scene);
@@ -1037,7 +1072,7 @@ async function runApproval({
         failure = { reason: error instanceof Error && !(error instanceof SyntaxError)
           ? error.message.slice(0, 500) : 'Ожидается один корректный объект JSON.' };
         if (error instanceof RevisionMismatch || error instanceof RequirementMismatch || error instanceof UnclearLayout
-            || ((requested !== undefined || requirements?.deskSupport || hasSections) && error instanceof WebError && error.statusCode === 422))
+            || ((editing || requested !== undefined || requirements?.deskSupport || hasSections) && error instanceof WebError && error.statusCode === 422))
           failure.mismatch = error;
         // Диагностика замера может содержать личную подпись и точки привязки сотрудника.
         if (prior?.controlDimensions && error instanceof WebError) {
@@ -1057,7 +1092,7 @@ async function runApproval({
     };
     try {
       const reply = await invoke({
-        session, tools: [], deadline, signal, stage: 'planning', jsonObject: true, messages: [...messages],
+        session, tools: [], deadline, signal, stage: editing ? 'reference' : 'planning', jsonObject: true, messages: [...messages],
         outputValidator: { operation, validate },
       });
       if (response !== reply) validate(reply);
@@ -1066,7 +1101,12 @@ async function runApproval({
       if (!failure || !isProviderError(error) || error.code !== 'MODEL_INVALID') providerFailure(error);
     }
     assertActive();
-    if (result) return result;
+    if (question) throw new RevisionMismatch(question);
+    if (result) {
+      if (verify && current)
+        await verifyIntent(verify, current.scene, instruction, { invoke, session, signal, deadline }).catch(providerFailure);
+      return result;
+    }
     if (failure?.tooLarge) throw new WebError(502, oversizedSpec);
     if (failure?.retry) {
       correction = failure.retry;
@@ -1075,7 +1115,7 @@ async function runApproval({
       continue;
     }
     const reason = failure?.reason ?? '';
-    if ((requireRound && attempt >= 2) || (!requireRound && compact) || (fast && targets) || attempt === 3) {
+    if (((requireRound || editing) && attempt >= 2) || (!requireRound && compact) || (!editing && fast && targets) || attempt === 3) {
       if (failure?.mismatch) throw failure.mismatch;
       throw new WebError(502, failure?.message ?? invalidModel(reason, !!targets, compact));
     }
