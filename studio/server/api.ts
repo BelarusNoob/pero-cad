@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Thumbnails } from './thumbnails.js';
-import { StudioAccess, type Access, type Actor } from './access.js';
+import { StudioAccess, teamMayRun, type Access, type Actor, type TeamRoster } from './access.js';
 import { registerExpenses } from './expenses.js';
 import sharp from 'sharp';
 import { z } from 'zod';
@@ -9,22 +9,22 @@ import { compare } from '../agent/compare.js';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { registerViewer } from './viewer.js';
+import { PauseConflict } from '../agent/session.js';
 import { SessionArchive } from '../agent/archive.js';
 import { SessionJournal } from '../agent/journal.js';
-import { openItem, type StudioBackend } from '../agent/service.js';
+import { openItem, openStoredItem, type StudioBackend, type StudioStorage } from '../agent/service.js';
 import type { Snapshot } from '../agent/workspace.js';
 
-export type TeamIdentity={
-  invites:ReadonlyMap<string,string>;
-  systemAdministratorOwners?:ReadonlySet<string>;
+export type TeamIdentity=TeamRoster & {
   currentSession:(request:FastifyRequest)=>Promise<{kind:string;owner_key:string;invite_hash?:string|null}|null>;
 };
-type Service = ({team:TeamIdentity;userId?:never;admin?:never}|{team?:never;userId:string;admin?:boolean}) & {
+type Execution =
+  | {execution:'external';backend:StudioStorage;onReport?:never}
+  | {execution?:'embedded';backend:StudioBackend;onReport?:()=>Promise<void>};
+type Service = Execution & ({team:TeamIdentity;userId?:never;admin?:never}|{team?:never;userId:string;admin?:boolean}) & {
   workspaceId: string;
   origin?:string;
-  backend: StudioBackend;
   profiles: { id: string; title: string; reasoning?: string }[];
-  onReport?: () => Promise<void>;
   skpConverter?:string;
 };
 
@@ -41,6 +41,7 @@ const message = z.object({
   profile: z.string(),
   mode: z.enum(['now','queue']),
   baseRevisionId: uuid.optional(),
+  resumeJobId:uuid.optional(),
   input: z.object({
     text: z.string().optional(),
     images: z.array(z.object({ type: z.literal('image'), data: z.string(), mimeType: z.string() }).strict()).optional(),
@@ -54,6 +55,8 @@ const eventRow = z.object({
   id:z.string().optional(), jobId:z.string().optional(), profile:z.string().optional(),
   mode:z.enum(['now','queue']).optional(), status:z.string().optional(), answer:z.string().optional(),
   revisionId:z.string().optional(), parentId:z.string().nullable().optional(), baseRevisionId:z.string().optional(),
+  discardPending:z.boolean().optional(),
+  join:z.string().nullable().optional(),
   input:z.object({
     text:z.string().optional(),
     images:z.array(z.object({ index:z.number(), mimeType:z.string() })).optional(),
@@ -141,17 +144,11 @@ export function registerApi(app:FastifyInstance, service:Service) {
   const root='/studio-api/items';
   const directory=createHash('sha256').update(workspaceId).digest('hex');
   const {team}=service;
-  const secured:StudioBackend=team?{...backend,mayRun:async(scope,userId)=>{
-    if(!team.invites.has(userId) || scope.workspaceId!==workspaceId)return false;
-    const admin=team.systemAdministratorOwners?.has(userId)===true;
-    const role=await security.permission({workspaceId,userId,admin},scope.itemId);
-    if(!role || role==='viewer')return false;
-    return backend.mayRun?backend.mayRun(scope,userId):true;
-  }}:backend;
-  const open=(itemId:string)=>openItem({workspaceId,itemId},secured);
+  const open=(itemId:string)=>openStoredItem({workspaceId,itemId},backend);
   const workers=new Set<Promise<void>>();
-  const run=(item:ReturnType<typeof open>)=>{
-    const job=item.work()
+  const run=(itemId:string,work:StudioBackend)=>{
+    const secured=team?{...work,mayRun:teamMayRun(work.pool,workspaceId,team,work.mayRun)}:work;
+    const job=openItem({workspaceId,itemId},secured).work()
       .then(()=>service.onReport?.())
       .catch(()=>{app.log.error('Не удалось завершить задание студии или выгрузить расходы.');})
       .finally(()=>workers.delete(job));
@@ -186,6 +183,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
     if(service.origin)registerExpenses(routes,{authorize,pool:backend.pool,origin:service.origin});
     routes.addHook('onClose',async()=>{await Promise.allSettled([...workers]);});
     routes.setErrorHandler((error,_,reply)=>{
+      if(error instanceof PauseConflict)return reply.code(409).send({error:error.message});
       const code=error instanceof Error && 'statusCode' in error ? error.statusCode:undefined;
       if(code===413)return reply.code(413).send({error:'Вложения слишком велики. Уменьшите изображения.'});
       if(code===400 || code===415 || error instanceof z.ZodError)return invalid(reply);
@@ -250,13 +248,11 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const access=roles.get(request);
       if(access==='viewer')return {events:[],active:false,revisions:await session.revisions(),access};
       const log=await journal.read(scope);
-      const queued=new Set<unknown>();
-      let running=false;
+      // Список редакций и состояние задания относятся к тому же снимку журнала, что и сообщения.
+      const {active,queued,paused,pausedJobId}=await session.dispatchState(log);
+      const revisions=await session.revisions(log);
       const events=[];
       for(const {seq,at,event:row} of log){
-        if(row.kind==='input' && !row.join)queued.add(row.id);
-        if(row.kind==='start'){queued.delete(row.id);running=true;}
-        if(row.kind==='end')running=false;
         if(seq<=after)continue;
         if(row.kind==='input' && !row.input){
           // В ранних журналах метаданные вложений были только в отдельном сообщении архива.
@@ -268,7 +264,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
         }
         events.push(eventRow.parse({...row,seq,at}));
       }
-      return {events,revisions:await session.revisions(),active:running||queued.size>0,access:service.team?access:undefined};
+      return {events,revisions,active:!!active||queued,pausedJobId,paused:paused||undefined,access:service.team?access:undefined};
     });
 
     routes.post<{Params:{id:string}}>(root+'/:id/messages',async(request,reply)=>{
@@ -296,14 +292,16 @@ export function registerApi(app:FastifyInstance, service:Service) {
         if(error instanceof Error && error.message==='В этом изделии нет такой завершённой редакции.')return missing(reply);
         throw error;
       }
-      run(item);
+      // Внешнего работника будит запись input в БД. HTTP вправе завершиться сразу после её фиксации.
+      if(service.execution!=='external')run(itemId,service.backend);
       return reply.code(202).send({ok:true});
     });
 
     routes.post<{Params:{id:string}}>(root+'/:id/stop',async(request,reply)=>{
       const session=open(uuid.parse(request.params.id)).session;
       if(!(await session.events()).length)return missing(reply);
-      await session.stop();
+      const data=z.object({discardJobId:uuid}).strict().optional().parse(request.body);
+      await session.stop(data?.discardJobId);
       return {ok:true};
     });
 

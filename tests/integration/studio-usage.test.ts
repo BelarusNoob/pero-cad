@@ -4,6 +4,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate } from '@bazis/storage';
 import { UsageLedger, measuredCall } from '../../studio/usage/ledger.js';
+import { reconcileInterrupted } from '../../studio/agent/recover.js';
 import { expenseCsv, summarize } from '../../studio/usage/report.js';
 import type { Attempt } from '../../studio/usage/types.js';
 
@@ -142,6 +143,28 @@ describe.skipIf(!db)('Учёт ИИ до создания редакции',()=>
     expect(text).toContain('/items/'+a.itemId+'/revisions/second');
     expect(text).toContain('0,062');
     expect(text).not.toContain('Граница ответа неизвестна');
+  });
+
+  it('закрывает только потерянные обращения этого изделия, сохраняя известные суммы и активные задания',async()=>{
+    const a=plan(),scope={workspaceId:a.workspaceId,itemId:a.itemId!};
+    const answered={...a,id:randomUUID()};
+    const live={...a,id:randomUUID(),jobId:randomUUID()};
+    const foreign={...a,workspaceId:randomUUID()};
+    const another=plan();
+    for(const entry of [a,answered,live,foreign,another])await ledger.begin(entry);
+    await ledger.finish(a.workspaceId,answered.id,receipt);
+    const events=[{event:{kind:'end',jobId:a.jobId,status:'unknown'}},
+      {event:{kind:'end',jobId:another.jobId,status:'unknown'}},{event:{kind:'start',jobId:live.jobId}}];
+    await Promise.all([reconcileInterrupted(ledger,scope,events),reconcileInterrupted(ledger,scope,events)]);
+    const rows=await ledger.list(a.workspaceId,{itemId:scope.itemId});
+    expect(rows.find(r=>r.id===answered.id)).toMatchObject({status:'answered',amount:'0.062'});
+    expect(rows.find(r=>r.id===live.id)?.status).toBe('started');
+    const interrupted=rows.find(r=>r.id===a.id);
+    expect(interrupted).toMatchObject({status:'unknown',amount:null,usage:null});
+    expect(interrupted?.endedAt).toBeTruthy();
+    expect((await ledger.list(foreign.workspaceId))[0].status).toBe('started');
+    expect((await ledger.list(another.workspaceId,{itemId:another.itemId!}))[0].status).toBe('started');
+    expect(await ledger.begin(a)).toBe(false);
   });
 
   it('отделяет служебный расход от изделий и исключает секреты из тарифов',async()=>{

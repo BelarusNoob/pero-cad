@@ -29,7 +29,7 @@ function entry(row: Row): Entry {
 }
 
 export class SessionJournal {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pick<Pool,'query'>) {}
 
   async read(scope: SessionKey, after = 0): Promise<Entry[]> {
     checkCursor(scope, after);

@@ -16,6 +16,7 @@ import type { Snapshot } from '../../studio/agent/workspace.js';
 import { deliverArtifact } from '../../studio/kernel/delivery.js';
 import type { KernelScene } from '../../studio/kernel/runtime/result.js';
 import { registerApi } from '../../studio/server/api.js';
+import { teamMayRun } from '../../studio/server/access.js';
 
 const db = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const migrations = fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url));
@@ -85,6 +86,70 @@ describe.skipIf(!db)('Локальный API студии', () => {
     if (directory) await rm(directory, { recursive: true, force: true });
   });
 
+  function webOnly(workspace:string) {
+    const web=Fastify();
+    registerApi(web,{workspaceId:workspace,userId,profiles:[profile],execution:'external',
+      backend:{pool,privateArchive:directory,exporter}});
+    return web;
+  }
+
+  it('принимает задание без вычислителя и позволяет отменить его после перезапуска HTTP',async()=>{
+    const scope={workspaceId:'external',itemId:randomUUID()};
+    const path=url(scope.itemId);
+    const picture=await sharp({create:{width:3,height:2,channels:3,background:'#625243'}}).png().toBuffer();
+    const payload={...command(''),input:{images:[{type:'image',data:picture.toString('base64'),mimeType:'image/png'}]}};
+    const first=webOnly(scope.workspaceId);
+    try{
+      expect((await first.inject({method:'POST',url:path+'/messages',payload})).statusCode).toBe(202);
+    }finally{await first.close();}
+    // Закрытие сервера дожидается всех встроенных обработчиков. Внешний работник ещё не запускался.
+    expect((await journal.read(scope)).map(row=>row.event.kind)).toEqual(['input']);
+    const second=webOnly(scope.workspaceId);
+    try{
+      expect((await second.inject({method:'POST',url:path+'/messages',payload})).statusCode).toBe(202);
+      const queued=(await second.inject({url:path})).json();
+      expect(queued.active).toBe(true);
+      expect(queued.events).toHaveLength(1);
+      expect((await second.inject({url:path+'/images/'+payload.id+'/0'})).rawPayload).toEqual(picture);
+      expect((await second.inject({method:'POST',url:path+'/stop'})).statusCode).toBe(200);
+      const stopped=(await second.inject({url:path})).json();
+      expect(stopped.active).toBe(false);
+      expect(stopped.events.at(-1)).toMatchObject({kind:'end',status:'cancelled'});
+      const jobs=await pool.query('SELECT 1 FROM studio_usage_jobs WHERE workspace_id=$1 AND item_id=$2',
+        [scope.workspaceId,scope.itemId]);
+      expect(jobs.rowCount).toBe(0);
+    }finally{await second.close();}
+  });
+
+  it('показывает остановленную очередь после потери работника и позволяет сбросить ожидание',async()=>{
+    const scope={workspaceId:'paused',itemId:randomUUID()};
+    const path=url(scope.itemId);
+    const web=webOnly(scope.workspaceId);
+    try{
+      const payload=command('Построй тумбу');
+      const jobId=randomUUID();
+      expect((await web.inject({method:'POST',url:path+'/messages',payload})).statusCode).toBe(202);
+      await journal.append(scope,1,'start/'+jobId,{kind:'start',id:payload.id,jobId});
+      const next={...command('Добавь полку'),mode:'queue'};
+      expect((await web.inject({method:'POST',url:path+'/messages',payload:next})).statusCode).toBe(202);
+      await journal.append(scope,3,'end/'+jobId,{kind:'end',jobId,status:'unknown'});
+      const paused=(await web.inject({url:path+'?after=3'})).json();
+      expect(paused).toMatchObject({active:false,paused:true,pausedJobId:jobId,events:[{kind:'end',status:'unknown'}]});
+      const stop=(discardJobId:string)=>web.inject({method:'POST',url:path+'/stop',payload:{discardJobId}});
+      expect((await web.inject({method:'POST',url:path+'/messages',payload:command('Из другой вкладки')})).statusCode).toBe(409);
+      expect((await web.inject({method:'POST',url:path+'/stop'})).statusCode).toBe(409);
+      expect((await stop(randomUUID())).statusCode).toBe(409);
+      expect((await stop(jobId)).statusCode).toBe(200);
+      const stopped=(await web.inject({url:path+'?after=4'})).json();
+      expect(stopped.active).toBe(false);
+      expect(stopped.paused).toBeUndefined();
+      expect(stopped.events.at(-1)).toMatchObject({kind:'end',status:'cancelled',discardPending:true});
+      const stale={...command('Позднее продолжение'),resumeJobId:jobId};
+      expect((await web.inject({method:'POST',url:path+'/messages',payload:stale})).statusCode).toBe(409);
+      expect((await stop(jobId)).statusCode).toBe(409);
+    }finally{await web.close();}
+  });
+
   it('проверяет приглашения на каждом запросе, разделяет просмотр, правки и отзыв',async()=>{
     const team=Fastify();
     const id=randomUUID();
@@ -98,6 +163,8 @@ describe.skipIf(!db)('Локальный API студии', () => {
       headers:headers(name),payload:command('Первая проба')});
     const invites=new Map(staff.map(s=>['employee:'+s,'invite-'+s]));
     const users=new Set(['employee:boss']);
+    const mayRun=teamMayRun(pool,'team',{invites,systemAdministratorOwners:users});
+    const scope={workspaceId:'team',itemId:id};
     const backend:StudioBackend={pool,privateArchive:directory,exporter,fetchImpl,
       kernel:{runtime:'vm',image:'sha256:'+'1'.repeat(64)},
       resolveProfile:()=>({provider:'sample',version:'a',protocol:'chat',baseUrl:vendor,secretRef:privateMarker,
@@ -122,9 +189,12 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect((await submit('colleague')).statusCode).toBe(404);
       expect((await change('author','viewer')).statusCode).toBe(200);
       expect((await details('colleague')).json()).toMatchObject({access:'viewer',events:[]});
+      expect(await mayRun(scope,'employee:colleague')).toBe(false);
       expect((await submit('colleague')).statusCode).toBe(403);
       expect((await team.inject({method:'POST',url:url(id)+'/stop',headers:headers('colleague')})).statusCode).toBe(403);
       expect((await change('author','editor')).statusCode).toBe(200);
+      expect(await mayRun(scope,'employee:colleague')).toBe(true);
+      expect(await mayRun({...scope,workspaceId:'other'},'employee:boss')).toBe(false);
       expect((await change('colleague','viewer')).statusCode).toBe(403);
       expect((await submit('colleague')).statusCode).toBe(202);
       await vi.waitFor(async()=>expect((await details('author')).json().active).toBe(false));
@@ -135,7 +205,10 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect((await team.inject({url:'/studio-api/expenses',headers:headers('boss')})).statusCode).toBe(200);
       expect((await change('author',null)).statusCode).toBe(200);
       expect((await details('colleague')).statusCode).toBe(404);
+      expect(await mayRun(scope,'employee:colleague')).toBe(false);
       invites.delete('employee:author');
+      expect(await mayRun(scope,'employee:author')).toBe(false);
+      expect(await mayRun(scope,'employee:boss')).toBe(true);
       expect((await team.inject({url:'/studio-api/session',headers:headers('author')})).statusCode).toBe(401);
       expect((await details('author')).statusCode).toBe(401);
       expect((await details('boss')).statusCode).toBe(200);
@@ -295,6 +368,11 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const native=await app.inject({url:path+'/b3d'});
     expect(native.statusCode).toBe(200);
     expect(native.rawPayload).toEqual(artifact.b3d);
+    const web=webOnly(workspaceId);
+    try{
+      expect((await web.inject({url:path})).json()).toEqual(result.json());
+      expect((await web.inject({url:path+'/b3d'})).rawPayload).toEqual(native.rawPayload);
+    }finally{await web.close();}
     expect(native.headers['content-disposition']).toContain('.b3d');
     const other=url(randomUUID());
     expect((await app.inject({url:other+'/revisions/'+revisionId})).statusCode).toBe(404);

@@ -1,4 +1,23 @@
 import type { Pool } from 'pg';
+import type { SessionKey } from '../agent/journal.js';
+
+export type TeamRoster={
+  invites:ReadonlyMap<string,string>;
+  systemAdministratorOwners?:ReadonlySet<string>;
+};
+type CheckJob=(scope:SessionKey,userId:string)=>Promise<boolean>;
+
+// Приглашение и права могут измениться между отправкой сообщения и его очередью на выполнение.
+export function teamMayRun(pool:Pool,workspaceId:string,team:TeamRoster,extra?:CheckJob):CheckJob{
+  const security=new StudioAccess(pool);
+  return async(scope,userId)=>{
+    if(scope.workspaceId!==workspaceId || !team.invites.has(userId))return false;
+    const admin=team.systemAdministratorOwners?.has(userId)===true;
+    const role=await security.permission({workspaceId,userId,admin},scope.itemId);
+    if(!role || role==='viewer')return false;
+    return extra?extra(scope,userId):true;
+  };
+}
 
 export type Actor={workspaceId:string;userId:string;admin:boolean};
 export type Access='owner'|'editor'|'viewer'|'admin';
