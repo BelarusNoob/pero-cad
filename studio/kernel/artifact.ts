@@ -1,0 +1,125 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { importB3dWithNativeMeshes } from '../../packages/web-model/src/b3d-import.js';
+import { makeGlb } from '../../packages/web-model/src/glb.js';
+import { importedMotionId } from '../../packages/web-model/src/imported-motion.js';
+import { badNative, nativeValue, readNativeArtifact } from '../../packages/web-model/src/native-artifact.js';
+import type { Scene } from '../../packages/web-model/src/spec.js';
+import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.js';
+import { readbackB3d } from './readback.js';
+import { parseKernelResult, type KernelScene } from './runtime/result.js';
+
+const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
+const near = (a: number[], b: number[], tolerance: number) =>
+  a.length === b.length && a.every((value, i) => Math.abs(value - b[i]) <= tolerance);
+
+function checkImport(bytes: Buffer, source: KernelScene, scene: Scene, readback: ReturnType<typeof readbackB3d>) {
+  const native = readNativeArtifact(bytes);
+  const parts = [...scene.panels, ...(scene.solids ?? [])];
+  const bySource = new Map(parts.map(p => [p.sourcePartId, p]));
+  const groups = new Map(scene.groups?.map(g => [g.id, g]));
+  const materials = new Map(scene.materials.map(m => [m.id, m]));
+  if (parts.length !== native.size || bySource.size !== parts.length || scene.previewParts?.length)
+    badNative('При импорте изменился состав деталей.');
+  if (scene.importWarnings?.length) badNative('При импорте пропущены обработки или кромки.');
+  for (const original of [...source.panels, ...(source.solids ?? [])]) {
+    const part = bySource.get(original.id), record = native.get(original.id);
+    if (!part || !record || part.id !== 'b3d-' + nativeValue(record.node, 'ID'))
+      badNative(`Не подтверждён идентификатор детали «${original.id}» после импорта.`);
+    if (original.name !== part.name || original.name !== nativeValue(record.node, 'Name'))
+      badNative(`Изменилось название детали «${original.id}» после импорта.`);
+    if (('geometry' in original) !== ('geometry' in part) ||
+        !near(original.min, part.min, 0.002) || !near(original.max, part.max, 0.002))
+      badNative(`Изменились тип или габариты детали «${original.id}» после импорта.`);
+    const owner = part.groupId ? groups.get(part.groupId) : undefined;
+    const module = owner?.parentId ? groups.get(owner.parentId) : owner;
+    if (module?.properties?.PERO_MODULE_ID !== original.moduleId ||
+        owner?.properties?.PERO_ORIGIN_GROUP_ID !== original.groupId)
+      badNative(`Изменилась привязка детали «${original.id}» к модулю или группе.`);
+    if (materials.get(part.materialId)?.sourceMaterialId !== original.materialId)
+      badNative(`Изменилась привязка материала детали «${original.id}».`);
+  }
+
+  // Веб-просмотр может разбить одно движение на несколько дорожек. Каждая
+  // деталь из нативной группы должна встретиться ровно один раз с тем же ходом.
+  if ((scene.motions?.length ?? 0) !== readback.slides.length || scene.estimatedMotionIds?.length)
+    badNative('Не подтверждены все движения импортированной модели.');
+  for (const { id, delta, movingIds } of readback.slides) {
+    const group = scene.groups?.find(g => g.properties?.PERO_ORIGIN_GROUP_ID === id);
+    const motion = group && scene.motions?.find(m => m.id === importedMotionId(group.id));
+    const remaining = new Set(movingIds.map(key => bySource.get(key)!.id));
+    if (!motion || motion.kind !== 'drawer' || motion.base !== 0 ||
+        group?.name !== source.groups?.find(g => g.id === id)?.name)
+      badNative(`Не подтверждено движение группы «${id}» после импорта.`);
+    for (const track of motion.tracks) {
+      if (track.type !== 'slide' || !near(track.offset, delta, 1e-6))
+        badNative(`Изменился ход группы «${id}» после импорта.`);
+      for (const key of track.partIds)
+        if (!remaining.delete(key)) badNative(`Лишняя деталь в движении группы «${id}».`);
+    }
+    if (remaining.size) badNative(`Не все детали группы «${id}» движутся в 3D.`);
+  }
+}
+
+async function writeB3d(source: KernelScene, exporterPath: string, signal?: AbortSignal) {
+  const dir = await mkdtemp(join(tmpdir(), 'pero-kernel-'));
+  const file = join(dir, 'model.b3d');
+  try {
+    signal?.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(exporterPath, [file], {
+        cwd: dir, windowsHide: true, signal, timeout: 45_000, killSignal: 'SIGKILL',
+        stdio: ['pipe', 'ignore', 'ignore'],
+      });
+      // Дожидаемся закрытия файла и при отмене, до удаления рабочего каталога.
+      let failed = false;
+      child.once('error', () => { failed = true; });
+      child.stdin.once('error', () => { failed = true; });
+      child.once('close', code => {
+        if (signal?.aborted) reject(signal.reason);
+        else if (failed || code !== 0) reject(new Error('Не удалось записать B3D по заданной геометрии.'));
+        else resolve();
+      });
+      child.stdin.end(JSON.stringify(source));
+    });
+    const output = await stat(file);
+    if (!output.isFile() || output.size <= 4 || output.size > 32 * 1024 * 1024)
+      throw new Error('Недопустимый размер файла B3D.');
+    return await readFile(file, { signal });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Сверка файла и его предпросмотра. Путь берётся из конфигурации хоста, вне программы построения. */
+export async function makeArtifact(scene: KernelScene, exporterPath: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (!isAbsolute(exporterPath)) throw new Error('Не задан абсолютный путь к экспортёру B3D.');
+  const source = parseKernelResult(Buffer.from(JSON.stringify({ ok: true, scene }))).scene;
+  const b3d = await writeB3d(source, exporterPath, signal);
+  signal?.throwIfAborted();
+  // Сверка использует проверенные поля геометрии, материалов и групп. У задания нет
+  // веб-ролей и единиц сметы. Полную Scene для 3D получаем только из записанных байтов.
+  const readback = readbackB3d(b3d, source as KernelScene & Scene);
+  const { scene: imported, nativeMeshes } = importB3dWithNativeMeshes(b3d, source.name);
+  checkImport(b3d, source, imported, readback);
+  const issues = new Set(readback.limitations);
+  for (const part of readback.parts) {
+    if (part.edges.some(edge => edge.width === null))
+      issues.add(`Для детали «${part.id}» ширина кромки в 3D принята равной толщине панели.`);
+  }
+  for (const material of imported.materials) {
+    if (!material.appearanceEstimate) continue;
+    const what = material.kind === 'edge' ? 'кромки' : 'материала';
+    issues.add(`В 3D цвет ${what} «${material.name}» показан приблизительно.`);
+  }
+  const glb = makeGlb(imported, undefined, nativeMeshes);
+  verifyGlbParts(glb, imported);
+  return {
+    b3d, glb, scene: imported, readback, issues: [...issues],
+    hashes: { b3d: sha256(b3d), glb: sha256(glb), scene: sha256(JSON.stringify(imported)) },
+  };
+}
