@@ -4,6 +4,7 @@ import { arr, map, obj, oneOf, opt, str, unsafe } from '@earendil-works/pi-schem
 import type { Program } from '../kernel/runtime/program.js';
 import type { createProvider } from '../provider/agent.js';
 import { handbook } from './handbook.js';
+import { askTool } from './dialog.js';
 import { renderView } from './render.js';
 import type { Workspace } from './workspace.js';
 
@@ -20,6 +21,7 @@ type Options = {
   history?: Message[];
   onProgress?: (event:Progress)=>void|Promise<void>;
   render?: typeof renderView;
+  questions?: Parameters<typeof askTool>;
 };
 
 const instructions = `Ты проектируешь мебель PERO. Общайся с человеком простым языком на языке его сообщения.
@@ -84,10 +86,13 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean) {
 }
 
 /** Сессия на рабочую редакцию. Публикацией и выбором получившейся версии управляет вызывающая сторона. */
-export function createDesigner({provider, workspace, history, onProgress, render=renderView}:Options) {
-  const tools=toolsFor(workspace,render,provider.model.input.includes('image'));
+export function createDesigner({provider, workspace, history, onProgress, questions, render=renderView}:Options) {
+  const tools=[...toolsFor(workspace,render,provider.model.input.includes('image')),
+    ...(questions?[askTool(...questions)]:[])];
   const agent=new Agent({
-    initialState:{systemPrompt:instructions,model:provider.model,tools,messages:history?.filter(m=>m.role!=='system')},
+    initialState:{systemPrompt:instructions+(questions?
+      '\nКогда нужны ответы человека, вызови ask_user отдельным шагом и дождись продолжения.':''),
+      model:provider.model,tools,messages:history?.filter(m=>m.role!=='system')},
     streamFn:provider.streamFn,toolExecution:'sequential',identity:{attribution:null},
   });
   // В канал интерфейса не попадают аргументы инструментов, неготовые объекты Pi и внутренние сообщения.
