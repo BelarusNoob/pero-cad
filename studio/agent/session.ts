@@ -1,0 +1,301 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { Message, UserMessage } from '@earendil-works/pi-ai';
+import type { SessionArchive } from './archive.js';
+import { userMessage, type Input, type Questions } from './dialog.js';
+import { JournalConflict, type Entry, type SessionJournal, type SessionKey } from './journal.js';
+import { createDesigner, type Progress } from './loop.js';
+import type { Snapshot, Workspace } from './workspace.js';
+import type { createProvider } from '../provider/agent.js';
+
+type Command = {id:string; input:Input; mode:'now'|'queue'; userId:string; profile:string};
+type Posted = Omit<Command,'input'> & {kind:'input'; digest:string; ref:string; join:string|null;
+  input:Omit<Input,'images'> & {images?:{index:number;mimeType:string}[]}};
+type Run = {kind:'start';jobId:string;id:string};
+type End = {kind:'end';jobId:string;status:'cancelled'|'unknown'|'completed'|'questions'|'failed';
+  answer?:string; revisionId?:string; ref?:string; questions?:Questions};
+type Checkpoint = {kind:'checkpoint';jobId:string;ref:string;revisionId:string};
+type Event = Posted | Run | End | Checkpoint | {kind:'stop';jobId:string} | {kind:'progress';jobId:string;activity:Progress};
+type Job = SessionKey & {jobId:string;userId:string;profile:string;operation:'create'|'edit'};
+type Services = {
+  journal: Pick<SessionJournal,'append'|'read'>;
+  archive: Pick<SessionArchive,'save'|'load'>;
+  provider:(job:Job)=>ReturnType<typeof createProvider>;
+  workspace:(previous?:Snapshot)=>Workspace;
+};
+const controllers=new Map<string,()=>void>();
+
+function state(entries:Entry[]) {
+  let active:Run|undefined;
+  let latest:End|undefined;
+  let draft:Checkpoint|undefined;
+  let stop=false;
+  const inputs=new Map<string,Posted>();
+  const queue=new Map<string,Posted>();
+  const unapplied:Posted[]=[];
+  for (const row of entries) {
+    const event=row.event as Event;
+    switch(event.kind) {
+      case 'input':
+        inputs.set(event.id,event);
+        if(!event.join) queue.set(event.id,event);
+        break;
+      case 'start': active=event; stop=false; queue.delete(event.id); break;
+      case 'stop': if(event.jobId===active?.jobId) stop=true; break;
+      case 'checkpoint': draft=event; break;
+      case 'end':
+        if(event.ref){
+          latest=event;
+          if(event.revisionId===draft?.revisionId)draft=undefined;
+          unapplied.length=0;
+        }else if(active?.jobId===event.jobId && event.status!=='cancelled'){
+          // Предъявляем эти требования лишь со следующим заданием. Новый платный ход не создаём.
+          unapplied.push(...Array.from(inputs.values()).filter(m=>m.id===active?.id || m.join===event.jobId));
+        }
+        if(event.jobId===active?.jobId)active=undefined;
+        break;
+    }
+  }
+  return {seq:entries.at(-1)?.seq??0,inputs,queue,active,latest,stop,unapplied,draft};
+}
+
+type State=ReturnType<typeof state>;
+type Write={key:string; event:Event};
+
+// Работник выбирает профиль по разрешённому идентификатору, хранилище артефактов закрыто от браузера.
+export class DesignSession {
+  private readonly scope:SessionKey;
+  constructor(scope:SessionKey,private readonly services:Services){this.scope=structuredClone(scope);}
+
+  private async current() {return state(await this.services.journal.read(this.scope));}
+
+  private async append(s:State,write:Write) {
+    return this.services.journal.append(this.scope,s.seq,write.key,write.event);
+  }
+
+  private async update(decide:(s:State)=>Write|undefined) {
+    for(;;) {
+      const current=await this.current();
+      const write=decide(current);
+      if(!write)return;
+      try { await this.append(current,write);return write.event; }
+      catch(error) {if(!(error instanceof JournalConflict))throw error;}
+    }
+  }
+
+  async send(command:Command) {
+    const {id,input,mode,userId,profile}=structuredClone(command);
+    if(!id.trim() || id.length>200 || !userId.trim() || !profile.trim() || !['now','queue'].includes(mode))
+      throw new Error('Проверьте реквизиты сообщения.');
+    const msg=userMessage(input,Date.now());
+    const digest=createHash('sha256').update(JSON.stringify([userId,profile,mode,msg.content])).digest('hex');
+    const {images,...rest}=input;
+    const visible={...rest,images:images?.map(({mimeType},index)=>({index,mimeType}))};
+    // Время доставки содержится в журнале. Повтор создаёт тот же адрес вложения.
+    const ref=await this.services.archive.save(this.scope,{history:[{...msg,timestamp:0}]});
+    await this.update(s=>{
+      const previous=s.inputs.get(id);
+      if(previous){
+        if(previous.digest!==digest)throw new Error('Номер сообщения уже использован для другого запроса.');
+        return;
+      }
+      const first=s.active && s.inputs.get(s.active.id);
+      const join=mode==='now' && !s.stop && first?.profile===profile && first.userId===userId
+        ? s.active?.jobId??null : null;
+      return {key:'input/'+id,event:{kind:'input',id,profile,mode,userId,join,ref,digest,input:visible}};
+    });
+  }
+
+  async events(after=0) {
+    const rows=await this.services.journal.read(this.scope,after);
+    return rows.map(({seq,at,event})=>{
+      const {ref,digest,...visible}=event;
+      return {seq,at,...visible};
+    });
+  }
+
+  async image(id:string,index:number) {
+    const post=(await this.current()).inputs.get(id);
+    if(post && Number.isSafeInteger(index) && index>=0){
+      const {content}=await this.readInput(post);
+      if(Array.isArray(content)){
+        const image=content.filter(c=>c.type==='image')[index];
+        if(image)return image;
+      }
+    }
+    throw new Error('Вложение недоступно.');
+  }
+
+  async draft() {
+    const {draft}=await this.current();
+    if(draft)return (await this.services.archive.load(this.scope,draft.ref)).snapshot;
+  }
+
+  async restore() {
+    const {latest}=await this.current();
+    return latest?.ref ? this.services.archive.load(this.scope,latest.ref) : {history:[],snapshot:undefined};
+  }
+
+  async stop() {
+    const target=(await this.current()).active?.jobId;
+    if(!target)return;
+    await this.update(s=>s.active?.jobId===target && !s.stop ?
+      {key:'stop/'+target,event:{kind:'stop',jobId:target}}:undefined);
+    controllers.get(target)?.();
+  }
+
+  // Только для диспетчера после подтверждения потери процесса. Переподключение открывает events().
+  async interruptLostWorker(jobId:string) {
+    await this.update(s=>s.active?.jobId===jobId ?
+      {key:'end/'+jobId,event:{kind:'end',jobId,status:'unknown'}}:undefined);
+    controllers.get(jobId)?.();
+  }
+
+  async work() {
+    for(;;) {
+      const claimed=await this.update(s=>{
+        if(s.active)return;
+        const next=s.queue.values().next().value;
+        if(!next)return;
+        const jobId=randomUUID();
+        return {key:'start/'+jobId,event:{kind:'start',jobId,id:next.id}};
+      });
+      if(claimed?.kind!=='start')return;
+      try {await this.run(claimed);}
+      catch {
+        await this.update(s=>s.active?.jobId===claimed.jobId ?
+          {key:'end/'+claimed.jobId,event:{kind:'end',jobId:claimed.jobId,status:s.stop?'cancelled':'failed'}}:undefined);
+        return;
+      } finally {controllers.delete(claimed.jobId);}
+    }
+  }
+
+  private async readInput(input:Posted) {
+    const msg=(await this.services.archive.load(this.scope,input.ref)).history[0];
+    if(msg?.role!=='user')throw new Error('Сообщение недоступно.');
+    return msg;
+  }
+
+  private async run({jobId,id}:Run) {
+    const start=await this.current();
+    if(start.active?.jobId!==jobId)return;
+    const first=start.inputs.get(id)!;
+    const prior=await this.restore();
+    const workspace=this.services.workspace(prior.snapshot);
+    const provider=this.services.provider({...this.scope,userId:first.userId,profile:first.profile,jobId,
+      operation:prior.snapshot?'edit':'create'});
+    let waiting:Questions|undefined;
+    let imageCount=0;
+    function remember(m:Message) {
+      if(m.role==='user' && Array.isArray(m.content)){
+        const n=m.content.filter(c=>c.type==='image').length;
+        if(n)imageCount=n;
+      }
+    }
+    prior.history.forEach(remember);
+    const incoming=await Promise.all([...start.unapplied,first].map(m=>this.readInput(m)));
+    incoming.forEach(remember);
+    const taken=new Set<string>();
+    const pending=(s:State)=>Array.from(s.inputs.values()).filter(m=>m.join===jobId && !taken.has(m.id));
+    const valid=(s:State)=>s.active?.jobId===jobId && !s.stop;
+    let cursor=start.seq;
+    const agent=createDesigner({provider,workspace,history:prior.history,
+      questions:[async questions=>{waiting=questions;},()=>({imageCount,hasModel:!!workspace.current})],
+      onProgress:async activity=>{
+        if(activity.type==='turn')waiting=undefined;
+        if(activity.type==='tool_end' && activity.tool==='build_model' && activity.ok){
+          const snapshot=workspace.current;
+          if(!snapshot)throw new Error('Нет проверенной сборки.');
+          const ref=await this.services.archive.save(this.scope,{history:[],snapshot});
+          await this.update(s=>valid(s)?{key:'snapshot/'+snapshot.id,
+            event:{kind:'checkpoint',jobId,ref,revisionId:snapshot.id}}:undefined);
+        }
+        // В обычном потоке токенов новый номер известен. Читаем историю только при конфликте.
+        const key=randomUUID();
+        for(;;) {
+          try {
+            cursor=(await this.services.journal.append(this.scope,cursor,key,{kind:'progress',jobId,activity})).seq;
+            break;
+          } catch(error) {
+            if(!(error instanceof JournalConflict))throw error;
+            const s=await this.current();
+            if(!valid(s))return;
+            cursor=s.seq;
+          }
+        }
+      },
+    });
+    controllers.set(jobId,()=>agent.abort());
+    agent.beforeToolCall=async({assistantMessage})=>{
+      const s=await this.current();
+      if(!valid(s)) {agent.abort();return {block:true,reason:'Выполнение остановлено.'};}
+      if(pending(s).length)return {block:true,reason:'Поступило уточнение. Пересмотри действие по новому сообщению.'};
+      const calls=assistantMessage.content.filter(c=>c.type==='toolCall');
+      if(calls.length>1 && calls.some(c=>c.name==='ask_user'))
+        return {block:true,reason:'Вызови ask_user отдельным шагом, чтобы дождаться ответа.'};
+      return;
+    };
+    const collect=async(s:State)=>{
+      const messages:UserMessage[]=[];
+      for(const post of pending(s)){
+        const user=await this.readInput(post);
+        remember(user);
+        taken.add(post.id);
+        messages.push(user);
+      }
+      return messages;
+    };
+    agent.subscribe(async event=>{
+      if(event.type!=='turn_end')return;
+      const s=await this.current();
+      if(!valid(s)){agent.abort();return;}
+      for(const message of await collect(s))agent.steer(message);
+    });
+
+    // API и расчёт могут жить в разных процессах. Долгий запрос должен прерываться
+    // и в отсутствие событий инструмента или токенов от поставщика.
+    let polling=false;
+    const timer=setInterval(async ()=>{
+      if(polling)return;
+      polling=true;
+      try{
+        const updates=await this.services.journal.read(this.scope,cursor);
+        if(updates.some(r=>r.event.jobId===jobId && ['stop','end'].includes(String(r.event.kind))))agent.abort();
+      }catch{agent.abort();}
+      finally{polling=false;}
+    },350);
+    try {
+      let prompts=incoming;
+      for(;;) {
+        const current=await this.current();
+        if(current.active?.jobId!==jobId)return;
+        if(current.stop) {
+          await this.update(s=>s.active?.jobId===jobId?
+            {key:'end/'+jobId,event:{kind:'end',jobId,status:'cancelled'}}:undefined);
+          return;
+        }
+        // Охватываем уточнения, пришедшие между завершением Pi и фиксацией редакции.
+        prompts.push(...await collect(current));
+        if(prompts.length) {
+          await agent.prompt(prompts);
+          prompts=[];
+          continue;
+        }
+        const history=agent.state.messages.filter(m=>m.role!=='system');
+        const last=history.at(-1);
+        const success=waiting ? last?.role==='toolResult' && !last.isError :
+          last?.role==='assistant' && last.stopReason==='stop';
+        const done:End={kind:'end',jobId,status:'failed'};
+        if(success){
+          const snapshot=workspace.current;
+          done.ref=await this.services.archive.save(this.scope,{snapshot,history});
+          done.status=waiting?'questions':'completed';
+          done.questions=waiting;
+          if(last?.role==='assistant')done.answer=last.content.filter(c=>c.type==='text').map(c=>c.text).join('');
+          done.revisionId=snapshot?.id;
+        }
+        try {await this.append(current,{key:'end/'+jobId,event:done});return;}
+        catch(error){if(!(error instanceof JournalConflict))throw error;}
+      }
+    } finally {clearInterval(timer);}
+  }
+}
