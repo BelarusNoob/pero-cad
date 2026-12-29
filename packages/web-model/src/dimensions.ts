@@ -19,9 +19,10 @@ const excludingFittings = String.raw`(?:без\s+уч[её]та|не\s+(?:счи
 const withFittings = String.raw`с\s+${fittings}`;
 const depthQualifier = String.raw`(?:${excludingFittings}|${includingFittings}|${withFittings}|${closedFronts})`;
 const cabinetDepth = /(?<!\p{L})(?:глубин|габарит|размер)\p{L}*\s+(?:(?:самого|закрытого)\s+)?(?:корпуса|каркаса)(?!\p{L})/iu;
+// Сдвигаем запятую в десятичной записи до преобразования в число.
+// Иначе 1,001 м при умножении на 1000 не совпадает с замером 1001 мм.
 const mm = (raw: string, unit?: string) =>
-  Number(raw.replace(',', '.')) *
-  (unit === 'см' ? 10 : unit === 'м' ? 1000 : 1);
+  Number(raw.replace(',', '.') + (unit === 'см' ? 'e1' : unit === 'м' ? 'e3' : ''));
 /** Read positively specified dimensions from the current request. Values on a photograph remain estimates. */
 export function explicitEnvelope(text: string): Envelope {
   const source = text.toLowerCase(),

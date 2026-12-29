@@ -18,14 +18,14 @@ import { applyDeskMeasurements, checkedDepths, compactDepths, explicitOverallDep
 import { changeMaterials, checkResizeMotions, exactTint, finishInstructions } from './approval3d-ai-edit.js';
 import { reconcileApprovalLayout } from './approval3d-ai-layout.js';
 import { checkImportLimits, checkSceneLimits, maxSpecBytes } from './approval3d-ai-limits.js';
-import { exactDimensions, exactTopTint, reviseRecipe, resizeCabinets, resizeInput } from './approval3d-ai-revision.js';
+import { dimensionCommand, exactTopTint, reviseRecipe, resizeCabinets, resizeInput } from './approval3d-ai-revision.js';
 import { assembleCarcass, recipeThickness } from './approval3d-carcass.js';
 import { hasSectionAxes, requireSectionWidth, sectionReport } from './approval3d-section.js';
 import { assertLegCount, deskSupportInstruction, type DeskSupport, type DeskSupportReport } from './approval3d-support-input.js';
 import { applyDeskSupport, checkDeskSupport, otherNotes, supportAnswer } from './approval3d-support-model.js';
 import { readRecipeSpec, recordRecipeMeasurements, type MeasuredSpec as WebApprovalSpec, type Recipe } from './approval3d-ai-recipe.js';
 import {
-  checkControlRevision, checkMeasurementText, checkRecipe, checkRevision, checkTintPalette, drawerTint, finishScope,
+  checkControlRevision, checkMeasurementText, checkPreservedResize, checkRecipe, checkRevision, checkTintPalette, drawerTint, finishScope,
   hasControlDimensions, resizeReference,
 } from './approval3d-ai-preserve.js';
 import { structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
@@ -659,25 +659,32 @@ async function runApproval({
     checkResizeMotions(current.scene, next.scene, instruction);
     return withRecipe(next, mirrored.recipe);
   }
-  if (current && (recipe || requested !== undefined) && !hasNewImages) {
-    const text = exactDimensions(instruction, current.scene);
+  const canResize = !!recipe || requested !== undefined;
+  const edit = current && !hasNewImages ? dimensionCommand(instruction, current.scene, !canResize) : undefined;
+  if (edit && !canResize)
+    throw new WebError(422, 'Без сохранённого рецепта нельзя гарантировать сохранение конструкции. Загрузите рецепт изделия.');
+  if (current && canResize && !hasNewImages) {
+    const text = edit?.sizes;
     if (text) {
       const actual = overallSize(current.scene);
-      const only = /только/iu.test(instruction);
+      const only = edit.keepRest || /только/iu.test(instruction);
       if (only && changeAxes)
-        throw new WebError(422, 'В тексте указан только один габарит. Уточните, нужно ли менять оси секций.');
+        throw new WebError(422, 'В сообщении вы просите изменить только габариты. Уточните, нужно ли менять оси секций.');
       if (only && supportChange)
-        throw new WebError(422, 'В тексте указан только один габарит. Уточните, нужно ли менять опору.');
+        throw new WebError(422, 'В сообщении вы просите изменить только габариты. Уточните, нужно ли менять опору.');
       if (only && changeThickness)
-        throw new WebError(422, 'В тексте указан только один габарит. Уточните, нужно ли менять толщину корпуса.');
+        throw new WebError(422, 'В сообщении вы просите изменить только габариты. Уточните, нужно ли менять толщину корпуса.');
       if (axes.some((axis, i) => requirements?.[axis] !== undefined && (text[axis] !== undefined
         ? requirements[axis] !== text[axis] : only && Math.abs(requirements[axis] - actual[i]) > 0.001)))
         throw new WebError(422, 'Замеры в тексте и параметрах расходятся.');
     }
     if (text || (!instruction && requirements && (requirements.deskSupport || requested !== undefined || axes.some(key => requirements[key] !== undefined)))) {
       const fields = { ...requirements, ...text };
-      if (!recipe && requested !== undefined) return resizeFull(current, fields, requested);
-      return resizeFromRecipe(current, recipe, fields, !!requirements || Object.keys(text ?? {}).length > 1);
+      const next = !recipe && requested !== undefined
+        ? resizeFull(current, fields, requested)
+        : resizeFromRecipe(current, recipe, fields, !!requirements || Object.keys(text ?? {}).length > 1);
+      if (edit?.keepRest) checkPreservedResize(current.scene, next.scene, edit.sizes);
+      return next;
     }
     if (changeAxes)
       throw new WebError(422, 'Укажите вместе с осями только габариты и толщину корпуса. Другие правки задайте отдельно.');

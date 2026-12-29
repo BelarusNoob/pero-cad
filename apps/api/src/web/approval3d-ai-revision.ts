@@ -6,6 +6,7 @@ import { inspect, overallSize, type ApprovalScene } from '../../../../scripts/ap
 import { mergeSectionAxes, type SectionAxis } from '../../../../scripts/approval3d/section-axes.mjs';
 import { compactSpec } from './approval3d-ai-compact.js';
 import { readRecipeSpec, type MeasuredSpec, type Recipe } from './approval3d-ai-recipe.js';
+import { normalizeSectionWidth } from './approval3d-section.js';
 import { WebError } from './types.js';
 
 type Measurements = { sizes: Envelope; overallDepth?: number; frontDepth?: number; hasMeasurement: boolean };
@@ -158,9 +159,22 @@ const measure = /^(?:(измени|сделай|задай|увеличь|уме
 const move = /^(?:(?:перенеси|перемести|поставь) )?тумбу (налево|направо|слева|справа)$/u;
 const paint = /^(?:(?:смени|измени|поменяй) цвет (?:только )?столешницы на|перекрась (?:только )?столешницу в) (#[\da-f]{6})$/u;
 
-export function exactDimensions(instruction: string, scene: ApprovalScene) {
-  const command = instruction.trim().replace(/\s+/gu, ' ').replace(/[.!]$/u, '').toLowerCase();
-  const phrases = command.split(/[,;](?!\d)\s*| и /u);
+// Убираем лишь законченную оговорку. Вся оставшаяся часть должна состоять из замеров.
+const preserve = new RegExp('(?: ?[,;.!—–-] ?| )(?:и )?(?:' + [
+  'сохрани остальные размеры(?: и конструкцию)?',
+  'остальные размеры(?: и конструкцию)? не меняй',
+  'ничего больше не меняй',
+  '(?:все )?остальное (?:без изменений|оставь как есть|не меняй)',
+  'оставь (?:все )?остальное(?: как есть)?',
+  '(?:не трогай|сохрани) (?:все )?остальное',
+].join('|') + ')$', 'u');
+
+export function dimensionCommand(instruction: string, scene: ApprovalScene, requirePreservation = false) {
+  const command = instruction.trim().replace(/\s+/gu, ' ').replace(/ ?[.!]$/u, '').toLowerCase().replaceAll('ё', 'е');
+  const measurements = command.replace(preserve, '');
+  const keepRest = measurements !== command;
+  if (requirePreservation && !keepRest) return;
+  const phrases = normalizeSectionWidth(measurements, scene).split(/ ?[,;](?!\d) ?| и /u);
   if (phrases.length > 3 || phrases.some(phrase => !measure.test(phrase))) return;
   const result: Envelope = {};
   const actual = overallSize(scene);
@@ -174,7 +188,11 @@ export function exactDimensions(instruction: string, scene: ApprovalScene) {
       throw new WebError(422, 'Уточните один итоговый размер и направление изменения каждого габарита.');
     result[key] = goal;
   }
-  return result;
+  return { sizes: result, keepRest };
+}
+
+export function exactDimensions(instruction: string, scene: ApprovalScene) {
+  return dimensionCommand(instruction, scene)?.sizes;
 }
 
 export function exactTopTint(value: unknown, current: Current, instruction: string) {

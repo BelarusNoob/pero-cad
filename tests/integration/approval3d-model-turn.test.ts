@@ -298,6 +298,76 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
     expect(legacy).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('меняет только габарит выбранной редакции без ИИ и сохраняет её отделку, quick=%s', async quick => {
+    const row = { kind: 'drawers', row: 1, xMm: [440] };
+    const requirements = { width: 1160, height: 820, depth: 490, drawerRows: [2, 3], sectionAxes: [row] };
+    const first = await project({ importRecipe: { ...chest, sectionAxes: [row] }, requirements });
+    const painted = await project({ ...base(first), instruction: 'Перекрась правый верхний фасад в #446167' });
+    expect(painted.revision.changes.finish).toBe(1);
+    const choice = { profileId: deepSeek, reasoningEffort: 'high', quick };
+    const instruction = 'Измени только высоту до 980 мм, сохрани остальные размеры и конструкцию.';
+    const edit = { ...base(painted), ...choice, instruction, requirements };
+    const key = randomUUID();
+    const resized = await project(edit, { key });
+    expect(resized.revision).toMatchObject({
+      note: instruction, inference: { execution: 'local', profileId: deepSeek }, reasoningEffort: 'high',
+      requirements: { ...requirements, height: 980 }, actual: { height: 980, width: 1160, depth: 490, drawers: 5 },
+      changes: { finish: 0, added: 0, removed: 0 },
+    });
+    expect(resized.revision.inference).not.toHaveProperty('actual');
+    expect(resized.revision.sectionAxes).toEqual(painted.revision.sectionAxes);
+    expect(resized.revision.scene.materials).toEqual(painted.revision.scene.materials);
+    expect(await project(edit, { key })).toEqual(resized);
+    const wider = await project({ ...base(resized), ...choice, reasoningEffort: 'max',
+      instruction: 'Ширина 1200 мм, глубина с ручками 510 мм. Остальное без изменений.' });
+    expect(wider.revision.requirements).toEqual({ ...requirements, width: 1200, height: 980, depth: 510 });
+    expect(wider.revision.actual).toMatchObject({ width: 1200, height: 980, depth: 510 });
+    const branch = await project({ ...base(first), ...choice, reasoningEffort: 'low',
+      instruction: 'Измени высоту до 930 мм, ничего больше не меняй.' });
+    expect(branch.revision.scene.materials).toEqual(first.revision.scene.materials);
+    expect(branch.revision.actual).toMatchObject({ width: 1160, height: 930, depth: 490 });
+    const path = 'projects/' + first.id;
+    for (const prior of [first, painted, resized, wider])
+      expect((await project(path + '?revisionId=' + prior.currentId)).revision).toEqual(prior.revision);
+    for (const patch of [{ height: 960 }, { width: 1190 }, { sectionAxes: [{ ...row, xMm: [400] }] }, { drawers: 4 }])
+      expect((await request('turn', { ...edit, requirements: patch })).status).toBe(422);
+    expect(await project(path)).toEqual(branch);
+    expect(remote).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('не передаёт ИИ изменение габарита с запретом менять конструкцию без рецепта, даже при новой разбивке в форме', async () => {
+    const first = await project({ importSpec: {
+      name: 'Тумба', size: [600, 750, 450], cabinets: [{ id: 'unit', sections: [{ rows: [{ kind: 'drawer', count: 2 }] }] }],
+    } });
+    const instruction = 'Высота 980 мм, остальное без изменений.';
+    const failed = await request('turn', { ...base(first), profileId: deepSeek, instruction, requirements: { drawers: 4 } });
+    expect(failed.status).toBe(422);
+    expect((await failed.json()).error).toMatch(/рецепт/iu);
+    expect(await project('projects/' + first.id)).toEqual(first);
+    expect(remote).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('пересчитывает подтверждённую ширину комода и сверяет эквивалентные метры с формой без округления', async () => {
+    const first = await project({ importRecipe: chest, requirements: { width: 1160 } });
+    const edit = { ...base(first), profileId: deepSeek };
+    for (const instruction of ['Измени только ширину комода до 1200 мм, сохрани остальные размеры и конструкцию.',
+      'Подтверждаю ширину 1200 мм, остальное без изменений']) {
+      const next = await project({ ...edit, instruction, requirements: first.revision.requirements });
+      expect(next.revision).toMatchObject({ note: instruction, actual: { width: 1200 }, requirements: { width: 1200 } });
+    }
+    const instruction = 'Высота 1,001 м, остальное без изменений.';
+    const requirements = { height: 1001 };
+    const measured = await project({ ...edit, instruction, requirements });
+    expect(measured.revision).toMatchObject({ note: instruction, actual: requirements, requirements });
+    const conflict = await request('turn', { ...edit, instruction: 'Высота 1,001001 м, остальное без изменений.', requirements });
+    expect(conflict.status).toBe(422);
+    expect(await project('projects/' + first.id)).toEqual(measured);
+    expect(remote).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
   it('наследует уровень только с прежним профилем при локальной правке и скрывает от гостя', async () => {
     const question = 'Подтвердите оттенок древесины.';
     const first = await project({

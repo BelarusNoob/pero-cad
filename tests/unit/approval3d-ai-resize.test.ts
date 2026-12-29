@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { checkApproval, generateApproval, importApprovalRecipe, resizeApprovalRecipe } from '../../apps/api/src/web/approval3d-ai.js';
+import { exactDimensions } from '../../apps/api/src/web/approval3d-ai-revision.js';
 import { recipeSpec } from '../../scripts/approval3d/recipe.mjs';
 import { overallSize } from '../../scripts/approval3d/geometry.mjs';
 
@@ -14,6 +15,61 @@ const cabinet = {
 const requirements = { width: 1020, height: 860, depth: 550, drawers: 3, handles: 3, drawerRows: [1, 1, 1] };
 const offline = vi.fn(async () => { throw new Error('Внешний провайдер отключён'); });
 const request = { signal: new AbortController().signal, images: [], invoke: offline };
+
+test('точные габариты допускают явную просьбу сохранить всё остальное', () => {
+  const { scene } = importApprovalRecipe(cabinet);
+  for (const suffix of [
+    ', сохрани остальные размеры и конструкцию.', '. Остальные размеры и конструкцию не меняй!',
+    ' и ничего больше не меняй', ' — остальное без изменений', '; ВСЁ  ОСТАЛЬНОЕ оставь как есть.',
+    ', все остальное оставь как есть', ',сохрани остальные размеры', ',\nне трогай остальное', ', оставь всё остальное',
+  ]) expect(exactDimensions('Измени только высоту до 980 мм' + suffix, scene), suffix).toEqual({ height: 980 });
+  expect(exactDimensions('Ширина 1,2 м, высота 98,5 см и глубина с ручками 540 мм. Остальное без изменений.', scene))
+    .toEqual({ width: 1200, height: 985, depth: 540 });
+});
+
+test('оговорка не разрешает пропустить часть команды, условие, отрицание или размер детали', () => {
+  const { scene } = importApprovalRecipe(cabinet);
+  for (const text of [
+    'Если можно, высота 980 мм', 'Не изменяй высоту до 980 мм', 'Высота тумбы 980 мм',
+    'Глубина без ручек 530 мм', 'Увеличь высоту на 20 мм', 'Высота 980 или 990 мм',
+    'Высота 980 мм, замени ручки', 'Высота 980 мм, поменяй ящики местами',
+    'Высота 980 мм, сохрани остальные размеры и конструкцию, перекрась фасад',
+    'Высота 980 мм. Остальное без изменений. Если получится', 'Высота 980 мм, сохрани остальное кроме цвета',
+  ]) expect(exactDimensions(text + ', ничего больше не меняй.', scene), text).toBeUndefined();
+  for (const text of ['Увеличь высоту до 700 мм', 'Ширина 1 м и ширина 900 мм', 'Только высота 980 мм и ширина 900 мм'])
+    expect(() => exactDimensions(text + ', остальное без изменений.', scene)).toThrow(/направление/iu);
+});
+
+test('при сохранении конструкции различает подтверждение ширины комода и замер постороннего изделия', () => {
+  const { scene } = importApprovalRecipe(cabinet);
+  const note = 'Измени только ширину комода до 1200 мм, сохрани остальные размеры и конструкцию.';
+  expect(exactDimensions(note, scene)).toEqual({ width: 1200 });
+  expect(exactDimensions('Подтверждаю ширину 1200 мм, остальное без изменений', scene)).toEqual({ width: 1200 });
+  expect(exactDimensions(note.replace('ширину комода', 'ширину ящика комода'), scene)).toBeUndefined();
+  expect(exactDimensions(note + ' Перекрась фасад.', scene)).toBeUndefined();
+  expect(() => exactDimensions(note, { ...scene, name: 'Тумба' })).toThrow(/комод/iu);
+});
+
+test.each([true, false])('безопасно отклоняет сохранение конструкции без рецепта и при конфликте формы, quick=%s', async compact => {
+  const base = importApprovalRecipe(cabinet);
+  const invoke = vi.fn(async () => { throw new Error('Внешний провайдер отключён'); });
+  const change = { ...request, invoke, previous: base.spec, compact, instruction: 'Высота 980 мм, ничего больше не меняй.' };
+  await expect(generateApproval(change)).rejects.toMatchObject({ statusCode: 422 });
+  await expect(generateApproval({ ...change, recipe: base.recipe, requirements: { width: 1190 } }))
+    .rejects.toMatchObject({ statusCode: 422 });
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+test('запрет менять конструкцию исключает добавление крышки тумбы и проставки при подъёме стола', async () => {
+  const base = importApprovalRecipe({
+    name: 'Стол', kind: 'desk', size: [1500, 760, 710], bands: cabinet.bands,
+    desk: { pedestal: 'right', support: 'panel', pedestalHeight: 730, thickness: 30 },
+  });
+  const instruction = 'Измени только высоту до 820 мм, сохрани остальные размеры и конструкцию.';
+  await expect(generateApproval({ ...request, previous: base.spec, recipe: base.recipe, instruction }))
+    .rejects.toThrow(/состав деталей/iu);
+  expect(offline).not.toHaveBeenCalled();
+});
 
 test.each([true, false])('уточняет три габарита из формы без повторной отправки фото, быстрый режим %s', async compact => {
   const base = checkApproval(recipeSpec(cabinet));

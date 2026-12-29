@@ -25,12 +25,7 @@ export function sectionInstruction(note: string, form?: SectionAxis[]) {
       if (seam.test(phrase) && (move.test(phrase) || /от\s+(?:лев|прав)|(?:шов|шва|перегородк[аиу])\s*(?:на|=|—)?\s*\d/u.test(phrase)))
         throw clarify();
     }
-    // Для общих обработчиков габаритов приводим явное подтверждение к обычной
-    // записи ширины. В истории остаётся исходное сообщение сотрудника.
-    const instruction = sectionWidthFromText(note) === undefined ? note : note
-      .replace(/подтверждаю\s+ширину/iu, 'Ширина')
-      .replace(/(ширин[ау])\s+комода/iu, '$1');
-    return { instruction, sectionAxes: form };
+    return { instruction: note, sectionAxes: form };
   }
   const xMm = match[3].split(/ +/u).map(token => {
     if (!/^\d+(?:[.,]\d+)?$/u.test(token)) throw clarify();
@@ -49,6 +44,16 @@ export function sectionInstruction(note: string, form?: SectionAxis[]) {
   const result = sectionAxesSchema.safeParse(same ? form : [...(form ?? []), { kind, row, xMm }]);
   if (!result.success) throw clarify();
   return { instruction: '', sectionAxes: result.data };
+}
+
+// Приводим только проверенную ширину всего изделия к общей записи замера.
+// До удаления названия сверяем, что сотрудник выбрал именно комод.
+export function normalizeSectionWidth(note: string, scene?: ApprovalScene) {
+  const chest = /(ширин[ау])\s+комода/iu;
+  if ((!chest.test(note) && !/подтверждаю\s+ширину/iu.test(note)) || sectionWidthFromText(note) === undefined) return note;
+  if (scene && chest.test(note) && !/(?<!\p{L})комод(?!\p{L})/iu.test(scene.name))
+    throw new WebError(422, 'В сообщении указана ширина комода. Уточните ширину выбранного изделия.');
+  return note.replace(/подтверждаю\s+ширину/iu, 'ширина').replace(chest, '$1');
 }
 
 // Из реплики берём только явный габарит изделия. Ширина отдельного ящика,

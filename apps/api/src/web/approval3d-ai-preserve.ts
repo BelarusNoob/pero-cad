@@ -27,6 +27,23 @@ export function checkControlRevision(before: ApprovalScene, after: ApprovalScene
   }
 }
 
+// Даже тот же рецепт может добавить крышку и проставку, когда над тумбой
+// появляется зазор. Ход ящика и ось петли зависят от размера, привязки остаются.
+export function checkPreservedResize(before: ApprovalScene, after: ApprovalScene, sizes: Measures['sizes']) {
+  checkControlRevision(before, after);
+  const [width, height, depth] = overallSize(before);
+  const expected = [sizes.width ?? width, sizes.height ?? height, sizes.depth ?? depth];
+  if (overallSize(after).some((value, i) => Math.abs(value - expected[i]) > 0.001))
+    throw new RevisionMismatch('Изменились незапрошенные габариты. Уточните итоговые размеры изделия.');
+  const structure = (scene: ApprovalScene) => ({
+    materials: scene.materials,
+    parts: new Map(scene.parts.map(({ id, material, grain, role, motion }) => [id, { material, grain, role, motion }])),
+    motions: new Map(scene.motions.map(m => [m.id, m.kind === 'slide' ? m.delta.map(Math.sign) : m.angle])),
+  });
+  if (!same(structure(before), structure(after)))
+    throw new RevisionMismatch('При этих размерах нельзя сохранить состав деталей, отделку и открывание. Уточните конструкцию.');
+}
+
 export function checkTintPalette(before: ApprovalScene, after: ApprovalScene) {
   // Перекраска может назначить новый образец. Прежний образец сохраняет
   // свои свойства, даже если его больше не использует ни одна деталь.

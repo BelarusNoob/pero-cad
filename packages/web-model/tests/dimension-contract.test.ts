@@ -21,6 +21,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe('Явные габариты в задании', () => {
+  it('переносит десятичную запятую до преобразования в число и сохраняет дробные миллиметры', () => {
+    expect(explicitEnvelope('Высота 1,001 м')).toEqual({ height: 1001 });
+    expect(explicitEnvelope('Ширина 100.02 см')).toEqual({ width: 1000.2 });
+    expect(explicitEnvelope('Габарит изделия 1,001 × 1,001001 × 0,501 м'))
+      .toEqual({ width: 1001, height: 1001.001, depth: 501 });
+  });
+
   it('распознаёт нарочито разный порядок осей и не заменяет глубину корпуса глубиной фрезы', () => {
     expect(
       explicitEnvelope(
