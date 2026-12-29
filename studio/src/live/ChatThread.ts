@@ -1,0 +1,105 @@
+import type { Activity, EventRow } from './types';
+
+type Action = { label: string; ok?: boolean; durationMs?: number };
+export type Reply = {
+  kind: 'reply';
+  seq: number;
+  jobId: string;
+  steps: Action[];
+  text: string;
+  stopping: boolean;
+  end?: EventRow;
+  imageId?: string;
+};
+type Message = Reply | {kind:'user';seq:number;event:EventRow; queued:boolean};
+
+// Уточнение принадлежит текущему ходу, а запрос из очереди показываем
+// непосредственно перед его ответом. Фото в очереди не подменяет активный эскиз.
+export function conversation(events: EventRow[]) {
+  const versions = new Map<string,number>();
+  const revisionImages = new Map<string, string | undefined>();
+  const started = new Set(events.filter(e => e.kind === 'start').map(e => e.id));
+  const jobs = new Map<string, Reply>();
+  const deferred = new Map<string,EventRow>();
+  const queued: Message[] = [];
+  const messages: Message[] = [];
+  let imageId: string | undefined;
+  let previousImageId: string | undefined;
+  let waiting: number | undefined;
+  function showUser(event:EventRow) {
+    if(event.input?.images?.length) imageId=event.id;
+    messages.push({kind:'user',seq:event.seq,event,queued:false});
+    waiting=undefined;
+  }
+  for(const event of events) {
+    const {seq,jobId}=event;
+    if(event.kind==='input'){
+      if(event.id && started.has(event.id))deferred.set(event.id,event);
+      else if(event.mode==='queue' || (event.baseRevisionId && jobs.size))
+        queued.push({kind:'user',seq,event,queued:true});
+      else showUser(event);
+      continue;
+    }
+    if(!jobId)continue;
+    if(event.kind==='start'){
+      const input=event.id?deferred.get(event.id):undefined;
+      // Базовая редакция выбирается в момент начала работы. Новое фото
+      // пользователя, если оно есть, затем заменит унаследованное.
+      previousImageId=imageId;
+      if(input?.baseRevisionId)imageId=revisionImages.get(input.baseRevisionId);
+      if(input)showUser(input);
+      waiting=undefined;
+    }
+    let reply=jobs.get(jobId);
+    if(!reply){
+      reply={kind:'reply',seq,jobId,steps:[],text:'',stopping:false};
+      jobs.set(jobId,reply);
+    }
+    switch(event.kind){
+      case 'progress':
+        record(reply,event.activity);
+        break;
+      case 'stop':
+        reply.stopping=true;
+        break;
+      case 'end':
+        reply.end=event;
+        reply.imageId=imageId;
+        messages.push(reply);
+        jobs.delete(jobId);
+        if(event.status==='questions')waiting=seq;
+        if(event.status==='cancelled')imageId=previousImageId;
+        if(event.status==='completed' && event.revisionId && !versions.has(event.revisionId)){
+          // Вопросы и обсуждение уже созданной сборки не меняют её исходное фото.
+          versions.set(event.revisionId,versions.size+1);
+          revisionImages.set(event.revisionId,imageId);
+        }
+        break;
+    }
+  }
+  messages.push(...jobs.values(),...queued);
+  return {messages,versions,waiting,activeImageId:imageId};
+}
+
+function record(reply: Reply, activity?: Activity) {
+  switch(activity?.type) {
+    case 'turn':
+      reply.text = '';
+      break;
+    case 'text':
+      reply.text += activity.delta ?? '';
+      break;
+    case 'tool_start':
+      reply.steps.push({label:activity.label || 'Работа с моделью'});
+      break;
+    case 'tool_end': {
+      // Инструменты в одном ходе исполняются последовательно.
+      const last = reply.steps.at(-1);
+      if(last) {
+        last.ok = !!activity.ok;
+        last.durationMs = activity.durationMs;
+      }
+      break;
+    }
+  }
+}

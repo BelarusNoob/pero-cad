@@ -1,0 +1,33 @@
+.live-work{display:flex;flex:1;min-height:0;min-width:0;position:relative;isolation:isolate}
+.live-panel{display:flex;position:relative;flex:0 0 auto;flex-direction:column;background:var(--page);border-right:1px solid var(--line);width:clamp(355px,30.5vw,515px);max-width:54vw;min-height:0}
+.live-panel .desk-title{height:56px;padding:10px 14px;display:flex;gap:4px;align-items:center}
+.live-panel .desk-title strong{min-width:0;margin:0 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-size:15px;letter-spacing:-.25px;font-weight:600}
+.live-visual{display:flex;position:relative;min-width:0;min-height:0;flex:1}
+.live-work.hide-thread .live-panel{display:none}
+.live-resize{position:absolute;top:0;bottom:0;right:-4px;width:8px;cursor:col-resize;touch-action:none;z-index:10}
+.live-resize:hover,.live-resize:focus-visible{background:color-mix(in srgb,var(--accent) 25%,transparent)}
+.live-error{display:flex;align-items:center;justify-content:center;gap:12px;padding:9px 16px;font-size:14px;color:var(--accent);border-bottom:1px solid var(--line)}
+.live-error button{text-decoration:underline}
+.live-parent{padding:7px 20px;font-size:13px;background:var(--soft);color:var(--sub)}
+.live-list{background:var(--page);color:var(--text);border:1px solid var(--line);padding:0;box-shadow:0 15px 70px #17191e26;max-width:calc(100vw - 32px);width:540px;border-radius:20px}
+.live-list::backdrop{background:#19181152}
+.live-list>div{display:flex;flex-direction:column;max-height:80dvh;padding:18px}
+.live-list header{display:flex;align-items:center;justify-content:space-between;padding:0 2px 14px 6px}
+.live-list h2{margin:0;font:500 27px/1.12 Georgia,serif}
+.live-list label{border:1px solid var(--line);background:var(--surface);padding:10px 14px;display:flex;align-items:center;gap:10px;border-radius:10px;color:var(--sub)}
+.live-list input{border:0;outline:none;flex:1;min-width:0;background:none;color:var(--text)}
+.live-list section{min-height:0;overflow:auto;scrollbar-width:thin}
+.live-list section button,.live-create{justify-content:flex-start;display:flex;gap:12px;border-radius:10px;text-align:left;width:100%;padding:12px 10px}
+.live-list section button:hover,.live-create:hover{background:var(--soft)}
+.live-create{margin:5px 0;color:var(--accent);font-weight:600}
+.live-list section button[aria-current]{background:var(--active)}
+.live-list section button span{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.live-list small{font-size:12px;color:var(--sub)}
+.live-list section p{color:var(--sub);padding-left:12px}
+@media(max-width:760px){
+  .live-panel{min-width:100%;max-width:100%}
+  .live-work:not(.hide-thread) .live-visual{display:none}
+  .live-resize{display:none}
+  .live-panel .desk-title{height:48px;padding:6px 9px}
+}
+@media(max-width:380px){.live .top{padding:0 8px}.live nav button{padding:0 7px}.live .logo svg{width:21px}}
