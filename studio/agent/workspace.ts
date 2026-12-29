@@ -1,0 +1,118 @@
+import { randomUUID } from 'node:crypto';
+import { ImportPartError, makeArtifact } from '../kernel/artifact.js';
+import type { createKernel, Program } from '../kernel/runtime/program.js';
+import { KernelBuildError } from '../kernel/runtime/result.js';
+
+type Kernel = ReturnType<typeof createKernel>;
+export type Snapshot = {
+  id: string;
+  parentId: string | null;
+  program: Program;
+  result: Awaited<ReturnType<Kernel>>;
+  artifact: Awaited<ReturnType<typeof makeArtifact>>;
+};
+
+export class WorkspaceError extends Error {
+  constructor(
+    readonly code: KernelBuildError['code'] | 'export' | 'missing' | 'conflict',
+    message: string, readonly line?: number,
+  ) {
+    super(line ? 'Строка ' + line + '. ' + message : message);
+    this.name='WorkspaceError';
+  }
+}
+
+// structuredClone сам по себе меняет Buffer на Uint8Array.
+function copy(snapshot: Snapshot): Snapshot {
+  const {artifact:{b3d,glb,...details},...state}=snapshot;
+  return {...structuredClone(state),artifact:{...structuredClone(details),b3d:Buffer.from(b3d),glb:Buffer.from(glb)}};
+}
+
+type Bounds = Snapshot['artifact']['scene']['bounds'];
+
+function dimensions({min,max}: Bounds) {
+  const [width,height,depth] = max.map((value,i)=>value-min[i]);
+  return {width,height,depth};
+}
+
+// Сводка рассчитана по результату обратного чтения файла, включая выступающие детали.
+// Проверка движения и полная проверка конструкции выполняются отдельно.
+function summary({id,parentId,result,artifact}: Snapshot) {
+  const {parts,slides}=artifact.readback;
+  const bounds=structuredClone(parts[0].bounds);
+  for(const part of parts) {
+    for(let i=0;i<3;i++) {
+      bounds.min[i]=Math.min(bounds.min[i],part.bounds.min[i]);
+      bounds.max[i]=Math.max(bounds.max[i],part.bounds.max[i]);
+    }
+  }
+  return {
+    id,parentId,name:result.scene.name,units:'mm',bounds,dimensionsMm:dimensions(bounds),
+    partCount:parts.length,partIds:parts.map(p=>p.id),slides,issues:artifact.issues,
+  };
+}
+
+export class Workspace {
+  #head?: Snapshot;
+  #busy=false;
+
+  constructor(
+    private readonly kernel: Kernel, private readonly exporterPath: string,
+    initial?: Snapshot, private readonly exporter=makeArtifact,
+  ) {
+    if(initial) this.#head=copy(initial);
+  }
+
+  get current() { return this.#head && copy(this.#head); }
+
+  async build(input: Partial<Program> & {base?:string}, signal?:AbortSignal): Promise<Snapshot> {
+    signal?.throwIfAborted();
+    const previous=this.#head;
+    if(this.#busy || (input.base!==undefined && input.base!==previous?.id))
+      throw new WorkspaceError('conflict','Проверьте текущую редакцию перед изменением.');
+    const source=input.source===undefined ? previous?.program.source : input.source;
+    if(!source?.trim()) throw new WorkspaceError('missing','Передайте программу построения изделия.');
+    const program={source,params:structuredClone(input.params===undefined ? previous?.program.params ?? {} : input.params)};
+    this.#busy=true;
+    let exporting: Snapshot['result']['scene'] | undefined;
+    try {
+      const result=await this.kernel(program,signal);
+      signal?.throwIfAborted();
+      exporting=result.scene;
+      const artifact=await this.exporter(result.scene,this.exporterPath,signal);
+      signal?.throwIfAborted();
+      const next={id:randomUUID(),parentId:previous?.id ?? null,program,result,artifact};
+      const snapshot=copy(next);
+      this.#head=next;
+      return snapshot;
+    } catch(error) {
+      signal?.throwIfAborted();
+      if(exporting) throw new WorkspaceError('export', ImportPartError.diagnostic(error,exporting)
+        ?? 'Не удалось записать и проверить B3D по заданной геометрии.');
+      if(error instanceof KernelBuildError) throw new WorkspaceError(error.code,error.message,error.line);
+      throw new WorkspaceError('runtime','Не удалось завершить изолированный расчёт.');
+    } finally { this.#busy=false; }
+  }
+
+  inspect() {
+    return this.#head ? structuredClone(summary(this.#head)) : {id:null,partCount:0,partIds:[]};
+  }
+
+  measure(ids?: string[]) {
+    if(!this.#head) throw new WorkspaceError('missing','Сначала постройте модель.');
+    const {result:{scene},artifact}=this.#head;
+    const source=new Map([...scene.panels,...scene.solids ?? []].map(part=>[part.id,part]));
+    const selected=new Set(ids);
+    if(ids?.some(id=>!source.has(id))) throw new WorkspaceError('missing','Проверьте идентификаторы деталей текущей редакции.');
+    const parts=artifact.readback.parts.filter(p=>!selected.size || selected.has(p.id)).map(p=>{
+      const {name,moduleId,materialId,groupId}=source.get(p.id)!;
+      return {
+        id:p.id,name,moduleId,groupId,materialId,bounds:p.bounds,dimensionsMm:dimensions(p.bounds),
+        thickness:p.thickness,cuts:p.cuts,edges:p.edges,
+        bend:p.bend && {center:p.bend.center,outerRadius:p.bend.outerRadius,arcDegrees:p.bend.arcDegrees},
+        turned:p.turned && {axis:p.turned.axis,origin:p.turned.origin,outerRadius:p.turned.outerRadius},
+      };
+    });
+    return structuredClone({...summary(this.#head),materials:scene.materials,parts});
+  }
+}

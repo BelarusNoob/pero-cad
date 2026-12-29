@@ -16,32 +16,55 @@ const sha256 = (data: Buffer | string) => createHash('sha256').update(data).dige
 const near = (a: number[], b: number[], tolerance: number) =>
   a.length === b.length && a.every((value, i) => Math.abs(value - b[i]) <= tolerance);
 
+const importReasons = {
+  identity: (id: string) => `Не подтверждён идентификатор детали «${id}» после импорта.`,
+  name: (id: string) => `Изменилось название детали «${id}» после импорта.`,
+  bounds: (id: string) => `Изменились тип или габариты детали «${id}» после импорта.`,
+  group: (id: string) => `Изменилась привязка детали «${id}» к модулю или группе.`,
+  material: (id: string) => `Изменилась привязка материала детали «${id}».`,
+};
+
+export class ImportPartError extends Error {
+  constructor(readonly partId: string, readonly reason: keyof typeof importReasons) {
+    super('Проверка B3D — ' + importReasons[reason](partId));
+    this.name = 'ImportPartError';
+  }
+
+  // Диагностика для модели строится заново, без текста и стека исключения экспортёра.
+  static diagnostic(error: unknown, scene: KernelScene): string | undefined {
+    if (!(error instanceof ImportPartError) || !Object.hasOwn(importReasons, error.reason)) return;
+    const belongs = (part: {id: string}) => part.id === error.partId;
+    if (!scene.panels.some(belongs) && !scene.solids?.some(belongs)) return;
+    return 'Проверка B3D — ' + importReasons[error.reason](error.partId);
+  }
+}
+
 function checkImport(bytes: Buffer, source: KernelScene, scene: Scene, readback: ReturnType<typeof readbackB3d>) {
   const native = readNativeArtifact(bytes);
   const parts = [...scene.panels, ...(scene.solids ?? [])];
   const bySource = new Map(parts.map(p => [p.sourcePartId, p]));
   const groups = new Map(scene.groups?.map(g => [g.id, g]));
   const materials = new Map(scene.materials.map(m => [m.id, m]));
-  if (parts.length !== native.size || bySource.size !== parts.length || scene.previewParts?.length)
-    badNative('При импорте изменился состав деталей.');
-  if (scene.importWarnings?.length) badNative('При импорте пропущены обработки или кромки.');
   for (const original of [...source.panels, ...(source.solids ?? [])]) {
     const part = bySource.get(original.id), record = native.get(original.id);
     if (!part || !record || part.id !== 'b3d-' + nativeValue(record.node, 'ID'))
-      badNative(`Не подтверждён идентификатор детали «${original.id}» после импорта.`);
+      throw new ImportPartError(original.id, 'identity');
     if (original.name !== part.name || original.name !== nativeValue(record.node, 'Name'))
-      badNative(`Изменилось название детали «${original.id}» после импорта.`);
+      throw new ImportPartError(original.id, 'name');
     if (('geometry' in original) !== ('geometry' in part) ||
         !near(original.min, part.min, 0.002) || !near(original.max, part.max, 0.002))
-      badNative(`Изменились тип или габариты детали «${original.id}» после импорта.`);
+      throw new ImportPartError(original.id, 'bounds');
     const owner = part.groupId ? groups.get(part.groupId) : undefined;
     const module = owner?.parentId ? groups.get(owner.parentId) : owner;
     if (module?.properties?.PERO_MODULE_ID !== original.moduleId ||
         owner?.properties?.PERO_ORIGIN_GROUP_ID !== original.groupId)
-      badNative(`Изменилась привязка детали «${original.id}» к модулю или группе.`);
+      throw new ImportPartError(original.id, 'group');
     if (materials.get(part.materialId)?.sourceMaterialId !== original.materialId)
-      badNative(`Изменилась привязка материала детали «${original.id}».`);
+      throw new ImportPartError(original.id, 'material');
   }
+  if (parts.length !== native.size || bySource.size !== parts.length || scene.previewParts?.length)
+    badNative('При импорте изменился состав деталей.');
+  if (scene.importWarnings?.length) badNative('При импорте пропущены обработки или кромки.');
 
   // Веб-просмотр может разбить одно движение на несколько дорожек. Каждая
   // деталь из нативной группы должна встретиться ровно один раз с тем же ходом.
