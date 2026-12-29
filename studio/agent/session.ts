@@ -5,6 +5,7 @@ import { userMessage, type Input, type Questions } from './dialog.js';
 import { JournalConflict, type Entry, type SessionJournal, type SessionKey } from './journal.js';
 import { createDesigner, type Progress } from './loop.js';
 import type { Snapshot, Workspace } from './workspace.js';
+import type { Library } from '../library/tools.js';
 import type { createProvider } from '../provider/agent.js';
 
 type Command = {id:string; input:Input; mode:'now'|'queue'; userId:string; profile:string};
@@ -21,6 +22,7 @@ type Services = {
   archive: Pick<SessionArchive,'save'|'load'>;
   provider:(job:Job)=>ReturnType<typeof createProvider>;
   workspace:(previous?:Snapshot)=>Workspace;
+  library?: Library;
 };
 const controllers=new Map<string,()=>void>();
 
@@ -198,7 +200,7 @@ export class DesignSession {
     const pending=(s:State)=>Array.from(s.inputs.values()).filter(m=>m.join===jobId && !taken.has(m.id));
     const valid=(s:State)=>s.active?.jobId===jobId && !s.stop;
     let cursor=start.seq;
-    const agent=createDesigner({provider,workspace,history:prior.history,
+    const agent=createDesigner({provider,workspace,history:prior.history,library:this.services.library,
       questions:[async questions=>{waiting=questions;},()=>({imageCount,hasModel:!!workspace.current})],
       onProgress:async activity=>{
         if(activity.type==='turn')waiting=undefined;
