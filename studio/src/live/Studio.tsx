@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Box, House, Moon, PanelLeft, PenTool, Search, SquarePen, Sun, X } from 'lucide-react';
+import { ArrowUpRight, Box, ChartColumn, House, Moon, PanelLeft, PenTool, Search, SquarePen, Sun, UsersRound, X } from 'lucide-react';
 import { Brand } from '../App';
 import { Tool } from '../controls';
 import { Chat } from './Chat';
+import { Expenses } from './Expenses';
+import { Sharing } from './Sharing';
 import { conversation } from './ChatThread';
 import { Canvas } from './Canvas';
 import { mergeUpdates, parentToSend, prepareSend } from './state';
@@ -13,8 +15,10 @@ import './viewer.css';
 const routes=['Главная','Просмотр','Создание'] as const;
 type Page=typeof routes[number];
 const icons=[House,Box,PenTool];
-const endpoint='/studio-api/items';
-const params=new URLSearchParams(location.search);
+const endpoint='studio-api/items';
+class RequestError extends Error {
+  constructor(readonly status:number,message:string){super(message);}
+}
 const idPattern=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 function valid(id:string|null){return id && idPattern.test(id)?id:undefined;}
 function errorText(e:unknown){return e instanceof Error ? e.message : 'Не удалось получить ответ от студии.';}
@@ -23,55 +27,148 @@ async function request<T>(url:string,options:RequestInit={}):Promise<T>{
   try {result=await fetch(url,{...options,headers:{'X-Pero-Request':'1',...(options.body?{'content-type':'application/json'}:{})}});}
   catch{throw new Error('Нет связи со студией. Проверьте подключение.');}
   const parsed=await result.json().catch(()=>null);
-  if(!result.ok || !parsed)throw new Error(parsed?.error||'Студия не ответила. Попробуйте ещё раз.');
+  if(!result.ok || !parsed)throw new RequestError(result.status,parsed?.error||'Студия не ответила. Попробуйте ещё раз.');
   return parsed;
 }
-type Detail={events:EventRow[];revisions:Revision[];active:boolean};
+type Detail={events:EventRow[];revisions:Revision[];active:boolean;access?:ItemSummary['access']};
 const equal=(a:Pin,b:Pin)=>a.revisionId===b.revisionId&&a.partId===b.partId;
 function readSetting(k:string){try{return localStorage.getItem('pero.live.'+k);}catch{return null;}}
 function storeSetting(k:string,value:string){try{localStorage.setItem('pero.live.'+k,value);}catch{/* Локальные настройки необязательны. */}}
 
+type Principal={userId:string;admin:boolean};
+type Directory={items:ItemSummary[];profiles:AgentProfile[];team:boolean;admin:boolean;principal?:Principal};
+type Selection={id:string;fresh:boolean;startRevision?:string;instance:number};
+function initialSelection(items:ItemSummary[]):Selection{
+  const params=new URLSearchParams(location.search);
+  const target=valid(params.get('item'));
+  const last=valid(readSetting('last'));
+  const id=target??items.find(i=>i.id===last)?.id??items[0]?.id;
+  return {id:id??crypto.randomUUID(),fresh:!id,startRevision:target?valid(params.get('revision')):undefined,instance:0};
+}
+
+function Preview({item}:{item:ItemSummary}){
+  const [unavailable,setUnavailable]=useState(false);
+  return <span className="live-preview">
+    {item.revisionId&&!unavailable
+      ? <img loading="lazy" alt="" src={endpoint+'/'+item.id+'/revisions/'+item.revisionId+'/thumbnail'} onError={()=>setUnavailable(true)}/>
+      : <Box size={18}/>}
+  </span>;
+}
+
 export function Studio(){
-  const [page,setPage]=useState<Page>('Создание');
+  const [tab,setTab]=useState<Page>('Создание');
   const [dark,setDark]=useState(readSetting('theme')==='dark');
-  const [items,setItems]=useState<ItemSummary[]>([]);
-  const [profiles,setProfiles]=useState<AgentProfile[]>([]);
+  const [directory,setDirectory]=useState<Directory>();
+  const {items=[],profiles=[],admin,team}=directory??{};
   const [profile,setProfile]=useState(readSetting('profile')??'');
   const [err,setErr]=useState('');
   const [filter,setFilter]=useState('');
-  const [item,setItem]=useState(valid(params.get('item'))??valid(readSetting('last'))??'');
-  const [ready,setReady]=useState(false);
+  const [opened,setOpened]=useState<Selection>();
+  const [readOnly,setReadOnly]=useState<boolean>();
+  const [sharing,setSharing]=useState<ItemSummary>();
+  const [expenses,setExpenses]=useState(false);
   const drawer=useRef<HTMLDialogElement>(null);
-  const refresh=useCallback(async()=>{
-    try{
-      const data=await request<{items:ItemSummary[];profiles:AgentProfile[]}>(endpoint);
-      setItems(data.items);
-      setProfiles(data.profiles);
-      setProfile(prev=>data.profiles.some(p=>p.id===prev)?prev:data.profiles[0]?.id??'');
-      setItem(prev=>prev||data.items[0]?.id||crypto.randomUUID());
-      setErr('');
-      setReady(true);
-    }catch(error){setErr(errorText(error));}
-  },[]);
-  useEffect(()=>{void refresh();},[refresh]);
-  useEffect(()=>{storeSetting('theme',dark?'dark':'light');},[dark]);
-  function choose(id:string){
+  const lookup=useRef<AbortController|null>(null);
+  const signedIn=useRef<Principal|undefined>(undefined);
+  const expire=useCallback(()=>{
+    signedIn.current=undefined;
+    lookup.current?.abort();
     drawer.current?.close();
-    setItem(id);storeSetting('last',id);
-    history.replaceState(null,'','/?item='+id);
+    setDirectory(undefined);setOpened(undefined);setReadOnly(undefined);
+    setSharing(undefined);setExpenses(false);setFilter('');setProfile('');
+    storeSetting('last','');
+    history.replaceState(null,'',location.pathname);
+    setErr('Сеанс изменился. Откройте студию заново по своему приглашению.');
+  },[]);
+  const refresh=useCallback(async()=>{
+    lookup.current?.abort();
+    lookup.current=new AbortController();
+    const {signal}=lookup.current;
+    try{
+      const data=await request<Directory>(endpoint,{signal});
+      if(signal.aborted)return;
+      const prevUser=signedIn.current;
+      if(prevUser && (data.principal?.userId!==prevUser.userId || data.principal.admin!==prevUser.admin)){
+        expire();return;
+      }
+      signedIn.current=data.principal;
+      setDirectory(data);
+      setProfile(prev=>data.profiles.some(p=>p.id===prev)?prev:data.profiles[0]?.id??'');
+      setOpened(prev=>{
+        if(!prev)return initialSelection(data.items);
+        if(prev.fresh&&data.items.some(i=>i.id===prev.id))return {...prev,fresh:false};
+        return prev;
+      });
+      setErr('');
+    }catch(error){
+      if(signal.aborted)return;
+      if(error instanceof RequestError&&[401,403,404].includes(error.status))expire();
+      setErr(errorText(error));
+    }
+  },[expire]);
+  // Смена приглашения в другой вкладке касается и открытых диалогов, даже у пустого изделия.
+  const principal=directory?.principal;
+  useEffect(()=>{
+    if(!principal)return;
+    const controller=new AbortController();
+    const {signal}=controller;
+    let busy=false;
+    const check=async()=>{
+      if(busy)return;
+      busy=true;
+      try{
+        const who=await request<Principal>('studio-api/session',{signal});
+        if(!signal.aborted&&(who.userId!==principal.userId||who.admin!==principal.admin))expire();
+      }catch(e){
+        if(!signal.aborted&&e instanceof RequestError&&[401,403].includes(e.status))expire();
+      }finally{busy=false;}
+    };
+    const timer=window.setInterval(check,3500);
+    window.addEventListener('focus',check);
+    return ()=>{controller.abort();window.clearInterval(timer);window.removeEventListener('focus',check);};
+  },[principal,expire]);
+  useEffect(()=>{void refresh();return ()=>lookup.current?.abort();},[refresh]);
+  useEffect(()=>{storeSetting('theme',dark?'dark':'light');},[dark]);
+
+  const selected=items.find(i=>i.id===opened?.id);
+  const initiallyReadOnly=!!opened&&!opened.fresh&&(!selected||selected.access==='viewer');
+  useEffect(()=>setReadOnly(undefined),[initiallyReadOnly]);
+  const viewer=readOnly??initiallyReadOnly;
+  const page=viewer&&tab==='Создание'?'Просмотр':tab;
+  function choose(id:string,startRevision?:string){
+    drawer.current?.close();
+    if(id===opened?.id&&!expenses)return;
+    setExpenses(false);
+    const target=items.find(i=>i.id===id);
+    setOpened(prev=>({id,startRevision,fresh:false,instance:(prev?.instance??0)+(expenses?1:0)}));
+    setReadOnly(undefined);
+    setTab(target?.access==='viewer'?'Просмотр':expenses?'Создание':page);
+    storeSetting('last',id);
+    history.replaceState(null,'','?item='+id+(startRevision?'&revision='+startRevision:''));
+  }
+  function create(){
+    drawer.current?.close();
+    const id=crypto.randomUUID();
+    setTab('Создание');setReadOnly(undefined);
+    setOpened({id,fresh:true,instance:0});
+    history.replaceState(null,'',location.pathname);
+  }
+  function navigate(next:Page){
+    if(next==='Создание'&&viewer)create();
+    else setTab(next);
   }
   const browse=()=>{setFilter('');drawer.current?.showModal();void refresh();};
   const shown=items.filter(i=>i.title.toLowerCase().includes(filter.trim().toLowerCase()));
-  const create=()=>{setPage('Создание');choose(crypto.randomUUID());};
   return <div className={'app live'+(dark?' dark':'')}>
     <header className="top">
       <div className="logo"><Brand/>PERO <span>CAD</span></div>
       <nav aria-label="Разделы">{routes.map((r,i)=>{
         const Icon=icons[i];
-        return <button key={r} aria-current={page===r?'page':undefined} onClick={()=>setPage(r)}><Icon size={16}/>{r}</button>;
+        return <button key={r} aria-current={page===r?'page':undefined} onClick={()=>navigate(r)}><Icon size={16}/>{r}</button>;
       })}</nav>
       <div className="system">
-        <span className="prototype">Локальная студия</span>
+        {directory&&!team&&<span className="prototype">Локальная студия</span>}
+        {admin&&<Tool icon={ChartColumn} label="Расходы на ИИ" onClick={()=>setExpenses(true)}/>}
         <Tool icon={dark?Sun:Moon} label={dark?'Светлая тема':'Тёмная тема'} onClick={()=>setDark(!dark)}/>
       </div>
     </header>
@@ -80,36 +177,62 @@ export function Studio(){
       <h1>Мебель PERO</h1>
       <div className="home-links">{routes.slice(1).map((r,i)=>{
         const Icon=icons[i+1];
-        return <button key={r} onClick={()=>setPage(r)}><Icon/><ArrowUpRight/><strong>{r}</strong>
+        return <button key={r} onClick={()=>navigate(r)}><Icon/><ArrowUpRight/><strong>{r}</strong>
           <span>{i?'Покажите эскиз или расскажите, какую мебель вы хотите.':'Откройте сохранённое изделие, проверьте размеры и движение.'}</span></button>;
       })}</div>
     </div></main>}
-    {!ready&&!err&&<div className="loading">Открываем студию…</div>}
-    {ready&&item&&<div className="work-pane" hidden={page==='Главная'}>
-      <Work key={item} id={item} title={items.find(i=>i.id===item)?.title} dark={dark} viewer={page==='Просмотр'}
+    {!directory&&!err&&<div className="loading">Открываем студию…</div>}
+    {directory&&opened&&<div className="work-pane" hidden={page==='Главная'}>
+      <Work key={opened.id+'/'+opened.instance+'/'+initiallyReadOnly} id={opened.id} title={selected?.title}
+        startRevision={opened.startRevision} fresh={opened.fresh&&!selected} initiallyReadOnly={initiallyReadOnly}
+        onReadOnly={setReadOnly} onSessionLost={expire} onAccessLost={refresh} dark={dark} viewer={page==='Просмотр'}
         onBrowse={browse} onCreate={create} profiles={profiles} profile={profile}
         changeProfile={value=>{storeSetting('profile',value);setProfile(value);}}
-        openChat={()=>setPage('Создание')}/>
+        openChat={()=>navigate('Создание')}/>
     </div>}
-    <dialog className="live-list" ref={drawer} onClick={e=>{if(e.target===drawer.current)drawer.current?.close();}}>
+    <dialog className="live-list" ref={drawer} aria-labelledby="live-list-heading" onClick={e=>{if(e.target===drawer.current)drawer.current?.close();}}>
       <div>
-        <header><h2>Изделия</h2><Tool icon={X} label="Закрыть список" onClick={()=>drawer.current?.close()}/></header>
+        <header><h2 id="live-list-heading">Изделия</h2><Tool icon={X} label="Закрыть список" onClick={()=>drawer.current?.close()}/></header>
         <label><Search size={16}/><input autoFocus value={filter} onChange={e=>setFilter(e.target.value)}
           placeholder="Поиск по изделиям" aria-label="Поиск по изделиям"/></label>
         {page!=='Просмотр'&&<button className="live-create" onClick={create}><SquarePen size={16}/>Новое изделие</button>}
         <section>
-          {shown.map(i=><button key={i.id} onClick={()=>choose(i.id)} aria-current={i.id===item?'true':undefined}>
-            <Box size={17}/><span>{i.title}</span><small>{new Date(i.updatedAt).toLocaleDateString('ru-RU')}</small></button>)}
+          {shown.map(i=><div key={i.id} className="live-item">
+            <button className="live-select" onClick={()=>choose(i.id)} aria-current={i.id===opened?.id?'true':undefined}>
+              <Preview key={i.revisionId} item={i}/>
+              <span className="live-caption">
+                <strong title={i.title}>{i.title}</strong>
+                <small>{new Date(i.updatedAt).toLocaleDateString('ru-RU')}
+                  {i.access==='viewer'&&<span>Только просмотр</span>}
+                  {i.access==='editor'&&<span>Можно изменять</span>}
+                </small>
+              </span>
+            </button>
+            {team&&(i.access==='owner'||i.access==='admin')&&
+              <button className="live-share" aria-label={'Доступ к изделию «'+i.title+'»'}
+                onClick={()=>{drawer.current?.close();setSharing(i);}}><UsersRound size={16}/><span>Доступ</span></button>}
+          </div>)}
           {!shown.length&&<p>{items.length?'Ничего не найдено':'Здесь появятся созданные изделия.'}</p>}
         </section>
       </div>
     </dialog>
+    {team&&sharing&&<Sharing itemId={sharing.id} title={sharing.title} onClose={()=>setSharing(undefined)}/>}
+    {admin&&expenses&&<Expenses onClose={()=>setExpenses(false)} onOpen={choose}/>}
   </div>;
 }
 
 type WorkProps={id:string;title?:string;dark:boolean;viewer:boolean;onBrowse:()=>void;onCreate:()=>void;
+  initiallyReadOnly:boolean;onReadOnly:(v:boolean)=>void;fresh:boolean;startRevision?:string;
+  onSessionLost:()=>void;onAccessLost:()=>void;
   openChat:()=>void;profiles:AgentProfile[];profile:string;changeProfile:(v:string)=>void};
-function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,changeProfile}:WorkProps){
+function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profiles,profile,changeProfile,
+  initiallyReadOnly,onReadOnly,fresh,startRevision,onSessionLost,onAccessLost}:WorkProps){
+  const accessLost=useRef(false);
+  const [submitted,setSubmitted]=useState(false);
+  const [readOnly,setReadOnly]=useState(initiallyReadOnly);
+  const [denied,setDenied]=useState(false);
+  const viewer=fromViewer||readOnly||denied;
+  const empty=fresh&&!submitted;
   const base=endpoint+'/'+id;
   const [events,setEvents]=useState<EventRow[]>([]);
   const uploadInput=useRef<HTMLInputElement>(null);
@@ -131,7 +254,7 @@ function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,
     transfer.current=operation;
     setImporting(true);
     try{
-      const response=await fetch('/studio-api/view/'+format,{method:'POST',headers:{
+      const response=await fetch('studio-api/view/'+format,{method:'POST',headers:{
         'content-type':'application/octet-stream','x-pero-request':'1'},body:file,signal:operation.signal});
       const data=await response.json();
       if(!response.ok)throw new Error(data.error||'Файл не открылся.');
@@ -149,7 +272,7 @@ function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,
   const [pins,setPins]=useState<Pin[]>([]);
   const [view,setView]=useState<CanvasProps['requestedView']>();
   const [revisions,setRevisions]=useState<Revision[]>([]);
-  const [chosen,setChosen]=useState(id===params.get('item')?valid(params.get('revision')):undefined);
+  const [chosen,setChosen]=useState(startRevision);
   const [artifact,setArtifact]=useState<{id:string;value:LiveArtifact}>();
   const [error,setError]=useState('');
   const [syncError,setSyncError]=useState('');
@@ -167,6 +290,13 @@ function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,
     return ()=>mq.removeEventListener('change',onResize);
   },[]);
   useEffect(()=>{
+    if(empty)return;
+    const forgetChat=()=>{
+      cursor.current=[];
+      follow.current=false;
+      retry.current=undefined;
+      setEvents([]);setPins([]);setActive(false);
+    };
     let cancelled=false;
     const controller=new AbortController();
     let timer:number;
@@ -176,6 +306,12 @@ function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,
         const after=cursor.current.at(-1)?.seq??0;
         const data=await request<Detail>(base+'?after='+after,{signal:controller.signal});
         if(cancelled)return;
+        const limited=data.access==='viewer';
+        if(limited && cursor.current.length)forgetChat();
+        setReadOnly(limited);
+        onReadOnly(limited);
+        accessLost.current=false;
+        setDenied(false);
         const merged=mergeUpdates(cursor.current,data.events);
         setSyncError('');
         cursor.current=merged;
@@ -195,19 +331,28 @@ function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,
           if(end&&!data.active)follow.current=false;
         }else if(!after && !data.events.length)setHidden(false);
       }catch(e){
-        if(!cancelled)setSyncError(errorText(e));
+        if(cancelled)return;
+        if(e instanceof RequestError && [401,403,404].includes(e.status)){
+          forgetChat();
+          labels.current.clear();
+          setArtifact(undefined);setRevisions([]);setChosen(undefined);setError('');
+          setDenied(true);onReadOnly(true);
+          if(e.status===401)onSessionLost();
+          else if(!accessLost.current){accessLost.current=true;onAccessLost();}
+        }
+        setSyncError(errorText(e));
       }finally{if(!cancelled)timer=window.setTimeout(read,delay);}
     }
     void read();
     return ()=>{cancelled=true; controller.abort();window.clearTimeout(timer);};
-  },[base,tick,narrow]);
+  },[base,tick,narrow,empty,onReadOnly,onSessionLost,onAccessLost]);
   const revision=chosen??revisions.at(-1)?.id;
   const current=revision && artifact?.id===revision?artifact.value:null;
   const url=revision?base+'/revisions/'+revision:'';
   useEffect(()=>{
     if(!revision||!revisions.length)return;
     const controller=new AbortController();
-    history.replaceState(null,'','/?item='+id+'&revision='+revision);
+    history.replaceState(null,'','?item='+id+'&revision='+revision);
     setError('');
     void request<LiveArtifact>(url,{signal:controller.signal}).then(value=>{
       if(controller.signal.aborted)return;
@@ -229,11 +374,12 @@ function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,
       const envelope=prepareSend({input,mode,profile},()=>parentToSend(revisions,revision,cursor.current),retry.current);
       retry.current=envelope;
       await request(base+'/messages',{method:'POST',body:envelope.body});
+      setSubmitted(true);
       retry.current=undefined;
       setPins([]);
       follow.current=true;
       storeSetting('last',id);
-      if(!revision)history.replaceState(null,'','/?item='+id);
+      if(!revision)history.replaceState(null,'','?item='+id);
       setActive(true);
       refresh(k=>k+1);
     }catch(e){setError(errorText(e));throw e;}
@@ -255,7 +401,7 @@ function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,
       {error||syncError}<button onClick={()=>{setError('');reload(k=>k+1);refresh(k=>k+1);}}>Обновить</button>
     </div>}
     <main className={'live-work'+(viewer||hidden?' hide-thread':'')}>
-      <aside className="live-panel" aria-label="Обсуждение" style={width?{width}:undefined}>
+      {!readOnly&&!denied&&<aside className="live-panel" aria-label="Обсуждение" style={width?{width}:undefined}>
         <div className="desk-title">
           <Tool icon={PanelLeft} label="Изделия" onClick={onBrowse}/>
           <strong>{current?.title||title||'Новое изделие'}</strong>
@@ -274,7 +420,7 @@ function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,
           onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))setWidth(Math.min(innerWidth*.54,Math.max(320,e.clientX)));}}
           onKeyDown={e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft')setWidth(Math.min(innerWidth*.54,Math.max(320,
             (width??innerWidth*.305)+(e.key==='ArrowLeft'?-32:32))));}}/>
-      </aside>
+      </aside>}
       <section className="live-visual" onDragOver={e=>{
         if(e.dataTransfer.types.includes('Files')){e.preventDefault();if(viewer)setDragging(true);}
       }} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDragging(false);}}
@@ -298,7 +444,7 @@ function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,
           openFile={viewer?()=>uploadInput.current?.click():undefined} importing={importing}
           closingFile={viewer&&imported?()=>{setImported(undefined);setImportError('');}:undefined}
           onPin={pin=>{setPins(old=>old.some(v=>equal(v,pin))?old:old.concat(pin));showChat();}}
-          downloadUrl={url?url+'/b3d':undefined} requestedView={view} chatHidden={viewer||hidden}
+          downloadUrl={url&&!readOnly&&!denied?url+'/b3d':undefined} requestedView={view} chatHidden={viewer||hidden}
           referenceUrls={referenceUrls} waitingForReply={events.at(-1)?.status==='questions'}
           viewer={viewer} onToggleChat={viewer?()=>{setImported(undefined);onBrowse();}:hidden?showChat:()=>setHidden(true)}/>
       </section>

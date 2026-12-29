@@ -134,7 +134,7 @@ function Panel({itemId,revisionId,revisions,onSelect,onClose}:Props) {
   const numbers=new Map(revisions.map((r,i)=>[r.id,i+1]));
   const before=chosen && chosen!==revisionId && numbers.has(chosen)?chosen:defaultBase(revisions,revisionId);
   if(!before || !current)return null;
-  const url='/studio-api/items/'+encodeURIComponent(itemId)+'/revisions/'+encodeURIComponent(revisionId)+'/compare/'+encodeURIComponent(before);
+  const url='studio-api/items/'+encodeURIComponent(itemId)+'/revisions/'+encodeURIComponent(revisionId)+'/compare/'+encodeURIComponent(before);
   return <section className="cad-diff" role="region" aria-label="Сравнение редакций" data-menu="">
     <header>
       <h2>Изменения в редакции {numbers.get(revisionId)}</h2>
