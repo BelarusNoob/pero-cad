@@ -1,5 +1,6 @@
 import { compile } from './geometry.mjs'
 import { parseRecipe } from './recipe-schema.mjs'
+import { isRoundCase, roundCaseSpec } from './round-case.mjs'
 import { splayed, splayedWidth, turnCabinet } from './recipe-return.mjs'
 import { sectionLayouts, sectionWidths } from './section-axes-layout.mjs'
 
@@ -425,6 +426,7 @@ export function recipeSections(value) {
 }
 
 function buildRecipe(value, carcass, rows) {
+  if (isRoundCase(value)) return roundCaseSpec(value)
   const input = parseRecipe(value)
   const members = []
   const {name, size, dimensionSources, assumptions, questions, view, top} = input

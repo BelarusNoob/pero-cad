@@ -171,10 +171,22 @@ const preserve = new RegExp('(?: ?[,;.!—–-] ?| )(?:и )?(?:' + [
 
 export function dimensionCommand(instruction: string, scene: ApprovalScene, requirePreservation = false, recipe?: unknown) {
   const command = instruction.trim().replace(/\s+/gu, ' ').replace(/ ?[.!]$/u, '').toLowerCase().replaceAll('ё', 'е');
-  const measurements = command.replace(preserve, '');
+  const input = recipe as Recipe | undefined;
+  let measurements = command.replace(preserve, '');
+  if (input?.kind === 'round') {
+    measurements = measurements.replace(/(?:, | и | )сохрани (диаметр|ширину|высоту)(?: и (один|два|три|четыре|\d+) ящик[а]?)?$/u,
+      (_, axis: string, word?: string) => {
+        const count = word && (Number(word) || ['', 'один', 'два', 'три', 'четыре'].indexOf(word));
+        if ((count && count !== input.drawerCount) || (axis === 'высоту' ? /высот/u : /ширин|диаметр/u).test(command.split('сохрани')[0]))
+          throw new WebError(422, 'Уточните, какие размеры и число ящиков оставить без изменений.');
+        return '';
+      });
+  }
   const keepRest = measurements !== command;
   if (requirePreservation && !keepRest) return;
-  const input = recipe as Recipe | undefined;
+  if (input?.kind === 'round') measurements = measurements
+    .replace(/диаметр(?: тумбы| корпуса)?(?=(?: до|:| =)? \d)/gu, 'ширину')
+    .replace(/(?:общая |общую )?((?:ширин|высот)[ау]) (?:тумбы|корпуса)(?=(?: до|:| =)? \d)/gu, '$1');
   const desk = input?.kind === 'desk' && input.desk;
   const normalized = desk && !desk.perpendicular && (!desk.wing || desk.wing === 'none')
     ? measurements.replace(/(?:общая |общую )?(высот[ау]) стола(?=(?: до|:| =)? \d)/gu, '$1') : measurements;

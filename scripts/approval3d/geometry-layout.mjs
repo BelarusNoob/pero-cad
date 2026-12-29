@@ -65,9 +65,119 @@ function orderedRows(fronts) {
   return rows
 }
 
+// У полосы внешняя и обратная внутренняя дуги имеют общие радиальные сечения.
+// Проверяем точки в координатах изделия, а не габарит прямоугольника призмы.
+function arcBand(part, disk) {
+  if (part.shape !== 'prism' || part.rotation?.some(Boolean)) return
+  const {center: [cx, y, cz], outline} = part
+  const n = outline.length / 2
+  if (!Number.isInteger(n) || n < 3) return
+  const points = outline.map(([x, z]) => [cx + x - disk.x, cz + z - disk.z])
+  const inner = Math.hypot(...points.at(-1))
+  const thickness = disk.radius - inner
+  if (inner <= 0 || thickness <= tolerance || thickness >= Math.min(part.size[0], part.size[1])) return
+  let start, end
+  for (let i = 0; i < n; i++) {
+    const [x, z] = points[i]
+    const [u, v] = points.at(-1 - i)
+    if (!near(Math.hypot(x, z), disk.radius)
+        || Math.hypot(u - x * inner / disk.radius, v - z * inner / disk.radius) > tolerance) return
+    let angle = Math.atan2(x, z)
+    if (!i) start = angle
+    else {
+      if (angle < end) angle += 2 * Math.PI
+      // Исключаем обратный обход и длинные хорды вместо плавной дуги.
+      if (angle <= end || angle - end > Math.PI / 36) return
+    }
+    end = angle
+  }
+  return {part, start, end, thickness, y, top: y + part.size[1] / 2, bottom: y - part.size[1] / 2,
+    left: cx - part.size[0] / 2, right: cx + part.size[0] / 2}
+}
+
+function radialColumn({parts, motions}) {
+  const panels = parts.filter(p => p.id.endsWith('.face'))
+  if (!panels.length || panels.length !== motions.length || panels.some(p => p.shape !== 'prism' || p.role)) return
+  const deck = parts.find(p => p.id === 'deck')
+  const cap = parts.find(p => p.id === 'cap')
+  if (!deck || !cap) return
+  const [x, , z] = deck.center
+  const diameter = deck.size[0], radius = diameter / 2
+  if (![deck, cap].every(p => p.shape === 'cylinder' && !p.motion && !p.role && !p.rotation?.some(Boolean)
+      && near(p.size[0], diameter) && near(p.size[2], diameter) && near(p.center[0], x) && near(p.center[2], z))) return
+  const bottom = deck.center[1] + deck.size[1] / 2, top = cap.center[1] - cap.size[1] / 2
+  const byMotion = new Map(panels.map(p => [p.motion, p]))
+  const faces = []
+  for (const motion of motions) {
+    const part = byMotion.get(motion.id)
+    if (motion.kind !== 'slide' || motion.delta[0] || motion.delta[1] || motion.delta[2] <= 0
+        || part?.id !== motion.id + '.face') return
+    const face = arcBand(part, {x, z, radius})
+    if (!face || face.start >= 0 || face.end >= Math.PI / 2 || !near(face.start * radius, -face.end * radius)
+        || face.bottom < bottom - tolerance || face.top > top + tolerance || !near(part.center[0], x)
+        || !near(part.center[2] + part.size[2] / 2, z + radius)) return
+    if (faces.length && !near(faces[0].end * radius, face.end * radius)) return
+    faces.push(face)
+  }
+  if (!orderedRows(faces)) return
+  const walls = []
+  for (const part of parts.filter(p => /^back\.\d+$/u.test(p.id))) {
+    const wall = arcBand(part, {x, z, radius})
+    if (!wall || part.motion || part.role || !near(wall.top, top) || !near(wall.bottom, bottom)) return
+    if (wall.start < 0) {
+      wall.start += 2 * Math.PI
+      wall.end += 2 * Math.PI
+    }
+    walls.push(wall)
+  }
+  walls.sort((a, b) => a.start - b.start)
+  if (!walls.length || walls.some((wall, i) => i && !near(walls[i - 1].end * radius, wall.start * radius))) return
+  const gap = Math.min(...faces.map(f => f.thickness), ...walls.map(w => w.thickness)) / 2
+  const seams = [walls[0].start - faces[0].end, 2 * Math.PI + faces[0].start - walls.at(-1).end]
+  if (seams.some(angle => angle < -1e-10 || angle * radius > gap + tolerance)) return
+  // Между соседними фасадами может остаться неподтверждённый проём.
+  const covered = faces.every((face, i) => (i ? faces[i - 1].bottom : top) - face.top <= gap + tolerance)
+    && faces.at(-1).bottom - bottom <= gap + tolerance
+  return {faces, diameter, covered}
+}
+
+function radialHandles(parts, faces) {
+  const handles = new Map()
+  for (const part of parts) {
+    if (part.role === 'handle') handles.set(part.id, part)
+    else if (/\.handle(?:\.|$)/u.test(part.id)) return
+  }
+  let count = 0
+  for (const {part: face} of faces) {
+    const [x, y, z] = face.center
+    let front = z + face.size[2] / 2
+    const key = face.motion + '.handle'
+    if (!handles.has(key)) continue
+    for (const suffix of ['.base', '.stem', '']) {
+      const piece = handles.get(key + suffix)
+      if (!piece || piece.motion !== face.motion || piece.shape !== 'cylinder') return
+      const [rx, ry, rz] = piece.rotation ?? []
+      const [w, depth, d] = piece.size
+      if (Math.abs(rx - Math.PI / 2) > 1e-10 || ry !== 0 || rz !== 0 || !near(w, d)
+          || w > Math.min(face.size[0], face.size[1]) || !near(piece.center[0], x)
+          || !near(piece.center[1], y) || !near(piece.center[2] - depth / 2, front)) return
+      front = piece.center[2] + depth / 2
+      handles.delete(piece.id)
+    }
+    count++
+  }
+  if (!handles.size) return count
+}
+
 // Для выбора фасада и для отчёта о разбивке действуют одни допуски и проверка хода.
 // В произвольной сборке имя движения может отличаться от префикса детали.
 export function frontRows(scene, parts) {
+  if (parts.some(p => p.shape === 'prism')) {
+    const column = radialColumn(scene)
+    const selected = column?.faces.filter(f => parts.includes(f.part))
+    if (selected?.length === parts.length) return selected.map(f => [f.part])
+    return
+  }
   const motions = new Map(scene.motions.map(m => [m.id, m]))
   const fronts = parts.map(part => {
     const rect = frontRectangle(motions.get(part.motion), part)
@@ -116,6 +226,8 @@ function underWorktop(top, row) {
 }
 
 export function scopedDrawers(scene, scope) {
+  const columnFaces = radialColumn(scene)?.faces
+  if (columnFaces) return scope === 'pedestal' ? columnFaces.map(f => f.part) : []
   const groups = new Map(scene.motions.filter(m => m.kind === 'slide').map(m => [m.id, []]))
   for (const part of scene.parts) groups.get(part.motion)?.push(part)
   const faces = []
@@ -371,6 +483,12 @@ function openLayout(parts, fronts) {
 // Вызывается для уже проверенной сцены. Пропущенное свойство означает, что замер неоднозначен.
 export function measureLayout(scene) {
   const {parts, motions} = scene
+  const column = radialColumn(scene)
+  if (column) {
+    const handles = radialHandles(parts, column.faces)
+    return {diameter: column.diameter, drawerRows: column.faces.map(() => 1), doorRows: [],
+      ...(handles !== undefined && {handles}), ...(column.covered && {openCells: 0, openColumns: []})}
+  }
   const groups = new Map(motions.map(m => [m.id, []]))
   for (const part of parts) if (part.motion) groups.get(part.motion)?.push(part)
   const fronts = new Map(motions.map(m => [m.id, movingFront(m, groups.get(m.id))]))
