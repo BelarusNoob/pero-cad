@@ -13,6 +13,7 @@ RUN python -I -m pip --isolated --disable-pip-version-check install \
     && python -I -m pip check
 
 ENV HOME=/tmp OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
-COPY pero_geometry/__init__.py pero_geometry/profile.py pero_geometry/scene.py ./pero_geometry/
+COPY pero_geometry/__init__.py pero_geometry/profile.py pero_geometry/scene.py \
+    pero_geometry/solids.py pero_geometry/motion.py pero_geometry/placement.py ./pero_geometry/
 USER 65532:65532
 CMD ["python", "-B", "-c", "import cadquery; print(cadquery.__version__)"]

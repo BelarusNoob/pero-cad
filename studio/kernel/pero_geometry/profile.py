@@ -1,8 +1,13 @@
-"""Операции в локальных координатах U,V плоской панели."""
+"""Контуры плоской панели и операции в локальных координатах U,V, включая развёртки."""
 from dataclasses import dataclass
-from math import atan2, degrees, dist, isclose, pi
+from math import atan2, cos, degrees, dist, isclose, pi, sin
 
 import cadquery as cq
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
+from OCP.BRepLib import BRepLib
+from OCP.Geom import Geom_CylindricalSurface
+from OCP.Geom2d import Geom2d_Ellipse
+from OCP.gp import gp_Ax2d, gp_Ax3, gp_Dir, gp_Dir2d, gp_Pnt, gp_Pnt2d
 
 
 EPS = 1e-6
@@ -139,6 +144,27 @@ def bands(edges, contours, materials):
     return result
 
 
+def pocket_records(pockets, thickness):
+    """Проверки круговых выборок общие для плоской панели и развёртки гиба."""
+    holes, names = [], set()
+    for op in pockets:
+        require(len(holes) < 1024, "Лимит B3D на панель составляет 1024 выборки")
+        require(isinstance(op, Pocket), "Для выборки укажите Pocket")
+        center = point(op.center)
+        diameter = number(op.diameter, positive=True)
+        depth = number(op.depth, positive=True)
+        require(depth == thickness or depth < thickness-EPS, "Недопустимая глубина выборки")
+        require(op.face in ("min", "max"), "Сторона выборки должна быть min или max")
+        name = text(op.name) if op.name is not None else f"Выборка {len(holes)+1}"
+        require(name not in names, "Повторное имя выборки")
+        names.add(name)
+        for previous in holes:
+            require(dist(center, previous["center"]) > (diameter+previous["diameter"])/2 + 0.01,
+                    "Круговые выборки должны быть разнесены")
+        holes.append(dict(center=center, diameter=diameter, depth=depth, face=op.face, name=name))
+    return holes
+
+
 def machined_panel(plane, origin, thickness, outline, openings, pockets):
     frame = cq.Plane.named(plane.upper(), origin=origin)
     # В XZ ось V идёт по +Z, а положительное направление толщины по +Y.
@@ -146,40 +172,82 @@ def machined_panel(plane, origin, thickness, outline, openings, pockets):
     ring, wire, face = make_outline(frame, outline)
     solid = cq.Solid.extrudeLinear(wire, [], normal * thickness)
     expected = face.Area() * thickness
-    contours, holes, circles, names = [ring], [], [], set()
-    require(len(pockets) <= 1024, "Лимит B3D на панель составляет 1024 выборки")
-    for i, operation in enumerate((*openings, *pockets)):
-        if i < len(openings):
-            require(isinstance(operation, Circle), "Для сквозного выреза укажите Circle")
-            center = point(operation.center)
-            radius, depth, offset = number(operation.radius, positive=True), thickness, 0
-            # При радиусе до 0,05 мм проверка контура Rust сводит окружность в одну точку.
-            require(radius > 0.05, "Вырез меньше разрешения контура B3D")
-            contours.append([dict(type="circle", center=center, radius=radius)])
-        else:
-            require(isinstance(operation, Pocket), "Для выборки укажите Pocket")
-            center = point(operation.center)
-            radius = number(operation.diameter, positive=True) / 2
-            depth = number(operation.depth, positive=True)
-            require(depth == thickness or depth < thickness-EPS, "Недопустимая глубина выборки")
-            require(operation.face in ("min", "max"), "Сторона выборки должна быть min или max")
-            offset = 0 if operation.face == "min" else thickness-depth
-            name = text(operation.name) if operation.name is not None else f"Выборка {len(holes)+1}"
-            require(name not in names, "Повторное имя выборки")
-            names.add(name)
-            holes.append(dict(center=center, diameter=operation.diameter, depth=depth,
-                              face=operation.face, name=name))
+    contours, cuts = [ring], []
+    for op in openings:
+        require(isinstance(op, Circle), "Для сквозного выреза укажите Circle")
+        center, radius = point(op.center), number(op.radius, positive=True)
+        # При радиусе до 0,05 мм проверка контура Rust сводит окружность в одну точку.
+        require(radius > 0.05, "Вырез меньше разрешения контура B3D")
+        contours.append([dict(type="circle", center=center, radius=radius)])
+        cuts.append((center, radius, thickness, 0))
+
+    holes = pocket_records(pockets, thickness)
+    for h in holes:
+        offset = 0 if h["face"] == "min" else thickness-h["depth"]
+        cuts.append((h["center"], h["diameter"]/2, h["depth"], offset))
+    for i, (center, radius, depth, offset) in enumerate(cuts):
         axis = frame.toWorldCoords(center)
         vertex = cq.Vertex.makeVertex(*axis.toTuple())
         require(face.distance(vertex) <= EPS and wire.distance(vertex) > radius+EPS,
                 "Круг должен целиком лежать внутри контура")
-        for other, r, is_pocket in circles:
-            margin = 0.01 if is_pocket and i >= len(openings) else EPS
-            require(dist(center, other) > radius+r+margin, "Вырезы и выборки должны быть разнесены")
-        circles.append((center, radius, i >= len(openings)))
+        for other, r, _, _ in cuts[:min(i, len(openings))]:
+            require(dist(center, other) > radius+r+EPS, "Вырезы и выборки должны быть разнесены")
         tool = cq.Solid.makeCylinder(radius, depth, axis + normal*offset, normal)
         solid = solid.cut(tool)
         expected -= pi*radius**2*depth
     require(isclose(solid.Volume(), expected, rel_tol=1e-9, abs_tol=1e-5),
             "Объём панели не совпал с контуром и обработками")
     return solid, contours, holes
+
+
+def _radial_tool(center, angle, radius, outer, low, high):
+    """Круг на развёртке. Координаты цилиндра OCCT задаются в радианах и миллиметрах."""
+    # Ось направлена вниз, чтобы положительный угол шёл от +X к +Z.
+    # Шов параметризации переносим на противоположную сторону от выборки.
+    axis = gp_Ax3(gp_Pnt(*center), gp_Dir(0, -1, 0), gp_Dir(-cos(angle), 0, -sin(angle)))
+    angular = radius/outer
+    major = gp_Dir2d(0, 1) if radius >= angular else gp_Dir2d(1, 0)
+    ellipse = Geom2d_Ellipse(gp_Ax2d(gp_Pnt2d(pi, 0), major),
+                             max(radius, angular), min(radius, angular))
+
+    def cap(r):
+        cylinder = Geom_CylindricalSurface(axis, r)
+        native = BRepBuilderAPI_MakeEdge(ellipse, cylinder).Edge()
+        require(BRepLib.BuildCurves3d_s(native, 1e-8), "Не построена граница выборки на цилиндре")
+        edge = cq.Edge(native)
+        wire = cq.Wire.assembleEdges([edge])
+        face = BRepBuilderAPI_MakeFace(cylinder, wire.wrapped, True).Face()
+        return edge, cq.Face(face)
+
+    a, inside = cap(low)
+    b, outside = cap(high)
+    wall = cq.Face.makeRuledSurface(a, b)
+    tool = cq.Solid.makeSolid(cq.Shell.makeShell([inside, outside, wall]))
+    require(tool.isValid(), "Не удалось построить радиальную выборку")
+    return tool
+
+
+def cut_bend(body, holes, *, origin, outer, inner, start, sweep, height):
+    """U по наружной дуге на всех глубинах, V направлена вверх.
+
+    При переносе параметрических кривых в пространство OCCT строит приближение.
+    Для каждой операции сверяем объём с интегралом по радиусу. Допуск 1e-6
+    от удалённого объёма или 1e-4 мм³, в зависимости от того, что больше.
+    """
+    x, y, z = origin
+    for hole in holes:
+        u, v = hole["center"]
+        radius = hole["diameter"]/2
+        require(min(u, v, outer*sweep-u, height-v) > radius+EPS,
+                "Круг должен лежать внутри развёртки гиба")
+        depth = hole["depth"]
+        low, high = (outer-depth, outer) if hole["face"] == "min" else (inner, inner+depth)
+        tool = _radial_tool((x, y+v, z), start+u/outer, radius, outer, low, high)
+        cut = body.cut(tool, tol=EPS)
+        # Площадь круга на заданном радиусе пропорциональна отношению радиусов.
+        removed = pi*radius**2*depth*(low+high)/(2*outer)
+        measured = body.Volume(1e-8) - cut.Volume(1e-8)
+        require(measured > 0 and isclose(measured, removed, rel_tol=1e-6, abs_tol=1e-4),
+                f'Не подтверждён объём выборки «{hole["name"]}» на гибе')
+        body = cut
+    return body
