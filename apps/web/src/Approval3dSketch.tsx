@@ -22,7 +22,7 @@ function Downloaded({ name, warnings }: Result) {
   </div>;
 }
 
-function saveFile(file: File) {
+export function saveFile(file: File) {
   const link = document.createElement('a');
   link.href = URL.createObjectURL(file);
   link.download = file.name;

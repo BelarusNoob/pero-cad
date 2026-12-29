@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { callModel } from '../../../../packages/web-model/src/go.js';
 import { approvalProfileConfig, type ApprovalProfileConfig } from './approval3d-model-profiles.js';
+import { productionKitConfig, type ProductionKitProvider } from './approval3d-production-catalog.js';
 import { configureAssemblyPush, type AssemblyPushOptions } from './cad-assembly-push-transport.js';
 import type { CadImportConvert, CadNativeCameraReader } from './cad-import-process.js';
 import { resolvedPath } from './cad-objects.js';
@@ -25,6 +26,7 @@ export interface WebOptions {
   assemblyPush?: AssemblyPushOptions;
   callPlannerModel?: typeof callModel;
   approvalProfiles?: ApprovalProfileConfig;
+  productionKit?: ProductionKitProvider;
   sendConfirmation?: SendConfirmation;
   runtime: WebRuntime;
 }
@@ -86,15 +88,16 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
   const configuredBrandFontsRoot = env.BAZIS_WEB_BRAND_FONTS_ROOT?.trim();
   const configuredObjectRoot = env.BAZIS_CAD_OBJECT_ROOT?.trim();
   if (configuredObjectRoot !== undefined) checkCadObjectPaths(configuredObjectRoot, staticRoot);
+  const brandFontsRoot = configuredBrandFontsRoot ? resolve(root, configuredBrandFontsRoot) : undefined;
+  const cadObjectRoot = configuredObjectRoot === undefined ? undefined : resolve(configuredObjectRoot);
   return {
     invites, systemAdministratorOwners, publicOrigin, secureCookies, trustedProxyIp,
     sendConfirmation: registrationMailer(env),
     assemblyPush: configureAssemblyPush(env),
     approvalProfiles: approvalProfileConfig(env, invites),
+    productionKit: productionKitConfig(env, invites, { staticRoot, brandFontsRoot, cadObjectRoot }),
     demoEnabled: (env.WEB_DEMO_ENABLED ?? env.BAZIS_WEB_DEMO) === '1',
-    staticRoot,
-    brandFontsRoot: configuredBrandFontsRoot ? resolve(root, configuredBrandFontsRoot) : undefined,
-    cadObjectRoot: configuredObjectRoot === undefined ? undefined : resolve(configuredObjectRoot),
+    staticRoot, brandFontsRoot, cadObjectRoot,
     exporter: exporter.includes('/') || exporter.includes('\\') ? resolve(root, exporter) : exporter,
   };
 }

@@ -145,7 +145,8 @@ export class Approval3dStore {
       ...revisions[selected], ...support, scene, actual: actualMeasurements(scene), layout: measureLayout(scene),
       ...(canResize(scene, basis, recipe) && { canResize: true }),
       ...(sectionAxes.length > 0 && { sectionAxes }),
-      ...(carcass && { carcass: { thicknessMm: carcass.thicknessMm, panelCount: carcass.panelCount } }),
+      ...(carcass && { carcass: { thicknessMm: carcass.thicknessMm, panelCount: carcass.panelCount },
+        cabinetCount: carcass.cabinetCount, freeMotionCount: carcass.freeMotionCount }),
       ...(requirements && { requirements }), ...(baseScene && { changes: revisionChanges(baseScene, scene) }),
     };
     return { id, name, updatedAt, currentId, revisions, revision };

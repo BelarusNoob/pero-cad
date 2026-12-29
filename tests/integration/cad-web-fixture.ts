@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, expect, vi } from 'vitest';
 import { changeWebMaterial, compileWebModel, demoWebSpec, materialOptions } from '@bazis/web-model';
 import { migrate } from '@bazis/storage';
 import { buildApp } from '../../apps/api/src/app.js';
+import type { WebOptions } from '../../apps/api/src/web/config.js';
 import { createCadImportConverter } from '../../apps/api/src/web/cad-import-process.js';
 import { digest } from '../../apps/api/src/web/storage.js';
 import { exportB3dBytesForTest, hasB3dExporter } from '../../packages/web-model/tests/b3d-test-helper.js';
@@ -20,7 +21,7 @@ const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 export const cadWebEnabled = Boolean(database && hasB3dExporter);
 export const cadWebPrefix = '/api/web/cad';
 
-export function useCadWebFixture() {
+export function useCadWebFixture(productionKit?: WebOptions['productionKit']) {
   const schema = 'cad_import_http_' + randomUUID().replaceAll('-', '');
   let admin: pg.Pool;
   let pool: pg.Pool;
@@ -49,7 +50,7 @@ export function useCadWebFixture() {
       pool,
       web: {
         demoEnabled: false, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: false,
-        cadObjectRoot,
+        cadObjectRoot, productionKit,
         invites: new Map([['employee:alice', digest('test-invite-alice')], ['employee:bob', digest('test-invite-bob')]]),
         systemAdministratorOwners: new Set(['employee:alice', 'employee:bob']),
         runtime: {

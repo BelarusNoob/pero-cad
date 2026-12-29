@@ -39,6 +39,8 @@ export type PhotoModel = PhotoProject & {
     deskSupport?: DeskSupportReport;
     deskSupportBlocked?: true;
     carcass?: { thicknessMm: number; panelCount: number };
+    cabinetCount?: number;
+    freeMotionCount?: number;
     layout?: ApprovalLayout;
     actual?: Required<Omit<PhotoMeasurements, 'drawerDirection'>> & {
       drawerDirection?: PhotoMeasurements['drawerDirection'] | 'mixed';

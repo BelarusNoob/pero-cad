@@ -1,0 +1,78 @@
+.photo-bar:has(.production-trigger) { flex-wrap: wrap; }
+.photo-bar .production-trigger {
+  color: #fff;
+  background: var(--forest);
+  border-color: var(--forest);
+  max-width: 100%;
+  line-height: 1.25;
+}
+.photo-bar .production-trigger:not(:disabled):hover { background: #153a31; }
+@media (max-width: 1160px) {
+  .photo-bar:has(.production-trigger) button span { display: none; }
+}
+@media (max-width: 880px), (max-height: 480px) {
+  .photo-bar:has(.production-trigger) .photo-switch { margin-left: 0; }
+}
+@media (max-width: 620px) {
+  .photo-bar .production-trigger { flex: 1 0 100%; }
+}
+
+.production .engineering-heading p, .production-motion {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 12px;
+}
+.production .engineering-heading p { color: var(--warning); gap: 6px; font-weight: 600; }
+.production-measures {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.production-measures input, .production-measures strong {
+  margin-top: 3px;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.production-sample {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 37%);
+  gap: 8px 14px;
+  align-items: center;
+}
+.production-sample svg { width: 100%; max-width: 260px; background: #faf8f3; border-radius: 10px; padding: 5px; }
+.production-sample h3 { margin-bottom: 4px; }
+.production-sample p + p { margin-top: 3px; }
+.production-materials { grid-column: 1 / -1; }
+.production-materials strong { color: var(--text); }
+.production-color {
+  display: inline-block;
+  vertical-align: middle;
+  width: 17px;
+  height: 17px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  margin-left: 4px;
+}
+.production ul { font-size: 13px; padding-left: 18px; margin: 0; }
+.production li + li { margin-top: 4px; }
+.production fieldset { gap: 4px; border-top: 1px solid var(--line); padding-top: 10px; }
+.production fieldset .button { margin-top: 8px; min-height: 44px; }
+.production .button svg, .production .photo-wait svg { flex-shrink: 0; }
+@media (max-width: 560px) {
+  .production-measures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .production .engineering-measures div:last-child { grid-column: 1 / -1; }
+  .production-sample { grid-template-columns: minmax(0, 1fr); }
+  .production-sample svg { justify-self: center; }
+}

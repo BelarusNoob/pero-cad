@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
 import { canonicalHash } from '@bazis/contracts';
 import { parseEngineering, prepareDecision, type EngineeringDecision, type EngineeringInput } from './approval3d-engineering-input.js';
+import type { ProductionContext } from './approval3d-production.js';
 import { hasSectionAxes } from './approval3d-section.js';
 import { checkDeskSupport } from './approval3d-support-model.js';
 import { parseRequirements } from './approval3d-requirements.js';
@@ -17,7 +18,7 @@ const changed = () => new WebError(409, 'Проверьте последнее �
 
 type AssemblyRow = SketchRow & {
   decisionId: string | null; decisionNumber: number; decision: EngineeringDecision;
-  requestHash: string; expectedDecisionId: string | null;
+  requestHash: string; expectedDecisionId: string | null; decisionOwner: string | null;
 };
 
 function decisionHash({ projectId, revisionId }: Selection, input: EngineeringInput, row: SketchRow) {
@@ -37,7 +38,7 @@ function verifiedDecision(row: AssemblyRow, selection: Selection) {
     const { expectedDecisionId } = row;
     if ((row.decisionNumber === 1) !== (expectedDecisionId === null)) throw changed();
     const input = parseEngineering(JSON.stringify({ ...fields, expectedDecisionId }));
-    if (!input.confirmed || decisionHash(selection, input, row) !== row.requestHash ||
+    if (decisionHash(selection, input, row) !== row.requestHash ||
         !isDeepStrictEqual(prepareDecision(input, row.scene), row.decision)) throw changed();
     return input;
   } catch {
@@ -48,24 +49,35 @@ function verifiedDecision(row: AssemblyRow, selection: Selection) {
 export class Approval3dEngineeringStore {
   constructor(private readonly pool: Pool) {}
 
-  async assemblySource(selection: Selection, decisionId: string) {
+  private async selectedRow(selection: Selection) {
     const { owner, projectId, revisionId } = selection;
     // Один снимок редакции и последнего решения. Отзыв не должен открывать доступ к предыдущему подтверждению.
     const { rows: [row] } = await this.pool.query<AssemblyRow>(`
       SELECT ${sketchFields}, d.id AS "decisionId", d.number AS "decisionNumber", d.decision,
-             d.request_hash AS "requestHash", prior.id AS "expectedDecisionId"
+             d.request_hash AS "requestHash", prior.id AS "expectedDecisionId", d.owner_key AS "decisionOwner"
       FROM cad_approval3d_projects p JOIN cad_approval3d_revisions r ON r.project_id=p.id
       LEFT JOIN LATERAL (
         SELECT id, number, owner_key, decision, request_hash FROM cad_approval3d_engineering
         WHERE revision_id=r.id ORDER BY number DESC LIMIT 1
-      ) d ON d.owner_key=p.owner_key
+      ) d ON true
       LEFT JOIN cad_approval3d_engineering prior
         ON prior.revision_id=r.id AND prior.owner_key=p.owner_key AND prior.number=d.number-1
       WHERE ${ownerRevision}
     `, [owner, projectId, revisionId]);
     if (!row) throw missing();
+    // Конфликт владельца нельзя принять за отсутствие решения и начать расчёт с чистого листа.
+    if (row.decisionId && row.decisionOwner !== owner) throw changed();
+    return row;
+  }
+
+  async assemblySource(selection: Selection, decisionId: string) {
+    const row = await this.selectedRow(selection);
     if (row.decisionId !== decisionId) throw changed();
-    const input = verifiedDecision(row, selection);
+    return this.confirmedSource(row, selection.revisionId, decisionId, verifiedDecision(row, selection));
+  }
+
+  private confirmedSource(row: AssemblyRow, revisionId: string, decisionId: string, input: EngineeringInput) {
+    if (!input.confirmed) throw changed();
     if (input.mode === 'reference' && input.material)
       throw new WebError(422, 'В решении указана замена материала эталона. Проверьте её в БАЗИСе и согласуйте материал в самой модели.');
     const values = row.hasRequirements ? parseRequirements(row.requirements) : undefined;
@@ -79,6 +91,19 @@ export class Approval3dEngineeringStore {
     if (support && (support.status !== 'confirmed' || !values.deskSupport?.side))
       throw new WebError(422, 'Подтвердите опирание столешницы в параметрах редакции перед проверочной сборкой.');
     return { number, revision: { ...source, revisionId, decisionId, requestHash: row.requestHash } };
+  }
+
+  async productionSource(selection: Selection): Promise<ProductionContext> {
+    const row = await this.selectedRow(selection);
+    const { revisionId } = selection;
+    const { decisionId, number } = row;
+    if (!decisionId) return { ...selection, number, revision: sketchFromRow(row), decision: null };
+    verifiedDecision(row, selection);
+    const decision = { ...row.decision, id: decisionId, number: row.decisionNumber, revisionId };
+    // Проверенное решение передаём вместе со снимком. Расчёт вернёт причины
+    // отказа по замерам, опоре и статусу решения до обращения к библиотеке.
+    const revision = { ...sketchFromRow(row), revisionId, decisionId, requestHash: row.requestHash };
+    return { ...selection, number, revision, decision };
   }
 
   async state({ owner, projectId, revisionId }: Selection, db: Pool | PoolClient = this.pool) {

@@ -7,6 +7,7 @@ import type { ApprovalProfile, ApprovalProfileId, PhotoModel, PhotoRequirements,
 import { Inference, ModelPicker } from './Approval3dModels';
 import { supportWarning } from './approval3d-support';
 import { Approval3dEngineering } from './Approval3dEngineering';
+import { Approval3dProduction } from './Approval3dProduction';
 import { Approval3dParameters, changedParameters, type ParameterView } from './Approval3dParameters';
 import { Dialog } from './Dialog';
 import { Approval3dShare } from './Approval3dShare';
@@ -16,6 +17,7 @@ import type { SessionExpired } from './use-cad-read';
 import { useCadMutation } from './use-cad-mutation';
 import './approval3d.css';
 import './approval3d-sections.css';
+import './approval3d-production.css';
 
 const noPoll = () => false;
 const quickLabel = 'Быстрый черновик';
@@ -229,6 +231,8 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
       <button className="photo-switch" type="button" onClick={() => setPane(pane === 'model' ? 'chat' : 'model')}>
         {pane === 'model' ? <><MessageSquare size={17} />Чат</> : <><Box size={17} />3D</>}
       </button>
+      {project && <Approval3dProduction key={project.id + project.revision.id} project={project}
+        hasChanges={hasChanges} disabled={pending} onExpired={onExpired} />}
     </div>
     {error && <div role="alert" className="photo-error">{error}
       <button type="button" aria-label="Закрыть сообщение" onClick={() => setError('')}><X size={18} /></button>

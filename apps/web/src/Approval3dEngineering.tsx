@@ -229,6 +229,8 @@ function Engineering({ project, hasChanges, onExpired, pending, recovery, setRec
         <h3>{revision.scene.name}</h3></div>
       {data && <strong role="status">{status(current ?? null)}</strong>}
     </div>
+    <p>Для автоматического подбора крепежа закройте это окно и нажмите «Подготовить к производству»
+      в строке выбора редакции. Здесь можно скачать эскиз и проверить образец вручную.</p>
     {error && <p role="alert">{error}</p>}
     {!data && (error ? <button className="button secondary" onClick={() => {
       setEdit(false);
