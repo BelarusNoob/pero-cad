@@ -7,6 +7,7 @@ import { checkRecipe } from './approval3d-ai-preserve.js';
 import { WebError } from './types.js';
 
 export type CarcassAssembly = { thicknessMm: number; panelCount: number; members: CarcassMember[] };
+type ProvenCarcass = CarcassAssembly & { cabinetCount: number; freeMotionCount: number };
 type Model = { spec: unknown; scene: ApprovalScene; recipe?: unknown };
 
 export function recipeThickness(recipe: unknown) {
@@ -19,7 +20,7 @@ export function recipeThickness(recipe: unknown) {
 
 // Единственный источник ролей — создание панелей в компиляторе. Внешний список,
 // название, размер короткой стороны и текстура не определяют назначение детали.
-function prove({ spec: input, scene, recipe }: Model): CarcassAssembly | undefined {
+function prove({ spec: input, scene, recipe }: Model): ProvenCarcass | undefined {
   checkImportLimits(input);
   checkSceneLimits(scene);
   const spec = parseSpec(input);
@@ -49,12 +50,15 @@ function prove({ spec: input, scene, recipe }: Model): CarcassAssembly | undefin
   }
   for (const set of roles.values()) if (['left', 'right', 'top', 'base'].some(role => !set.has(role))) return;
   if (thicknessMm === undefined) return;
-  return { thicknessMm, panelCount: members.length, members };
+  // В импортированной спецификации свободные движения идут до движений
+  // типовых фасадов. В рецепте весь состав восстановлен и сверен через checkRecipe.
+  const freeMotionCount = recipe === undefined && 'motions' in spec && Array.isArray(spec.motions) ? spec.motions.length : 0;
+  return { thicknessMm, panelCount: members.length, members, cabinetCount: roles.size, freeMotionCount };
 }
 
-export function assembleCarcass(model: Model, requested?: number): CarcassAssembly | undefined {
+export function assembleCarcass(model: Model, requested?: number): ProvenCarcass | undefined {
   const stated = recipeThickness(model.recipe);
-  let result: CarcassAssembly | undefined;
+  let result: ProvenCarcass | undefined;
   try {
     result = prove(model);
   } catch (error) {

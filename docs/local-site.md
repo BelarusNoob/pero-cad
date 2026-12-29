@@ -60,6 +60,71 @@ npm run web:start
 
 Первый запуск создаёт локальные учётные данные в `.env.local` и файл приглашения в `evidence/private/`. На уже настроенном компьютере достаточно `npm run web:start`. Для остановки используйте `npm run web:stop`. PostgreSQL хранит проекты, вложения, версии и файлы в томе `pero-cad-web_pgdata`. Сайт по умолчанию опубликован на loopback-порту 8787, отдельная БД для разработки — на loopback-порту 55435.
 
+### Закрытая библиотека крепежа
+
+Кнопка [«Подготовить к производству»](capabilities.md#подготовить-к-производству) использует локальные файлы сервера. Подключения к ИИ и список разрешённых моделей на подбор крепежа не влияют. По умолчанию все три переменные библиотеки отсутствуют. В этом режиме доступны эскизы и ручной выбор образца в «БАЗИС».
+
+1. Создайте закрытый каталог вне репозитория, статики, шрифтов сайта и хранилища CAD. Исключите вложенность в обе стороны. Выдайте процессу API доступ только для чтения. В контейнер подключите каталог отдельным томом только для чтения. Рабочий индекс, образцы и настройки доступа запрещено добавлять в Git, образ приложения и публичные файлы сайта.
+2. Подготовьте [карточки образцов](../scripts/approval3d/ASSEMBLY.md#карточка-образца) и положите каждый B3D рядом с `kit.json` под именем `<referenceSha256>.b3d`. Используйте обычные файлы без символических и жёстких ссылок. Исключите переходы через ссылки и точки соединения в пути. Вычислите SHA-256 по окончательным байтам индекса.
+3. Задайте вместе три переменные в закрытом окружении процесса API и перезапустите его. Проверьте настройки на всех экземплярах. Неполная конфигурация останавливает запуск. Файлы читаются по запросу разрешённого владельца. Подмена файлов или отсутствие нужной толщины блокирует выдачу копии.
+
+| Переменная | Значение |
+|---|---|
+| `PERO_APPROVAL3D_KIT_DIR` | Абсолютный путь к локальному каталогу со стороны API. Для контейнера укажите путь внутри него. |
+| `PERO_APPROVAL3D_KIT_SHA256` | SHA-256 файла `kit.json` в виде 64 строчных шестнадцатеричных знаков. |
+| `PERO_APPROVAL3D_KIT_OWNERS` | Идентификаторы сотрудников из `BAZIS_WEB_INVITES` через запятую, без повторов, масок, кодов приглашений и префикса `employee:`. |
+
+Проверьте подбор на учебной редакции от имени разрешённого владельца. У сотрудника вне списка сведения об образце должны отсутствовать. Для обновления подготовьте новый каталог, сверьте хеши, смените настройки и перезапустите API. Повторите расчёт. Для отключения уберите все три переменные и перезапустите API.
+
+#### Автономная проверка библиотеки
+
+Пример создаёт временный образец с сеткой для двух панелей «Контрольная плита» толщиной 16 мм. Все данные вымышлены. На компьютере с Node.js 22 и установленными зависимостями проекта сохраните код в `.tmp/qa/kit-example.mjs` и выполните из корня проекта `node --import tsx .tmp/qa/kit-example.mjs`. Создайте папку для примера заранее.
+
+```js
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdtemp, writeFile, rm, rmdir } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { productionKitConfig } from '../../apps/api/src/web/approval3d-production-catalog.ts'
+import { assemblySample, makeAssemblyFixture } from '../../scripts/acceptance/fixtures/approval-assembly.mjs'
+
+const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+const bytes = makeAssemblyFixture({ thickness: 16 })
+const item = {
+  id: 'demo-16', label: 'Учебный узел 16', thicknessMm: 16,
+  referenceSha256: hash(bytes), sample: assemblySample,
+  offsets: { startMm: 55, endMm: 45 }
+}
+const index = Buffer.from(JSON.stringify({ version: 1, items: [item] }))
+const dir = await mkdtemp(resolve('.tmp/qa/kit-'))
+const manifest = join(dir, 'kit.json')
+const sample = join(dir, item.referenceSha256 + '.b3d')
+const env = {
+  PERO_APPROVAL3D_KIT_DIR: dir,
+  PERO_APPROVAL3D_KIT_SHA256: hash(index),
+  PERO_APPROVAL3D_KIT_OWNERS: 'demo'
+}
+try {
+  await writeFile(manifest, index)
+  await writeFile(sample, bytes)
+  const owner = 'employee:demo'
+  const invites = new Map([[owner, hash('demo')]])
+  const kit = productionKitConfig(env, invites, { staticRoot: resolve('.tmp/qa/site') })
+  assert.deepEqual((await kit.read(owner, 16)).reference, bytes)
+  assert.equal(await kit.read(owner, 18), undefined)
+  assert.equal(await kit.read('employee:other', 16), undefined)
+  await writeFile(sample, 'Подмена')
+  await assert.rejects(kit.read(owner, 16))
+  console.log('Учебный образец выбран. Подмена отклонена.')
+} finally {
+  await rm(sample, { force: true })
+  await rm(manifest, { force: true })
+  await rmdir(dir)
+}
+```
+
+Этот пример проверяет чтение индекса, выбор по толщине, ограничение доступа и контроль целостности. Геометрию стыков и перенос крепежа проверяйте отдельно на сохранённой редакции.
+
 ### Модели в разделе «Мебель по фото»
 
 По умолчанию дополнительные профили выключены. [Как сотруднику выбрать модель и проверить ответ](capabilities.md#выбор-модели-ии). Для нового изделия без выбора и прежних клиентов без сохранённого профиля остаётся штатное подключение. Оно может обращаться к OpenCode Go. Включение списка само по себе не переводит эти запросы в OpenAI. Другие разделы сайта сохраняют собственные настройки.

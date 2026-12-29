@@ -38,7 +38,7 @@ function row() {
     details: { panels: 'плита', connections: 'стыки', hardware: 'винты', drilling: 'по образцу' } };
   const expectedDecisionId = randomUUID();
   return { number: 7, spec, scene: compile(spec), hasRequirements: true, requirements: { ...dimensions, carcassThicknessMm: 18 },
-    decisionId, decision: { ...decision, questions: [] }, expectedDecisionId, decisionNumber: 2,
+    decisionId, decisionOwner: 'owner', decision: { ...decision, questions: [] }, expectedDecisionId, decisionNumber: 2,
     requestHash: canonicalHash({ projectId, revisionId, input: { ...decision, expectedDecisionId } }) };
 }
 
@@ -71,6 +71,8 @@ it('проверяет доступ до чтения задания и не п�
     assert.equal(await send(Buffer.from('{'), 'preview', 'application/json'), 401);
     assert.equal(state.reads, 0);
     state.authorized = true;
+    state.row.decisionOwner = 'other';
+    assert.equal(await send(Buffer.alloc(0)), 409);
     for (const patch of [
       { order: 'изменён' }, { confirmed: 'true' }, { questions: ['не подтверждено'] }, { expectedDecisionId: null },
       { details: { ...state.row.decision.details, drilling: '' } }, { unexpected: true },
