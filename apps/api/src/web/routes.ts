@@ -392,7 +392,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   registerApproval3dAssemblyRoutes(app, engineering, request => requireSession(request, 'write'), options.runtime.exportB3d, claimExport);
   registerApproval3dProductionRoutes(app, engineering, request => requireSession(request, 'write'),
     options.runtime.exportB3d, claimExport, options.productionKit);
-  registerApproval3dRoutes(app, new Approval3dStore(pool), request => requireSession(request, 'write'),
+  registerApproval3dRoutes(app, new Approval3dStore(pool, options.knowledge), request => requireSession(request, 'write'),
     options.callPlannerModel, options.runtime.exportB3d, claimExport, createApprovalModels(pool, options.approvalProfiles),
     options.knowledge);
   registerApproval3dShareRoutes(app, new Approval3dShareStore(pool), request => requireSession(request, 'write'));

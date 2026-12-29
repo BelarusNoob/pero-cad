@@ -12,6 +12,7 @@ import { parseSpec, type ApprovalSpec } from '../../../../scripts/approval3d/geo
 import { sizeLabels } from '../../../../scripts/approval3d/viewer-dimensions.mjs';
 import { WebError } from './types.js';
 import { analogs } from './approval3d-ai-analogs.js';
+import type { KnowledgeBinding } from './approval3d-knowledge-binding.js';
 import { compactInstructions, compactRecipe, compactSpec, checkFeatures, checkSupportedShape, requestedKind, UnclearLayout } from './approval3d-ai-compact.js';
 import { correctionFor, normalizeObservation } from './approval3d-ai-correction.js';
 import { applyDeskMeasurements, checkedDepths, compactDepths, explicitOverallDepth, formatMm, measurementText } from './approval3d-ai-depth.js';
@@ -34,6 +35,7 @@ import {
 } from './approval3d-requirements.js';
 
 type Request = {
+  knowledge?: KnowledgeBinding;
   requirements?: ApprovalRequirements;
   changedRequirements?: ApprovalRequirements;
   previousRequirements?: ApprovalRequirements;
@@ -589,7 +591,7 @@ function requestsView(instruction: string) {
 }
 
 async function runApproval({
-  instruction, images, signal, invoke: provider = callModel, previous, profile, explicitProfile = false, compact: compactMode,
+  instruction, images, signal, invoke: provider = callModel, previous, profile, explicitProfile = false, compact: compactMode, knowledge,
   recipe, requirements, changedRequirements, previousRequirements, previousDeskSupport, hasNewImages = images.length > 0,
 }: Request, deadline: number): Promise<Generated> {
   const assertActive = () => {
@@ -774,11 +776,28 @@ async function runApproval({
     content.push({ type: 'image_url', image_url: { url: 'data:' + mime + ';base64,' + data } });
   }
   const session = randomUUID();
-  const examples = !targets && await analogs({
-    instruction, previous: prior, sizes: compact && overallDepth ? { ...sizes, depth: overallDepth } : sizes,
-    signal, invoke: call => invoke(call).catch(providerFailure), session, deadline, content: [...content], withImages: !!images.length, compact,
-  });
-  if (examples) content.push({ type: 'text', text: 'Аналоги PERO для гипотез о скрытом наполнении. Не копируй их размеры, проверь видимые детали по фото.\n' + JSON.stringify(examples) });
+  const search = { instruction, previous: prior, withImages: !!images.length };
+  if (knowledge) {
+    if (!targets && (!scope || hasMeasurement)) {
+      let previousKind: Recipe['kind'] | undefined;
+      if (current && recipe && typeof recipe === 'object' && 'kind' in recipe && (recipe.kind === 'desk' || recipe.kind === 'case')) {
+        try {
+          checkRecipe(current, recipe);
+          previousKind = recipe.kind;
+        } catch {
+          // Подбору нельзя доверять вид из устаревшего рецепта.
+        }
+      }
+      const hint = await knowledge.prepare({ ...search, sizes, frontDepth, overallDepth, requirements, previousKind });
+      if (hint) content.push(hint);
+    }
+  } else if (!targets) {
+    const examples = await analogs({
+      ...search, sizes: compact && overallDepth ? { ...sizes, depth: overallDepth } : sizes,
+      signal, invoke: call => invoke(call).catch(providerFailure), session, deadline, content: [...content], compact,
+    });
+    if (examples) content.push({ type: 'text', text: 'Аналоги PERO для гипотез о скрытом наполнении. Не копируй их размеры, проверь видимые детали по фото.\n' + JSON.stringify(examples) });
+  }
   const offerCase = !current && !compact && images.length > 0 && requestedKind(instruction) !== 'desk';
   const system = targets ? finishInstructions(!!scope?.fronts) : compact ? compactInstructions : instructions(offerCase);
   const operation = targets ? 'approval3d_finish' : compact ? 'approval3d_perceive' : 'approval3d_design';
