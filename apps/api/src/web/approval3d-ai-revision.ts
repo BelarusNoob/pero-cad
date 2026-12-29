@@ -173,12 +173,13 @@ export function dimensionCommand(instruction: string, scene: ApprovalScene, requ
   const command = instruction.trim().replace(/\s+/gu, ' ').replace(/ ?[.!]$/u, '').toLowerCase().replaceAll('ё', 'е');
   const input = recipe as Recipe | undefined;
   let measurements = command.replace(preserve, '');
+  let conflict = false;
   if (input?.kind === 'round') {
     measurements = measurements.replace(/(?:, | и | )сохрани (диаметр|ширину|высоту)(?: и (один|два|три|четыре|\d+) ящик[а]?)?$/u,
       (_, axis: string, word?: string) => {
         const count = word && (Number(word) || ['', 'один', 'два', 'три', 'четыре'].indexOf(word));
         if ((count && count !== input.drawerCount) || (axis === 'высоту' ? /высот/u : /ширин|диаметр/u).test(command.split('сохрани')[0]))
-          throw new WebError(422, 'Уточните, какие размеры и число ящиков оставить без изменений.');
+          conflict = true;
         return '';
       });
   }
@@ -192,6 +193,8 @@ export function dimensionCommand(instruction: string, scene: ApprovalScene, requ
     ? measurements.replace(/(?:общая |общую )?(высот[ау]) стола(?=(?: до|:| =)? \d)/gu, '$1') : measurements;
   const phrases = normalizeSectionWidth(normalized, scene).split(/ ?[,;](?!\d) ?| и /u);
   if (phrases.length > 3 || phrases.some(phrase => !measure.test(phrase))) return;
+  // В свободной просьбе замер может относиться к узлу, а не ко всему изделию.
+  if (conflict) throw new WebError(422, 'Уточните, какие размеры и число ящиков оставить без изменений.');
   const result: Envelope = {};
   const actual = overallSize(scene);
   for (const phrase of phrases) {

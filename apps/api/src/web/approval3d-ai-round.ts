@@ -180,10 +180,8 @@ export function roundContext(scene: ApprovalScene) {
 }
 
 export function roundDrawerCommand(text: string, scene: ApprovalScene) {
-  const edit = structuralEdit(text, scene);
-  if (edit?.kind !== 'drawers') return;
-  if (edit.noHandles || /верхний|нижний|средний|[,;]|\sи\s/iu.test(text))
-    throw new RevisionMismatch('Укажите итоговое число ящиков отдельно. Отделка существующих ящиков сохраняется сверху вниз.');
+  const edit = structuralEdit(text, scene, true);
+  if (edit?.kind !== 'drawers' || edit.noHandles || /верхний|нижний|средний/iu.test(text)) return;
   const count = scene.motions.filter(m => m.kind === 'slide').length + edit.delta;
   if (count < 1 || count > 4) throw new RevisionMismatch('Для круглой тумбы укажите от одного до четырёх ящиков.');
   return count;
