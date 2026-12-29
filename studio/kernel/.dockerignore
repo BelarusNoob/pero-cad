@@ -8,3 +8,4 @@
 !pero_geometry/solids.py
 !pero_geometry/motion.py
 !pero_geometry/placement.py
+!pero_geometry/execute.py
