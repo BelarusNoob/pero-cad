@@ -31,6 +31,55 @@ fn objects(file: &File) -> Vec<&Node> {
     all
 }
 
+fn linear_group() -> serde_json::Value {
+    let mut scene: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/panel.json")).unwrap();
+    scene["explicitGroupFrames"] = json!(true);
+    scene["panels"][0]["groupId"] = json!("moving");
+    scene["groups"] = json!([{
+        "id": "moving", "name": "Выдвижная группа", "moduleId": "panel-module",
+        "translation": [10, 5, -12],
+        "linearMotion": {"origin":[100, 50, 0], "delta":[0, 0, -350]}
+    }]);
+    scene
+}
+
+#[test]
+fn linear_motion_in_native_group_coordinates() {
+    let scene = linear_group();
+    let file = export(&scene.to_string());
+    let objects = objects(&file);
+    assert_eq!(objects.len(), 3);
+    assert_eq!(objects[0].int("Type"), Some(1005));
+    assert!(objects[0].get("Anim").is_none());
+    assert_eq!(objects[1].int("Type"), Some(1005));
+    assert_eq!(objects[1].f64("JointLength"), Some(0.0));
+    let motion = objects[1].get("Anim").unwrap();
+    assert_eq!(motion.int("AnimType"), Some(2));
+    let a = motion.get("AxisStart").unwrap();
+    let b = motion.get("AxisEnd").unwrap();
+    assert_eq!(a.f64("x"), Some(90.0));
+    assert_eq!(a.f64("y"), Some(45.0));
+    assert_eq!(a.f64("z"), Some(12.0));
+    assert_eq!(b.f64("z"), Some(-338.0));
+    assert_eq!(objects[2].int("Type"), Some(4002));
+    assert!(objects[2].get("Anim").is_none());
+}
+
+#[test]
+fn invalid_linear_motion_is_not_dropped() {
+    for delta in [json!([0, 0, 0]), json!([0, 0, -1_000_001])] {
+        let mut scene = linear_group();
+        scene["groups"][0]["linearMotion"]["delta"] = delta;
+        let parsed: Scene = serde_json::from_value(scene).unwrap();
+        assert!(native::build(&parsed).is_err());
+    }
+    let mut empty = linear_group();
+    empty["panels"][0]["groupId"] = serde_json::Value::Null;
+    let parsed: Scene = serde_json::from_value(empty).unwrap();
+    assert!(native::build(&parsed).is_err());
+}
+
 #[test]
 fn editable_panel_uses_native_10_13_fields() {
     let file = export(include_str!("../fixtures/panel.json"));

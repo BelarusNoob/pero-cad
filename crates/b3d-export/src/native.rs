@@ -13,6 +13,7 @@ use crate::scene::{
 
 const EPS: f64 = 1e-6;
 const NATIVE_MODULE: i32 = 4001;
+const NATIVE_ASSEMBLY: i32 = 1005;
 const NATIVE_PANEL: i32 = 4002;
 const NATIVE_REVOLUTION: i32 = 2001;
 const NATIVE_EXTRUSION: i32 = 2004;
@@ -80,6 +81,12 @@ pub fn build(scene: &Scene) -> Result<File, String> {
     }
 
     // Build child groups before their owners, while retaining a fixed ID per group.
+    let animated_modules: HashSet<_> = scene
+        .groups
+        .iter()
+        .filter(|group| group.linear_motion.is_some())
+        .map(|group| group.module_id.as_str())
+        .collect();
     let mut by_depth: Vec<_> = (0..scene.groups.len()).collect();
     by_depth.sort_by_key(|&i| std::cmp::Reverse(owners.ownership[i].depth));
     for group_index in by_depth {
@@ -94,6 +101,17 @@ pub fn build(scene: &Scene) -> Result<File, String> {
                 .map(|(key, value)| (key.as_str(), value.as_str())),
         );
         let id = next_id + group_index as i32 + 1;
+        let animation = group
+            .linear_motion
+            .as_ref()
+            .map(|motion| {
+                if group_children.is_empty() {
+                    return Err("empty moving group".to_string());
+                }
+                linear_animation(motion, ownership.offset)
+            })
+            .transpose()
+            .map_err(|why| format!("group {:?}: {why}", group.id))?;
         let object = list_node(
             id,
             &group.name,
@@ -101,6 +119,11 @@ pub fn build(scene: &Scene) -> Result<File, String> {
             scene.explicit_group_frames,
             &entries,
             group_children,
+            match animation {
+                Some(node) => ListKind::Sliding(node),
+                None if animated_modules.contains(group.module_id.as_str()) => ListKind::Assembly,
+                None => ListKind::Module,
+            },
         );
         children[ownership.parent].push(object);
     }
@@ -119,6 +142,11 @@ pub fn build(scene: &Scene) -> Result<File, String> {
                 scene.explicit_group_frames,
                 &[("PERO_MODULE_ID", &module.id)],
                 panels,
+                if animated_modules.contains(module.id.as_str()) {
+                    ListKind::Assembly
+                } else {
+                    ListKind::Module
+                },
             )
         })
         .collect();
@@ -273,6 +301,36 @@ impl<'a> Owners<'a> {
     }
 }
 
+// Ось B3D задаётся в системе группы. В программе обе точки относятся к общей системе изделия.
+fn linear_animation(motion: &crate::scene::LinearMotion, offset: [f64; 3]) -> Result<Node, String> {
+    let a = relative(motion.origin, offset);
+    let b = [0, 1, 2].map(|i| a[i] + motion.delta[i]);
+    if ![motion.origin, motion.delta, a, b]
+        .into_iter()
+        .flatten()
+        .all(mm_in_range)
+        || a == b
+    {
+        return Err("invalid axis or zero travel".into());
+    }
+    let point =
+        |name, [x, y, z]: [f64; 3]| obj(name, vec![real("x", x), real("y", y), real("z", z)]);
+    Ok(obj(
+        "Anim",
+        vec![
+            number("AnimType", 2),
+            point("AxisStart", a),
+            point("AxisEnd", b),
+        ],
+    ))
+}
+
+enum ListKind {
+    Module,
+    Assembly,
+    Sliding(Node),
+}
+
 fn list_node(
     id: i32,
     name: &str,
@@ -280,16 +338,32 @@ fn list_node(
     explicit_frame: bool,
     metadata: &[(&str, &str)],
     children: Vec<Node>,
+    kind: ListKind,
 ) -> Node {
+    let assembly = !matches!(kind, ListKind::Module);
     let mut fields = vec![
-        number("Type", NATIVE_MODULE),
+        number(
+            "Type",
+            if assembly {
+                NATIVE_ASSEMBLY
+            } else {
+                NATIVE_MODULE
+            },
+        ),
         string("Name", name),
         number("ID", id),
     ];
-    if explicit_frame || translation != [0.0; 3] {
+    if explicit_frame || assembly || translation != [0.0; 3] {
         fields.push(trans(translation, IDENTITY));
     }
-    fields.extend([user_params(metadata), obj("Objs", children)]);
+    fields.push(user_params(metadata));
+    if let ListKind::Sliding(animation) = kind {
+        fields.push(animation);
+    }
+    if assembly {
+        fields.push(real("JointLength", 0.0));
+    }
+    fields.push(obj("Objs", children));
     obj("Obj", fields)
 }
 
