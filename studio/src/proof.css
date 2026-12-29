@@ -1,0 +1,130 @@
+.proof .scene-title {
+  z-index: 3;
+}
+.proof .model-name .check-info {
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: auto;
+  color: var(--sub);
+  margin-top: 7px;
+  gap: 6px;
+  max-width: 215px;
+  text-align: left;
+}
+.proof .check-info:hover {
+  color: var(--accent);
+}
+.proof .details {
+  pointer-events: auto;
+  width: min(350px, calc(100vw - 42px));
+  top: calc(100% + 10px);
+  max-height: calc(100dvh - 220px);
+  padding: 19px 22px;
+  left: 0;
+  box-shadow: 0 12px 48px #1816131a;
+  overflow: auto;
+}
+.proof .details h2 {
+  margin: 0 0 11px;
+  font-size: 18px;
+}
+.proof .details p,
+.proof .details ul {
+  font-size: 14px;
+  color: var(--text);
+  margin: 7px 0;
+}
+.proof .details ul {
+  padding-left: 17px;
+}
+.proof .details li {
+  margin-top: 8px;
+}
+.proof .details code {
+  font-size: 12px;
+  display: block;
+  overflow-wrap: anywhere;
+}
+.proof .details small {
+  color: var(--sub);
+  margin-top: 12px;
+  display: block;
+}
+.edition-box {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  border: 1px solid var(--line);
+  background: var(--page);
+  padding: 3px;
+  overflow: auto;
+  max-width: 40vw;
+}
+.edition-box button {
+  padding: 9px 13px;
+  font-size: 13px;
+  border-radius: 9px;
+  white-space: nowrap;
+  gap: 4px;
+  color: var(--sub);
+}
+.edition-box button:hover {
+  background: var(--soft);
+}
+.save-b3d {
+  padding: 12px 18px;
+  font-size: 14px;
+  color: var(--page);
+  background: var(--text);
+  border-radius: 11px;
+}
+.save-b3d:hover {
+  opacity: 0.82;
+}
+.proof .selection {
+  gap: 20px;
+}
+.proof .selection small {
+  display: block;
+  color: var(--sub);
+  font-size: 12px;
+}
+@media (max-width: 850px) {
+  .edition-box button span,
+  .save-b3d span {
+    display: none;
+  }
+  .edition-box button {
+    padding: 8px 11px;
+  }
+  .save-b3d {
+    padding: 11px;
+  }
+  .proof .selection {
+    gap: 8px;
+    max-width: 96vw;
+    padding-left: 9px;
+    font-size: 12px;
+  }
+  .proof .selection span:first-child {
+    white-space: normal;
+  }
+  .proof .version {
+    right: 10px;
+  }
+  .proof .model-name .check-info {
+    font-size: 12px;
+  }
+}
+@media (max-height: 460px) {
+  .proof .details {
+    max-height: calc(100dvh - 160px);
+  }
+  .proof .selection {
+    left: 10px;
+    transform: none;
+    bottom: 54px;
+  }
+}

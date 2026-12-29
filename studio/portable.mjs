@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { build } from 'vite';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { embeddedArtifacts } from './view-pack.mjs';
 
 // Сборка для проверки прототипа без Node.js, сервера и доступа к сети.
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -29,9 +30,10 @@ if (!html.includes(entry)) throw Error('Не найдена точка вход�
 const tag = '<script>' + js.code.replace(/<\/script/gi, '<\\/script') + '</script>';
 const policy =
   "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'\">";
+const attachments = await embeddedArtifacts(process.argv.slice(2));
 const portable = html
   .replace('</head>', () => policy + '<style>' + css.source + '</style></head>')
-  .replace(entry, () => tag);
+  .replace(entry, () => attachments + tag);
 await mkdir(join(root, 'dist'), { recursive: true });
 await writeFile(join(root, 'dist', 'pero-studio.html'), portable);
 console.log('Готово: studio/dist/pero-studio.html');

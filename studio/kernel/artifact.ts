@@ -111,8 +111,24 @@ export async function makeArtifact(scene: KernelScene, exporterPath: string, sig
     if (part.edges.some(edge => edge.width === null))
       issues.add(`Для детали «${part.id}» ширина кромки в 3D принята равной толщине панели.`);
   }
+  // В профиле 10.13 кромка имеет имя без RGB. Используем только однозначную
+  // привязку к материалу кромки этой редакции. Источник цвета остаётся видимым.
+  const bandIds = new Set(source.panels.flatMap(p => p.edges.map(edge => edge.materialId)));
+  const colors = new Map<string, Set<string>>();
+  for (const material of source.materials) {
+    if (!bandIds.has(material.id)) continue;
+    const values = colors.get(material.name) ?? new Set<string>();
+    values.add(material.color);
+    colors.set(material.name, values);
+  }
   for (const material of imported.materials) {
     if (!material.appearanceEstimate) continue;
+    const values = colors.get(material.name);
+    if (material.kind === 'edge' && values?.size === 1) {
+      material.color = Array.from(values)[0];
+      issues.add(`В 3D цвет кромки «${material.name}» взят из задания. В файле сохранено её название.`);
+      continue;
+    }
     const what = material.kind === 'edge' ? 'кромки' : 'материала';
     issues.add(`В 3D цвет ${what} «${material.name}» показан приблизительно.`);
   }

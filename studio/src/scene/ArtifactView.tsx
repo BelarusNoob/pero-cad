@@ -1,0 +1,245 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import {
+  Box3, GridHelper, LineSegments, LoadingManager, MathUtils, Mesh, PCFSoftShadowMap,
+  PerspectiveCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Group,
+} from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { ArtifactViewProps } from '../artifacts.js';
+import { artifactGrid, artifactPart, prepareArtifact } from './artifact-model.js';
+import { illuminate, paintModel } from './artifact-light.js';
+import { dimensionLines } from './dimensions.js';
+
+async function readScene(base64: string) {
+  const manager = new LoadingManager();
+  manager.setURLModifier(() => { throw new Error('Внешние ресурсы в предпросмотре запрещены.'); });
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const gltf = await new GLTFLoader(manager).parseAsync(bytes.buffer, '');
+  return gltf.scene;
+}
+
+function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group, initial: ArtifactViewProps) {
+  const { artifact } = initial;
+  const model = prepareArtifact(root, artifact);
+  const { size, frame, surfaces } = model;
+  const meshes = surfaces.map(({ mesh }) => mesh);
+  const context = canvas.getContext('webgl2', { alpha: true, antialias: true });
+  if (!context) throw new Error('Требуется WebGL 2.');
+  // При смене редакции сам холст и его контекст остаются прежними. Не переносим
+  // режим загрузки CanvasTexture в служебные 3D-текстуры нового рендерера.
+  context.pixelStorei(context.UNPACK_FLIP_Y_WEBGL, false);
+  context.pixelStorei(context.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  const renderer = new WebGLRenderer({ canvas, context, alpha: true });
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+  const scene = new Scene();
+  const radius = size.length();
+  const camera = new PerspectiveCamera(20, 1, radius * 0.02, radius * 20);
+  const controls = new OrbitControls(camera, canvas);
+  controls.minDistance = radius * 0.7;
+  controls.maxDistance = radius * 9;
+  controls.rotateSpeed = 0.72;
+  const gridSize = artifactGrid(radius);
+  const grid = new GridHelper(gridSize.span, gridSize.divisions, 0x7d7a72, 0x938e85);
+  grid.material.transparent = true;
+  grid.material.opacity = 0.26;
+  grid.material.depthWrite = false;
+  scene.add(frame, grid);
+  const { shadow, key } = illuminate(scene, artifact, size);
+
+  // Проекции закрытых и выдвинутых деталей учитываем при начальном кадрировании.
+  // При открывании и смене выделения камера остаётся на месте.
+  const targets: Vector3[] = [];
+  function includeBounds(box: Box3) {
+    for (let i = 0; i < 8; i++) {
+      targets.push(new Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y,
+        i & 4 ? box.max.z : box.min.z));
+    }
+  }
+  includeBounds(new Box3().setFromObject(frame, true));
+  const moving = new Set(artifact.slides.flatMap(s => s.partIds));
+  model.pose(1);
+  frame.updateMatrixWorld();
+  for (const { mesh, part } of surfaces) {
+    if (moving.has(part.id)) includeBounds(new Box3().setFromObject(mesh, true));
+  }
+  const paint = paintModel(model);
+  const distance = radius * 2.6;
+  let state = initial;
+  let amount = Number(initial.opened);
+  let from = amount, to = amount, start = 0, pending = 0;
+  model.pose(amount);
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  function schedule() {
+    if (!pending) pending = requestAnimationFrame(render);
+  }
+  function render(now: number) {
+    pending = 0;
+    if (amount !== to) {
+      const t = reduced.matches ? 1 : MathUtils.clamp((now - start) / 375, 0, 1);
+      amount = t === 1 ? to : MathUtils.lerp(from, to, t * t * (3 - 2 * t));
+      model.pose(amount);
+      renderer.shadowMap.needsUpdate = true;
+      if (t < 1) schedule();
+    }
+    renderer.render(scene, camera);
+    if (state.dimensions) dimensionLines(labels, camera, state.dark, size);
+  }
+
+  let fittedWidth = 0, fittedHeight = 0;
+  function resize() {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
+    renderer.setSize(w, h, false);
+    labels.width = Math.round(w * dpr);
+    labels.height = Math.round(h * dpr);
+    const narrow = w < 610, short = h < 460;
+    camera.setViewOffset(w, h, narrow ? 14 : 0, short ? h * 0.14 : 0, w, h);
+    const span = Math.max(fittedWidth / (narrow ? 0.72 : 0.76) / camera.aspect,
+      fittedHeight / (short ? 0.53 : 0.72));
+    camera.fov = MathUtils.radToDeg(2 * Math.atan(span / (2 * distance)));
+    camera.updateProjectionMatrix();
+    schedule();
+  }
+  function view(mode: ArtifactViewProps['camera']['mode']) {
+    if (mode === 'zoom-in' || mode === 'zoom-out') {
+      camera.position.sub(controls.target).multiplyScalar(mode === 'zoom-in' ? 0.82 : 1 / 0.82)
+        .add(controls.target);
+      controls.update();
+      return;
+    }
+    controls.target.set(0, size.y / 2, 0);
+    const direction = mode === 'top' ? new Vector3(0, 1, 0.00001)
+      : mode === 'front' ? new Vector3(0, 0, 1) : new Vector3(0.5, 0.33, 1);
+    camera.position.copy(direction).setLength(distance).add(controls.target);
+    controls.update();
+    camera.updateMatrixWorld();
+    fittedWidth = fittedHeight = 0;
+    for (const p of targets) {
+      const v = p.clone().applyMatrix4(camera.matrixWorldInverse);
+      const scale = 2 * distance / -v.z;
+      fittedWidth = Math.max(fittedWidth, Math.abs(v.x) * scale);
+      fittedHeight = Math.max(fittedHeight, Math.abs(v.y) * scale);
+    }
+    resize();
+  }
+  function update(next: ArtifactViewProps) {
+    if (state.camera.seq !== next.camera.seq) view(next.camera.mode);
+    state = next;
+    if (to !== Number(state.opened)) {
+      from = amount;
+      to = Number(state.opened);
+      start = performance.now();
+    }
+    grid.visible = state.grid;
+    shadow.visible = !state.xray;
+    labels.hidden = !state.dimensions;
+    paint.update(state);
+    renderer.shadowMap.needsUpdate = true;
+    schedule();
+  }
+
+  let press: PointerEvent | null = null;
+  function down(event: PointerEvent) {
+    press = event.isPrimary && event.button === 0 ? event : null;
+    canvas.style.cursor = 'grabbing';
+  }
+  function move(event: PointerEvent) {
+    if (press && Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) > 5) press = null;
+  }
+  function cancel() {
+    press = null;
+    canvas.style.cursor = 'grab';
+  }
+  function pick(event: PointerEvent) {
+    move(event);
+    const tap = press?.pointerId === event.pointerId;
+    cancel();
+    if (!tap) return;
+    const rect = canvas.getBoundingClientRect();
+    const ray = new Raycaster();
+    ray.setFromCamera(new Vector2(2 * (event.clientX - rect.left) / rect.width - 1,
+      1 - 2 * (event.clientY - rect.top) / rect.height), camera);
+    const hit = ray.intersectObjects(meshes, false)[0];
+    state.onSelect(hit ? artifactPart(hit.object) : null);
+  }
+
+  const observer = new ResizeObserver(resize);
+  observer.observe(canvas);
+  controls.addEventListener('change', schedule);
+  canvas.addEventListener('webglcontextrestored', schedule);
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', pick);
+  canvas.addEventListener('pointercancel', cancel);
+  view('home');
+  if (state.camera.seq) view(state.camera.mode);
+  update(initial);
+
+  return {
+    update,
+    dispose() {
+      observer.disconnect();
+      cancelAnimationFrame(pending);
+      controls.removeEventListener('change', schedule);
+      controls.dispose();
+      canvas.removeEventListener('webglcontextrestored', schedule);
+      canvas.removeEventListener('pointerdown', down);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', pick);
+      canvas.removeEventListener('pointercancel', cancel);
+      scene.traverse(node => {
+        if (node instanceof Mesh || node instanceof LineSegments) {
+          node.geometry.dispose();
+          for (const mat of Array.isArray(node.material) ? node.material : [node.material]) mat.dispose();
+        }
+      });
+      paint.dispose();
+      shadow.material.map?.dispose();
+      key.shadow.dispose();
+      renderer.dispose();
+    },
+  };
+}
+
+export function ArtifactView(props: ArtifactViewProps) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const labels = useRef<HTMLCanvasElement>(null);
+  const latest = useRef(props);
+  const instance = useRef<ReturnType<typeof mount> | null>(null);
+  const [status, setStatus] = useState('');
+  useLayoutEffect(() => {
+    latest.current = props;
+    instance.current?.update(props);
+  }, [props]);
+  useLayoutEffect(() => {
+    let cancelled = false;
+    setStatus('Загружаем модель…');
+    readScene(props.artifact.glb).then(root => {
+      if (cancelled) return;
+      instance.current = mount(canvas.current!, labels.current!, root, latest.current);
+      setStatus('');
+    }).catch(() => {
+      if (!cancelled) setStatus('Не удалось открыть 3D. Проверьте файл и поддержку WebGL 2 в браузере.');
+    });
+    return () => {
+      cancelled = true;
+      instance.current?.dispose();
+      instance.current = null;
+    };
+  }, [props.artifact]);
+
+  return <div style={{ position: 'relative', height: '100%', width: '100%', overflow: 'hidden' }}>
+    <canvas ref={canvas} aria-label="Модель из B3D" aria-description="Перетаскивайте для вращения, нажмите на деталь для выбора"
+      style={{ display: 'block', height: '100%', width: '100%', cursor: 'grab', opacity: status ? 0 : 1 }} />
+    <canvas ref={labels} aria-hidden="true"
+      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', opacity: status ? 0 : 1 }} />
+    {status && <div role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center' }}>{status}</div>}
+  </div>;
+}

@@ -2,7 +2,8 @@ import { Vector2, Vector3, type PerspectiveCamera } from 'three';
 
 // Выносные линии привязаны к габариту закрытого изделия. При вращении
 // выбираем край силуэта для каждой оси, вырожденные проекции не рисуем.
-export function dimensionLines(canvas: HTMLCanvasElement, camera: PerspectiveCamera, dark: boolean) {
+export function dimensionLines(canvas: HTMLCanvasElement, camera: PerspectiveCamera, dark: boolean,
+  size = new Vector3(1400, 800, 450)) {
   const width = canvas.clientWidth, height = canvas.clientHeight;
   const ctx = canvas.getContext('2d')!;
   ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
@@ -12,11 +13,13 @@ export function dimensionLines(canvas: HTMLCanvasElement, camera: PerspectiveCam
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const corners = Array.from({ length: 8 }, (_, i) => {
-    const p = new Vector3(i & 1 ? 700 : -700, i & 2 ? 800 : 0, i & 4 ? 225 : -225).project(camera);
+    const p = new Vector3((i & 1 ? 1 : -1) * size.x / 2, i & 2 ? size.y : 0,
+      (i & 4 ? 1 : -1) * size.z / 2).project(camera);
     return new Vector2((1 + p.x) * width / 2, (1 - p.y) * height / 2);
   });
   const center = corners.reduce((sum, p) => sum.add(p), new Vector2()).divideScalar(8);
-  for (const [bit, label] of [[1, '1 400 мм'], [2, '800 мм'], [4, '450 мм']] as const) {
+  for (const [bit, lengthMm] of [[1, size.x], [2, size.y], [4, size.z]]) {
+    const label = lengthMm.toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' мм';
     for (const [i, start] of corners.entries()) {
       if (i & bit) continue;
       const end = corners[i | bit];

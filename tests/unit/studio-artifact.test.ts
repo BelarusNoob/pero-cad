@@ -118,7 +118,8 @@ describe.skipIf(!hasB3dExporter)('Общая проверка B3D и 3D студ
     for (const part of [...scene.panels, ...scene.solids!]) {
       expect(open.get(part.id)! - closed.get(part.id)!).toBeCloseTo(part.sourcePartId === 'round' ? 0 : -350, 6);
     }
-    expect(scene.materials.find(m => m.kind === 'edge')).toMatchObject({ name: 'Шпон', appearanceEstimate: true });
+    expect(scene.materials.find(m => m.kind === 'edge')).toMatchObject({ name: 'Шпон', color: '#97643F', appearanceEstimate: true });
+    expect(issues).toContainEqual(expect.stringMatching(/взят из задания/u));
     expect(issues).toContainEqual(expect.stringMatching(/кромки «Шпон»/u));
   });
 
