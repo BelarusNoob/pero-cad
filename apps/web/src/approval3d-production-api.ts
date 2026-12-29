@@ -54,6 +54,9 @@ async function post(path: string, command: { version: 1 } | ProductionConfirmati
   const response = await fetch(path, { ...json(command), mode: 'same-origin', cache: 'no-store', redirect: 'error', signal });
   signal.throwIfAborted();
   const { headers, status } = response;
+  if (path.endsWith('/runners') && (status === 403 || status === 422))
+    throw new ApiError(status, status === 403 ? 'Нет доступа к подбору направляющих.' :
+      'Для этой редакции подбор недоступен. Проверьте параметры ящиков и доступность образцов.');
   if (status === 409 && headers.get('X-Pero-Production-Busy') === '1')
     throw new ProductionTemporaryError(status, 'Уже идёт сборка B3D. Повторите попытку чуть позже.');
   if (status === 429 || status >= 500)
@@ -81,23 +84,29 @@ async function checkedFile(response: Response, report: Extract<ProductionReport,
   return file;
 }
 
-export async function prepareProduction(project: Context, signal: AbortSignal) {
+export async function readProductionReport(project: Context, action: 'prepare' | 'runners', signal: AbortSignal) {
   const { id, revision } = project;
   const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
   if (!uuid.test(id) || !uuid.test(revision.id) || !Number.isSafeInteger(revision.number) || revision.number < 1)
     throw new ApiError(400, 'Выберите сохранённую редакцию.');
   const path = `/api/web/approval3d/projects/${id}/revisions/${revision.id}/production/`;
-  const response = await post(path + 'prepare', { version: 1 }, signal);
+  const response = await post(path + action, { version: 1 }, signal);
   const invalid = new ApiError(422, 'Не удалось проверить отчёт. Выполните расчёт заново.');
   if (!/^application\/json(?:;\s*charset=utf-8)?$/iu.test(response.headers.get('Content-Type') ?? '')) throw invalid;
-  const chunks = await boundedBody(response, 64 * 1024, invalid, invalid);
+  const chunks = await boundedBody(response, action === 'prepare' ? 64 * 1024 : 256 * 1024, invalid, invalid);
   let snapshot: string, value: unknown;
   try {
     snapshot = new TextDecoder('utf-8', { fatal: true }).decode(await new Blob(chunks).arrayBuffer());
     value = JSON.parse(snapshot);
-    if (JSON.stringify(value) !== snapshot || !isProductionReport(value)) throw invalid;
+    if (JSON.stringify(value) !== snapshot) throw invalid;
   } catch { throw invalid; }
   signal.throwIfAborted();
+  return { path, snapshot, value };
+}
+
+export async function prepareProduction(project: Context, signal: AbortSignal) {
+  const { path, snapshot, value } = await readProductionReport(project, 'prepare', signal);
+  if (!isProductionReport(value)) throw new ApiError(422, 'Не удалось проверить отчёт. Выполните расчёт заново.');
   if (!matches(project, value)) throw stale();
   const report = value;
 
