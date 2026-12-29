@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { Library } from '../library/tools.js';
 import type { Reference } from '../library/references.js';
 import type { Profile, SecretResolver } from '../provider/types.js';
@@ -6,6 +6,7 @@ import { createProvider } from '../provider/agent.js';
 import { createKernel, type KernelProfile } from '../kernel/runtime/program.js';
 import { UsageLedger } from '../usage/ledger.js';
 import { DesignSession } from './session.js';
+import { reconcileInterrupted } from './recover.js';
 import { SessionArchive } from './archive.js';
 import { SessionJournal, type SessionKey } from './journal.js';
 import { Workspace } from './workspace.js';
@@ -43,11 +44,14 @@ export function revisionCharges(entries:readonly ChargeEvent[]){
   return result;
 }
 
-export type StudioBackend={
+export type StudioStorage={
   pool:Pool;
   privateArchive:string;
-  kernel:KernelProfile;
   exporter:string;
+};
+
+export type StudioBackend=StudioStorage & {
+  kernel:KernelProfile;
   resolveProfile:(workspaceId:string,userId:string,id:string)=>Profile;
   resolver:SecretResolver;
   mayRun?:(scope:SessionKey,userId:string)=>Promise<boolean>;
@@ -56,11 +60,29 @@ export type StudioBackend={
   fetchImpl?:typeof fetch;
 };
 
-/** Вызывается после проверки доступа к изделию. В событии из браузера нет ключа, пути до экспортёра и настроек ВМ. */
-export function openItem(scope:SessionKey,backend:StudioBackend){
+function delivery(session:DesignSession,exporter:string){
+  return async (revision:string,signal?:AbortSignal)=>{
+    if(!revision)throw new Error('Выберите редакцию изделия.');
+    const {snapshot}=await session.restore(revision);
+    if(!snapshot)throw new Error('У редакции нет сохранённой модели.');
+    return downloadFile(snapshot,exporter,signal);
+  };
+}
+
+/** Веб-процесс работает только с журналом и файлами. Настройки ВМ и провайдера здесь не используются. */
+export function openStoredItem(scope:SessionKey,storage:StudioStorage) {
+  const session=new DesignSession(scope,{
+    journal:new SessionJournal(storage.pool),archive:new SessionArchive(storage.privateArchive),
+  });
+  const commands:Omit<DesignSession,'work'|'interruptLostWorker'>=session;
+  return {session:commands,download:delivery(session,storage.exporter)};
+}
+
+/** Отдельный работник использует для журнала то же соединение, на котором удерживается блокировка. */
+export function openItem(scope:SessionKey,backend:StudioBackend,client?:PoolClient){
   const key={...scope};
   const ledger=new UsageLedger(backend.pool);
-  const journal=new SessionJournal(backend.pool);
+  const journal=new SessionJournal(client??backend.pool);
   const archive=new SessionArchive(backend.privateArchive);
   const session=new DesignSession(key,{
     journal,archive,library:backend.library,references:backend.references,mayRun:backend.mayRun,
@@ -73,6 +95,7 @@ export function openItem(scope:SessionKey,backend:StudioBackend){
   });
   async function reconcile(){
     const events=await journal.read(key);
+    await reconcileInterrupted(ledger,key,events);
     const links=revisionCharges(events.map(row=>row.event));
     const missing=new Set((await ledger.list(key.workspaceId,{itemId:key.itemId}))
       .filter(attempt=>attempt.revisionId===null).map(attempt=>attempt.jobId));
@@ -80,15 +103,9 @@ export function openItem(scope:SessionKey,backend:StudioBackend){
       await ledger.linkRevision(key.workspaceId,job,key.itemId,revision);
   }
   // Повторная сверка после сбоя не требует повторения запроса или перерасчёта.
-  async function work(){
-    try {await session.work();}
+  async function work(signal?:AbortSignal){
+    try {await session.work(signal);}
     finally {await reconcile();}
   }
-  async function download(revision:string,signal?:AbortSignal){
-    if(!revision)throw new Error('Выберите редакцию изделия.');
-    const {snapshot}=await session.restore(revision);
-    if(!snapshot)throw new Error('У редакции нет сохранённой модели.');
-    return downloadFile(snapshot,backend.exporter,signal);
-  }
-  return {session,work,reconcile,download};
+  return {session,work,reconcile,download:delivery(session,backend.exporter)};
 }

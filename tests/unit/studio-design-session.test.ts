@@ -42,7 +42,9 @@ function setup(actions:Action[],mayRun?:(scope:SessionKey,userId:string)=>Promis
     },
   };
   let beforeReply:()=>Promise<void> = async()=>{};
-  const streamFn=(_model:Model<Api>,context:Context)=>{
+  const signals:(AbortSignal|undefined)[]=[];
+  const streamFn=(_model:Model<Api>,context:Context,options?:{signal?:AbortSignal})=>{
+    signals.push(options?.signal);
     const stream=new AssistantMessageEventStream();
     contexts.push(structuredClone(context));
     const action=actions.shift()??'Готово';
@@ -71,7 +73,7 @@ function setup(actions:Action[],mayRun?:(scope:SessionKey,userId:string)=>Promis
       } as unknown as Workspace;
     },
   });
-  return {session,entries,data,contexts,build,provider,intercept(fn:()=>Promise<void>){beforeReply=fn;}};
+  return {session,entries,data,contexts,build,provider,journal,signals,intercept(fn:()=>Promise<void>){beforeReply=fn;}};
 }
 
 it('перезагрузка после вопроса сохраняет варианты и историю, дубликат не вызывает модель повторно',async()=>{
@@ -154,7 +156,7 @@ it.each([true,false])('перед повтором потерянного ход
   });
   await session().work();
   canEdit=allowed;
-  await session().send(command('3','Сделай двери белыми'));
+  await session().send({...command('3','Сделай двери белыми'),resumeJobId:(await session().dispatchState()).pausedJobId});
   await session().work();
   expect(contexts[1].messages.filter(m=>m.role==='user').map(m=>m.content))
     .toEqual(allowed?['Сделай выше','Убери полку','Сделай двери белыми']:['Сделай двери белыми']);
@@ -172,6 +174,114 @@ it('не подмешивает в оплаченный ход чужое уто
   await session().work();
   expect(contexts).toHaveLength(1);
   expect(JSON.stringify((await session().restore()).history)).not.toContain('Убери ручки');
+});
+
+it('отмена до расчёта снимает только первое задание и не включает его в следующее',async()=>{
+  const {session,contexts,entries}=setup(['Учёл']);
+  await session().send(command('1','Собери кухню'));
+  await session().send(command('2','Собери полку','queue'));
+  await session().stop();
+  expect(entries.at(-1)?.event).toMatchObject({kind:'end',status:'cancelled'});
+  expect(await session().dispatchState()).toMatchObject({queued:true});
+  await session().work();
+  expect(contexts).toHaveLength(1);
+  expect(contexts[0].messages.filter(m=>m.role==='user').map(m=>m.content)).toEqual(['Собери полку']);
+  expect(await session().dispatchState()).toMatchObject({queued:false});
+});
+
+it('если работник опередил отмену при старте, отменяет именно этот ход даже после потери работника',async()=>{
+  const {session,contexts,entries,journal}=setup(['Учёл']);
+  await session().send(command('1','Собери кухню'));
+  await session().send(command('2','Собери полку','queue'));
+  const append=journal.append;
+  vi.spyOn(journal,'append').mockImplementationOnce(async(...args)=>{
+    await append(scope,entries.length,'start/race',{kind:'start',id:'1',jobId:'race'});
+    return append(...args);
+  });
+  await session().stop();
+  expect(entries.at(-1)?.event).toMatchObject({kind:'stop',jobId:'race'});
+  await session().interruptLostWorker('race');
+  expect(entries.at(-1)?.event).toMatchObject({kind:'end',jobId:'race',status:'cancelled'});
+  await session().work();
+  expect(contexts.map(c=>c.messages.filter(m=>m.role==='user').map(m=>m.content))).toEqual([['Собери полку']]);
+});
+
+it('после фиксации отмены до старта потеря соединения не делает её неопределённым ходом',async()=>{
+  const {session,contexts,entries,journal}=setup([]);
+  await session().send(command('1','Собери кухню'));
+  const append=journal.append;
+  vi.spyOn(journal,'append').mockImplementation(async(...args)=>{
+    if(args[3].kind==='end')throw Error('Разрыв');
+    return append(...args);
+  });
+  await expect(session().stop()).rejects.toThrow('Разрыв');
+  vi.restoreAllMocks();
+  const {active}=await session().dispatchState();
+  expect(active).toBeTruthy();
+  await session().interruptLostWorker(active!);
+  await session().work();
+  expect(entries.at(-1)?.event).toMatchObject({status:'cancelled'});
+  expect(contexts).toHaveLength(0);
+});
+
+it.each([true,false])('не повторяет прерванный платный ход через старую очередь, отмена паузы %s',async cancel=>{
+  const {session,contexts,entries,intercept}=setup(['Потерянный ход','Готово','Принято']);
+  await session().send(command('1','Сделай стол'));
+  await session().send(command('2','Измени цвет ножек','queue'));
+  intercept(async()=>{
+    if(contexts.length===1)await session().interruptLostWorker(String(entries.find(e=>e.event.kind==='start')!.event.jobId));
+  });
+  await session().work();
+  await session().work();
+  expect(contexts).toHaveLength(1);
+  const snapshot=structuredClone(entries);
+  expect(await session().dispatchState()).toMatchObject({paused:true,queued:false});
+  const {pausedJobId}=await session().dispatchState();
+  expect(pausedJobId).toBeTruthy();
+  await expect(session().send(command('late','Уточнение до паузы','queue'))).rejects.toThrow('Очередь изменилась');
+  await expect(session().stop()).rejects.toThrow('Очередь изменилась');
+  if(cancel){
+    await session().stop(pausedJobId);
+    expect(entries.at(-1)?.event).toMatchObject({kind:'end',status:'cancelled',discardPending:true});
+  }
+  const commandAfter={...command('3',cancel?'Новый шкаф':'Продолжай'),resumeJobId:cancel?undefined:pausedJobId};
+  await session().send(commandAfter);
+  await session().send(commandAfter);
+  await expect(session().stop(pausedJobId)).rejects.toThrow('Очередь изменилась');
+  expect(await session().dispatchState(snapshot)).toMatchObject({paused:true,queued:false});
+  expect(await session().dispatchState()).toMatchObject({queued:true});
+  await session().work();
+  const messages=contexts.at(-1)!.messages.filter(m=>m.role==='user').map(m=>m.content);
+  expect(messages).toEqual(cancel?['Новый шкаф']:['Сделай стол','Измени цвет ножек','Продолжай']);
+});
+
+it('потеря блокировки прерывает Pi, исключает сохранение позднего ответа и запуск очереди',async()=>{
+  const {session,contexts,signals,entries,intercept}=setup(['Не публиковать','Не запускать']);
+  const lease=new AbortController();
+  await session().send(command('1','Стол'));
+  await session().send(command('2','Тумба','queue'));
+  intercept(async()=>lease.abort());
+  await session().work(lease.signal);
+  expect(signals[0]?.aborted).toBe(true);
+  expect(contexts).toHaveLength(1);
+  expect(entries.some(e=>e.event.kind==='end')).toBe(false);
+  const {active}=await session().dispatchState();
+  expect(active).toBeTruthy();
+  await session().interruptLostWorker(active!);
+  expect(entries.at(-1)?.event).toMatchObject({status:'unknown'});
+});
+
+it('потеря блокировки перед запуском не расходует запрос и не забирает следующее задание',async()=>{
+  const lease=new AbortController();
+  const {session,entries,contexts}=setup([],async()=>{lease.abort();return true;});
+  await session().send(command('1','Стол'));
+  await session().send(command('2','Тумба','queue'));
+  await session().work(AbortSignal.abort());
+  expect(entries.some(e=>e.event.kind==='start')).toBe(false);
+  await session().work(lease.signal);
+  expect(contexts).toHaveLength(0);
+  expect(entries.filter(e=>e.event.kind==='start')).toHaveLength(1);
+  expect(entries.some(e=>e.event.kind==='end')).toBe(false);
 });
 
 it('отмена с другой вкладки исключает поздний ответ и повторный запуск',async()=>{
@@ -218,7 +328,7 @@ it('после потери процесса передаёт исходное �
   await session().work();
   expect(contexts).toHaveLength(1);
   expect(JSON.stringify(await session().events())).toContain('unknown');
-  await session().send(resume);
+  await session().send({...resume,resumeJobId:(await session().dispatchState()).pausedJobId});
   await session().work();
   expect(contexts).toHaveLength(2);
   const resumed=contexts[1].messages;
@@ -352,8 +462,61 @@ it('явный возврат не включает пожелания из со
   });
   await owner.send(command('2','Сделай выше'));
   await owner.work();
-  await owner.send({...command('4','Окрась дно'),baseRevisionId:'a'});
+  await owner.send({...command('4','Окрась дно'),baseRevisionId:'a',resumeJobId:(await owner.dispatchState()).pausedJobId});
   await owner.work();
   expect(contexts[3]?.messages.filter(m=>m.role==='user').map(m=>m.content))
     .toEqual(['Полка','Окрась дно']);
 });
+
+it.each(['обрыв ответа','сбой записи расхода','обрыв и сбой записи статуса','отказ до отправки','отказ поставщика'])(
+  'различает ошибки в очереди платных ходов и приостанавливает только неопределённые, %s',async reason=>{
+    const {createProvider}=await import('../../studio/provider/agent.js');
+    const {session,entries,provider,journal}=setup([]);
+    const current=session();
+    const lostStatus=reason==='обрыв и сбой записи статуса';
+    const unknown=reason==='обрыв ответа'||reason==='сбой записи расхода'||lostStatus;
+    if(lostStatus){
+      const append=journal.append;
+      let first=true;
+      journal.append=async(...args)=>{
+        if(first && args[3].kind==='end'){
+          first=false;
+          throw Error('Запись временно недоступна');
+        }
+        return append(...args);
+      };
+    }
+    const finish=vi.fn(async(_workspace:string,_id:string,outcome:{status:string})=>{
+      if(reason==='сбой записи расхода')throw new Error('Временная ошибка хранения.');
+      return outcome;
+    });
+    const ledger={
+      begin:async()=>{
+        if(reason==='отказ до отправки')throw new Error('Не удалось создать попытку.');
+        return true;
+      },finish,
+    } as unknown as import('../../studio/usage/ledger.js').UsageLedger;
+    const fetchImpl=vi.fn(async()=>{
+      if(reason==='обрыв ответа'||lostStatus)throw new Error('Потеря соединения');
+      if(reason==='отказ поставщика')return new Response('{}',{status:401});
+      const data={id:'chat',model:'test',choices:[{index:0,delta:{role:'assistant',content:'Ответ'},finish_reason:'stop'}]};
+      return new Response('data: '+JSON.stringify(data)+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+    });
+    const source={provider:'test',baseUrl:'https://test.example/v1'};
+    provider.mockImplementation(()=>createProvider({
+      profile:{...source,protocol:'chat',version:'v1',secretRef:'fixture',model:'test',images:false,
+        maxOutput:1024,contextWindow:8192,tariff:null},
+      task:{...scope,revisionId:null,jobId:'job-1',userId:'owner',role:'designer',operation:'create'},
+      resolver:async()=>({...source,apiKey:'fixture'}),ledger,fetchImpl,
+    }));
+    await current.send(command('1','Собери кухню'));
+    await current.send(command('2','Измени мойку','queue'));
+    await current.work();
+    await session().work();
+    expect(entries.filter(e=>e.event.kind==='end').map(e=>e.event.status))
+      .toEqual(unknown?['unknown']:['failed','failed']);
+    expect(!!(await current.dispatchState()).paused).toBe(unknown);
+    expect(fetchImpl).toHaveBeenCalledTimes(unknown?1:reason==='отказ поставщика'?2:0);
+    if(reason==='обрыв ответа')expect(finish.mock.calls[0][2].status).toBe('unknown');
+    if(reason==='сбой записи расхода')expect(finish.mock.calls[0][2].status).toBe('answered');
+  });

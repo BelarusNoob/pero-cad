@@ -37,6 +37,9 @@ it('при потере ответа повторяет тот же запрос
   const next=prepareSend(request,()=> undefined,v);
   expect(next.body).toBe(v.body);
   expect(JSON.parse(next.body)).toMatchObject({baseRevisionId:'r1',input:request.input});
+  const resumed=prepareSend({...request,resumeJobId:'paused'},()=>undefined);
+  expect(JSON.parse(resumed.body).resumeJobId).toBe('paused');
+  expect(prepareSend(request,()=>undefined,resumed).body).toBe(resumed.body);
   const changed=prepareSend({...request,input:{text:'Сделай другой стол'}},()=> 'r2',next);
   expect(JSON.parse(changed.body).id).not.toEqual(JSON.parse(v.body).id);
   expect(JSON.parse(changed.body).baseRevisionId).toBe('r2');

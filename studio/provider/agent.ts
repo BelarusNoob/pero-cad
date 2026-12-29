@@ -44,6 +44,9 @@ export function createProvider({profile: input, task: source, ledger, resolver, 
   const profile = parseProfile(input);
   const model: Model<Api> = piModel(profile);
   const task = structuredClone(source);
+  // Пока после отправки нет записи об исходе, повтор этого хода может обойтись
+  // пользователю во второй платный запрос. Новый ход получит свой экземпляр.
+  let unconfirmed=false;
 
   function streamFn(target:Model<Api>, context:Context, options?:{signal?:AbortSignal}) {
     const signal=options?.signal;
@@ -51,6 +54,7 @@ export function createProvider({profile: input, task: source, ledger, resolver, 
     const fail=(message:string)=>output.push(failure(model,message,!!signal?.aborted));
     async function run() {
       signal?.throwIfAborted();
+      if(unconfirmed)return fail(messages.unknown);
       if(target.api!==model.api || target.provider!==model.provider ||
           target.id!==model.id || target.baseUrl!==model.baseUrl) {
         return fail('Выбранная модель не совпадает с подключением.');
@@ -62,6 +66,7 @@ export function createProvider({profile: input, task: source, ledger, resolver, 
 
       // Pi может начать выполнять инструмент сразу после done. Сначала фиксируем исход в PostgreSQL.
       const {value,expense}=await measuredCall(ledger,attempt,async()=>{
+        unconfirmed=true;
         const {stream,outcome}=startTransport(profile,connection,context,signal,fetchImpl);
         for await(const event of stream) {
           if(event.type==='done' || event.type==='error') break;
@@ -74,6 +79,7 @@ export function createProvider({profile: input, task: source, ledger, resolver, 
         const value:AssistantMessage=await stream.result();
         return {value,outcome:await outcome};
       },signal);
+      unconfirmed=expense.status==='unknown' || expense.status==='started';
       if(expense.status!=='answered') return fail(messages[expense.status]);
       signal?.throwIfAborted();
       const reason=value.stopReason;
@@ -84,5 +90,8 @@ export function createProvider({profile: input, task: source, ledger, resolver, 
       .finally(()=>output.end());
     return output;
   }
-  return {model:structuredClone(model),streamFn};
+  const provider:{model:Model<Api>;streamFn:typeof streamFn;readonly unconfirmed?:boolean}={
+    model:structuredClone(model),streamFn,get unconfirmed(){return unconfirmed;},
+  };
+  return provider;
 }

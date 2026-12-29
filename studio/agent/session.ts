@@ -9,25 +9,31 @@ import type { Library } from '../library/tools.js';
 import type { Reference } from '../library/references.js';
 import type { createProvider } from '../provider/agent.js';
 
-type Command = {id:string; input:Input; mode:'now'|'queue'; userId:string; profile:string; baseRevisionId?:string};
+export class PauseConflict extends Error {
+  constructor(){super('Очередь изменилась. Обновите историю изделия.');}
+}
+type Command = {id:string; input:Input; mode:'now'|'queue'; userId:string; profile:string; baseRevisionId?:string; resumeJobId?:string};
 type Revision = {id:string; parentId:string|null; jobId:string; seq:number};
 type Posted = Omit<Command,'input'> & {kind:'input'; digest:string; ref:string; join:string|null;
   input:Omit<Input,'images'> & {images?:{index:number;mimeType:string}[]}};
-type Run = {kind:'start';jobId:string;id:string};
+type Run = {kind:'start';jobId:string;id:string;cancelled?:boolean};
 type End = {kind:'end';jobId:string;status:'cancelled'|'unknown'|'completed'|'questions'|'failed';
-  answer?:string; revisionId?:string; parentId?:string|null; ref?:string; questions?:Questions};
+  answer?:string; revisionId?:string; parentId?:string|null; ref?:string; questions?:Questions; discardPending?:boolean};
 type Checkpoint = {kind:'checkpoint';jobId:string;ref:string;revisionId:string};
 type Event = Posted | Run | End | Checkpoint | {kind:'stop';jobId:string} | {kind:'progress';jobId:string;activity:Progress};
 type Job = SessionKey & {jobId:string;userId:string;profile:string;operation:'create'|'edit'};
+type Execution=Run & {provider?:ReturnType<typeof createProvider>};
+type Executor = {
+  provider:(job:Job)=>ReturnType<typeof createProvider>;
+  workspace:(previous?:Snapshot)=>Workspace;
+};
 type Services = {
   journal: Pick<SessionJournal,'append'|'read'>;
   archive: Pick<SessionArchive,'save'|'load'>;
   mayRun?:(scope:SessionKey,userId:string)=>Promise<boolean>;
-  provider:(job:Job)=>ReturnType<typeof createProvider>;
-  workspace:(previous?:Snapshot)=>Workspace;
   library?: Library;
   references?:readonly Reference[];
-};
+} & (Executor | {provider?:never;workspace?:never});
 const controllers=new Map<string,()=>void>();
 
 function state(entries:Entry[]) {
@@ -35,6 +41,7 @@ function state(entries:Entry[]) {
   let latest:End|undefined;
   let draft:Checkpoint|undefined;
   let stop=false;
+  let paused:string|undefined;
   const inputs=new Map<string,Posted>();
   const queue=new Map<string,Posted>();
   const unapplied:Posted[]=[];
@@ -45,12 +52,23 @@ function state(entries:Entry[]) {
     switch(event.kind) {
       case 'input':
         inputs.set(event.id,event);
-        if(!event.join) queue.set(event.id,event);
+        if(!event.join){
+          queue.set(event.id,event);
+          paused=undefined;
+        }
         break;
-      case 'start': active=event; stop=false; queue.delete(event.id); break;
+      case 'start': active=event; stop=!!event.cancelled; paused=undefined; queue.delete(event.id); break;
       case 'stop': if(event.jobId===active?.jobId) stop=true; break;
       case 'checkpoint': draft=event; break;
       case 'end':
+        if(event.discardPending){
+          queue.clear();
+          unapplied.length=0;
+          paused=undefined;
+          break;
+        }
+        // Задание, уже стоявшее в очереди, не подтверждает повтор платного хода.
+        if(event.status==='unknown' && active?.jobId===event.jobId)paused=event.jobId;
         if(event.ref){
           const id=event.revisionId;
           // У старых записей родитель не записан, поэтому восстанавливаем путь по порядку завершений.
@@ -75,7 +93,7 @@ function state(entries:Entry[]) {
         break;
     }
   }
-  return {seq:entries.at(-1)?.seq??0,inputs,queue,active,latest,stop,unapplied,draft,revisions,head};
+  return {seq:entries.at(-1)?.seq??0,inputs,queue,active,latest,stop,paused,unapplied,draft,revisions,head};
 }
 
 type State=ReturnType<typeof state>;
@@ -109,7 +127,7 @@ export class DesignSession {
   }
 
   async send(command:Command) {
-    const {id,input,mode,userId,profile,baseRevisionId}=structuredClone(command);
+    const {id,input,mode,userId,profile,baseRevisionId,resumeJobId}=structuredClone(command);
     if(!id.trim() || id.length>200 || !userId.trim() || !profile.trim() || !['now','queue'].includes(mode))
       throw new Error('Проверьте реквизиты сообщения.');
     const msg=userMessage(input,Date.now());
@@ -119,6 +137,7 @@ export class DesignSession {
       revision(await this.current(),baseRevisionId);
       identity.push(baseRevisionId);
     }
+    if(resumeJobId!==undefined)identity.push(JSON.stringify({resumeJobId}));
     const digest=createHash('sha256').update(JSON.stringify(identity)).digest('hex');
     const {images,...rest}=input;
     const visible={...rest,images:images?.map(({mimeType},index)=>({index,mimeType}))};
@@ -130,6 +149,9 @@ export class DesignSession {
         if(previous.digest!==digest)throw new Error('Номер сообщения уже использован для другого запроса.');
         return;
       }
+      // Повтор доставленного сообщения не возобновляет новую паузу. Для новых команд
+      // сотрудник должен видеть именно тот остановленный ход, который будет продолжен.
+      if(s.paused!==resumeJobId)throw new PauseConflict();
       const first=s.active && s.inputs.get(s.active.id);
       const join=baseRevisionId===undefined && mode==='now' && !s.stop && first?.profile===profile && first.userId===userId
         ? s.active?.jobId??null : null;
@@ -162,8 +184,13 @@ export class DesignSession {
     if(draft)return (await this.services.archive.load(this.scope,draft.ref)).snapshot;
   }
 
-  async revisions():Promise<Revision[]> {
-    const {revisions}=await this.current();
+  async dispatchState(entries?:Entry[]):Promise<{active?:string;queued:boolean;paused?:boolean;pausedJobId?:string}> {
+    const s=entries?state(entries):await this.current();
+    return {active:s.active?.jobId,queued:!s.paused && s.queue.size>0,paused:!!s.paused,pausedJobId:s.paused};
+  }
+
+  async revisions(entries?:Entry[]):Promise<Revision[]> {
+    const {revisions}=entries?state(entries):await this.current();
     return Array.from(revisions.values(),({ref,...record})=>record);
   }
 
@@ -180,35 +207,62 @@ export class DesignSession {
     return this.restoreFrom(await this.current(),revisionId);
   }
 
-  async stop() {
-    const target=(await this.current()).active?.jobId;
-    if(!target)return;
-    await this.update(s=>s.active?.jobId===target && !s.stop ?
-      {key:'stop/'+target,event:{kind:'stop',jobId:target}}:undefined);
-    controllers.get(target)?.();
+  async stop(discardJobId?:string) {
+    const initial=await this.current();
+    if(initial.paused!==discardJobId)throw new PauseConflict();
+    if(initial.paused){
+      const jobId=randomUUID();
+      const discarded=await this.update(s=>s.paused===initial.paused ?
+        {key:'end/'+jobId,event:{kind:'end',jobId,status:'cancelled',discardPending:true}}:undefined);
+      if(!discarded)throw new PauseConflict();
+      return;
+    }
+    // Фиксируем номер команды до повторов CAS. Встречный старт не должен
+    // переносить отмену на следующее изделие или на следующую правку.
+    const id=initial.active?.id??initial.queue.keys().next().value;
+    if(!id)return;
+    const event=await this.update(s=>{
+      if(s.active){
+        if(s.active.id!==id || s.stop)return;
+        const {jobId}=s.active;
+        return {key:'stop/'+jobId,event:{kind:'stop',jobId}};
+      }
+      if(s.paused || s.queue.keys().next().value!==id)return;
+      // До запуска резервируем команду уже остановленной. Даже при потере
+      // соединения до end восстановление не отправит её провайдеру.
+      const jobId=randomUUID();
+      return {key:'start/'+jobId,event:{kind:'start',jobId,id,cancelled:true}};
+    });
+    if(event?.kind==='stop')controllers.get(event.jobId)?.();
+    if(event?.kind==='start')await this.interruptLostWorker(event.jobId);
   }
 
   // Только для диспетчера после подтверждения потери процесса. Переподключение открывает events().
   async interruptLostWorker(jobId:string) {
     await this.update(s=>s.active?.jobId===jobId ?
-      {key:'end/'+jobId,event:{kind:'end',jobId,status:'unknown'}}:undefined);
+      {key:'end/'+jobId,event:{kind:'end',jobId,status:s.stop?'cancelled':'unknown'}}:undefined);
     controllers.get(jobId)?.();
   }
 
-  async work() {
-    for(;;) {
+  async work(signal?:AbortSignal) {
+    if(!this.services.provider)throw new Error('В этом процессе нет исполнителя заданий.');
+    while(!signal?.aborted) {
       const claimed=await this.update(s=>{
-        if(s.active)return;
+        if(signal?.aborted || s.active || s.paused)return;
         const next=s.queue.values().next().value;
         if(!next)return;
         const jobId=randomUUID();
         return {key:'start/'+jobId,event:{kind:'start',jobId,id:next.id}};
       });
       if(claimed?.kind!=='start')return;
-      try {await this.run(claimed);}
+      const execution:Execution={...claimed};
+      try {await this.run(execution,this.services,signal);}
       catch {
-        await this.update(s=>s.active?.jobId===claimed.jobId ?
-          {key:'end/'+claimed.jobId,event:{kind:'end',jobId:claimed.jobId,status:s.stop?'cancelled':'failed'}}:undefined);
+        if(signal?.aborted)return;
+        // Повтор записи в журнал после сбоя не делает исход отправки известным.
+        const status=execution.provider?.unconfirmed?'unknown':'failed';
+        await this.update(s=>!signal?.aborted && s.active?.jobId===claimed.jobId ?
+          {key:'end/'+claimed.jobId,event:{kind:'end',jobId:claimed.jobId,status:s.stop?'cancelled':status}}:undefined);
         return;
       } finally {controllers.delete(claimed.jobId);}
     }
@@ -226,17 +280,19 @@ export class DesignSession {
     catch { return false; }
   }
 
-  private async run({jobId,id}:Run) {
+  private async run(execution:Execution,executor:Executor,signal?:AbortSignal) {
+    const {jobId,id}=execution;
     const start=await this.current();
-    if(start.active?.jobId!==jobId)return;
+    if(signal?.aborted || start.active?.jobId!==jobId)return;
     const first=start.inputs.get(id)!;
     // Пока команда ждала, автор мог лишиться доступа. Отмена исключает её из повторной подачи.
-    if(!await this.mayRun(first.userId)){
-      await this.update(s=>s.active?.jobId===jobId ?
+    if(start.stop || !await this.mayRun(first.userId)){
+      await this.update(s=>!signal?.aborted && s.active?.jobId===jobId ?
         {key:'end/'+jobId,event:{kind:'end',jobId,status:'cancelled'}}:undefined);
       return;
     }
     // После сбоя в журнале могли остаться невыполненные запросы других сотрудников.
+    if(signal?.aborted)return;
     const previous=first.baseRevisionId===undefined ? start.unapplied : [];
     const authors=new Map([[first.userId,true]]);
     for(const {userId} of previous){
@@ -245,9 +301,11 @@ export class DesignSession {
     const unapplied=previous.filter(m=>authors.get(m.userId));
     const base=first.baseRevisionId??unapplied[0]?.baseRevisionId;
     const prior=await this.restoreFrom(start,base);
-    const workspace=this.services.workspace(prior.snapshot);
-    const provider=this.services.provider({...this.scope,userId:first.userId,profile:first.profile,jobId,
+    if(signal?.aborted)return;
+    const workspace=executor.workspace(prior.snapshot);
+    const provider=executor.provider({...this.scope,userId:first.userId,profile:first.profile,jobId,
       operation:prior.snapshot?'edit':'create'});
+    execution.provider=provider;
     let waiting:Questions|undefined;
     let imageCount=0;
     function remember(m:Message) {
@@ -262,12 +320,13 @@ export class DesignSession {
     const taken=new Set<string>();
     const pending=(s:State)=>Array.from(s.inputs.values()).filter(m=>
       m.join===jobId && m.userId===first.userId && !taken.has(m.id));
-    const valid=(s:State)=>s.active?.jobId===jobId && !s.stop;
+    const valid=(s:State)=>!signal?.aborted && s.active?.jobId===jobId && !s.stop;
     let cursor=start.seq;
     const agent=createDesigner({provider,workspace,history:prior.history,library:this.services.library,
       references:this.services.references,
       questions:[async questions=>{waiting=questions;},()=>({imageCount,hasModel:!!workspace.current})],
       onProgress:async activity=>{
+        if(signal?.aborted)return;
         if(activity.type==='turn')waiting=undefined;
         if(activity.type==='tool_end' && activity.tool==='build_model' && activity.ok){
           const snapshot=workspace.current;
@@ -291,7 +350,8 @@ export class DesignSession {
         }
       },
     });
-    controllers.set(jobId,()=>agent.abort());
+    const abort=()=>agent.abort();
+    controllers.set(jobId,abort);
     agent.beforeToolCall=async({assistantMessage})=>{
       const s=await this.current();
       if(!valid(s)) {agent.abort();return {block:true,reason:'Выполнение остановлено.'};}
@@ -314,15 +374,16 @@ export class DesignSession {
     agent.subscribe(async event=>{
       if(event.type!=='turn_end')return;
       const s=await this.current();
-      if(!valid(s)){agent.abort();return;}
+      if(!valid(s) || provider.unconfirmed){agent.abort();return;}
       for(const message of await collect(s))agent.steer(message);
     });
 
     // API и расчёт могут жить в разных процессах. Долгий запрос должен прерываться
     // и в отсутствие событий инструмента или токенов от поставщика.
+    signal?.addEventListener('abort',abort,{once:true});
     let polling=false;
     const timer=setInterval(async ()=>{
-      if(polling)return;
+      if(polling || signal?.aborted)return;
       polling=true;
       try{
         const updates=await this.services.journal.read(this.scope,cursor);
@@ -334,14 +395,15 @@ export class DesignSession {
       let prompts=incoming;
       for(;;) {
         const current=await this.current();
-        if(current.active?.jobId!==jobId)return;
-        if(current.stop) {
-          await this.update(s=>s.active?.jobId===jobId?
-            {key:'end/'+jobId,event:{kind:'end',jobId,status:'cancelled'}}:undefined);
+        if(signal?.aborted || current.active?.jobId!==jobId)return;
+        if(current.stop || provider.unconfirmed) {
+          await this.update(s=>!signal?.aborted && s.active?.jobId===jobId?
+            {key:'end/'+jobId,event:{kind:'end',jobId,status:s.stop?'cancelled':'unknown'}}:undefined);
           return;
         }
         // Охватываем уточнения, пришедшие между завершением Pi и фиксацией редакции.
         prompts.push(...await collect(current));
+        if(signal?.aborted)return;
         if(prompts.length) {
           await agent.prompt(prompts);
           prompts=[];
@@ -366,9 +428,13 @@ export class DesignSession {
             done.parentId=known ? known.parentId : base??start.head;
           }
         }
+        if(signal?.aborted)return;
         try {await this.append(current,{key:'end/'+jobId,event:done});return;}
         catch(error){if(!(error instanceof JournalConflict))throw error;}
       }
-    } finally {clearInterval(timer);}
+    } finally {
+      clearInterval(timer);
+      signal?.removeEventListener('abort',abort);
+    }
   }
 }

@@ -30,7 +30,7 @@ async function request<T>(url:string,options:RequestInit={}):Promise<T>{
   if(!result.ok || !parsed)throw new RequestError(result.status,parsed?.error||'Студия не ответила. Попробуйте ещё раз.');
   return parsed;
 }
-type Detail={events:EventRow[];revisions:Revision[];active:boolean;access?:ItemSummary['access']};
+type Detail={events:EventRow[];revisions:Revision[];active:boolean;pausedJobId?:string;access?:ItemSummary['access']};
 const equal=(a:Pin,b:Pin)=>a.revisionId===b.revisionId&&a.partId===b.partId;
 function readSetting(k:string){try{return localStorage.getItem('pero.live.'+k);}catch{return null;}}
 function storeSetting(k:string,value:string){try{localStorage.setItem('pero.live.'+k,value);}catch{/* Локальные настройки необязательны. */}}
@@ -266,6 +266,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     }
   };
   const [active,setActive]=useState(false);
+  const [paused,setPaused]=useState<string>();
   const [sending,setSending]=useState(false);
   const [hidden,setHidden]=useState(false);
   const [width,setWidth]=useState<number|undefined>();
@@ -295,7 +296,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
       cursor.current=[];
       follow.current=false;
       retry.current=undefined;
-      setEvents([]);setPins([]);setActive(false);
+      setEvents([]);setPins([]);setActive(false);setPaused(undefined);
     };
     let cancelled=false;
     const controller=new AbortController();
@@ -317,6 +318,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
         cursor.current=merged;
         setEvents(merged);
         setActive(data.active);
+        setPaused(data.pausedJobId);
         setRevisions(prev=>prev.length===data.revisions.length?prev:data.revisions);
         if(data.active){
           delay=650;
@@ -371,7 +373,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     setSending(true);
     setError('');
     try{
-      const envelope=prepareSend({input,mode,profile},()=>parentToSend(revisions,revision,cursor.current),retry.current);
+      const envelope=prepareSend({input,mode,profile,resumeJobId:paused},()=>parentToSend(revisions,revision,cursor.current),retry.current);
       retry.current=envelope;
       await request(base+'/messages',{method:'POST',body:envelope.body});
       setSubmitted(true);
@@ -382,12 +384,15 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
       if(!revision)history.replaceState(null,'','?item='+id);
       setActive(true);
       refresh(k=>k+1);
-    }catch(e){setError(errorText(e));throw e;}
+    }catch(e){
+      if(e instanceof RequestError && e.status===409){retry.current=undefined;refresh(k=>k+1);}
+      setError(errorText(e));throw e;
+    }
     finally{setSending(false);}
   }
   async function stop(){
     try{
-      await request(base+'/stop',{method:'POST'});
+      await request(base+'/stop',{method:'POST',body:paused?JSON.stringify({discardJobId:paused}):undefined});
       refresh(k=>k+1);
     }catch(e){setError(errorText(e));}
   }
@@ -409,7 +414,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           <Tool icon={X} label="Скрыть чат" onClick={()=>setHidden(true)}/>
         </div>
         {pinned&&<div className="live-parent">Изменения создадут вариант от редакции {revisions.findIndex(r=>r.id===revision)+1}</div>}
-        <Chat events={events} active={active} sending={sending} pins={pins} profiles={profiles}
+        <Chat events={events} active={active} paused={!!paused} sending={sending} pins={pins} profiles={profiles}
           profile={profile} onProfile={changeProfile} onRemovePin={pin=>setPins(p=>p.filter(v=>!equal(v,pin)))}
           onSend={send} onStop={()=>void stop()} imageUrl={(msg,i)=>base+'/images/'+encodeURIComponent(msg)+'/'+i}
           onRevision={select} onView={mode=>{setView({mode,seq:(view?.seq??0)+1});if(narrow)setHidden(true);}}

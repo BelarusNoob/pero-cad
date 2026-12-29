@@ -97,6 +97,18 @@ export class UsageLedger {
     });
   }
 
+  // Работник исчез после начала обращения. Назначать ему нулевой расход или отправлять снова нельзя.
+  async closeInterrupted(workspaceId:string,itemId:string,jobs:readonly string[]){
+    checkIds(workspaceId,itemId);
+    jobs.forEach(id=>checkIds(id));
+    await this.pool.query(`UPDATE studio_usage_attempts a
+      SET ended_at=clock_timestamp(),status='unknown'
+      FROM studio_usage_jobs j
+      WHERE j.workspace_id=$1 AND j.item_id=$2 AND j.job_id=ANY($3::text[])
+        AND a.workspace_id=j.workspace_id AND a.job_id=j.job_id AND a.status='started'`,
+      [workspaceId,itemId,jobs]);
+  }
+
   // При сохранении изделия передавайте тот же клиент PostgreSQL, что записывает редакцию.
   async linkRevision(workspaceId:string,jobId:string,itemId:string,revisionId:string,
     client:PoolClient | Pool=this.pool):Promise<void> {
