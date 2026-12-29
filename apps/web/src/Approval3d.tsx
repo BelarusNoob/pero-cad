@@ -10,6 +10,7 @@ import { supportWarning } from './approval3d-support';
 import { Approval3dEngineering } from './Approval3dEngineering';
 import { Approval3dKnowledge } from './Approval3dKnowledge';
 import { Approval3dProduction } from './Approval3dProduction';
+import type { RunnerChoice } from './approval3d-runner-api';
 import { Approval3dParameters, changedParameters, type ParameterView } from './Approval3dParameters';
 import { Dialog } from './Dialog';
 import { Approval3dShare } from './Approval3dShare';
@@ -185,26 +186,30 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
   // Без прежней модели сервер разрешит только локальное изменение этой редакции.
   const canSend = !!models.data && (!selected || !!profileId || !!previous);
   const ready = !pending && hasChanges && (!!modelFile || canSend);
-  async function submit() {
-    if (!ready || read.current) return;
+  async function submit(runner?: RunnerChoice) {
+    if (pending || read.current || (runner ? !project || hasChanges : !ready)) return;
     setError('');
     setLoading(true);
     const controller = new AbortController();
     read.current = controller;
     try {
-      if (!modelFile) setChoice(current);
-      const turn = await makeTurn(project, text, files, modelFile, quick, requirements, profileId,
-        profileId === deepSeekId ? reasoningEffort : undefined);
+      if (!modelFile && !runner) setChoice(current);
+      const turn = runner && project ? await runner.preview.turn(project, runner.article, hasChanges)
+        : await makeTurn(project, text, files, modelFile, quick, requirements, profileId,
+          profileId === deepSeekId ? reasoningEffort : undefined);
       if (controller.signal.aborted) return;
       const result = await save(turn, (key, signal) => sendTurn(turn, key, signal, previous, revision?.reasoningEffort));
       if (result && !controller.signal.aborted) {
         if (revision) drafts.current.delete(revision.id);
         reset(result.project);
-        if (!modelFile) setChoice(current);
+        if (runner) {
+          setQuick(quick);
+          setChoice(choice);
+        } else if (!modelFile) setChoice(current);
       }
     } catch (failure) {
       if (controller.signal.aborted) return;
-      if (failure instanceof ApiError && (failure.status === 403 || (failure.status === 422 && selected))) {
+      if (!runner && failure instanceof ApiError && (failure.status === 403 || (failure.status === 422 && selected))) {
         models.refresh(null);
       }
       setError(errorText(failure));
@@ -241,7 +246,7 @@ export default function Approval3d({ onExpired }: { onExpired: SessionExpired })
         {pane === 'model' ? <><MessageSquare size={17} />Чат</> : <><Box size={17} />3D</>}
       </button>
       {project && <Approval3dProduction key={project.id + project.revision.id} project={project}
-        hasChanges={hasChanges} disabled={pending} onExpired={onExpired} />}
+        hasChanges={hasChanges} disabled={pending} onExpired={onExpired} onApplyRunners={item => void submit(item)} />}
     </div>
     {error && <div role="alert" className="photo-error">{error}
       <button type="button" aria-label="Закрыть сообщение" onClick={() => setError('')}><X size={18} /></button>

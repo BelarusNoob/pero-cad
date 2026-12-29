@@ -4,14 +4,19 @@ import { ApiError, errorText } from './api';
 import type { PhotoModel } from './approval3d-api';
 import { prepareProduction, ProductionTemporaryError, type ProductionConsent, type ProductionPreview } from './approval3d-production-api';
 import { ProductionMeasures, ProductionResult } from './Approval3dProductionResult';
+import { RunnerPicker } from './Approval3dRunners';
+import type { RunnerChoice } from './approval3d-runner-api';
 import { saveFile } from './Approval3dSketch';
 import { Dialog } from './Dialog';
 import type { SessionExpired } from './use-cad-read';
 
-type Props = { project: PhotoModel; hasChanges: boolean; disabled: boolean; onExpired: SessionExpired };
+type Props = {
+  project: PhotoModel; hasChanges: boolean; disabled: boolean; onExpired: SessionExpired;
+  onApplyRunners: (choice: RunnerChoice) => void;
+};
 type State = { preview?: ProductionPreview; busy?: 'prepare' | 'copy'; error?: string; downloaded?: string };
 
-export function Approval3dProduction({ project, hasChanges, disabled, onExpired }: Props) {
+export function Approval3dProduction({ project, hasChanges, disabled, onExpired, onApplyRunners }: Props) {
   const { revision } = project;
   const [state, setState] = useState<State>();
   const pending = useRef<AbortController | null>(null);
@@ -75,6 +80,8 @@ export function Approval3dProduction({ project, hasChanges, disabled, onExpired 
         </div>
         {hasChanges && <div className="engineering-questions">В расчёте только сохранённая редакция {revision.number}.
           Неотправленные правки в неё не входят.</div>}
+        <RunnerPicker project={project} hasChanges={hasChanges} disabled={disabled || state.busy === 'copy'}
+          onExpired={onExpired} onApply={onApplyRunners} />
         {state.busy === 'prepare' && <>
           {revision.actual && <ProductionMeasures dimensions={revision.actual} thickness={revision.carcass?.thicknessMm} />}
           <div className="photo-wait" role="status"><LoaderCircle className="spin" size={17} />

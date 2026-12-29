@@ -79,7 +79,7 @@ export function unchanged(initial: BigIntStats, current: BigIntStats) {
     initial.size === current.size && initial.ctimeNs === current.ctimeNs && initial.mtimeNs === current.mtimeNs);
 }
 
-async function verifiedFile(path: string, expected: string, limit: number) {
+export async function verifiedFile(path: string, expected: string, limit: number) {
   const before = await lstat(path, { bigint: true });
   ensure(before.isFile() && before.nlink === 1n && before.size > 0 && before.size <= limit);
   ensure(relative(path, await realpath(path)) === '');
