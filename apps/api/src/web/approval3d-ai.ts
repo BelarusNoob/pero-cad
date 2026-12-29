@@ -24,14 +24,14 @@ import { assembleCarcass, recipeThickness } from './approval3d-carcass.js';
 import { hasSectionAxes, requireSectionWidth, sectionReport } from './approval3d-section.js';
 import { assertLegCount, deskSupportInstruction, type DeskSupport, type DeskSupportReport } from './approval3d-support-input.js';
 import { applyDeskSupport, checkDeskSupport, otherNotes, supportAnswer } from './approval3d-support-model.js';
-import { readRecipeSpec, recordRecipeMeasurements, type MeasuredSpec as WebApprovalSpec, type Recipe } from './approval3d-ai-recipe.js';
+import { checkDrawerPanels, drawerProfiles, readRecipeSpec, recordRecipeMeasurements, type MeasuredSpec as WebApprovalSpec, type Recipe } from './approval3d-ai-recipe.js';
 import {
   checkControlRevision, checkMeasurementText, checkPreservedResize, checkRecipe, checkRevision, checkTintPalette, drawerTint, finishScope,
   hasControlDimensions, resizeReference,
 } from './approval3d-ai-preserve.js';
 import { structuralEdit, RevisionMismatch } from './approval3d-ai-preserve-structure.js';
 import {
-  applyRequirements, assertRequirements, carcassInstruction, checkModelMotions, parseRequirements, requirementPrompt, LayoutMismatch, RequirementMismatch, type ApprovalRequirements,
+  applyRequirements, assertRequirements, carcassInstruction, checkModelMotions, parseRequirements, rejectDrawerGrooves, requirementPrompt, LayoutMismatch, RequirementMismatch, type ApprovalRequirements,
 } from './approval3d-requirements.js';
 
 type Request = {
@@ -63,6 +63,8 @@ export function checkApproval(input: unknown, onWarnings?: (warnings: readonly s
   checkImportLimits(input);
   try {
     const data = input as Record<string, unknown>;
+    if (Object.hasOwn(data, 'drawerBox'))
+      throw new WebError(422, 'Задайте общие замеры коробов в рецепте изделия или в параметрах редакции.');
     if (Object.hasOwn(data, 'sectionAxes'))
       throw new WebError(422, 'Оси секций можно задать в рецепте шкафа или комода. Уберите поле sectionAxes из spec.json.');
     if (Object.hasOwn(data, 'deskSupport') || Object.keys(data).some(key => key.startsWith('_approval')))
@@ -354,6 +356,9 @@ function cancellation(signal: AbortSignal, deadline: number) {
 // Провайдер может не отреагировать на отмену чтения потока. Независимо закрываем ожидание самого запроса.
 export async function generateApproval(request: Request) {
   const original = request.instruction;
+  rejectDrawerGrooves(original);
+  if (request.requirements?.drawerBox && !request.previous)
+    throw new WebError(422, 'Для изменения коробов нужен сохранённый рецепт изделия с ящиками.');
   if (request.requirements?.sectionAxes) {
     const fields = { ...request.requirements };
     requireSectionWidth(fields, request.previousRequirements, original);
@@ -402,6 +407,13 @@ type Generated = ReturnType<typeof checkApproval> & { recipe?: unknown };
 
 // У черновика без замера толщины роли плит всё равно должны восстанавливаться из рецепта.
 function checkConstruction(model: Generated, requirements?: ApprovalRequirements) {
+  const box = (model.recipe as Recipe | undefined)?.drawerBox;
+  if (requirements?.drawerBox && !isDeepStrictEqual(requirements.drawerBox, box))
+    throw new WebError(422, 'Схема или размеры коробов расходятся с рецептом изделия.');
+  if (box) {
+    checkRecipe(model, model.recipe);
+    checkDrawerPanels(model.scene, box);
+  }
   const sections = hasSectionAxes(model.recipe, requirements);
   const thickness = requirements?.carcassThicknessMm;
   if (!sections && thickness === undefined && recipeThickness(model.recipe) === undefined) return;
@@ -856,7 +868,7 @@ async function runApproval({
         if (compact || (offerCase && (value as Recipe)?.kind === 'case')) {
           observation = attempt === 2 && correction ? correction.apply(value) : normalizeObservation(value);
           if (observation && typeof observation === 'object' && !Array.isArray(observation)) {
-            const { carcassThicknessMm: _guess, sectionAxes: _guessedAxes, ...observed } = observation as Record<string, unknown>;
+            const { carcassThicknessMm: _guess, sectionAxes: _guessedAxes, drawerBox: _guessedBox, ...observed } = observation as Record<string, unknown>;
             observation = requested === undefined ? observed : { ...observed, carcassThicknessMm: requested };
           }
           if (requirements?.deskSupport && requestedKind(instruction) === 'desk' && (observation as Recipe)?.kind !== 'desk')
@@ -887,6 +899,8 @@ async function runApproval({
         if (!targets && value && typeof value === 'object' && 'spec' in value && Object.keys(value).length === 1) {
           const expected = structure?.kind === 'pedestal' ? local : reference;
           let parsed = parseSpec(value.spec);
+          if (!current && drawerProfiles(parsed).some(box => box !== undefined))
+            throw new Error('Не задавай конструкцию коробов по фото. Убери поле drawerBox.');
           if (requested !== undefined && !current)
             parsed = resizeCabinets(parsed, requested);
           if (prior?.controlDimensions) parsed.controlDimensions = prior.controlDimensions;

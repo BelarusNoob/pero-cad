@@ -23,8 +23,8 @@ function split(items, length) {
   return items.map(item => length * item.weight / total)
 }
 
-function cell({type, count}) {
-  if (type === 'drawers') return {kind: 'drawer', count}
+function cell({type, count}, drawerBox) {
+  if (type === 'drawers') return {kind: 'drawer', count, drawerBox}
   if (type === 'open') return {kind: type, shelves: (count ?? 1) - 1}
   if (type === 'panel') return {kind: type}
   return {kind: 'door', hinge: type, shelves: count}
@@ -201,9 +201,9 @@ function cabinet(spec, input, id, x, w, height, depth, members, rows) {
     if (layout?.xMm) {
       widths.forEach((width, j) => {
         const opening = width - (j === 0 ? thickness : thickness / 2) - (j === widths.length - 1 ? thickness : thickness / 2)
-        // По 13 мм на направляющие, две стенки короба по 12 мм и хотя бы 2 мм
-        // между ними для планки со штатным радиусом скругления 1 мм.
-        if (opening <= 0 || (layout.kind === 'drawers' && opening < 2 * (13 + 12) + 2)) {
+        // У прежнего короба зазоры 13 мм, стенки 12 мм и скругления 1 мм.
+        // Для заданного короба проверяем фактический проём при построении ящика.
+        if (opening <= 0 || (!input.drawerBox && layout.kind === 'drawers' && opening < 2 * (13 + 12) + 2)) {
           throw new Error('В секции ' + (j + 1) + ' слишком узкий проём. Уточните оси секций и толщину корпуса.')
         }
       })
@@ -223,7 +223,7 @@ function cabinet(spec, input, id, x, w, height, depth, members, rows) {
       body: 'body', front, inside: 'inside', thickness, gap,
       sections: columns.map((col, j) => {
         cols.set(key + '.s' + (j + 1), col)
-        return {width: widths[j], rows: [cell(col)]}
+        return {width: widths[j], rows: [cell(col, input.drawerBox)]}
       })
     }
   })
@@ -231,7 +231,9 @@ function cabinet(spec, input, id, x, w, height, depth, members, rows) {
   const roles = new Map(members.map(m => [m.partId, m.role]))
   for (const part of scene.parts) {
     // У тонкой плиты или узкого проёма скругление ограничено размером детали.
-    const radius = input.carcassThicknessMm !== undefined && roles.has(part.id) ? Math.min(1, Math.min(...part.size) / 2) : 1
+    const fitRadius = (input.carcassThicknessMm !== undefined && roles.has(part.id)) ||
+      (input.drawerBox && part.motion && part.material === 'inside')
+    const radius = fitRadius ? Math.min(1, Math.min(...part.size) / 2) : 1
     spec.parts.push({...part, radius})
     if (part.id.endsWith('.face')) decorate(spec, part, cols.get(part.id.replace(/\.r\d+\..*$/, '')), scene.motions.find(m => m.id === part.motion))
   }

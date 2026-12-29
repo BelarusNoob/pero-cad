@@ -5,6 +5,8 @@ import type { PhotoModel, PhotoRequirements } from './approval3d-api';
 import { changedSupport, sideNames, supportChoices, supportLabel, supportText, supportWarning } from './approval3d-support';
 import { Dialog } from './Dialog';
 import { AxisFields, AxisReport } from './Approval3dSections';
+import { DrawerBoxFields, DrawerBoxReport } from './Approval3dDrawerBox';
+import { boxSummary, changedBox, readDrawerBox } from './approval3d-drawer-box';
 import { axisExact, axisModelText, axisOf, axisRounded, axisTitle, changedAxes, readAxes } from './approval3d-sections';
 
 const fields = [
@@ -63,6 +65,9 @@ export function changedParameters(value: PhotoRequirements, saved?: PhotoRequire
   }
   if (value.drawerDirection && value.drawerDirection !== saved?.drawerDirection) {
     changes.push('Выдвижение ' + directions[value.drawerDirection].toLowerCase());
+  }
+  if (value.drawerBox && changedBox(value.drawerBox, saved?.drawerBox)) {
+    changes.push('Для всех ящиков заданы ' + boxSummary(value.drawerBox));
   }
   for (const [key, label] of layoutFields) {
     const text = showLayout(value[key]);
@@ -136,6 +141,7 @@ export function Comparison({ revision }: { revision: PhotoModel['revision'] }) {
     </table> : <p>Для этой редакции нет расчёта параметров.</p>}
     {visibleLayout.some(([key]) => layout?.[key] == null) &&
       <p>«Неясно» означает, что по модели нельзя однозначно определить значение. Сверьте его с фото.</p>}
+    <DrawerBoxReport revision={revision} />
     <AxisReport revision={revision} />
     {changes && <section>
       <h3>Что изменилось в этой редакции</h3>
@@ -214,6 +220,14 @@ export function readParameters(data: FormData, revision?: PhotoModel['revision']
   }
   const direction = data.get('drawerDirection');
   if (direction === 'front' || direction === 'left' || direction === 'right') next.drawerDirection = direction;
+  if (data.has('drawerBoxEnabled')) {
+    const result = readDrawerBox(data, revision);
+    if (result.error) return result;
+    if (changedBox(result.box, saved?.drawerBox) && changedParameters(next, saved)) {
+      return invalid('drawerBoxEnabled', 'Измените короба отдельно. Верните прежние значения остальных параметров или снимите флажок.');
+    }
+    next.drawerBox = result.box;
+  }
   return { value: next };
 }
 
@@ -302,6 +316,7 @@ export function Editor({ value, revision, onApply, onClose }: Omit<Props, 'disab
     </label>
     <p>{noDrawers ? 'При нуле ящиков направление не сохраняется.'
       : 'Для обычной тумбы выберите «К зрителю». Для боковой тумбы стола укажите направление вдоль стола с места сидящего.'}</p>
+    {revision?.canEditDrawerBox && <DrawerBoxFields revision={revision} draft={value.drawerBox} error={error} />}
     {!revision && <SupportField value={value} error={error} />}
     <details open={layoutFields.some(([key]) => value[key] != null)}>
       <summary>Ряды, ручки и ячейки</summary>

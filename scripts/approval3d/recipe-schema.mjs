@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { drawerBoxSchema } from './drawer-box.mjs'
 import { controlDimensionsSchema } from './geometry-controls.mjs'
 import { sectionAxesSchema } from './section-axes-layout.mjs'
 
@@ -43,6 +44,7 @@ const desk = z.object({
 }).strict()
 
 const recipe = z.object({
+  drawerBox: drawerBoxSchema.optional(),
   controlDimensions: controlDimensionsSchema.optional(),
   sectionAxes: sectionAxesSchema.optional(),
   name: text, kind: z.enum(['case', 'desk']), size: z.tuple([length, length, length]),
@@ -65,6 +67,7 @@ const recipe = z.object({
 export function parseRecipe(value) {
   const result = recipe.safeParse(value)
   if (!result.success) throw new Error(result.error.issues.map(issue => {
+    if (issue.path[0] === 'drawerBox') return issue.code === 'custom' ? issue.message : 'Проверьте схему и размеры короба ящика'
     if (issue.path[0] === 'controlDimensions') return 'Проверьте контрольные размеры в ' + issue.path.join('.')
     if (issue.path[0] === 'sectionAxes') return 'Проверьте оси секций в ' + issue.path.join('.') + '. Нужны уникальные ряды и возрастающие координаты в миллиметрах.'
     const field = issue.code === 'unrecognized_keys' ? [...issue.path, ...issue.keys] : issue.path
@@ -84,6 +87,11 @@ export function parseRecipe(value) {
       throw new Error('Полная глубина в confirmedOverallDepth расходится с размером в size')
   }
   const {bands, desk, kind} = input
+  const hasDrawers = band => band.columns.some(c => c.type === 'drawers')
+  if (input.drawerBox) {
+    if (desk?.perpendicular || (desk && desk.wing !== 'none')) throw new Error('Для настройки коробов нужен прямой стол с прямыми тумбами')
+    if (!bands.some(hasDrawers)) throw new Error('В изделии нет ящиков для настройки коробов')
+  }
   if (input.sectionAxes && kind !== 'case') throw new Error('Для осей секций нужен рецепт прямого комода или шкафа. Для стола оси пока недоступны.')
   if (kind === 'desk' && !desk) throw new Error('Задайте параметры стола в desk')
   if (kind === 'case' && desk) throw new Error('Поле desk применимо только к столу')
@@ -124,7 +132,7 @@ export function parseRecipe(value) {
   let moves = 0
   for (const {columns} of bands) for (const {type, count} of columns) {
     parts += 1
-    if (type === 'drawers') parts += 6 * (count ?? 1)
+    if (type === 'drawers') parts += (input.drawerBox?.bottom === 'insetRear' ? 5 : 6) * (count ?? 1)
     else if (type === 'panel') parts++
     else if (type === 'open') parts += (count ?? 1) - 1
     else parts += (type === 'pair' ? 2 : 1) + (count ?? 0)
@@ -135,7 +143,6 @@ export function parseRecipe(value) {
   if (moves * copies > 32) throw new Error('Для просмотра допускается до 32 движений')
   if (parts * copies > 512) throw new Error('Для просмотра допускается до 512 деталей')
   // Разрешаем наследование один раз, до расчёта глубины, зазоров и открывания.
-  const hasDrawers = band => band.columns.some(c => c.type === 'drawers')
   if (input.handleCount !== undefined && !bands.some(hasDrawers)) throw new Error('Для handleCount нужны ящики')
   for (const [i, band] of bands.entries()) {
     if (band.handleCount !== undefined && !hasDrawers(band)) throw new Error('Для bands.' + i + '.handleCount нужны ящики')

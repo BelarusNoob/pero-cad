@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Envelope } from '../../../../packages/web-model/src/dimensions.js';
 import { userEnvelope } from '../../../../packages/web-model/src/product-parameters.js';
 import { overallSize, type ApprovalScene } from '../../../../scripts/approval3d/geometry.mjs';
+import { drawerBoxSchema } from '../../../../scripts/approval3d/drawer-box.mjs';
 import { measureLayout, type ApprovalLayout } from '../../../../scripts/approval3d/geometry-layout.mjs';
 import { mergeSectionAxes, sectionAxesSchema } from '../../../../scripts/approval3d/section-axes.mjs';
 import { checkStatedCounts } from './approval3d-ai-compact.js';
@@ -22,7 +23,7 @@ const fields = z.object({
   width: mm, height: mm, depth: mm, drawers: count, doors: count,
   carcassThicknessMm: mm.max(1_000_000), deskSupport: deskSupportField, sectionAxes: sectionAxesSchema,
   drawerRows: rows, doorRows: rows, handles: quantity, openCells: quantity, openColumns: columns,
-  drawerDirection: z.enum(['front', 'left', 'right']),
+  drawerDirection: z.enum(['front', 'left', 'right']), drawerBox: drawerBoxSchema,
 }).partial().strict();
 
 export type ApprovalRequirements = z.infer<typeof fields>;
@@ -39,11 +40,26 @@ const labels = {
 };
 const directions = { front: 'вперёд', left: 'влево', right: 'вправо', mixed: 'разные направления или наклонный ход' };
 
+export function rejectDrawerGrooves(text: string) {
+  const groove = /(?<!\p{L})паз(?:а|у|ом|е|ы|ов|ам|ами|ах)?(?!\p{L})/iu;
+  const drawer = /(?<!\p{L})(?:ящик\p{L}*|короб(?:а|у|ом|е|ы|ов|ам|ами|ах)?|дн(?:о|а|у|ом|е)|днищ\p{L}*|доныш\p{L}*)(?!\p{L})/iu;
+  // Отрицание относится только к своему упоминанию. В том же сообщении
+  // может быть отдельное требование о пазах для другого ящика.
+  const remaining = text.replace(/(?<!\p{L})без\s+пазов(?!\p{L})/giu, ' ');
+  if (groove.test(remaining) && drawer.test(text))
+    throw new WebError(422, 'Дно в пазах пока не проверено. Вкладное и накладное дно строятся без пазов.');
+}
+
 export function parseRequirements(input: unknown) {
   if (input === undefined) return;
   const parsed = fields.safeParse(input);
   if (!parsed.success) {
     const key = parsed.error.issues[0]?.path[0];
+    if (key === 'drawerBox') {
+      const issue = parsed.error.issues[0];
+      throw new WebError(400, issue.code === 'custom' ? issue.message
+        : 'Проверьте схему дна и замеры в разделе «Короба ящиков». Задайте размеры числами в миллиметрах.');
+    }
     if (key === 'sectionAxes')
       throw new WebError(400, 'Проверьте вид и номер ряда. Задайте оси по возрастанию в миллиметрах слева, без повторов и служебных полей.');
     if (key === 'deskSupport')

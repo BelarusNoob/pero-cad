@@ -6,6 +6,7 @@ import { automaticPedestal, checkApproval, resizeApprovalRecipe } from './approv
 import { measurementText } from './approval3d-ai-depth.js';
 import { singleTint } from './approval3d-ai-edit.js';
 import type { Recipe } from './approval3d-ai-recipe.js';
+import { changeDrawerBoxes, checkDrawerBoxes, drawerBoxNote, parseDrawerBoxCommand } from './approval3d-drawer-box.js';
 import { dimensionCommand, exactTopTint } from './approval3d-ai-revision.js';
 import { assertRequirements, carcassInstruction, parseRequirements, type ApprovalRequirements } from './approval3d-requirements.js';
 import { deskSupportInstruction, supportDescription, type DeskSupport } from './approval3d-support-input.js';
@@ -48,6 +49,14 @@ function supportNote(note: string, choice: DeskSupport) {
 
 function localEdit(previous: DeskRevision, row: DeskRevision, form?: ApprovalRequirements) {
   const { note, scene } = row;
+  const command = parseDrawerBoxCommand(note);
+  if (command || note === drawerBoxNote) {
+    if (!form?.drawerBox || command && !same(form.drawerBox, command)) return false;
+    const prior = parseRequirements(previous.hasRequirements ? previous.requirements : undefined);
+    if (!same(form, { ...prior, drawerBox: form.drawerBox })) return false;
+    const expected = changeDrawerBoxes(previous, form);
+    return same(expected.recipe, row.recipe) && same(expected.scene, scene);
+  }
   if (singleTint(note)?.color || exactTopTint(row.recipe, checkApproval(previous.spec), note))
     return same(row.recipe, previous.recipe) && same(scene.size, previous.scene.size);
   if (!form) return false;
@@ -78,9 +87,10 @@ export function photoDeskOrigin(rows: DeskRevision[], images: Array<{ id?: strin
       if ([...scene.assumptions, ...scene.questions, ...recipe.assumptions ?? [], ...recipe.questions ?? []]
           .some(mentionsPedestalSize)) return;
       const form = parseRequirements(row.hasRequirements ? row.requirements : undefined);
+      checkDrawerBoxes(row, form);
       assertRequirements(row.scene, form);
       if (!i) {
-        if (!overallOnly(row, form)) return;
+        if (form?.drawerBox || !overallOnly(row, form)) return;
       } else if (row.base_id !== rows[i - 1].id || checkedApprovalInference(row.inference)?.execution !== 'local'
           || !localEdit(rows[i - 1], row, form)) return;
       // Выбранную редакцию проверит сам пересчёт. У предков сверяем

@@ -4,6 +4,7 @@ import { measureLayout } from './geometry-layout.mjs'
 import { assertControlDimensionsPreserved, measureControlDimensions } from './geometry-controls.mjs'
 import { checkApproval, checkImportedRevision, resizeApprovalRecipe } from '../../apps/api/src/web/approval3d-ai.ts'
 import { assembleCarcass, recipeThickness } from '../../apps/api/src/web/approval3d-carcass.ts'
+import { checkDrawerBoxes } from '../../apps/api/src/web/approval3d-drawer-box.ts'
 import {
   actualMeasurements, assertRequirements, checkRequirementText, hasLayout, parseRequirements, revisionChanges,
 } from '../../apps/api/src/web/approval3d-requirements.ts'
@@ -46,8 +47,10 @@ try {
   const original = source && (await savedRevision(base, source))?.recipe
   const target = await savedRevision(file, model)
   let construction = target?.recipe
+  let priorBox = original?.drawerBox
   let requested = requirements?.carcassThicknessMm
   if (source) {
+    if (!resize) checkDrawerBoxes({...source, recipe: original}, undefined, true)
     if (recipeThickness(original) !== undefined) assembleCarcass({...source, recipe: original})
     assertControlDimensionsPreserved(source.scene, model.scene)
     result.changes = revisionChanges(source.scene, model.scene)
@@ -58,6 +61,8 @@ try {
     const input = await readJson(recipe, 'base-recipe.json')
     if (original !== undefined && !sameJson(input, original))
       throw new Error('Рецепт не совпадает с сохранённым в исходной редакции.')
+    checkDrawerBoxes({...source, recipe: input}, undefined, true)
+    priorBox = input.drawerBox
     const expected = resizeApprovalRecipe(source.spec, input, requirements)
     if (!sameJson(candidate, expected.spec) || !sameJson(model.scene, expected.scene))
       throw new Error('Редакция отличается от пересчёта по исходному рецепту и указанным замерам.')
@@ -67,9 +72,12 @@ try {
     if (!target) construction = expected.recipe
   } else if (source) {
     requested ??= recipeThickness(original)
-    if (recipeThickness(original) !== undefined) construction ??= original
+    if (priorBox ? !target : recipeThickness(original) !== undefined) construction ??= original
     checkImportedRevision(source.spec, model, instruction, undefined, undefined, 'verify', construction)
   }
+  if (priorBox && !sameJson(construction?.drawerBox, priorBox))
+    throw new Error('Сохраните схему и замеры коробов в рецепте новой редакции.')
+  checkDrawerBoxes({...model, recipe: construction}, requirements, true)
   if (requested !== undefined || recipeThickness(construction) !== undefined) {
     const {thicknessMm, panelCount} = assembleCarcass({...model, recipe: construction}, requested)
     result.carcass = {thicknessMm, panelCount}

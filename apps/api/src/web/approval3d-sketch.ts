@@ -5,6 +5,7 @@ import { frontPlane } from './approval3d-ai-depth.js';
 import { sketchGeometry } from './approval3d-sketch-geometry.js';
 import { verifyStaticSketch } from './approval3d-sketch-verify.js';
 import { checkApproval } from './approval3d-ai.js';
+import { checkDrawerBoxes } from './approval3d-drawer-box.js';
 import { assembleCarcass, recipeThickness } from './approval3d-carcass.js';
 import { maxSpecBytes } from './approval3d-ai-limits.js';
 import { assertRequirements, parseRequirements } from './approval3d-requirements.js';
@@ -76,6 +77,7 @@ function checkedRevision(input: SavedRevision) {
   if (checkAxes) sectionReport(recipe, model.scene, requirements, carcass);
   const sections = checkAxes ? { recipe, confirmed: requirements?.sectionAxes } : undefined;
   const saved = { ...model, recipe: input.recipe };
+  checkDrawerBoxes(saved, requirements, true);
   const deskSupport = requirements?.deskSupport ? checkDeskSupport(saved, requirements.deskSupport) : deskSupportReport(saved);
   return { source: model.scene, requirements, spec: model.spec, incompleteSize: warnings.length > 0, carcass, deskSupport,
     sections, hasThickness: requested !== undefined };

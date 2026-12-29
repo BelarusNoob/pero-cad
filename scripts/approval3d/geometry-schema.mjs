@@ -1,4 +1,5 @@
 import { validOutline } from './geometry-contour.mjs'
+import { drawerBoxSchema } from './drawer-box.mjs'
 import { z } from 'zod'
 
 export const maxParts = 1000
@@ -110,6 +111,7 @@ const row = z.object({
   material: id.optional(), grain: grain.optional(), radius: num.nonnegative().optional(),
   shelves: count.or(z.literal(0)).optional(), handle: handle.optional(),
   hinge: z.enum(['left', 'right', 'pair']).optional(), angle: length.max(Math.PI).optional(),
+  drawerBox: drawerBoxSchema.optional(),
   travel: length.optional(), boxHeight: length.optional(), boxDepth: length.optional()
 }).strict().superRefine((r, ctx) => {
   const forbid = (...keys) => {
@@ -117,8 +119,10 @@ const row = z.object({
       if (r[key] !== undefined) ctx.addIssue({code: 'custom', path: [key], message: 'Не применяется к ряду ' + r.kind})
     }
   }
-  if (r.kind === 'drawer') forbid('shelves')
-  else forbid('boxHeight', 'boxDepth', 'travel')
+  if (r.kind === 'drawer') {
+    forbid('shelves')
+    if (r.drawerBox) forbid('boxHeight', 'boxDepth', 'travel')
+  } else forbid('drawerBox', 'boxHeight', 'boxDepth', 'travel')
   if (r.kind !== 'door') forbid('hinge', 'angle')
   if (r.kind === 'open' || r.kind === 'panel') forbid('handle')
   if (r.kind === 'open') forbid('material', 'grain', 'radius')
@@ -135,6 +139,8 @@ const cabinet = z.object({
 const custom = part.extend({center: vector.optional(), min: vector.optional()})
   .refine(p => Boolean(p.center) !== Boolean(p.min), 'Задайте одну точку center или min')
 const spec = scene.extend({
+  // В рецепте настройка общая, в спецификации она уже привязана к рядам.
+  drawerBox: z.never().optional(),
   parts: z.array(custom).max(maxParts).optional(),
   motions: scene.shape.motions.optional(), materials: scene.shape.materials.optional(),
   cabinets: z.array(cabinet).optional(),
@@ -144,5 +150,12 @@ const spec = scene.extend({
 export function parseSpec(input) {
   const result = spec.safeParse(input)
   if (!result.success) throw new Error(issues(result).join('\n'))
+  // После разбора порядок полей задан схемой. Отсутствие настройки тоже
+  // учитываем, чтобы один из рядов не вернулся к прежним размерам незаметно.
+  const boxes = new Set()
+  for (const c of result.data.cabinets ?? []) for (const section of c.sections) for (const row of section.rows) {
+    if (row.kind === 'drawer') boxes.add(JSON.stringify(row.drawerBox))
+    if (boxes.size > 1) throw new Error('Проверьте единую схему и размеры коробов для всех ящиков')
+  }
   return result.data
 }

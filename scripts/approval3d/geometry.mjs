@@ -1,4 +1,5 @@
 import { parseSpec, sceneErrors, maxParts } from './geometry-schema.mjs'
+import { assertDrawerBoxPanels } from './drawer-box.mjs'
 export { inspect, overallSize } from './geometry-inspect.mjs'
 
 function split(items, field, total) {
@@ -8,28 +9,59 @@ function split(items, field, total) {
   return items.map(item => item[field] ?? rest / flexible)
 }
 
-function drawBox(ctx, cell, motion) {
-  const {add, back, faceZ, inside} = ctx
+// При вычитании двух координат проёма теряются младшие разряды.
+// Учитываем только шум вычисления границ, не округляем саму деталь.
+function exceedsOpening(length, low, high) {
+  const noise = Math.min(1e-8, Number.EPSILON * 16 * Math.max(1, Math.abs(low), Math.abs(high)))
+  return length - (high - low) > noise
+}
+
+function drawBox(ctx, cell, motion, faceBottom, faceHeight) {
+  const {add, at, back, faceZ, inside} = ctx
   const {left, right, bottom, top, row} = cell
-  const t = 12
-  const x = left + 13
-  const w = right - left - 26
-  const y = bottom + 12
-  const h = row.boxHeight ?? Math.min(190, top - bottom - 30)
-  const d = row.boxDepth ?? faceZ - back - 30
-  if (d > faceZ - back || y + h + 6 > top || (row.travel && row.travel > d)) {
+  const box = row.drawerBox
+  const inset = box?.bottom === 'insetRear'
+  const {gapMm: gap = 13, wallMm: t = 12, bottomMm: floor = 6, riseMm: rise = 0} = box ?? {}
+  const x = left + gap
+  const w = right - left - 2 * gap
+  const inner = w - 2 * t
+  const d = box?.depthMm ?? row.boxDepth ?? faceZ - back - 30
+  const travel = box?.travelMm ?? row.travel ?? d * 0.8
+  const z = faceZ - d
+
+  // Для вкладного дна привязка учитывает и проём, и фактический фасад.
+  // Это запас места на эскизе, без расчёта направляющих и присадки.
+  const y = inset ? Math.max(bottom, faceBottom + 14.5) + 19 : bottom + 12 + floor
+  const limit = inset ? Math.min(top, faceBottom + faceHeight - 14.5) - 1 : top
+  const autoHeight = inset ? Math.min(180, limit - y) : Math.min(190, top - bottom - (24 + floor))
+  const h = box?.heightMm ?? row.boxHeight ?? autoHeight
+  if (box) {
+    if (inner <= 0) throw new Error('В проёме не хватает ширины для стенок и боковых зазоров ящика ' + motion)
+    if (exceedsOpening(d, back, faceZ)) throw new Error('Глубина короба превышает расстояние от фасада до задней стенки ' + motion)
+    if (h <= 0 || exceedsOpening(h, y, limit) || (inset && h <= rise + floor)) {
+      throw new Error('Не хватает высоты для стенок и дна ящика ' + motion)
+    }
+    const [l, base] = at([left, y, z])
+    if (at([x, y, z])[0] <= l || at([x + w, y, z])[0] >= at([right, y, z])[0] ||
+        (inset && at([x, y + rise, z])[1] <= base)) {
+      throw new Error('Слишком мал зазор или подъём дна ящика ' + motion)
+    }
+  } else if (d > faceZ - back || bottom + 12 + h + 6 > top || (row.travel && row.travel > d)) {
     throw new Error('Проверьте размер и ход короба ' + motion)
   }
-  const z = faceZ - d
-  const board = (key, name, min, size, grain) =>
-    add(motion + '.' + key, name, min, size, inside, grain, {motion})
-
-  board('bottom', 'Дно ящика', [x, y, z], [w, 6, d], 'x')
-  board('left', 'Левая стенка ящика', [x, y + 6, z], [t, h, d], 'z')
-  board('right', 'Правая стенка ящика', [x + w - t, y + 6, z], [t, h, d], 'z')
-  board('back', 'Задняя стенка ящика', [x + t, y + 6, z], [w - 2 * t, h, t], 'x')
-  board('front', 'Передняя стенка ящика', [x + t, y + 6, faceZ - t], [w - 2 * t, h, t], 'x')
-  return row.travel ?? d * 0.8
+  const board = (key, name, min, size, grain) => {
+    const part = add(motion + '.' + key, name, min, size, inside, grain, {motion})
+    if (box && part.center.some((mid, i) => size[i] > 1e6 || mid - size[i] / 2 >= mid + size[i] / 2)) {
+      throw new Error('Проверьте размеры детали короба ' + part.id)
+    }
+  }
+  if (inset) board('bottom', 'Дно ящика', [x + t, y + rise, z + t], [inner, floor, d - t], 'x')
+  else board('bottom', 'Дно ящика', [x, bottom + 12, z], [w, floor, d], 'x')
+  board('left', 'Левая стенка ящика', [x, y, z], [t, h, d], 'z')
+  board('right', 'Правая стенка ящика', [x + w - t, y, z], [t, h, d], 'z')
+  board('back', 'Задняя стенка ящика', [x + t, y + rise, z], [inner, h - rise, t], 'x')
+  if (!inset) board('front', 'Передняя стенка ящика', [x + t, y, faceZ - t], [inner, h, t], 'x')
+  return travel
 }
 
 function handle(ctx, motion, config, hinge, x, y, w, h) {
@@ -91,7 +123,7 @@ function fill(ctx, cell) {
     let name = row.name ?? (drawer ? 'Ящик ' : 'Дверь ') + labelNumber
     if (row.name && row.count > 1) name += ' ' + cell.number
     if (drawer) {
-      const travel = drawBox(ctx, cell, motion)
+      const travel = drawBox(ctx, cell, motion, fy, height)
       scene.motions.push({id: motion, name, kind: 'slide', delta: [0, 0, travel]})
     } else if (door) {
       const left = side === 'left'
@@ -150,6 +182,7 @@ function cabinet(scene, c, members) {
 
   // Номинальные размеры идут до осей разделителей. Чистый проём учитывает толщину плит.
   const widths = split(c.sections, 'width', w)
+  let drawerBox
   let x = 0
   c.sections.forEach((section, i) => {
     const sid = id + '.s' + (i + 1)
@@ -163,6 +196,7 @@ function cabinet(scene, c, members) {
     const divider = j => rows[j].kind !== 'drawer' || rows[j + 1].kind !== 'drawer'
     let y = plinth
     rows.forEach((row, j) => {
+      drawerBox ??= row.drawerBox
       const rid = sid + '.r' + (j + 1)
       const bottom = y + (j === 0 ? t : divider(j - 1) ? t / 2 : 0)
       const top = y + heights[j] - (j === rows.length - 1 ? t : divider(j) ? t / 2 : 0)
@@ -173,6 +207,7 @@ function cabinet(scene, c, members) {
     })
     x += width
   })
+  return drawerBox
 }
 
 const palette = {
@@ -193,7 +228,8 @@ export function compile(input, carcass) {
   const scene = {name, size, dimensionSources, assumptions, questions, parts: [], motions: [...motions], materials: {...palette, ...materials}}
   if (spec.view) scene.view = spec.view
   if (spec.controlDimensions) scene.controlDimensions = spec.controlDimensions
-  for (const c of spec.cabinets ?? []) cabinet(scene, c, members)
+  let drawerBox
+  for (const c of spec.cabinets ?? []) drawerBox = cabinet(scene, c, members) ?? drawerBox
   for (const {min, ...part} of spec.parts ?? []) {
     if (min) part.center = min.map((v, i) => v + part.size[i] / 2)
     scene.parts.push(part)
@@ -205,6 +241,7 @@ export function compile(input, carcass) {
   for (const key of Object.keys(overrides)) if (!ids.has(key)) throw new Error('Не найдена деталь ' + key)
   const errors = sceneErrors(scene)
   if (errors.length) throw new Error(errors.join('\n'))
+  if (drawerBox) assertDrawerBoxPanels(scene, drawerBox)
   if (members) carcass.push(...members)
   return structuredClone(scene)
 }

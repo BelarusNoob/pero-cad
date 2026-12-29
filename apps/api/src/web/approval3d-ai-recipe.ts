@@ -2,12 +2,15 @@ import { recipeSpec } from '../../../../scripts/approval3d/recipe.mjs';
 import type { ApprovalSpec } from '../../../../scripts/approval3d/geometry-schema.mjs';
 import type { ApprovalScene, CarcassMember } from '../../../../scripts/approval3d/geometry.mjs';
 import type { SectionAxis } from '../../../../scripts/approval3d/section-axes.mjs';
+import { assertDrawerBoxPanels, type DrawerBox } from '../../../../scripts/approval3d/drawer-box.mjs';
+import { WebError } from './types.js';
 
 type Depths = { confirmedBodyDepth?: number; confirmedFrontDepth?: number; confirmedOverallDepth?: number };
 export type MeasuredSpec = ApprovalSpec & Depths;
 export type Recipe = Depths & {
   kind: 'desk' | 'case'; name: string; size: number[];
   carcassThicknessMm?: number;
+  drawerBox?: DrawerBox;
   sectionAxes?: SectionAxis[];
   view?: ApprovalScene['view'];
   depthToBody?: boolean; depthToFront?: boolean; frontDepth?: number;
@@ -18,6 +21,24 @@ export type Recipe = Depths & {
   };
   assumptions?: string[]; questions?: string[];
 };
+
+// Сверяем и строки без параметров. Пропуск одного ряда не должен превращать
+// общий замер в настройку только части ящиков.
+export function drawerProfiles(spec: unknown): unknown[] {
+  const children = (value: unknown) => Array.isArray(value) ? value as Record<string, unknown>[] : [];
+  return children((spec as ApprovalSpec)?.cabinets).flatMap(cabinet => children(cabinet?.sections))
+    .flatMap(section => children(section?.rows)).filter(row => row?.kind === 'drawer').map(row => row.drawerBox);
+}
+
+// В плоской спецификации индивидуальная отделка применяется уже после
+// расчёта рецепта и может изменить ось толщины панели при выгрузке.
+export function checkDrawerPanels(scene: ApprovalScene, box: DrawerBox) {
+  try {
+    assertDrawerBoxPanels(scene, box);
+  } catch (error) {
+    throw new WebError(422, error instanceof Error ? error.message : 'Проверьте толщины панелей ящиков.');
+  }
+}
 
 // Привязка size описывает построение деталей. Замер из чата может относиться
 // к другой точке изделия. Не меняем ради него свес или положение тумбы.
