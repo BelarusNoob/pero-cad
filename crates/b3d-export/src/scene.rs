@@ -85,6 +85,14 @@ pub struct Group {
     pub translation: [f64; 3],
     #[serde(default)]
     pub properties: BTreeMap<String, String>,
+    pub linear_motion: Option<LinearMotion>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinearMotion {
+    pub origin: [f64; 3],
+    pub delta: [f64; 3],
 }
 
 #[derive(Debug, Deserialize)]

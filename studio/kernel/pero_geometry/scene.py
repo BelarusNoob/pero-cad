@@ -6,8 +6,10 @@ from re import fullmatch
 
 import cadquery as cq
 
+from .placement import bounds, place, resize
 from .profile import (
-    EPS, Arc, Line, bands, machined_panel, make_outline, number, point, rectangle, require, text,
+    EPS, Arc, Line, bands, cut_bend, machined_panel, make_outline, number, pocket_records,
+    point, rectangle, require, text,
 )
 
 
@@ -36,11 +38,6 @@ class Model:
         return self._scene
 
 
-def bounds(body):
-    b = body.BoundingBox()
-    return [b.xmin, b.ymin, b.zmin], [b.xmax, b.ymax, b.zmax]
-
-
 class Scene:
     """Сборка из панелей с постоянными идентификаторами, заданными программой."""
 
@@ -49,6 +46,7 @@ class Scene:
         self._module_id = text(module_id)
         self._materials = {}
         self._panels = []
+        self._solids = []
         self._bodies = {}
 
     def material(self, id: str, name: str, color: str):
@@ -58,20 +56,29 @@ class Scene:
         self._materials[id] = dict(id=id, name=text(name), color=color)
 
     def _part(self, id, name, material, plane):
-        require(text(id) not in self._bodies, "Повторный идентификатор детали")
-        require(text(material) in self._materials, "Неизвестный материал панели")
         require(plane in ("xy", "xz", "yz"), "Плоскость должна быть xy, xz или yz")
-        return dict(id=id, name=text(name), moduleId=self._module_id, materialId=material,
+        return dict(id=id, name=name, moduleId=self._module_id, materialId=material,
                     plane=plane, edges=[], holes=[])
 
-    def _add(self, panel, body):
+    def _add(self, data, body):
+        require(text(data["id"]) not in self._bodies, "Повторный идентификатор детали")
+        require(text(data["materialId"]) in self._materials, "Неизвестный материал детали")
+        text(data["name"])
         solids = body.Solids()
         require(body.isValid() and len(solids) == 1 and solids[0].Volume() > 0,
-                "Панель должна образовать одно корректное тело")
-        for low, high in zip(panel["min"], panel["max"]):
-            require(number(high)-number(low) > EPS, "Размер панели вне диапазона")
-        self._panels.append(panel)
-        self._bodies[panel["id"]] = solids[0]
+                "Деталь должна образовать одно корректное тело")
+        for low, high in zip(point(data["min"], 3), point(data["max"], 3)):
+            require(high-low > EPS, "Размер детали вне диапазона")
+        parts = self._solids if "geometry" in data else self._panels
+        parts.append(data)
+        self._bodies[data["id"]] = solids[0]
+
+    def solid(self, form):
+        """Добавить объёмную деталь в общую систему координат сцены."""
+        from .solids import build_solid
+
+        data, body = build_solid(form)
+        self._add(dict(data, moduleId=self._module_id), body)
 
     def panel(self, id: str, name: str, material: str, *, plane: str, origin,
               width: float, height: float, thickness: float,
@@ -92,9 +99,36 @@ class Scene:
                     edges=bands(edges, contours, self._materials))
         self._add(data, body)
 
+    def oriented(self, id: str, name: str, material: str, *, origin, rotation,
+                 width: float, height: float, thickness: float, scale=1, mirror=False,
+                 outline=None, openings=(), pockets=(), edges=()):
+        """Локальная XY с нормалью +Z. Начало рамки и поворот [x,y,z,w] заданы в мире.
+
+        Положительный масштаб одинаков для U и V. Меняются контур и центры операций.
+        Толщина, радиус выреза, диаметр и глубина выборки, размеры кромок остаются в мм.
+        Отражение меняет U на ширину минус U, сохраняя номер сегмента и сторону пласти.
+        """
+        data = self._part(id, name, material, "xy")
+        number(thickness, positive=True)
+        ring = rectangle(width, height) if outline is None else outline
+        w, h, ring, cuts, bores = resize(width, height, scale, mirror, ring, openings, pockets)
+        local, contours, holes = machined_panel("xy", (0, 0, 0), thickness, ring, cuts, bores)
+        lo, hi = bounds(local)
+        require(all(abs(a-b) <= EPS for a, b in zip(lo+hi, [0, 0, 0, w, h, thickness])),
+                "Границы контура не совпадают с размерами рамки")
+        body, frame = place(local, origin, rotation)
+        lo, hi = bounds(body)
+        data.update(min=lo, max=hi, frame=dict(frame, width=w, height=h, thickness=thickness),
+                    contours=contours, holes=holes, edges=bands(edges, contours, self._materials))
+        self._add(data, body)
+
     def bend(self, id: str, name: str, material: str, *, center, bottom: float, height: float,
-             outer_radius: float, thickness: float, start_degrees: float, arc_degrees: float):
-        """Сектор вертикального цилиндра. Центр в XZ, угол от +X к +Z."""
+             outer_radius: float, thickness: float, start_degrees: float, arc_degrees: float,
+             pockets=()):
+        """Вертикальный гиб от +X к +Z. U по наружной дуге, V от низа вверх.
+
+        Выборки задаются на развёртке. Сторона min снаружи, max изнутри.
+        """
         data = self._part(id, name, material, "xy")
         x, z = point(center)
         inner = number(outer_radius, positive=True) - number(thickness, positive=True)
@@ -119,14 +153,19 @@ class Scene:
         require(isclose(body.Volume(), expected, rel_tol=1e-9, abs_tol=1e-5),
                 "Объём гиба не совпал с заданными радиусами и углом")
         lo, hi = bounds(body)
-        data.update(min=lo, max=hi,
+        holes = pocket_records(pockets, thickness)
+        body = cut_bend(body, holes, origin=(x, bottom, z), outer=outer_radius,
+                        inner=inner, start=start, sweep=sweep, height=height)
+        data.update(min=lo, max=hi, holes=holes,
                     bend=dict(center=[x, z], outerRadius=outer_radius, thickness=thickness,
                               startDegrees=start_degrees, arcDegrees=arc_degrees))
         self._add(data, body)
 
     def build(self) -> Model:
-        require(self._panels, "Пустая сцена")
+        require(self._panels or self._solids, "Пустая сцена")
         data = dict(units="mm", name=self._name, modules=[dict(id=self._module_id, name=self._name)],
                     materials=list(self._materials.values()), panels=self._panels)
+        if self._solids:
+            data["solids"] = self._solids
         # Shape.move() меняет объект на месте. Следующая редакция должна получить исходные тела.
         return Model(deepcopy(data), {key: body.copy() for key, body in self._bodies.items()})

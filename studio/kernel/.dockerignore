@@ -5,3 +5,6 @@
 !pero_geometry/__init__.py
 !pero_geometry/profile.py
 !pero_geometry/scene.py
+!pero_geometry/solids.py
+!pero_geometry/motion.py
+!pero_geometry/placement.py

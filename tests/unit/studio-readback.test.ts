@@ -29,7 +29,111 @@ function sample(): Scene {
   };
 }
 
+function turnedSample(): Scene {
+  const scene = sample();
+  scene.panels = [];
+  scene.bounds = { min: [20, 16, 26], max: [38, 44, 54] };
+  scene.solids = [{
+    id: 'pull', name: 'Ручка', moduleId: 'test', materialId: 'board', ...scene.bounds,
+    frame: { origin: [20, 30, 40], rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] },
+    geometry: { kind: 'turned', profile: [
+      { type: 'line', start: [0, 0], end: [4, 0] },
+      { type: 'line', start: [4, 0], end: [4, 10] },
+      { type: 'line', start: [4, 10], end: [10, 10] },
+      { type: 'arc', start: [10, 10], end: [10, 18], center: [10, 14], clockwise: false },
+      { type: 'line', start: [10, 18], end: [0, 18] },
+      { type: 'line', start: [0, 18], end: [0, 0] },
+    ] },
+  }];
+  return scene;
+}
+
 describe.skipIf(!hasB3dExporter)('Чтение геометрии студии из записанного B3D', () => {
+  it('включает выдвижение точёной детали в общий отчёт по записанному файлу', () => {
+    const scene = turnedSample();
+    const group = { id: 'moving', name: 'Подвижная группа', moduleId: 'test',
+      linearMotion: { origin: [20, 30, 40], delta: [-90, 0, 0] } };
+    scene.groups = [group];
+    scene.solids![0].groupId = group.id;
+    const document = { ...scene, explicitGroupFrames: true };
+    const bytes = exportB3dBytesForTest(document);
+    expect(readbackB3d(bytes, document).slides).toEqual([
+      { id: 'moving', movingIds: ['pull'], origin: [20, 30, 40], delta: [-90, 0, 0] },
+    ]);
+  });
+
+  it('проверяет начало и оси рамки даже при совпадении прямоугольника и его габаритов', () => {
+    const scene = sample(), panel = scene.panels[0];
+    panel.plane = 'xy';
+    panel.frame = { origin: [0, 0, 0], rotation: [0, 0, 0, 1], width: 100, height: 50, thickness: 18 };
+    panel.min = [0, 0, 0];
+    panel.max = [100, 50, 18];
+    delete panel.contours;
+    const bytes = exportB3dBytesForTest(scene);
+    panel.frame.rotation = [0, 0, 0, -1];
+    expect(readbackB3d(bytes, scene).complete).toBe(true);
+    panel.frame.origin = [100, 50, 0];
+    panel.frame.rotation = [0, 0, 1, 0];
+    expect(() => readbackB3d(bytes, scene)).toThrow(/shelf.*начало/u);
+    panel.frame.origin = [0, 0, 0];
+    panel.frame.rotation = [0, 0, Math.sin(2e-6), Math.cos(2e-6)];
+    expect(() => readbackB3d(bytes, scene)).toThrow(/shelf.*оси/u);
+  });
+
+  it('измеряет повёрнутую панель и точку входа выборки в мировых осях', () => {
+    const scene = sample(), panel = scene.panels[0];
+    panel.plane = 'xy';
+    panel.frame = { origin: [10, 20, 30], rotation: [0, 0.5, 0, Math.sqrt(3) / 2],
+      width: 100, height: 80, thickness: 12 };
+    panel.min = [10, 20, -56.6025403784];
+    panel.max = [70.3923048454, 100, 36];
+    delete panel.contours;
+    panel.holes = [{ center: [20, 10], diameter: 6, depth: 5, face: 'max' }];
+    const bytes = exportB3dBytesForTest(scene);
+    panel.min[0] += 0.001;
+    const [part] = readbackB3d(bytes, scene).parts;
+    expect(part).toMatchObject({
+      bounds: { min: xyz(10, 20, -56.6025403784), max: xyz(70.3923048454, 100, 36) },
+      segments: expect.arrayContaining([
+        { type: 'line', start: xyz(10, 20, 30), end: xyz(60, 20, -56.6025403784) },
+      ]),
+      cuts: [{ entry: xyz(30.3923048454, 30, 18.6794919243), direction: xyz(-0.8660254038, 0, -0.5) }],
+    });
+    panel.max[2] += 1;
+    expect(() => readbackB3d(bytes, scene)).toThrow(/shelf.*габарит/u);
+  });
+
+  it('отклоняет неверный мировой габарит тела даже при правильном меридиане', () => {
+    const scene = turnedSample(), bytes = exportB3dBytesForTest(scene);
+    scene.solids![0].max[2] = 50;
+    expect(() => readbackB3d(bytes, scene)).toThrow(/pull.*габарит/u);
+  });
+
+  it('восстанавливает меридиан, ось и габариты точёной ручки по сечению и окружности B3D', () => {
+    const scene = turnedSample(), bytes = exportB3dBytesForTest(scene);
+    const solid = scene.solids![0];
+    if (solid.geometry.kind !== 'turned') throw new Error('В образце нет профиля');
+    const stem = solid.geometry.profile[1];
+    if (stem.type !== 'line') throw new Error('В образце нет ножки');
+    stem.start[0] += 0.001;
+    solid.min[0] += 0.001;
+    const report = readbackB3d(bytes, scene);
+    expect(report.complete).toBe(true);
+    expect(report.parts[0]).toMatchObject({
+      id: 'pull', type: 2001,
+      turned: {
+        origin: xyz(20, 30, 40), axis: xyz(1, 0, 0), outerRadius: 14,
+        min: xyz(20, 16, 26), max: xyz(38, 44, 54),
+        profile: expect.arrayContaining([
+          { type: 'line', start: [4, 0], end: [4, 10] },
+          { type: 'arc', start: [10, 10], end: [10, 18], center: [10, 14], clockwise: false },
+        ]),
+      },
+    });
+    stem.start[0] = 5;
+    expect(() => readbackB3d(bytes, scene)).toThrow(/pull.*сечен/u);
+  });
+
   it('CLI возвращает JSON для записанного файла и ошибку при сдвиге задания', () => {
     const dir = mkdtempSync(join(tmpdir(), 'studio-readback-'));
     try {
@@ -58,6 +162,29 @@ describe.skipIf(!hasB3dExporter)('Чтение геометрии студии �
     }
   });
 
+  it('показывает отдельно расчёт по наружной дуге для двух пластей без подтверждения мирового входа', () => {
+    const scene = sample(), u = 160 * Math.PI;
+    scene.panels = [{
+      min: [130, 65, -400], max: [450, 425, 240], id: 'bend', moduleId: 'test',
+      materialId: 'board', name: 'Гиб', role: 'side', plane: 'xy', edges: [],
+      holes: [
+        { center: [u, 40], diameter: 8, depth: 10, face: 'min' },
+        { center: [u, 80], diameter: 8, depth: 10, face: 'max' },
+        { center: [u, 120], diameter: 8, depth: 18, face: 'max' },
+      ],
+      bend: { center: [130, -80], outerRadius: 320, thickness: 18, startDegrees: -90, arcDegrees: 180 },
+    }];
+    const bytes = exportB3dBytesForTest(scene);
+    scene.panels[0].holes[0].center[1] += 0.001;
+    const report = readbackB3d(bytes, scene);
+    expect(report.complete).toBe(false);
+    expect(report.parts[0].cuts).toMatchObject([
+      { entry: null, direction: null, calculated: { entry: xyz(450, 105, -80), direction: xyz(-1, 0, 0) } },
+      { entry: null, direction: null, calculated: { entry: xyz(432, 145, -80), direction: xyz(1, 0, 0) } },
+      { entry: null, direction: null, calculated: null },
+    ]);
+  });
+
   it('не выдаёт точку на развёртке гнутой панели за мировую точку входа выборки', () => {
     const scene = sample();
     scene.bounds = { min: [130, 65, -80], max: [450, 425, 240] };
@@ -66,10 +193,32 @@ describe.skipIf(!hasB3dExporter)('Чтение геометрии студии �
       plane: 'xy', holes: [{ center: [150, 135], diameter: 8, depth: 10, face: 'max' }], edges: [],
       bend: { center: [130, -80], outerRadius: 320, thickness: 18, startDegrees: 0, arcDegrees: 90 },
     }];
-    const report = readbackB3d(exportB3dBytesForTest(scene), scene);
+    const bytes = exportB3dBytesForTest(scene);
+    scene.panels[0].holes[0].center[0] += 0.001;
+    const report = readbackB3d(bytes, scene);
     expect(report.complete).toBe(false);
     expect(report.limitations[0]).toMatch(/bend.*гнутой/u);
-    expect(report.parts[0].cuts[0]).toMatchObject({ entry: null, direction: null, diameter: 8, depth: 10 });
+    expect(report.parts[0].cuts[0]).toMatchObject({
+      developmentCenter: [150, 135], entry: null, direction: null, diameter: 8, depth: 10,
+    });
+    scene.panels[0].holes[0].center[0] = 151;
+    expect(() => readbackB3d(bytes, scene)).toThrow(/bend.*центр/u);
+  });
+
+  it('учитывает торцы внутренней дуги и экстремум наружной между концами одного участка', () => {
+    const scene = sample();
+    scene.panels = [{
+      id: 'bend', moduleId: 'test', materialId: 'board', name: 'Гиб', role: 'side',
+      min: [391.5396719429, 65, -240], max: [450, 425, 80], plane: 'xy', holes: [], edges: [],
+      bend: { center: [130, -80], outerRadius: 320, thickness: 18, startDegrees: -30, arcDegrees: 60 },
+    }];
+    const bytes = exportB3dBytesForTest(scene);
+    scene.panels[0].min[0] += 0.001;
+    expect(readbackB3d(bytes, scene).parts[0].bounds).toEqual({
+      min: xyz(391.5396719429, 65, -240), max: xyz(450, 425, 80),
+    });
+    scene.panels[0].min[2] += 10;
+    expect(() => readbackB3d(bytes, scene)).toThrow(/bend.*габарит/u);
   });
 
   it('измеряет гиб через нулевой угол по двум дугам и отделяет развёртку от мирового контура', () => {
@@ -89,6 +238,10 @@ describe.skipIf(!hasB3dExporter)('Чтение геометрии студии �
       path: [{ type: 'arc' }, { type: 'arc' }],
     });
     expect(part.development).toHaveLength(4);
+    expect(part.bounds).toEqual({ min: xyz(130, 65, -400), max: xyz(450, 425, 240) });
+    scene.panels[0].max[0] += 10;
+    expect(() => readbackB3d(bytes, scene)).toThrow(/bend.*габарит/u);
+    scene.panels[0].max[0] = 450;
     scene.panels[0].bend!.outerRadius = 321;
     expect(() => readbackB3d(bytes, scene)).toThrow(/радиус/u);
   });
