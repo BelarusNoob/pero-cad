@@ -31,10 +31,12 @@ export function parseApprovalInference(value: unknown): ApprovalInference | unde
   throw new WebError(500, 'Не удалось проверить сохранённые данные о модели ИИ.');
 }
 
+export type OpenAiDailyLimit = number | 'unlimited';
+
 export type ApprovalProfileConfig = {
   list(owner: string): ApprovalProfile[];
   connection(owner: string, id: ApprovalProfileId): {
-    profile: ApprovalProfile; apiKey: string; dailyLimit?: number;
+    profile: ApprovalProfile; apiKey: string; dailyLimit?: OpenAiDailyLimit;
   } | undefined;
 };
 
@@ -64,12 +66,13 @@ export function approvalProfileConfig(
   }
   let openai: string | undefined;
   let go: string | undefined;
-  let dailyLimit: number | undefined;
+  let dailyLimit: OpenAiDailyLimit | undefined;
   if (enabled.some(item => item.provider === 'openai')) {
     openai = key(env.PERO_APPROVAL3D_OPENAI_API_KEY, 'PERO_APPROVAL3D_OPENAI_API_KEY');
     const limit = env.PERO_APPROVAL3D_OPENAI_MAX_CALLS;
-    if (!limit || !/^(?:[1-9]\d{0,2}|1000)$/.test(limit)) invalid('PERO_APPROVAL3D_OPENAI_MAX_CALLS');
-    dailyLimit = Number(limit);
+    if (limit === 'unlimited') dailyLimit = limit;
+    else if (limit && /^(?:[1-9]\d{0,2}|1000)$/.test(limit)) dailyLimit = Number(limit);
+    else invalid('PERO_APPROVAL3D_OPENAI_MAX_CALLS');
   }
   if (enabled.some(item => item.provider === 'go')) {
     if (env.PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY !== '1') invalid('PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY');

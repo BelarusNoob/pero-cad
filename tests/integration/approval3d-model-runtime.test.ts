@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { migrate } from '@bazis/storage';
+import { approvalBudget } from '../../apps/api/src/web/approval3d-model-budget.js';
 import { approvalProfileConfig, createApprovalModels } from '../../apps/api/src/web/approval3d-model-runtime.js';
 import { Approval3dStore } from '../../apps/api/src/web/approval3d-store.js';
 import { WebError } from '../../apps/api/src/web/types.js';
@@ -50,7 +51,7 @@ describe.skipIf(!database)('Журнал отправок модели в сог
     });
   });
 
-  function models(cap = 8) {
+  function models(cap: number | 'unlimited' = 8) {
     return createApprovalModels(pool, approvalProfileConfig({
       PERO_APPROVAL3D_PROFILE_OWNERS: 'qa,qa2', PERO_APPROVAL3D_PROFILES: [ai, go].join(','),
       PERO_APPROVAL3D_OPENAI_API_KEY: 'mock-ai', PERO_APPROVAL3D_OPENAI_MAX_CALLS: String(cap),
@@ -114,14 +115,14 @@ describe.skipIf(!database)('Журнал отправок модели в сог
     expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it('проверяет переход через полночь UTC синхронно перед отправкой', async () => {
+  it.each([1, 'unlimited'] as const)('проверяет переход через полночь UTC перед отправкой при настройке %s', async cap => {
     const args = await turn();
     const { rows: [{ midnight }] } = await pool.query<{ midnight: Date }>(
       "SELECT date_trunc('day', clock_timestamp(), 'UTC') + interval '24 hours' AS midnight",
     );
     const clock = vi.spyOn(Date, 'now').mockReturnValue(midnight.getTime() - 10);
     try {
-      const bound = models(1).bind({ ...args, beforeCall: async () => {
+      const bound = models(cap).bind({ ...args, beforeCall: async () => {
         if ((await rows()).length) clock.mockReturnValue(midnight.getTime() + 10);
       } });
       await expect(bound.invoke(call())).rejects.toMatchObject({ statusCode: 409 });
@@ -132,8 +133,8 @@ describe.skipIf(!database)('Журнал отправок модели в сог
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('останавливает отправку, если срок хода истёк после фиксации резерва', async () => {
-    const bound = models().bind({ ...await turn(), beforeCall: async () => {
+  it.each([8, 'unlimited'] as const)('проверяет срок хода после фиксации резерва при настройке %s', async cap => {
+    const bound = models(cap).bind({ ...await turn(), beforeCall: async () => {
       if ((await rows()).length) await pool.query("UPDATE cad_approval3d_turns SET started_at=clock_timestamp()-interval '7 minutes'");
     } });
     await expect(bound.invoke(call())).rejects.toMatchObject({ statusCode: 409 });
@@ -151,6 +152,36 @@ describe.skipIf(!database)('Журнал отправок модели в сог
     expect(await rows()).toMatchObject([{ profile_id: ai, actual: ai, state: 'answered', input_tokens: '2', output_tokens: '1' }]);
     expect(JSON.stringify(await rows())).not.toMatch(/employee|mock|Верни|Тест/);
     expect(JSON.stringify(await rows())).not.toContain(a.key);
+  });
+
+  it('не разрешает резерв OpenAI без настройки числа отправок', async () => {
+    await expect(approvalBudget(pool, await turn()).reserve(ai, 1)).rejects.toMatchObject({ statusCode: 429 });
+    expect(await rows()).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('с unlimited учитывает параллельные отправки сверх 1000 в сутки и блокирует повтор того же хода', async () => {
+    await pool.query(`
+      INSERT INTO cad_approval3d_provider_attempts (turn_hash, attempt, run_id, profile_id, state)
+      SELECT lpad(to_hex(n), 64, '0'), 1, gen_random_uuid(), $1, 'failed' FROM generate_series(1, 1000) AS n
+    `, [ai]);
+    await expect(models(1000).bind(await turn()).invoke(call())).rejects.toMatchObject({ statusCode: 429 });
+    const a = await turn();
+    const b = await turn('employee:qa2', a.key);
+    const registry = models('unlimited');
+    const results = await Promise.allSettled([a, b, a].map(args => registry.bind(args).invoke(call())));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(2);
+    expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { statusCode: 409 } });
+    expect(send).toHaveBeenCalledTimes(2);
+    const attempts = await rows();
+    expect(attempts).toHaveLength(1002);
+    expect(new Set(attempts.map(row => row.turn_hash)).size).toBe(1002);
+    const answered = attempts.filter(row => row.state === 'answered');
+    expect(answered).toHaveLength(2);
+    for (const row of answered) {
+      expect(row).toMatchObject({ profile_id: ai, actual: ai, attempt: 1, input_tokens: '2', output_tokens: '1' });
+    }
+    expect(JSON.stringify(send.mock.calls.map(([, init]) => init?.body))).not.toMatch(/unlimited|dailyLimit/);
   });
 
   it('ошибка после фиксации резерва сохраняет расход и навсегда закрывает ключ для новой отправки', async () => {
@@ -179,20 +210,20 @@ describe.skipIf(!database)('Журнал отправок модели в сог
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it('при отзыве прав во время ожидания слота исключает отправку после фиксации резерва', async () => {
+  it.each([8, 'unlimited'] as const)('при отзыве прав блокирует отправку после фиксации резерва при настройке %s', async cap => {
     const args = await turn();
-    const bound = models().bind({ ...args, beforeCall: async () => {
+    const bound = models(cap).bind({ ...args, beforeCall: async () => {
       if ((await rows()).length) throw new WebError(401, 'Войдите снова.');
     } });
     await expect(bound.invoke(call())).rejects.toMatchObject({ statusCode: 401 });
     expect(send).not.toHaveBeenCalled();
     expect(await rows()).toMatchObject([{ state: 'failed' }]);
-    await expect(models().bind(args).invoke(call())).rejects.toMatchObject({ statusCode: 409 });
+    await expect(models(cap).bind(args).invoke(call())).rejects.toMatchObject({ statusCode: 409 });
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('учитывает каждую коррекцию в одном запуске и останавливается после четвёртой отправки', async () => {
-    const bound = models().bind(await turn());
+  it.each([8, 'unlimited'] as const)('учитывает коррекции и останавливается после четвёртой отправки при настройке %s', async cap => {
+    const bound = models(cap).bind(await turn());
     for (let i = 1; i <= 4; i++) {
       await expect(bound.invoke(call(false))).rejects.toMatchObject({ code: 'MODEL_INVALID' });
     }

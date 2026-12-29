@@ -76,7 +76,7 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
       web: {
         ...config, demoRecipeVersion: 1, callPlannerModel: legacy,
         runtime: {
-          demo: demoWebSpec, compile: compileWebModel, materials: materialOptions, changeMaterial: changeWebMaterial,
+          demo: demoWebSpec, compile: spec => compileWebModel(spec), materials: materialOptions, changeMaterial: changeWebMaterial,
           listModels: async () => ({ defaultId: '', models: [] }),
           applyPartDecor: () => { throw new Error('В этом разделе декоры архива недоступны.'); },
           plan: async () => { throw new Error('Режим планировщика недоступен.'); },
@@ -392,6 +392,9 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
   });
 
   it('запрещает произвольные параметры, подмену профиля в форме и импорт служебных данных', async () => {
+    for (const key of ['dailyLimit', 'PERO_APPROVAL3D_OPENAI_MAX_CALLS']) {
+      expect((await request('turn', { images, profileId: openai, [key]: 'unlimited' })).status).toBe(400);
+    }
     for (const profileId of [null, [], 3, { id: go }, '', ' ' + go, go + ' ', 'go:test', 'gpt-6.3-astra']) {
       expect((await request('turn', { images, profileId })).status).toBe(400);
     }
