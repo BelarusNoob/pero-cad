@@ -1,0 +1,12 @@
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+RUN set -eu; \
+    sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends qemu-system-x86 seabios busybox-static kmod cpio e2fsprogs; \
+    mkdir /kernel; cd /kernel; \
+    pkg="$(apt-cache depends linux-image-cloud-amd64 | awk '/Depends: linux-image-/{print $2; exit}')"; \
+    test -n "$pkg"; apt-get download "$pkg"; \
+    dpkg-deb -x linux-image-*.deb .; rm linux-image-*.deb; \
+    rm -rf /var/lib/apt/lists/*; \
+    qemu-system-x86_64 --version; ls -l /kernel/boot; \
+    grep -E '^CONFIG_(VIRTIO_BLK|EXT4_FS|SERIAL_8250_CONSOLE|BLK_DEV_INITRD|VIRTIO_PCI|DEVTMPFS|RD_GZIP)=' boot/config-*
