@@ -33,6 +33,7 @@ COPY package.json package-lock.json ./
 COPY apps/api/package.json ./apps/api/
 COPY apps/web/package.json ./apps/web/
 COPY apps/worker/package.json ./apps/worker/
+COPY studio/package.json ./studio/
 COPY packages/bazis/package.json ./packages/bazis/
 COPY packages/catalogs/package.json ./packages/catalogs/
 COPY packages/contracts/package.json ./packages/contracts/
