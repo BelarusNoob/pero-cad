@@ -10,6 +10,7 @@ const fastenerTitle = 'Крепёж пропущен в 3D';
 const bendTitle = 'Изгиб показан по траектории';
 const sweepTitle = 'Тела по дуге требуют сверки';
 const sectionsTitle = 'Сечения тел показаны контурами';
+const doorTitle = 'Открывание дверей показано приблизительно';
 const warningsTitle = 'Предупреждения модели';
 const materialNotice = 'Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.';
 
@@ -34,7 +35,10 @@ export function ImportMachiningNotice({ scene, iconOnly = false }: { scene: Scen
   const sweepsMissing = Number.isSafeInteger(unresolvedSweeps) && unresolvedSweeps > 0;
   const unresolvedSections = scene.unresolvedB3dSectionFill ?? 0;
   const sectionsPartial = Number.isSafeInteger(unresolvedSections) && unresolvedSections > 0;
-  if (!skippedByPart.size && !estimatedMaterials && !fastenersMissing && !bendsPartial && !sweepsMissing && !sectionsPartial) return null;
+  const estimatedDoor = scene.motions?.some(motion => motion.kind === 'door' &&
+    scene.estimatedMotionIds?.includes(motion.id) && motion.tracks.some(track => track.type === 'hinge'));
+  if (!skippedByPart.size && !estimatedMaterials && !fastenersMissing && !bendsPartial &&
+      !sweepsMissing && !sectionsPartial && !estimatedDoor) return null;
   const names = new Map(sceneParts(scene).map(part => [part.id, part.name]));
 
   const notices = <>
@@ -63,6 +67,10 @@ export function ImportMachiningNotice({ scene, iconOnly = false }: { scene: Scen
     {sectionsPartial && <aside className="cad-import-warning" aria-label={sectionsTitle}>
       <p className="cad-import-warning-title" role="status"><TriangleAlert size={15} aria-hidden="true" />{sectionsTitle}</p>
       <p>{count(unresolvedSections, 'тело', 'тела', 'тел')} с неподтверждённой заливкой.</p>
+    </aside>}
+    {estimatedDoor && <aside className="cad-import-warning" aria-label={doorTitle}>
+      <p className="cad-import-warning-title" role="status"><TriangleAlert size={15} aria-hidden="true" />{doorTitle}</p>
+      <p>Проверьте ход в БАЗИСе. Для прежнего эскиза или проверочной сборки повторите выгрузку из исходной редакции.</p>
     </aside>}
     {estimatedMaterials && <p className="cad-status" role="status">{materialNotice}</p>}
   </>;

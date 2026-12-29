@@ -3,7 +3,7 @@ import { Download, LoaderCircle } from 'lucide-react';
 import type { ProductionReport, ProductionSample } from '../../../scripts/approval3d/production';
 import { canDownloadProduction, type ProductionConsent } from './approval3d-production-api';
 import { mm } from './Approval3dAssemblyChoices';
-import { B3dOpening, doorOpeningWarning } from './Approval3dSketch';
+import { B3dOpening, doorOpeningLimits } from './Approval3dSketch';
 import type { RunnerAssemblyProps } from './Approval3dRunnerAssembly';
 
 const RunnerAssembly = lazy(() => import('./Approval3dRunnerAssembly'));
@@ -121,7 +121,7 @@ export function ProductionResult(props: Props) {
         {!!unclassified?.slides && <span>Линейных движений {unclassified.slides}</span>}
         {!!unclassified?.hinges && <span>Поворотных движений {unclassified.hinges}</span>}
       </div>
-      {report.status === 'review' && doors > 0 && <div className="engineering-questions">{doorOpeningWarning}</div>}
+      {report.status === 'review' && doors > 0 && <div className="engineering-questions">{doorOpeningLimits}</div>}
       {!props.runner && report.status === 'review' && !!(drawers || doors || unclassified) &&
         <B3dOpening freeOnly={!drawers && !doors} />}
     </div>

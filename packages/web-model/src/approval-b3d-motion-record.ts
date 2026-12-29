@@ -77,16 +77,16 @@ export function animationNode(node: NativeNode, motion: Movement, tags: Tags) {
     add(name, undefined, 0, xyz.map((key, i) => add(key, values[i], 5)));
   return add('Anim', undefined, 0, [
     add('AnimType', motion.kind === 'slide' ? 2 : 1, 3), point('AxisStart', start), point('AxisEnd', end),
-    ...(degrees === undefined ? [] : [add('Limit', degrees, 5)]),
+    // Без Shift БАЗИС 10 сам добавляет перенос при повороте двери.
+    ...(degrees === undefined ? [] : [add('Limit', degrees, 5), add('Shift', 0, 5)]),
   ]);
 }
 
-// Читаем запись независимо от построителя. На входе импорта и сверки
-// байтов обязательны и двоичные коды типов. У проекций есть только узлы.
-export function isApprovalAnimation(node: NativeNode, tags?: Tags): boolean {
+// Читаем запись независимо от построителя, включая двоичные коды типов.
+export function isApprovalAnimation(node: NativeNode, tags: Tags, format: 'current' | 'legacy' = 'current'): boolean {
   try {
     function check(n: NativeNode, tag: number, value: NativeNode['value'], names: string[] = []) {
-      ensure((!tags || tags.get(n) === tag) && Object.is(n.value, value) &&
+      ensure(tags.get(n) === tag && Object.is(n.value, value) &&
         n.children.length === names.length && names.every((name, i) => n.children[i].name === name));
     }
     check(node, 0, undefined, ['Type', 'Name', 'ID', 'Trans', 'Params', 'Anim', 'JointLength', 'Objs']);
@@ -97,9 +97,13 @@ export function isApprovalAnimation(node: NativeNode, tags?: Tags): boolean {
     const m: Movement = JSON.parse(raw);
     const { start, end, degrees } = axisFor(node, m);
     const anim = node.children[5];
-    check(anim, 0, undefined, ['AnimType', 'AxisStart', 'AxisEnd', ...(m.kind === 'hinge' ? ['Limit'] : [])]);
+    const rotation = format === 'legacy' ? ['Limit'] : ['Limit', 'Shift'];
+    check(anim, 0, undefined, ['AnimType', 'AxisStart', 'AxisEnd', ...(m.kind === 'hinge' ? rotation : [])]);
     check(anim.children[0], 3, m.kind === 'hinge' ? 1 : 2);
-    if (m.kind === 'hinge') check(anim.children[3], 5, degrees);
+    if (m.kind === 'hinge') {
+      check(anim.children[3], 5, degrees);
+      if (format === 'current') check(anim.children[4], 5, 0);
+    }
     for (const [i, expected] of [start, end].entries()) {
       const axis = anim.children[i + 1];
       check(axis, 0, undefined, xyz);

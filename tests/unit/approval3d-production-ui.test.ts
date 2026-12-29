@@ -254,6 +254,9 @@ it('поясняет проверку анимации в БАЗИС 10 для �
     assert.match(html, /средней кнопкой мыши по фасаду/u);
     assert.match(html, /ещё раз/u);
     assert.match(html, /ручк/iu);
+    assert.match(html, /не подтверждает монтаж петель или направляющих/u);
+    assert.match(html, /Анимация не подтверждает наличие механизма, отсутствие столкновений или готовность к производству/u);
+    assert.doesNotMatch(html, /сдвиг двери|18 мм/u);
   }
   for (const html of [sketch(scene), assembly(report), assembly({ ...blocked, doors: 1 })]) {
     assert.doesNotMatch(html, /анимаци|средней кнопкой|воспроизводятся в БАЗИСе/iu);

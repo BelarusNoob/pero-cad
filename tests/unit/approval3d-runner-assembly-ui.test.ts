@@ -200,7 +200,7 @@ it('отделяет обе неподвижные позы от обычног�
     assert.doesNotMatch(view(true), /disabled=""/u);
   }));
 
-it('предупреждает о сдвиге при открывании двери в БАЗИС 10 только для сборок с распашными створками', () =>
+it('поясняет ограничения анимации только для сборок с распашными створками', () =>
   isolated(async (reply, _, target) => {
     const { production, prepare } = await setup(target);
     const { ProductionResult } = await import('../../apps/web/src/Approval3dProductionResult.js');
@@ -214,8 +214,11 @@ it('предупреждает о сдвиге при открывании дв�
       report: trial.report, doors, confirmed: false, disabled: false, onConfirm() {}, onDownload() {},
     }));
     for (const view of [basic, files]) {
-      assert.match(view(1), /Петли не установлены.*БАЗИС 10.*18 мм.*Не используйте открытую дверь для разметки/u);
-      assert.doesNotMatch(view(0), /сдвиг двери|открытую дверь для разметки/u);
+      const html = view(1);
+      assert.doesNotMatch(html, /сдвиг двери|18 мм|открытую дверь для разметки/u);
+      assert.match(html, /Петли не установлены/u);
+      assert.match(html, /Анимация не подтверждает наличие механизма, отсутствие столкновений или готовность к производству/u);
+      assert.doesNotMatch(view(0), /Петли не установлены/u);
     }
   }));
 

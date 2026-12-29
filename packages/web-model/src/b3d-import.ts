@@ -456,10 +456,10 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, tags: Appr
   const dimensions: (Pick<NativeObject, 'id' | 'path'> & { geometry: DimensionGeometry })[] = [];
   const rootFrame: Frame = { origin: [0, 0, 0], rotation: identity };
   const modern = profile !== '10.13';
-  const approval = modern ? undefined : readApprovalAnimations(model, tags);
+  const approval = modern ? undefined : readApprovalAnimations(model, tags, 'preview');
   if (!modern && tags.animations && !approval && nativeProperties(model.children[0]).get('PERO_MODULE_ID') === 'sketch')
     badNative('движение эскиза требует проверенной группы 1005.');
-  if (approval && (tags.models !== 1 || tags.animations !== approval.size))
+  if (approval && (tags.models !== 1 || tags.animations !== approval.animations.size))
     badNative('лишняя модель или движение вне группы эскиза.');
   const objectLimit = modern ? 5000 : 3000;
   let visited = 0, unresolvedB3dFasteners = 0;
@@ -743,16 +743,19 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
     ...(unresolvedB3dSweepBodies && { unresolvedB3dSweepBodies }),
     ...(unresolvedB3dFasteners && { unresolvedB3dFasteners }) };
   const motionSources = objects.map(object => ({ id: objectId(object), parentId: object.parent && objectId(object.parent),
-    approvalDelta: approval && approvalSlide(object.node, approval),
+    approvalDelta: approval && approvalSlide(object.node, approval.animations),
     properties: object.properties, node: object.node, frame: object.frame }));
   const nativeMotions = profile === '23.15' || approval ? readNativeB3dMotions(scene, motionSources) : [];
-  if (approval && nativeMotions.length !== approval.size)
+  if (approval && nativeMotions.length !== approval.animations.size)
     badNative('не все движения эскиза укладываются в ограничения импорта.');
   const moving = new Set(nativeMotions.flatMap(motion => motion.tracks.flatMap(track => track.partIds)));
   const estimates = inferB3dDrawerMotions(scene, motionSources)
     .filter(motion => !motion.tracks.some(track => track.partIds.some(id => moving.has(id))))
     .slice(0, maxImportedMotions - nativeMotions.length);
   const motions = [...nativeMotions, ...estimates];
+  // Ось и угол старого эскиза известны, но точный перенос двери в БАЗИСе неизвестен.
+  const estimatedMotionIds = [...(approval?.legacyHinges ? nativeMotions.filter(m => m.tracks[0].type === 'hinge') : []),
+    ...estimates].map(m => m.id);
   return { scene: motions.length ? { ...scene, motions,
-    ...(estimates.length && { estimatedMotionIds: estimates.map(motion => motion.id) }) } : scene, nativeMeshes };
+    ...(estimatedMotionIds.length && { estimatedMotionIds }) } : scene, nativeMeshes };
 }

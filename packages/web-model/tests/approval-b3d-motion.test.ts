@@ -6,6 +6,7 @@ import type { ApprovalScene } from '../../../scripts/approval3d/geometry.mjs';
 import { writeJointAssembly, type JointMount } from '../src/approval-b3d-assembly.js';
 import { encodeTree, readTree, type AssemblyTree } from '../src/approval-b3d-assembly-codec.js';
 import { field } from '../src/approval-b3d-assembly-layout.js';
+import { importB3d } from '../src/b3d-import.js';
 import {
   attachApprovalMotions, isApprovalAnimation, recoverApprovalSketch, verifyApprovalMotions,
 } from '../src/approval-b3d-motion.js';
@@ -51,7 +52,9 @@ rust('передаёт разнонаправленные оси, произво
     const node = group(tree, 'motion.' + id), anim = field(node, 'Anim');
     assert.ok(isApprovalAnimation(node, tree.tags));
     assert.deepEqual(node.children.slice(-3).map(n => n.name), ['Anim', 'JointLength', 'Objs']);
-    assert.deepEqual(anim.children.map(c => tree.tags.get(c)), degrees ? [3, 0, 0, 5] : [3, 0, 0]);
+    assert.deepEqual(anim.children.map(c => c.name), ['AnimType', 'AxisStart', 'AxisEnd', ...(degrees ? ['Limit', 'Shift'] : [])]);
+    assert.deepEqual(anim.children.map(c => tree.tags.get(c)), degrees ? [3, 0, 0, 5, 5] : [3, 0, 0]);
+    assert.equal(nativeValue(anim, 'Shift'), degrees ? 0 : undefined);
     assert.equal(nativeValue(anim, 'AnimType'), degrees ? 1 : 2);
     if (degrees) assert.ok(Math.abs(Number(nativeValue(anim, 'Limit')) - degrees) < 1e-10);
     for (const [point, expected] of [['AxisStart', start], ['AxisEnd', end]] as const) {
@@ -67,6 +70,38 @@ rust('передаёт разнонаправленные оси, произво
   assert.deepEqual(recoverApprovalSketch(candidate, source), encodeTree(readTree(original)));
   assert.deepEqual(attachApprovalMotions(original, source, 'sketch'), candidate);
   assert.deepEqual(recoverApprovalSketch(original, source), original);
+});
+
+rust('отличает прежние эскизы и сборки без Shift от точного поворота, не переписывает их при чтении', () => {
+  const source = cabinet(), original = sketch(source);
+  for (const kind of ['sketch', 'assembly'] as const) {
+    const base = kind === 'sketch' ? original : writeJointAssembly(original, makeAssemblyFixture(), [
+      { ownerUid: 120, fastId: 1122, frame: { origin: [52, 40, 18], rotation: [0, 0, 0, 1] } },
+    ]);
+    const bytes = attachApprovalMotions(base, source, kind), tree = readTree(bytes);
+    const current = importB3d(bytes, 'Шкаф');
+    assert.equal(current.estimatedMotionIds, undefined);
+    for (const key of ['motion.l', 'motion.r']) {
+      const door = group(tree, key), anim = field(door, 'Anim');
+      const shift = anim.children.pop()!;
+      assert.equal(shift.name, 'Shift');
+      assert.equal(tree.tags.get(shift), 5);
+      assert.equal(shift.value, 0);
+      assert.ok(!isApprovalAnimation(door, tree.tags));
+      const changed = encodeTree(tree);
+      assert.throws(() => verifyApprovalMotions(changed, base, source, kind));
+      assert.throws(() => attachApprovalMotions(changed, source, kind));
+      if (kind === 'sketch') assert.throws(() => recoverApprovalSketch(changed, source));
+      if (key === 'motion.l') assert.throws(() => importB3d(changed, 'Шкаф'), /B3D/u);
+    }
+    const previous = encodeTree(tree);
+    const hinges = current.motions!.filter(m => m.tracks[0].type === 'hinge').map(m => m.id);
+    assert.equal(hinges.length, 2);
+    assert.deepEqual(importB3d(previous, 'Шкаф'), { ...current, estimatedMotionIds: hinges });
+    assert.deepEqual(previous, encodeTree(tree));
+    field(field(field(group(tree, 'motion.l'), 'Anim'), 'AxisStart'), 'x').value = 6;
+    assert.throws(() => importB3d(encodeTree(tree), 'Шкаф'), /B3D/u);
+  }
 });
 
 rust('сохраняет статический эскиз без перекодирования, обрабатывает и модель без неподвижной группы', () => {
@@ -108,6 +143,14 @@ rust('отвергает подмену осей, типа записи, вла�
   const mutations: ((tree: AssemblyTree, node: NativeNode, anim: NativeNode) => void)[] = [
     (t, g, a) => { t.tags.set(field(a, 'AnimType'), 4); },
     (t, g, a) => { t.tags.set(field(a, 'Limit'), 4); },
+    (t, g, a) => { t.tags.set(field(a, 'Shift'), 4); },
+    (t, g, a) => { field(a, 'Shift').value = -0; },
+    (t, g, a) => { field(a, 'Shift').value = Number.MIN_VALUE; },
+    (t, g, a) => { a.children.push(field(a, 'Shift')); },
+    (t, g, a) => { a.children.splice(3, 0, a.children.pop()!); },
+    (t, g, a) => { field(a, 'Shift').children.push(field(a, 'Limit')); },
+    (t, g, a) => { field(a, 'Shift').name = 'Duration'; },
+    (t, g, a) => { field(group(t, 'motion.side'), 'Anim').children.push(field(a, 'Shift')); },
     (t, g, a) => { t.tags.set(field(field(a, 'AxisStart'), 'x'), 4); },
     (t, g, a) => { field(field(a, 'AxisEnd'), 'y').value = 205; },
     (t, g, a) => { field(field(a, 'AxisEnd'), 'z').value = 300.00000001; },
@@ -127,6 +170,7 @@ rust('отвергает подмену осей, типа записи, вла�
     const corrupt = encodeTree(tree);
     assert.throws(() => verifyApprovalMotions(corrupt, original, source, 'sketch'));
     assert.throws(() => recoverApprovalSketch(corrupt, source));
+    assert.throws(() => importB3d(corrupt, 'Шкаф'), /B3D/u);
   }
   assert.throws(() => attachApprovalMotions(bytes, source, 'sketch'));
   assert.throws(() => verifyApprovalMotions(original, original, source, 'sketch'));

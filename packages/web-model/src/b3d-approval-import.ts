@@ -46,11 +46,12 @@ export function approvalSlide(node: NativeNode, animations: ReadonlySet<NativeNo
 
 // Внешний файл приходит без исходной редакции. Проверяем всю ветвь модуля,
 // включая неподвижные детали. Каждый допуск привязан к конкретному узлу Anim.
-export function readApprovalAnimations(model: NativeNode, tags: WeakMap<NativeNode, number>) {
+export function readApprovalAnimations(model: NativeNode, tags: WeakMap<NativeNode, number>, purpose: 'verify' | 'preview' = 'verify') {
   const root = model.children[0];
   if (nativeValue(root, 'Type') !== 1005 || nativeProperties(root).get('PERO_MODULE_ID') !== 'sketch') return;
   const mounts = model.children.slice(1);
   const animations = new Set<NativeNode>();
+  let hingeFormat: 'current' | 'legacy' | undefined;
   const groups = new Set<string>(), parts = new Set<string>(), ids = new Set<number>();
   const common = ['Type', 'Name', 'ID', 'Trans', 'Params'];
   const pose = ['X', 'Y', 'Z', 'Rx', 'Ry', 'Rz', 'Rw'];
@@ -116,7 +117,12 @@ export function readApprovalAnimations(model: NativeNode, tags: WeakMap<NativeNo
     groups.add(key);
     if (key === 'fixed') check(!anim && props.get('PHOTO_FIXED') === 'true');
     else {
-      check(anim && isApprovalAnimation(node, tags));
+      check(anim);
+      // Прежний экспорт пропускал Shift у всех дверей. Одиночная потеря
+      // поля в новой модели не должна переводить её на прежний формат.
+      if (purpose === 'preview' && nativeValue(anim, 'AnimType') === 1)
+        hingeFormat ??= nativeChild(anim, 'Shift') ? 'current' : 'legacy';
+      check(isApprovalAnimation(node, tags, hingeFormat));
       animations.add(anim);
     }
     let previous = 100;
@@ -148,5 +154,5 @@ export function readApprovalAnimations(model: NativeNode, tags: WeakMap<NativeNo
     ids.add(uid);
   }
   check(animations.size || mounts.length);
-  return animations;
+  return { animations, legacyHinges: hingeFormat === 'legacy' };
 }
