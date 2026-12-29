@@ -3,12 +3,12 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import sharp from 'sharp';
 import { canonicalHash } from '@bazis/contracts';
 import { checkApproval, checkFileRequirements, checkImportedRevision, generateApproval, importApprovalRecipe, resizeApprovalRecipe } from './approval3d-ai.js';
-import { exactDimensions } from './approval3d-ai-revision.js';
+import { dimensionCommand } from './approval3d-ai-revision.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
 import { parseApprovalProfileId, parseApprovalReasoningEffort } from './approval3d-model-profiles.js';
 import type { ApprovalModels } from './approval3d-model-runtime.js';
 import { deskSupportInstruction, supportDescription } from './approval3d-support-input.js';
-import { hasSectionAxes, requireSectionWidth, sectionInstruction, sectionWidthFromText } from './approval3d-section.js';
+import { hasSectionAxes, normalizeSectionWidth, requireSectionWidth, sectionInstruction, sectionWidthFromText } from './approval3d-section.js';
 import { assembleCarcass, recipeThickness } from './approval3d-carcass.js';
 import {
   actualMeasurements, carcassInstruction, checkRequirementText, LayoutMismatch, mergeRequirements, parseRequirements, requirementNote,
@@ -152,7 +152,8 @@ export function registerApproval3dRoutes(
         fallback: invoke, beforeCall: verifyOwner,
       }) : undefined;
       if (!turn && (models || selected || previousProfile)) throw new WebError(403, 'Выбранная модель недоступна.');
-      const command = deskSupportInstruction(section.instruction, form?.deskSupport, source?.deskSupport);
+      const instructionText = normalizeSectionWidth(section.instruction, source?.scene);
+      const command = deskSupportInstruction(instructionText, form?.deskSupport, source?.deskSupport);
       const changedAxes = section.sectionAxes?.filter(row =>
         !source?.requirements?.sectionAxes?.some(saved => isDeepStrictEqual(row, saved)));
       const previous = source?.requirements?.deskSupport;
@@ -160,14 +161,18 @@ export function registerApproval3dRoutes(
       const changeSupport = !!choice && (choice.kind !== previous?.kind || !!choice.side && choice.side !== previous.side);
       // При повторной отправке старой формы явная команда меняет общий габарит.
       // Если сотрудник изменил и поле, ниже сверяем оба новых значения.
-      const priorWidth = source?.requirements?.width;
+      const edit = source && !added.length && importSpec === undefined
+        ? dimensionCommand(command.instruction, source.scene, !source.recipe) : undefined;
+      const dimensions = edit?.sizes;
+      for (const axis of ['width', 'height', 'depth'] as const) {
+        const field = form?.[axis];
+        if (dimensions?.[axis] !== undefined && field !== undefined &&
+            field !== source?.requirements?.[axis] && field !== dimensions[axis])
+          throw new WebError(422, 'Замеры в тексте и параметрах расходятся.');
+      }
       const width = sectionWidthFromText(command.instruction);
-      const changeWidth = width !== undefined && priorWidth !== undefined && width !== priorWidth &&
-        (form?.width === undefined || form.width === priorWidth) &&
-        source !== undefined && caseRecipe(source.recipe) &&
-        exactDimensions(command.instruction, source.scene)?.width === width;
-      const changedRequirements = form || changeWidth || changedAxes?.length || thicknessMm !== undefined || choice ? {
-        ...form, ...(changeWidth && { width }), ...(thicknessMm !== undefined && { carcassThicknessMm: thicknessMm }),
+      const changedRequirements = form || dimensions || changedAxes?.length || thicknessMm !== undefined || choice ? {
+        ...form, ...dimensions, ...(thicknessMm !== undefined && { carcassThicknessMm: thicknessMm }),
       } : undefined;
       if (changedRequirements) {
         if (changedAxes?.length) changedRequirements.sectionAxes = changedAxes;
@@ -202,7 +207,9 @@ export function registerApproval3dRoutes(
         incoming.push(decoded);
       }
       const text = source && !incoming.length && added.length && !instruction ? '' : command.instruction;
-      const task = source && changedRequirements ? requirementNote(changedRequirements, source.scene, text) : text;
+      // Точную команду сверяем со всей формой при пересчёте. Приписанный текст о
+      // числе ящиков превратил бы конфликт параметров в новое задание для ИИ.
+      const task = source && changedRequirements && !edit?.keepRest ? requirementNote(changedRequirements, source.scene, text) : text;
       // Форма присылает уже подтверждённые поля вместе с новой командой.
       // Повтор замеров не должен подменять задание на изменение конструкции.
       const newThickness = changedRequirements?.carcassThicknessMm !== undefined
