@@ -79,8 +79,10 @@ function measureCuts(part: NativePart, panel: ScenePanel, thickness: number, ben
       Math.abs(hole.center[1] - y) <= 0.002 && Math.abs(hole.diameter - actual.diameter) <= 0.002);
     if (index < 0) return badNative('Деталь «' + panel.id + '». Не найдена выборка в задании.');
     const [hole] = pending.splice(index, 1);
-    const through = localThickness === undefined
-      ? panel.min[n] + hole.depth === panel.max[n] : hole.depth === localThickness;
+    // Контур фрезы выходит за обе пласти при остатке до EPS экспортёра.
+    // Дробный сдвиг или отражение меняет последние разряды разности max и min.
+    const expectedThickness = localThickness ?? (panel.max[n] - panel.min[n]);
+    const through = Math.abs(expectedThickness - hole.depth) <= 1e-6;
     if ((actual.face === null) !== through)
       badNative('Деталь «' + panel.id + '». Не совпадает признак сквозной выборки.');
     if (actual.face && actual.face !== hole.face)

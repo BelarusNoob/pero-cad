@@ -106,7 +106,7 @@ export function ProofViewer({ items, dark }: { items: Artifact[]; dark: boolean 
             {menu === 'details' && (
               <div data-menu="" className="popover details">
                 <h2>Проверка модели</h2>
-                <p>3D построено из файла БАЗИСа. Изготовление и установка фурнитуры не подтверждены.</p>
+                <p>Геометрия сверена с B3D. Установка фурнитуры и готовность к изготовлению не подтверждены.</p>
                 <p>
                   Деталей в файле — {artifact.parts.length}. Подвижных групп — {motions.length}.
                 </p>

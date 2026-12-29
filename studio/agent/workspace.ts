@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { checkCopies, type Copy } from '../library/transfer.js';
-import { ImportPartError, makeArtifact } from '../kernel/artifact.js';
+import { ImportPartError, type makeArtifact } from '../kernel/artifact.js';
+import { deliverArtifact } from '../kernel/delivery.js';
 import type { createKernel, Program } from '../kernel/runtime/program.js';
 import { KernelBuildError } from '../kernel/runtime/result.js';
 
@@ -60,7 +61,7 @@ export class Workspace {
 
   constructor(
     private readonly kernel: Kernel, private readonly exporterPath: string,
-    initial?: Snapshot, private readonly exporter=makeArtifact,
+    initial?: Snapshot, private readonly exporter:typeof makeArtifact=deliverArtifact,
   ) {
     if(initial) this.#head=copy(initial);
   }

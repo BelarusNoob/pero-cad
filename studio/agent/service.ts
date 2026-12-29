@@ -9,6 +9,7 @@ import { DesignSession } from './session.js';
 import { SessionArchive } from './archive.js';
 import { SessionJournal, type SessionKey } from './journal.js';
 import { Workspace } from './workspace.js';
+import { downloadFile } from '../kernel/delivery.js';
 
 type ChargeEvent={
   kind?:unknown;
@@ -82,5 +83,11 @@ export function openItem(scope:SessionKey,backend:StudioBackend){
     try {await session.work();}
     finally {await reconcile();}
   }
-  return {session,work,reconcile};
+  async function download(revision:string,signal?:AbortSignal){
+    if(!revision)throw new Error('Выберите редакцию изделия.');
+    const {snapshot}=await session.restore(revision);
+    if(!snapshot)throw new Error('У редакции нет сохранённой модели.');
+    return downloadFile(snapshot,backend.exporter,signal);
+  }
+  return {session,work,reconcile,download};
 }
