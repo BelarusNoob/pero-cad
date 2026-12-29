@@ -246,7 +246,7 @@ function Work({id,title,dark,viewer,onBrowse,onCreate,openChat,profiles,profile,
       </aside>
       <section className="live-visual">
 
-        <Canvas artifact={current} dark={dark} loading={!!revision&&!current&&!error} active={active}
+        <Canvas itemId={id} artifact={current} dark={dark} loading={!!revision&&!current&&!error} active={active}
           revisions={revisions} revisionId={revision} onRevision={select}
           onPin={pin=>{setPins(old=>old.some(v=>equal(v,pin))?old:old.concat(pin));showChat();}}
           downloadUrl={url?url+'/b3d':undefined} requestedView={view} chatHidden={viewer||hidden}

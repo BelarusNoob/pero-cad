@@ -33,6 +33,10 @@ export type Artifact = {
 };
 
 export type ArtifactViewProps = {
+  hiddenIds?: ReadonlySet<string>;
+  transparentIds?: ReadonlySet<string>;
+  measuredIds?: ReadonlySet<string>;
+  viewKey?: string;
   artifact: Artifact;
   opened: ReadonlySet<string>;
   selected: string | null;

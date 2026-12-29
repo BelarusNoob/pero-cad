@@ -6,9 +6,12 @@ import {
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { ArtifactViewProps } from '../artifacts.js';
-import { artifactGrid, artifactPart, prepareArtifact } from './artifact-model.js';
+import { artifactGrid, prepareArtifact } from './artifact-model.js';
+import { OrbitMemory, pickPart, type Preset } from './artifact-inspect.js';
 import { illuminate, paintModel } from './artifact-light.js';
 import { dimensionLines } from './dimensions.js';
+
+const lastOrbit = new OrbitMemory();
 
 async function readScene(base64: string) {
   const manager = new LoadingManager();
@@ -49,6 +52,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   grid.material.depthWrite = false;
   scene.add(frame, grid);
   const { shadow, key } = illuminate(scene, artifact, size);
+  const feet = artifact.parts.filter(p => p.min[1] <= artifact.bounds.min[1] + 1);
 
   // При начальном кадрировании учитываем также ход ящика и дугу поворота двери.
   // При открывании и смене выделения камера остаётся на месте.
@@ -109,6 +113,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   }
 
   let fittedWidth = 0, fittedHeight = 0;
+  let preset: Preset = 'home';
   function resize() {
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return;
@@ -132,6 +137,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
       controls.update();
       return;
     }
+    preset = mode;
     controls.target.set(0, size.y / 2, 0);
     const direction = mode === 'top' ? new Vector3(0, 1, 0.00001)
       : mode === 'front' ? new Vector3(0, 0, 1)
@@ -159,7 +165,9 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
       motion.start = performance.now();
     }
     grid.visible = state.grid;
-    shadow.visible = !state.xray;
+    // Скрытая опора не должна оставлять пятно, запечённое в общей текстуре пола.
+    shadow.visible = !state.xray && !feet.some(({ id }) =>
+      state.hiddenIds?.has(id) || state.transparentIds?.has(id));
     labels.hidden = !state.dimensions;
     paint.update(state);
     renderer.shadowMap.needsUpdate = true;
@@ -187,8 +195,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     const ray = new Raycaster();
     ray.setFromCamera(new Vector2(2 * (event.clientX - rect.left) / rect.width - 1,
       1 - 2 * (event.clientY - rect.top) / rect.height), camera);
-    const hit = ray.intersectObjects(meshes, false)[0];
-    state.onSelect(hit ? artifactPart(hit.object) : null);
+    state.onSelect(pickPart(ray, meshes, state.transparentIds));
   }
 
   const observer = new ResizeObserver(resize);
@@ -199,13 +206,19 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   canvas.addEventListener('pointermove', move);
   canvas.addEventListener('pointerup', pick);
   canvas.addEventListener('pointercancel', cancel);
-  view('home');
-  if (state.camera.seq) view(state.camera.mode);
+  const previous = lastOrbit.restore(initial.viewKey, size);
+  view(previous?.mode ?? 'home');
+  if (previous) {
+    controls.target.copy(previous.target);
+    camera.position.copy(previous.position);
+    controls.update();
+  } else if (state.camera.seq) view(state.camera.mode);
   update(initial);
 
   return {
     update,
     dispose() {
+      lastOrbit.save(initial.viewKey, size, preset, camera.position, controls.target);
       observer.disconnect();
       cancelAnimationFrame(pending);
       controls.removeEventListener('change', schedule);
@@ -224,6 +237,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
       paint.dispose();
       shadow.material.map?.dispose();
       key.shadow.dispose();
+      renderer.resetState();
       renderer.dispose();
     },
   };
@@ -254,7 +268,7 @@ export function ArtifactView(props: ArtifactViewProps) {
       instance.current?.dispose();
       instance.current = null;
     };
-  }, [props.artifact]);
+  }, [props.artifact, props.viewKey]);
 
   return <div style={{ position: 'relative', height: '100%', width: '100%', overflow: 'hidden' }}>
     <canvas ref={canvas} aria-label="Модель из B3D" aria-description="Перетаскивайте для вращения, нажмите на деталь для выбора"

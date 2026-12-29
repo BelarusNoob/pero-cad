@@ -54,25 +54,33 @@ export function paintModel(model: Model) {
     return { mesh, surface, edge, map, color, id: part.id };
   });
 
-  function update({ selected, xray, dark }: Pick<ArtifactViewProps, 'selected' | 'xray' | 'dark'>) {
+  type PaintState = Pick<ArtifactViewProps,
+    'selected' | 'xray' | 'dark' | 'hiddenIds' | 'transparentIds' | 'measuredIds'>;
+  function update({ selected, xray, dark, hiddenIds, transparentIds, measuredIds }: PaintState) {
     for (const { mesh, surface, edge, map, color, id } of items) {
       const picked = id === selected;
-      mesh.castShadow = mesh.receiveShadow = !xray;
-      if (surface.transparent !== xray) surface.needsUpdate = true;
-      surface.map = xray ? null : map;
-      surface.transparent = xray;
-      surface.polygonOffset = picked;
+      const measured = measuredIds?.has(id) ?? false;
+      const accent = picked || measured;
+      const ghost = transparentIds?.has(id) ?? false;
+      const transparent = xray || ghost;
+      mesh.visible = !hiddenIds?.has(id);
+      mesh.castShadow = mesh.receiveShadow = mesh.visible && !transparent;
+      const texture = xray ? null : map;
+      if (surface.transparent !== transparent || surface.map !== texture) surface.needsUpdate = true;
+      surface.map = texture;
+      surface.transparent = transparent;
+      surface.polygonOffset = accent;
       surface.polygonOffsetFactor = 1;
       surface.polygonOffsetUnits = 1;
-      surface.depthWrite = !xray;
-      surface.opacity = xray ? picked ? 0.62 : 0.22 : 1;
+      surface.depthWrite = !transparent;
+      surface.opacity = ghost ? (xray ? 0.14 : 0.28) : xray ? (accent ? 0.62 : 0.22) : 1;
       surface.color.copy(color);
       if (xray) surface.color.set(dark ? 0xc3deea : 0x5a7a8a);
-      surface.emissive.set(picked ? 0xc65432 : 0);
-      surface.emissiveIntensity = picked ? 0.21 : 0;
-      edge.visible = picked || xray;
-      edge.material.color.set(picked ? 0xc4542b : dark ? 0xc2dfea : 0x4c7187);
-      edge.material.opacity = picked ? 1 : 0.55;
+      surface.emissive.set(picked ? 0xc65432 : measured ? 0x008993 : 0);
+      surface.emissiveIntensity = accent ? 0.21 : 0;
+      edge.visible = mesh.visible && (accent || transparent);
+      edge.material.color.set(picked ? 0xc4542b : measured ? 0x008993 : dark ? 0xc2dfea : 0x4c7187);
+      edge.material.opacity = accent ? 1 : ghost ? 0.34 : 0.55;
     }
   }
   return { update, dispose: () => grain?.dispose() };
