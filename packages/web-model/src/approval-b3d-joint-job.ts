@@ -57,16 +57,17 @@ function triple(row: Record<string, unknown>): JointSample {
   return { ownerUid, faceUid, edgeUid };
 }
 
-function checked(input: unknown): JointJob {
-  const job = record(input, fields);
-  const { referenceSha256, candidateSha256, revisionId, decisionId } = job;
-  requireValid(job.version === 1 && job.confirmed === true && typeof referenceSha256 === 'string' &&
-    digest.test(referenceSha256) && typeof candidateSha256 === 'string' && digest.test(candidateSha256));
-  requireValid(!('revisionId' in job) || (typeof revisionId === 'string' && uuid.test(revisionId)));
-  requireValid(!('decisionId' in job) || (revisionId && typeof decisionId === 'string' && uuid.test(decisionId)));
+// До чтения длины массива для бюджета исключаем вычисляемые свойства
+// самой заявки и перехват доступа к массиву через Proxy.
+export function checkPlacementFields(input: unknown, keys: string[]) {
+  const row = record(input, keys);
+  requireValid(keys.every(key => Object.hasOwn(row, key)) &&
+    !types.isProxy(row.placements) && Array.isArray(row.placements));
+}
 
+export function checkJointPlacements(input: unknown): JointPlacement[] {
   const owners = new Set<number>(), samples = new Map<number, JointSample>();
-  const placements = array(job.placements, 1, 512).map(item => {
+  return array(input, 1, 512).map(item => {
     const row = record(item, [...ids, 'sample', 'entry']);
     const target = triple(row), sample = triple(record(row.sample, ids));
     const previous = samples.get(sample.ownerUid);
@@ -78,6 +79,16 @@ function checked(input: unknown): JointJob {
     requireValid(entry.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1_000_000));
     return { ...target, sample, entry: entry as Vec3 };
   });
+}
+
+function checked(input: unknown): JointJob {
+  const job = record(input, fields);
+  const { referenceSha256, candidateSha256, revisionId, decisionId } = job;
+  requireValid(job.version === 1 && job.confirmed === true && typeof referenceSha256 === 'string' &&
+    digest.test(referenceSha256) && typeof candidateSha256 === 'string' && digest.test(candidateSha256));
+  requireValid(!('revisionId' in job) || (typeof revisionId === 'string' && uuid.test(revisionId)));
+  requireValid(!('decisionId' in job) || (revisionId && typeof decisionId === 'string' && uuid.test(decisionId)));
+  const placements = checkJointPlacements(job.placements);
   return { version: 1, confirmed: true, referenceSha256, candidateSha256, placements,
     ...(typeof revisionId === 'string' && { revisionId }), ...(typeof decisionId === 'string' && { decisionId }) };
 }

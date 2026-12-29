@@ -5,10 +5,11 @@ import { ApiError } from './api';
 import { supportWarning } from './approval3d-support';
 import { referenceHash, ReferenceFileError } from './approval3d-engineering-files';
 import { boundedBody } from './approval3d-sketch';
-import { checkedAssemblyReport } from './approval3d-assembly-verify';
+import { checkAssemblySelection, checkedAssemblyReport } from './approval3d-assembly-verify';
 
 type Vec3 = [number, number, number];
 type Box = { min: Vec3; max: Vec3 };
+export type AssemblyEnvelope = { diameterMm: number; projectionMm: number; insertionMm: number; confirmed: true };
 type Target = { cabinetId: string; faceId: string; edgeId: string };
 type Plates = { faceUid: number; edgeUid: number };
 type Joint = Plates & { ownerUid: number };
@@ -17,6 +18,7 @@ export type AssemblyPair = Target & Plates & Materials & {
   faceRole: 'left' | 'right'; edgeRole: 'base' | 'top'; lengthMm: number;
 };
 export type AssemblySample = Joint & Materials & {
+  acceptsEnvelope?: true;
   fastId: number; entry: Vec3; hasMesh: boolean; faceMm: number; edgeMm: number; throughDiameterMm: number;
   edgeDiameterMm: number; edgeDepthMm: number; secondaryStart: 'face' | 'edge';
 };
@@ -36,6 +38,8 @@ type Safety = {
   releaseAllowed: false; physicalDrillingVerified: false; connectionsVerified: false; materialCompatibilityVerified: false;
 };
 export type AssemblyReport = Safety & {
+  envelope?: AssemblyEnvelope;
+  offsets?: AssemblySelection['offsets'];
   version: 1; kind: 'approval-assembly'; status: 'review' | Failure;
   sketchSha256: string; planSha256?: string; candidateSha256?: string;
   dimensions: { width: number; height: number; depth: number };
@@ -48,6 +52,7 @@ export type AssemblyReport = Safety & {
     placements: Check[]; uncheckedContacts: Plates[];
   };
   bounds?: {
+    localEnvelope?: { entered: Box; catalog: Box; combined: Box };
     sketch: Box; body: Box; handles?: Box; assembly: Box;
     parts: (Box & { uid: number; partId: string; handle: boolean; motionId?: string })[];
     mounts: (Box & { uid: number; fastId: number; frame: { origin: Vec3; rotation: [number, number, number, number] } })[];
@@ -58,6 +63,7 @@ type Revision = Pick<PhotoModel['revision'],
 export type AssemblyContext = { projectId: string; revision: Revision; decision: Decision };
 export type AssemblySource = { file: File; hash: string };
 export type AssemblySelection = {
+  envelope?: AssemblyEnvelope;
   choices: AssemblyReport; sample: AssemblySample; pairs: AssemblyPair[];
   offsets: { startMm: number; endMm?: number };
 };
@@ -94,11 +100,11 @@ export function assemblyBlock(revision: Revision, current?: Decision | null) {
 }
 
 // Сравнение десятичных цифр исключает округление при переводе в Number, включая запись с экспонентой.
-export function assemblyOffset(text: string) {
+export function assemblyOffset(text: string, allowZero = false) {
   const input = text.trim().replace(',', '.');
   if (input.length > 64 || !/^\d*\.?(?:\d+)$/u.test(input)) return;
   const value = Number(input);
-  if (!(value > 0 && value <= 1_000_000)) return;
+  if (!(value <= 1_000_000 && (value > 0 || (allowZero && value === 0)))) return;
   const [whole, fraction = ''] = input.split('.');
   const plain = (whole || '0').replace(/^0+(?=\d)/u, '') + (fraction ? '.' + fraction : '');
   const [mantissa, exponent] = String(value).split('e-');
@@ -123,32 +129,45 @@ async function jsonBody(response: Response) {
   const chunks = await boundedBody(response, 4 * 1024 ** 2, invalid, new ApiError(413, 'Отчёт превышает 4 МиБ.'));
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(await new Blob(chunks).arrayBuffer());
-    return JSON.parse(text) as unknown;
+    const value: unknown = JSON.parse(text);
+    // Успешный ответ API сериализуется JSON.stringify. Повтор ключа или потеря
+    // десятичной точности изменят исходный текст при обратной сериализации.
+    if (response.ok && JSON.stringify(value) !== text) throw invalid;
+    return value;
   } catch { throw invalid; }
 }
 
 async function send(ctx: AssemblyContext, source: AssemblySource, signal: AbortSignal,
-    selection?: AssemblySelection, confirmation?: { planSha256: string }) {
+    selection?: AssemblySelection, confirmation?: { planSha256: string; checkReport: () => void }) {
   const { projectId, revision, decision } = ctx;
   const block = assemblyBlock(revision, decision);
   if (block || ![projectId, revision.id, decision.id].every(id => uuid.test(id)) ||
       !Number.isSafeInteger(revision.number) || revision.number < 1)
     throw new ApiError(400, block || 'Выберите сохранённую редакцию и подтвердите решение.');
-  const { file, hash } = await assemblySample(source.file);
-  signal.throwIfAborted();
-  if (hash !== source.hash) throw new ApiError(422, 'Образец изменился. Выберите его заново.');
-  const command = {
-    version: 1, revisionId: revision.id, decisionId: decision.id, referenceSha256: hash,
+  const command = () => JSON.stringify({
+    version: 1, revisionId: ctx.revision.id, decisionId: ctx.decision.id, referenceSha256: source.hash,
     ...(selection && {
       sketchSha256: selection.choices.sketchSha256,
       sample: { ownerUid: selection.sample.ownerUid, faceUid: selection.sample.faceUid, edgeUid: selection.sample.edgeUid },
       targets: selection.pairs.map(({ cabinetId, faceId, edgeId }) => ({ cabinetId, faceId, edgeId })),
       offsets: selection.offsets,
+      ...(selection.envelope && { envelope: selection.envelope }),
     }),
-    ...(confirmation && { ...confirmation, confirmed: true, materialConfirmed: true }),
+    ...(confirmation && { planSha256: confirmation.planSha256, confirmed: true, materialConfirmed: true }),
+  });
+  if (selection) checkAssemblySelection(ctx, source.hash, selection);
+  const snapshot = command();
+  const { file, hash } = await assemblySample(source.file);
+  const ensureCurrent = () => {
+    signal.throwIfAborted();
+    confirmation?.checkReport();
+    if (selection) checkAssemblySelection(ctx, source.hash, selection);
+    if (file !== source.file || hash !== source.hash || projectId !== ctx.projectId || command() !== snapshot)
+      throw new ApiError(422, 'Образец или параметры изменились. Повторите проверку.');
   };
+  ensureCurrent();
   const form = new FormData();
-  form.append('command', JSON.stringify(command));
+  form.append('command', snapshot);
   form.append('reference', file.slice(0, file.size, 'application/octet-stream'), 'sample.b3d');
   const base = `/api/web/approval3d/projects/${projectId}/revisions/${revision.id}/engineering/${decision.id}/assembly/`;
   const response = await fetch(base + (confirmation ? 'copy.b3d' : 'preview'), {
@@ -160,18 +179,22 @@ async function send(ctx: AssemblyContext, source: AssemblySource, signal: AbortS
     const data = await jsonBody(response).catch(() => null);
     const message = data && typeof data === 'object' && 'error' in data && typeof data.error === 'string' &&
       data.error.trim() && data.error.length <= 500 ? data.error : 'Сервис временно недоступен. Повторите попытку.';
-    throw new ApiError(status, message);
+    // Занятый экспортёр допускает повтор с теми же данными. Иной конфликт
+    // решения требует закрыть форму и заново получить историю редакции.
+    const busy = status === 409 && headers.get('X-Pero-Assembly-Busy') === '1';
+    throw new ApiError(busy ? 429 : status, message);
   }
   if (status !== 200 || response.redirected ||
       !headers.get('Cache-Control')?.split(',').some(v => v.trim().toLowerCase() === 'no-store'))
     throw new ApiError(422, 'Ответ сервера не прошёл проверку. Повторите расчёт.');
-  return response;
+  return { response, ensureCurrent };
 }
 
 export async function previewAssembly(ctx: AssemblyContext, source: AssemblySource, signal: AbortSignal,
     selection?: AssemblySelection) {
-  const value = await jsonBody(await send(ctx, source, signal, selection));
-  signal.throwIfAborted();
+  const { response, ensureCurrent } = await send(ctx, source, signal, selection);
+  const value = await jsonBody(response);
+  ensureCurrent();
   return checkedAssemblyReport(value, ctx, source.hash, selection);
 }
 
@@ -180,19 +203,25 @@ export async function downloadAssembly(ctx: AssemblyContext, source: AssemblySou
   checkedAssemblyReport(report, ctx, source.hash, selection);
   const invalid = new ApiError(422, 'Файл не соответствует проверенному плану. Повторите расчёт.');
   if (report.status !== 'review' || !report.planSha256 || !report.candidateSha256) throw invalid;
-  const response = await send(ctx, source, signal, selection, { planSha256: report.planSha256 });
+  const { kind, planSha256, candidateSha256, decisionId } = report;
+  const count = String(report.placements.length);
+  const snapshot = JSON.stringify(report);
+  const checkReport = () => {
+    if (JSON.stringify(report) !== snapshot) throw invalid;
+  };
   const { number, id } = ctx.revision;
   const name = `ПРОВЕРКА-редакция-${number}.b3d`;
   const disposition = `attachment; filename="ASSEMBLY-CHECK-rev-${number}.b3d"; filename*=UTF-8''${encodeURIComponent(name)}`;
+  const { response, ensureCurrent } = await send(ctx, source, signal, selection, { planSha256, checkReport });
   const { headers } = response;
   const get = (key: string) => headers.get('X-Pero-Assembly-' + key);
   if (headers.get('Content-Type') !== 'application/octet-stream' || headers.get('Content-Disposition') !== disposition ||
-      get('Kind') !== report.kind || get('Revision') !== id || get('Decision') !== ctx.decision.id ||
-      get('Release') !== 'blocked' || get('Plan') !== report.planSha256 ||
-      get('Count') !== String(report.placements.length) || get('Sha256') !== report.candidateSha256) throw invalid;
+      get('Kind') !== kind || get('Revision') !== id || get('Decision') !== decisionId ||
+      get('Release') !== 'blocked' || get('Plan') !== planSha256 ||
+      get('Count') !== count || get('Sha256') !== candidateSha256) throw invalid;
   const chunks = await boundedBody(response, limit, invalid, new ApiError(413, 'Сборка превышает 32 МиБ.'));
   const file = new File(chunks, name, { type: 'application/octet-stream' });
-  if (await referenceHash(file).catch(() => null) !== report.candidateSha256) throw invalid;
-  signal.throwIfAborted();
+  if (await referenceHash(file).catch(() => null) !== candidateSha256) throw invalid;
+  ensureCurrent();
   return file;
 }

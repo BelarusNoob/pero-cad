@@ -95,3 +95,46 @@
 @media (max-height: 510px) {
   .assembly-pairs, .assembly-positions, .assembly-options, .assembly-problems ul, .assembly-table { max-height: 225px; }
 }
+
+.assembly-positions label:has(input:disabled), .assembly-envelope label:has(input:disabled) {
+  cursor: default;
+  color: var(--muted);
+}
+.assembly-envelope {
+  container-type: inline-size;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.assembly-guide-row, .assembly-measures, .assembly-limits {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.assembly-guide-row { align-items: center; }
+.assembly-guide-row p + p { margin-top: 6px; }
+.assembly-guide {
+  display: block;
+  width: min(100%, 300px);
+  height: auto;
+  margin-inline: auto;
+  padding: 5px;
+  background: #f7faf8;
+  border-radius: 9px;
+}
+.assembly-measures label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(75px, 35%);
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+.assembly-measures input[type=text] { margin: 0; min-width: 0; min-height: 42px; font-size: 16px; }
+.assembly-measures input[aria-invalid=true] { border-color: var(--error); }
+.assembly-limits { margin-block: 10px; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); }
+.assembly-limits dd { display: grid; margin: 0; }
+.assembly-outline { border-left: 4px dashed #b53a11; padding-left: 7px; }
+@container (min-width: 440px) {
+  .assembly-guide-row { grid-template-columns: 44% minmax(0, 1fr); }
+  .assembly-measures { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .assembly-measures label { grid-template-columns: minmax(0, 1fr); align-content: end; }
+}

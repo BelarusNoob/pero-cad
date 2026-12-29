@@ -87,7 +87,7 @@ export function readJointModel(bytes: Buffer, placements: number) {
   if (placements * (panels.length + axes.length + obstacles.length) > 1_000_000 ||
       panels.length * (panels.length - 1) / 2 > 1_000_000)
     throw new JointModelError('Превышен предел числа проверок крепежа и пар панелей.');
-  return { projection, links, meshes, catalog, types, materials };
+  return { projection, links, meshes, catalog, types, materials, members };
 }
 
 export type JointModel = ReturnType<typeof readJointModel>;

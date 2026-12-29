@@ -11,6 +11,7 @@ import { nativeChild, nativeValue, readNativeApprovalModel, type NativeNode } fr
 import { rectangle } from '../src/contours.js';
 import type { Scene, ScenePanel } from '../src/spec.js';
 import { exportB3dBytesForTest, hasB3dExporter } from './b3d-test-helper.js';
+import { envelopeFastId, envelopeSample, makeEnvelopeFixture, manualEnvelope } from './approval-b3d-assembly-envelope-fixture.js';
 
 const rust = hasB3dExporter ? it : it.skip;
 const field = (node: NativeNode, name: string) => nativeChild(node, name)!;
@@ -36,6 +37,104 @@ function sketch() {
   };
   return exportB3dBytesForTest(scene);
 }
+
+const manualMounts: JointMount[] = mounts.map(({ frame, ownerUid }) => ({
+  ownerUid, fastId: envelopeFastId, frame: { origin: frame.origin, rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] },
+}));
+const selection = { sample: envelopeSample, envelope: manualEnvelope };
+
+rust('переносит только выбранное определение без сетки и сохраняет точные типы и глубины обеих осей', () => {
+  const source = sketch(), reference = makeEnvelopeFixture(18);
+  const bytes = writeJointAssembly(source, reference, manualMounts, selection);
+  verifyJointAssembly(source, reference, manualMounts, bytes, selection);
+  const result = readJointModel(bytes, 2);
+  assert.equal(result.meshes.size, 0);
+  assert.deepEqual([...result.catalog.keys()], [envelopeFastId]);
+  assert.deepEqual([...result.links.values()], [envelopeFastId, envelopeFastId]);
+  assert.ok(sameJointEntries(readJointModel(reference, 2), result).has(envelopeFastId));
+  const job = jointJob(reference, bytes);
+  job.placements = manualMounts.map(({ ownerUid, frame }) => ({
+    ownerUid, faceUid: 101, edgeUid: 102, entry: frame.origin, sample: envelopeSample,
+  }));
+  assert.equal(compareApprovalJoints(reference, bytes, job).status, 'matched');
+  const other = { ...selection, envelope: { ...manualEnvelope, diameterMm: 11 } };
+  assert.ok(writeJointAssembly(source, reference, manualMounts, other).equals(bytes));
+});
+
+rust('отказывает в ручном режиме при непроверенной сетке или рёбрах записи без установки', () => {
+  const source = sketch(), reference = makeEnvelopeFixture(18);
+  const bytes = writeJointAssembly(source, reference, manualMounts, selection);
+  const tree = readTree(reference);
+  field(tree.document, 'Model').children.pop();
+  const orphan = field(tree.document, 'FurnList').children[1];
+  for (const name of ['TriData', 'Edges']) {
+    const node = { name, value: Buffer.alloc(4), children: [] };
+    tree.tags.set(node, 7);
+    orphan.children.push(node);
+    const altered = encodeTree(tree);
+    assert.equal(readJointModel(altered, 2).links.size, 1);
+    assert.throws(() => writeJointAssembly(source, altered, manualMounts, selection), name);
+    assert.throws(() => verifyJointAssembly(source, altered, manualMounts, bytes, selection), name);
+  }
+});
+
+rust('не разрешает прямую запись или сверку без точного выбора и подтверждённых размеров', () => {
+  const source = sketch(), reference = makeEnvelopeFixture(18);
+  const bytes = writeJointAssembly(source, reference, manualMounts, selection);
+  for (const invalid of [
+    undefined, { ...selection, sample: { ...envelopeSample, ownerUid: 8504 } },
+    { ...selection, envelope: { ...manualEnvelope, insertionMm: 18 } },
+    { ...selection, envelope: { ...manualEnvelope, insertionMm: 43 } },
+    { ...selection, envelope: { ...manualEnvelope, diameterMm: 22 } },
+    { ...selection, envelope: { ...manualEnvelope, projectionMm: -0 } },
+    Object.defineProperty({ ...selection }, 'sample', { get: () => envelopeSample }),
+    Object.defineProperty({ ...selection }, 'envelope', { get: () => manualEnvelope }),
+  ]) {
+    assert.throws(() => writeJointAssembly(source, reference, manualMounts, invalid));
+    assert.throws(() => verifyJointAssembly(source, reference, manualMounts, bytes, invalid));
+  }
+  const mixed = [manualMounts[0], { ...manualMounts[1], fastId: envelopeFastId + 1 }];
+  assert.throws(() => writeJointAssembly(source, reference, mixed, selection));
+  let reads = 0;
+  const changing = [{ ...manualMounts[0], get fastId() { return envelopeFastId + Number(reads++ > 0); } }];
+  assert.throws(() => writeJointAssembly(source, reference, changing, selection));
+  assert.throws(() => verifyJointAssembly(source, reference, changing, bytes, selection));
+  assert.equal(reads, 0);
+  const mesh = makeAssemblyFixture();
+  const wrongMode = { ...selection, sample: jointJob(mesh).placements[0].sample };
+  assert.throws(() => writeJointAssembly(source, mesh, mounts, wrongMode));
+  const normal = writeJointAssembly(source, mesh, mounts);
+  assert.throws(() => verifyJointAssembly(source, mesh, mounts, normal, wrongMode));
+});
+
+rust('сверяет по готовому файлу каждое поле при подмене одной или обеих копий', () => {
+  const source = sketch(), reference = makeEnvelopeFixture(18);
+  const bytes = writeJointAssembly(source, reference, manualMounts, selection);
+  for (const change of [
+    (tree: AssemblyTree) => {
+      const entry = field(tree.document, 'FurnList').children[0];
+      tree.tags.set(field(entry, 'DatumMode'), 4);
+    },
+    (tree: AssemblyTree) => {
+      const entry = field(tree.document, 'FurnList').children[0];
+      field(field(entry, 'Holes').children[0], 'Depth').value = 18;
+    },
+    (tree: AssemblyTree) => { field(field(tree.document, 'Model').children[1], 'FastID').value = envelopeFastId + 1; },
+    (tree: AssemblyTree) => { field(field(field(tree.document, 'Model').children[2], 'Trans'), 'Ry').value = 0; },
+  ]) {
+    const tree = readTree(bytes);
+    change(tree);
+    const altered = encodeTree(tree);
+    assert.throws(() => verifyJointAssembly(source, reference, manualMounts, altered, selection));
+  }
+  const pair = [reference, bytes].map(original => {
+    const tree = readTree(original);
+    tree.tags.set(field(field(tree.document, 'FurnList').children[0], 'DatumMode'), 4);
+    return encodeTree(tree);
+  });
+  assert.throws(() => writeJointAssembly(source, pair[0], manualMounts, selection));
+  assert.throws(() => verifyJointAssembly(source, pair[0], manualMounts, pair[1], selection));
+});
 
 rust('создаёт отдельную сборку из эскиза Rust с двумя блоками и одной точной записью для двух установок', () => {
   const source = sketch(), original = Buffer.from(source);

@@ -1,7 +1,9 @@
 import { encodeTree, fileView, readTree, requireAssembly as ensure, type Tags } from './approval-b3d-assembly-codec.js';
-import { copyCatalogTags, field, fields, sketchLayout, transformKeys } from './approval-b3d-assembly-layout.js';
+import { checkEnvelopeMounts, parseEnvelopeSelection, type EnvelopeSelection } from './approval-b3d-assembly-envelope.js';
+import { copyCatalogTags, copyEnvelopeTags, field, fields, sketchLayout, transformKeys } from './approval-b3d-assembly-layout.js';
 import { roundoff } from './approval-b3d-axes-clip.js';
 import { coordinate } from './approval-b3d-bounds.js';
+import { projectEnvelopeGeometry } from './approval-b3d-joint-envelope.js';
 import { readJointModel } from './approval-b3d-joint-model.js';
 import { checkNativeLegacyHeader, nativeValue, type NativeNode } from './native-artifact.js';
 import type { Frame } from './spec.js';
@@ -12,8 +14,9 @@ const label = (uid: number) => 'Крепёж ' + uid;
 const nameKey = (name: string) => name.trim().replace(/\s+/gu, ' ').toLowerCase().replaceAll('ё', 'е');
 const integerTag = (v: number) => v <= 255 ? 3 : 4;
 
-function inputs(sketch: Buffer, reference: Buffer, mounts: readonly JointMount[]) {
-  ensure(Array.isArray(mounts) && mounts.length > 0 && mounts.length <= 512);
+function inputs(sketch: Buffer, reference: Buffer, mounts: readonly JointMount[], selection?: EnvelopeSelection) {
+  if (selection !== undefined) checkEnvelopeMounts(mounts);
+  else ensure(Array.isArray(mounts) && mounts.length > 0 && mounts.length <= 512);
   const tree = readTree(fileView(sketch)), layout = sketchLayout(tree);
   const owners = new Set<number>(), ids = new Set<number>();
   for (const { ownerUid, fastId, frame } of mounts) {
@@ -29,10 +32,21 @@ function inputs(sketch: Buffer, reference: Buffer, mounts: readonly JointMount[]
   checkNativeLegacyHeader(bytes);
   const sample = readJointModel(bytes, mounts.length);
   const used = new Set(sample.links.values());
+  if (selection !== undefined) {
+    const checked = parseEnvelopeSelection(selection);
+    const id = sample.links.get(checked.sample.ownerUid);
+    ensure(id !== undefined && ids.size === 1 && ids.has(id) && !sample.meshes.has(id));
+    // Заново проверяем выбранную тройку, типы записи и увеличенный
+    // габарит исходной установки и при записи, и при независимой сверке.
+    projectEnvelopeGeometry(sample, checked);
+  }
   const entries = Array.from(ids, id => {
     const entry = sample.catalog.get(id);
-    ensure(used.has(id) && sample.meshes.has(id) && entry);
-    copyCatalogTags(entry, sample.types, tree.tags);
+    ensure(used.has(id) && entry);
+    if (selection === undefined) {
+      ensure(sample.meshes.has(id));
+      copyCatalogTags(entry, sample.types, tree.tags);
+    } else copyEnvelopeTags(entry, sample.types, tree.tags);
     return entry;
   });
   // При сохранении БАЗИС 10 подставляет имя первой установки в запись
@@ -66,9 +80,10 @@ function instance(tags: Tags, { ownerUid, fastId, frame }: JointMount, name: str
   ]);
 }
 
-export function writeJointAssembly(sketch: Buffer, reference: Buffer, mounts: readonly JointMount[]): Buffer {
+export function writeJointAssembly(sketch: Buffer, reference: Buffer, mounts: readonly JointMount[],
+  selection?: EnvelopeSelection): Buffer {
   try {
-    const { tree, layout, entries, names } = inputs(sketch, reference, mounts);
+    const { tree, layout, entries, names } = inputs(sketch, reference, mounts, selection);
     field(layout.article, 'Name').value = title;
     field(layout.groups[0], 'Name').value = title;
     for (const group of layout.groups) {
@@ -80,15 +95,18 @@ export function writeJointAssembly(sketch: Buffer, reference: Buffer, mounts: re
     mounts.forEach((mount, i) => layout.model.children.push(instance(tree.tags, mount, names[i])));
     return encodeTree(tree);
   } catch {
+    if (selection !== undefined)
+      throw new Error('Проверьте эскиз, выбранную установку, оси крепежа и подтверждённый габарит.');
     throw new Error('Проверьте эскиз, установки, обозначения каталога и объёмную сетку выбранного крепежа.');
   }
 }
 
 // Повторно читаем три файла. Отдельно проверяем добавления, затем снимаем
 // только разрешённую разницу и сверяем оба дерева с исходными по каждому тегу.
-export function verifyJointAssembly(sketch: Buffer, reference: Buffer, mounts: readonly JointMount[], candidate: Buffer): void {
+export function verifyJointAssembly(sketch: Buffer, reference: Buffer, mounts: readonly JointMount[], candidate: Buffer,
+  selection?: EnvelopeSelection): void {
   try {
-    const { tree, layout, entries } = inputs(sketch, reference, mounts);
+    const { tree, layout, entries } = inputs(sketch, reference, mounts, selection);
     const copy = readTree(fileView(candidate));
     function same(a: NativeNode, b: NativeNode) {
       ensure(a.name === b.name && tree.tags.get(a) === copy.tags.get(b) && a.children.length === b.children.length &&

@@ -42,10 +42,21 @@ export function jointView(scene: ApprovalScene, report: AssemblyReport, index: n
   const seam = along(face.depthMm), finish = along(face.depthMm + edge.depthMm);
   const second = secondaryStart === 'face' ? entry : seam;
   const secondLength = (secondaryStart === 'face' ? face.depthMm : 0) + edge.depthMm;
+  const bounds = report.bounds;
+  const combined = bounds?.localEnvelope?.combined;
+  const mount = combined && bounds?.mounts.find(m => m.uid === pos.ownerUid);
+  let outline;
+  if (combined && mount) {
+    // В проекции на вид спереди учитываем собственный поворот установки вокруг оси.
+    const vertical = up.clone().applyQuaternion(new Quaternion(...mount.frame.rotation).invert());
+    const { min, max } = combined;
+    const heights = [min, max].flatMap(a => [min, max].map(b => vertical.y * a[1] + vertical.z * b[2]));
+    outline = { from: min[0], to: max[0], top: -Math.max(...heights), bottom: -Math.min(...heights) };
+  }
   const marks = report.placements.flatMap((p, i) => p.faceUid === pos.faceUid && p.edgeUid === pos.edgeUid ?
     [{ index: i, point: p.entry, rear: vector(p.entry).dot(depth) - backward }] : []);
   return { pair, side, shelf, measurement, sign, inward, depth, up, rear, front, remaining, seam, finish,
-    second, secondLength, marks, sideY: fromSide.dot(up) };
+    second, secondLength, marks, outline, sideY: fromSide.dot(up) };
 }
 
 export type JointView = NonNullable<ReturnType<typeof jointView>>;
