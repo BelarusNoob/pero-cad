@@ -73,7 +73,7 @@ function hasRevision(id: unknown, count: number) {
   return typeof id === 'number' && Number.isInteger(id) && id >= 1 && id <= count;
 }
 
-function isSession(data: unknown): data is Session {
+export function isSession(data: unknown): data is Session {
   if (!isRecord(data) || !Array.isArray(data.versions) || !Array.isArray(data.entries)) return false;
   const { versions, entries } = data;
   return hasRevision(data.current, versions.length) &&
