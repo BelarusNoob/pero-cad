@@ -3,6 +3,9 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { userMessage } from '../agent/dialog.js';
 import { compare } from '../agent/compare.js';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { registerViewer } from './viewer.js';
 import { SessionArchive } from '../agent/archive.js';
 import { SessionJournal } from '../agent/journal.js';
 import { openItem, type StudioBackend } from '../agent/service.js';
@@ -14,6 +17,7 @@ type Service = {
   backend: StudioBackend;
   profiles: { id: string; title: string; reasoning?: string }[];
   onReport?: () => Promise<void>;
+  skpConverter?:string;
 };
 
 const uuid = z.string().uuid();
@@ -114,6 +118,8 @@ export function registerApi(app:FastifyInstance, service:Service) {
   const archive=new SessionArchive(backend.privateArchive);
   const journal=new SessionJournal(backend.pool);
   const root='/studio-api/items';
+  const directory=createHash('sha256').update(workspaceId).digest('hex');
+  registerViewer(app,{root:join(backend.privateArchive,'incoming',directory),skpConverter:service.skpConverter});
   const open=(itemId:string)=>openItem({workspaceId,itemId},backend);
   const workers=new Set<Promise<void>>();
   const run=(item:ReturnType<typeof open>)=>{
