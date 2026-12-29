@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { checkCopies, type Copy } from '../library/transfer.js';
 import { ImportPartError, makeArtifact } from '../kernel/artifact.js';
 import type { createKernel, Program } from '../kernel/runtime/program.js';
 import { KernelBuildError } from '../kernel/runtime/result.js';
@@ -8,6 +9,7 @@ export type Snapshot = {
   id: string;
   parentId: string | null;
   program: Program;
+  copies?: Copy[];
   result: Awaited<ReturnType<Kernel>>;
   artifact: Awaited<ReturnType<typeof makeArtifact>>;
 };
@@ -65,7 +67,7 @@ export class Workspace {
 
   get current() { return this.#head && copy(this.#head); }
 
-  async build(input: Partial<Program> & {base?:string}, signal?:AbortSignal): Promise<Snapshot> {
+  async build(input: Partial<Program> & {base?:string;copies?:Copy[]}, signal?:AbortSignal): Promise<Snapshot> {
     signal?.throwIfAborted();
     const previous=this.#head;
     if(this.#busy || (input.base!==undefined && input.base!==previous?.id))
@@ -73,6 +75,10 @@ export class Workspace {
     const source=input.source===undefined ? previous?.program.source : input.source;
     if(!source?.trim()) throw new WorkspaceError('missing','Передайте программу построения изделия.');
     const program={source,params:structuredClone(input.params===undefined ? previous?.program.params ?? {} : input.params)};
+    const copies=structuredClone(input.copies??previous?.copies);
+    if(copies?.length){
+      program.params.copies=copies.flatMap(c=>c.parts);
+    }else if(input.copies && previous?.copies?.length && input.params===undefined)delete program.params.copies;
     this.#busy=true;
     let exporting: Snapshot['result']['scene'] | undefined;
     try {
@@ -81,12 +87,20 @@ export class Workspace {
       exporting=result.scene;
       const artifact=await this.exporter(result.scene,this.exporterPath,signal);
       signal?.throwIfAborted();
-      const next={id:randomUUID(),parentId:previous?.id ?? null,program,result,artifact};
+      const next={id:randomUUID(),parentId:previous?.id ?? null,program,result,artifact,copies};
+      if(copies?.length){
+        try {artifact.issues.push(...checkCopies(copies,next));}
+        catch(error) {
+          throw new WorkspaceError('export',error instanceof Error?error.message:'Нарушена привязка узла.');
+        }
+        artifact.issues=[...new Set([...artifact.issues,...copies.flatMap(c=>c.issues)])];
+      }
       const snapshot=copy(next);
       this.#head=next;
       return snapshot;
     } catch(error) {
       signal?.throwIfAborted();
+      if(error instanceof WorkspaceError)throw error;
       if(exporting) throw new WorkspaceError('export', ImportPartError.diagnostic(error,exporting)
         ?? 'Не удалось записать и проверить B3D по заданной геометрии.');
       if(error instanceof KernelBuildError) throw new WorkspaceError(error.code,error.message,error.line);

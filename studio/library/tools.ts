@@ -1,6 +1,8 @@
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { ImageContent } from '@earendil-works/pi-ai';
-import { int, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { arr, bool, int, map, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { extract } from './extract.js';
+import { makeCopy, type Placement } from './transfer.js';
 import sharp from 'sharp';
 import { search, type Scores } from './search.js';
 import { browse } from './browse.js';
@@ -17,7 +19,35 @@ const pagination={
   offset:opt(int({minimum:0,description:'Для следующей страницы передай next.'})),
   limit:opt(int({minimum:1,description:'Число результатов на странице.'})),
 };
+export const placement=obj({
+  ref:str({description:'Узел N: из layout или read_library.'}),
+  prefix:str({description:'Уникальная основа ID деталей этой установки.'}),
+  origin:arr(num(),{description:'Новый нижний угол габаритов X,Y,Z в мм.',minItems:3,maxItems:3}),
+  changes:opt(arr(obj({axis:oneOf(['x','y','z']),at:num(),delta:num()}),
+    {description:'Изменения габаритов сечениями. Все at в локальных координатах исходника. delta в мм, отрицательное для уменьшения.'})),
+  material:str({description:'ID основного материала установки, объявленного в программе.'}),
+  finishes:opt(map(str(),{description:'Замены по коду материала источника D:… в ID материала новой программы.'})),
+});
+
+export function prepareCopy(library:Library|undefined,request:Placement){
+  if(!library)throw new Error('В текущем диалоге нет снимка базы.');
+  return makeCopy(extract(library.snapshot.data,request.ref),request);
+}
+
+export function previewTool(library:Library):AgentTool<typeof placement>{
+  return {
+    name:'preview_node',label:'Примерка узла',parameters:placement,replay:'safe',
+    description:'Рассчитать установку и проверить стыки панелей без изменения изделия. Сечение растягивает деталь вдоль плиты и переносит детали за ним. Проверь исходный размер через search_library с copyable. Фурнитура и обработки требуют отдельной работы.',
+    execute:async(_id,input)=>{
+      const copy=prepareCopy(library,input);
+      return result({size:copy.size,targets:copy.targets,contacts:copy.contacts,issues:copy.issues,
+        next:'Передай проверенные варианты в build_model.copies. Python получает общий список copies. Добавь панели в Scene циклом for p in copies: s.panel(**p).'});
+    },
+  };
+}
+
 const query=obj({
+  copyable:opt(bool({description:'true — предложить раскладки панелей для preview_node. Поле layout содержит ссылку, габариты XYZ и число стыков.'})),
   text:opt(str({description:'Описание предмета, механизма, конструкции или отделки для поиска.'})),
   article:opt(str({description:'Точное обозначение декора или код цвета.'})),
   imageIndex:opt(int({minimum:0,description:'Фотография из последнего сообщения с изображениями. Нумерация с нуля.'})),

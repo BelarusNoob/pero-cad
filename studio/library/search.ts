@@ -1,9 +1,11 @@
+import { copyCandidate } from './extract.js';
 import type { SnapshotData } from './snapshot.js';
 import type { MaterialCode } from './records.js';
 
 type Size = {width:number; height:number; depth:number};
 type Kind = 'model' | 'node' | 'material' | 'image';
 export type Query = {
+  copyable?:boolean;
   text?:string; article?:string; size?:Partial<Size>; kind?:Kind; limit?:number; offset?:number;
 };
 export type Scores = {semantic?:ReadonlyMap<string,number>; visual?:ReadonlyMap<string,number>};
@@ -11,6 +13,7 @@ type Description = {ref:string;text:string};
 type Entry = Description & {
   kind:Kind;
   owner?:string;
+  layout?:NonNullable<ReturnType<typeof copyCandidate>> & {ref:string};
   title:string;
   priority?:'production'|'engineering';
   evidence?:string;
@@ -54,7 +57,7 @@ const materialName=(m:MaterialCode)=>phrase([
   m.edge?'Кромка':undefined,m.brand,m.base,m.designation,m.decor,m.structure,m.paint,m.matching,m.sheet,...m.tags,
 ]);
 
-function entries(data:SnapshotData,kind?:Kind) {
+function entries(data:SnapshotData,kind?:Kind,copyable=false) {
   const sources=new Map(data.sources.map(s=>[s.key,s]));
   const labels=data.codebook.map(materialName);
   const defs:Entry[]=[];
@@ -94,6 +97,10 @@ function entries(data:SnapshotData,kind?:Kind) {
         ...stock(n.stock),...marks(n.materials),...materials.map(id=>labels[id])]);
       const item:Entry={ref:i===0?root:'N:'+key+':'+i,owner:key,title,priority,text,materials,
         evidence:dict.evidence[n.evidence],kind:i===0?'model':'node'};
+      if(copyable && (!kind || kind===item.kind)){
+        const candidate=copyCandidate(record,i);
+        if(candidate)item.layout={ref:'N:'+key+':'+i,...candidate};
+      }
       if(n.dims) {
         const [basis,width,height,depth]=n.dims;
         item.size={width,height,depth};
@@ -204,12 +211,13 @@ export function search(data:SnapshotData,query:Query,scores:Scores={}):{items:It
   const queryTerms=terms(query.text??'');
   const browse=!queryTerms.size && !axes.length && !scores.semantic && !scores.visual;
   const hits:Match[]=[];
-  for(const doc of entries(data,query.kind)){
-    if(query.kind && query.kind!==doc.kind)continue;
+  for(const doc of entries(data,query.kind,query.copyable)){
+    if((query.kind && query.kind!==doc.kind) || (query.copyable && !doc.layout))continue;
     const articles=code ? doc.materials?.filter(id=>matchedCodes.has(id)) : undefined;
     if(code && !articles?.length)continue;
     const hit=evaluate(doc,queryTerms,axes,scores);
     if(!code && !browse && !Object.values(hit.channels).some(Boolean))continue;
+    if(doc.layout)hit.item.layout=doc.layout;
     if(articles)hit.item.articleRefs=articles.map(id=>'D:'+id);
     hits.push(hit);
   }
