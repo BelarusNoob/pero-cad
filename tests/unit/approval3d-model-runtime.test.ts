@@ -39,18 +39,23 @@ it('закрепляет уровень за выбором DeepSeek, не ме�
   assert.equal(config.connection(binding.owner, deepSeek)?.profile.effort, 'low');
 });
 
-it('проверяет уровень до допуска и требует явный выбор DeepSeek, даже если его выбрали ранее', () => {
+it('проверяет уровень до допуска и требует явный выбор разрешённого профиля, даже если его выбрали ранее', () => {
   const models = createApprovalModels(pool, approvalProfileConfig(settings));
-  for (const selected of [go, ai, undefined] as const) {
-    for (const reasoningEffort of ['low', 'high', 'max'] as const) {
-      assert.throws(() => models.bind({ ...binding, previous: deepSeek, selected, reasoningEffort }), { statusCode: 400 });
+  for (const reasoningEffort of ['low', 'high', 'max'] as const) {
+    assert.throws(() => models.bind({ ...binding, previous: deepSeek, reasoningEffort }), { statusCode: 400 });
+    for (const selected of [go, ai] as const) {
+      const current = models.bind({ ...binding, previous: deepSeek, selected, reasoningEffort });
+      assert.equal(current.reasoningEffort(), reasoningEffort);
+      const local = models.bind({ ...binding, previous: selected, previousReasoningEffort: reasoningEffort });
+      assert.equal(local.reasoningEffort(), reasoningEffort);
     }
   }
   for (const value of ['medium', 'HIGH', 'max ', '', null, {}, ['high'], 1, true]) {
     assert.throws(() => models.bind({ ...binding, selected: deepSeek, reasoningEffort: value as 'high' }), { statusCode: 400 });
   }
   assert.throws(() => models.bind({ ...binding, selected: deepSeek, reasoningEffort: 'high' }), { statusCode: 403 });
-  assert.throws(() => models.bind({ ...binding, previous: go, previousReasoningEffort: 'high' }), { statusCode: 500 });
+  assert.throws(() => models.bind({ ...binding, previousReasoningEffort: 'high' }), { statusCode: 500 });
+  assert.throws(() => models.bind({ ...binding, previous: go, previousReasoningEffort: 'medium' as 'high' }), { statusCode: 500 });
 });
 
 it('открывает список только указанным сотрудникам и возвращает только публичные свойства', () => {

@@ -316,7 +316,7 @@ test('ответ с командами, неразбираемый текст и
   await expect(generateApproval({
     instruction: 'Построй комод', images: [photo], signal,
     invoke: async request => { calls.push(request); return invalid.shift()!; },
-  })).rejects.toMatchObject({ statusCode: 502, message: expect.stringMatching(/объ[её]м|слишком|лимит/iu) });
+  })).rejects.toMatchObject({ statusCode: 502, message: expect.stringMatching(/спецификац.*лимит 512 КиБ/iu) });
   expect(calls).toHaveLength(3);
   expect(JSON.stringify(calls[2].messages)).not.toContain('SECRET_TOKEN');
 });

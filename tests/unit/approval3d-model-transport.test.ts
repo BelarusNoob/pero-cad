@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, test } from 'vitest';
 import assert from 'node:assert/strict';
 import { callApprovalProfile } from '../../apps/api/src/web/approval3d-model-transport.js';
+import { approvalModelLimits } from '../../apps/api/src/web/approval3d-model-capabilities.js';
 import { goRequest } from '../../apps/api/src/web/approval3d-model-go.js';
 import type { ApprovalProfile, ReasoningEffort } from '../../apps/api/src/web/approval3d-model-runtime.js';
 import type { ModelCall, ProviderMessage } from '../../packages/web-model/src/go.js';
@@ -14,10 +15,11 @@ const quotaUrl = base + 'v1/usage', listUrl = base + 'v1/models', chatUrl = base
 const responsesUrl = 'https://api.openai.com/v1/responses';
 const period = { status: 'ok', percent: 1, resetsAt: new Date(Date.now() + 3600000).toISOString() };
 const quota = { usage: { rolling: { ...period, percent: 84 }, monthly: period, weekly: period } };
-const glm = { id: 'glm-5.3-flash', canonical_id: 'zhipuai/glm-5.3-flash', limit: { context: 64000, output: 8000 } };
+const levels = ['low', 'high', 'max'] as const;
+const glm = { id: 'glm-5.3-flash', canonical_id: 'zhipuai/glm-5.3-flash', limit: { context: 64000, output: 8000 },
+  capabilities: { reasoning: { supported: true, effort: levels } } };
 const deepseek = { ...glm, id: 'deepseek-v4.1-flash', canonical_id: 'deepseek/deepseek-v4.1-flash-1214' };
 const deepSeekProfile = { ...go, id: 'go:deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' } as const;
-const levels = ['low', 'high', 'max'] as const;
 const assistant = { role: 'assistant', content: '{"spec":{}}' };
 const output = { type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: assistant.content }] };
 const completed = {
@@ -77,7 +79,7 @@ test('Responses отправляет только текст задания и �
   assert.deepEqual(Object.fromEntries(new Headers(init.headers)), { authorization: 'Bearer synthetic', 'content-type': 'application/json' });
   assert.deepEqual(JSON.parse(String(init.body)), {
     model: completed.model, store: false, text: { format: { type: 'json_object' } }, reasoning: { effort: 'high' },
-    max_output_tokens: 16000, service_tier: 'default', input: [
+    max_output_tokens: 128000, service_tier: 'default', input: [
       { role: 'system', content: [{ type: 'input_text', text: (withEngineeringInstructions(input)[0] as typeof system).content }] },
       { role: 'user', content: [{ type: 'input_text', text: user.content }, { type: 'input_image', image_url: url },
         { type: 'input_text', text: 'Высота 800' }] }, previous,
@@ -86,12 +88,17 @@ test('Responses отправляет только текст задания и �
   });
 });
 for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'] as const) {
-  test('Отдельный маршрут Responses для ' + model, async () => {
-    replies.push(json({ ...completed, model }));
-    const result = await invoke({ ...openai, id: 'openai:' + model as ApprovalProfile['id'] });
+  for (const effort of levels) test('Ответ Responses на границе возможностей ' + model + ' с уровнем ' + effort, async () => {
+    replies.push(json({ ...completed, model, reasoning: { effort },
+      usage: { input_tokens: 40, output_tokens: 128000, total_tokens: 128040 } }));
+    const result = await invokeWithEffort(effort, call(), { ...openai, id: 'openai:' + model as ApprovalProfile['id'] });
     assert.equal(result.actual, 'openai:' + model);
+    assert.equal(result.outputTokens, 128000);
     assert.deepEqual(events, ['reserve', responsesUrl]);
-    assert.equal(JSON.parse(String(sent[0].init.body)).model, model);
+    const body = JSON.parse(String(sent[0].init.body));
+    assert.equal(body.model, model);
+    assert.equal(body.max_output_tokens, 128000);
+    assert.deepEqual(body.reasoning, { effort });
   });
 }
 test('Профиль, путь и схема запроса проверяются ещё до бронирования попытки', async () => {
@@ -103,20 +110,21 @@ test('Профиль, путь и схема запроса проверяютс
     }))]) await assert.rejects(invoke(go, input), providerFailure);
   assert.deepEqual(events, []);
 });
-test('Для GLM и OpenAI явный уровень запрещён, для DeepSeek допускаются только три значения', async () => {
-  for (const profile of [go, openai]) {
-    for (const level of levels) await assert.rejects(invokeWithEffort(level, call(), profile), providerFailure);
-  }
-  for (const level of ['medium', null, [], {}, 1, 'high ']) {
-    await assert.rejects(invokeWithEffort(level as ReasoningEffort), providerFailure);
+test('Для всех профилей допускаются только три значения уровня', async () => {
+  for (const profile of [go, openai, deepSeekProfile]) {
+    for (const level of ['medium', null, [], {}, 1, 'high '])
+      await assert.rejects(invokeWithEffort(level as ReasoningEffort, call(), profile), providerFailure);
   }
   assert.deepEqual(events, []);
 });
-test('Подготовка запроса Go также не разрешает GLM с уровнем DeepSeek', async () => {
+test('Запрос GLM разрешает только указанные в актуальном каталоге уровни', async () => {
   for (const level of levels) {
-    await assert.rejects(goRequest('glm-5.3-flash', call(), 'synthetic', new AbortController().signal, level));
+    const reasoning = { effort: levels.filter(value => value !== level) };
+    replies.push(json(quota), json({ data: [{ ...glm, capabilities: { reasoning } }] }));
+    await assert.rejects(goRequest('glm-5.3-flash', call(), 'synthetic', new AbortController().signal, level),
+      { code: 'PROVIDER_UNAVAILABLE' });
   }
-  assert.deepEqual(events, []);
+  assert.deepEqual(events, levels.flatMap(() => [quotaUrl, listUrl]));
 });
 test('Отказ в допуске остаётся исходной ошибкой. POST отсутствует', async () => {
   const error = new Error('Доступ отозван');
@@ -140,8 +148,9 @@ test('Непроверенный ответ Responses до CAD не доходи
   let n = 0;
   for (const invalid of [
     { model: undefined }, { model: 'other' }, { service_tier: 'auto' }, { status: 'incomplete' }, { error: {} },
+    { max_output_tokens: 64000 }, { reasoning_effort: 'low' },
     { usage: undefined }, ...[{ input_tokens: -1 }, { output_tokens: 0 }, { total_tokens: 50 }, { input_tokens: '40' },
-      { output_tokens: 16001, total_tokens: 16041 }].map(patch => ({ usage: { ...completed.usage, ...patch } })),
+      { output_tokens: 128001, total_tokens: 128041 }].map(patch => ({ usage: { ...completed.usage, ...patch } })),
     ...[[], [output, output], [output, { type: 'function_call' }], [{ ...output, status: 'incomplete' }],
       [{ ...output, role: 'user' }], [{ ...output, content: [{ type: 'refusal' }] }],
       [{ ...output, content: [...output.content, ...output.content] }]].map(output => ({ output })),
@@ -164,16 +173,30 @@ for (const model of [glm, deepseek]) {
       assert.equal(new Headers(init.headers).get('authorization'), url === listUrl ? null : 'Bearer synthetic');
     }
     assert.deepEqual(JSON.parse(String(sent[3].init.body)), {
-      model: model.id, reasoning_effort: 'low', max_tokens: model.limit.output, messages: withEngineeringInstructions(input),
+      model: model.id, reasoning_effort: model === deepseek ? 'high' : 'low',
+      max_tokens: model.limit.output, messages: withEngineeringInstructions(input),
       tools: [], tool_choice: 'auto', stream: true, stream_options: { include_usage: true }, response_format: { type: 'json_object' },
     });
   });
 }
-test('Для выбранной модели Go остаётся верхний предел в 16000 выходных токенов', async () => {
-  prepareGo(json(goResult), { data: [{ ...glm, limit: { context: 128000, output: 64000 } }] });
-  await invoke(go);
-  assert.equal(JSON.parse(String(sent[3].init.body)).max_tokens, 16000);
-});
+for (const [model, profile] of [[deepseek, deepSeekProfile], [glm, go]] as const) {
+  test('Каждый запрос использует текущий предел каталога ' + model.id, async () => {
+    for (const [index, effort] of levels.entries()) {
+      const output = 320123 + index;
+      const data = [{ ...model, limit: { context: 880000, output } }];
+      for (const completion_tokens of [output, output + 1]) {
+        prepareGo(json({ ...goResult, model: model.id, reasoning_effort: effort,
+          usage: { ...usage, completion_tokens, total_tokens: completion_tokens + 40 } }), { data });
+        const reply = invokeWithEffort(effort, call(), profile);
+        if (completion_tokens === output) assert.equal((await reply).outputTokens, output);
+        else await assert.rejects(reply, providerFailure);
+        const body = JSON.parse(String(sent.at(-1)!.init.body));
+        assert.equal(body.max_tokens, output);
+        assert.equal(body.reasoning_effort, effort);
+      }
+    }
+  });
+}
 test('Старое, неполное или сменившееся окно и недостоверный каталог не дают права на POST', async () => {
   for (const data of [[], [glm, glm], [{ ...glm, canonical_id: deepseek.canonical_id }], [{ ...glm, limit: null }]]) {
     replies = [];
@@ -190,6 +213,38 @@ test('Старое, неполное или сменившееся окно и �
   }
   assert.equal(events.includes('reserve'), false);
   assert.equal(events.includes(chatUrl), false);
+});
+test('Для неподтверждённого максимума DeepSeek нет отправки', async () => {
+  for (const limit of [{ output: '25000', context: 30000 }, { output: 25000.5, context: 30000 },
+    { output: 0, context: 30000 }, { output: 30001, context: 30000 },
+    { output: 25000, context: Number.MAX_SAFE_INTEGER + 1 },
+    { output: Number.MAX_SAFE_INTEGER, context: Number.MAX_SAFE_INTEGER }]) {
+    const catalogue = { data: [{ ...deepseek, limit }] };
+    replies.push(json(quota), json(catalogue));
+    await assert.rejects(invokeWithEffort('high'), { code: 'PROVIDER_UNAVAILABLE' });
+  }
+  assert.equal(events.includes('reserve'), false);
+  assert.equal(events.includes(chatUrl), false);
+});
+test('Этапы определения, черновика, полной модели и правки получают один и тот же выбранный уровень', async () => {
+  for (const operation of [undefined, 'approval3d_perceive', 'approval3d_design', 'approval3d_finish']) {
+    const input = call();
+    if (operation === undefined) {
+      input.stage = 'reference';
+      input.outputValidator = undefined;
+    } else {
+      input.outputValidator = { operation, validate: () => true };
+      input.messages.push(assistant, user);
+    }
+    prepareGo(json({ ...goResult, model: deepseek.id }), { data: [
+      { ...deepseek, limit: { output: 100001, context: 140000 } },
+    ] });
+    await invokeWithEffort('max', input);
+    const body = JSON.parse(String(sent.at(-1)!.init.body));
+    assert.equal(body.model, deepseek.id);
+    assert.equal(body.max_tokens, 100001);
+    assert.equal(body.reasoning_effort, 'max');
+  }
 });
 const part = { id: 'one', choices: [{ index: 0, delta: { content: assistant.content } }] };
 const stop = { id: 'one', choices: [{ delta: {}, finish_reason: 'stop' }] };
@@ -227,7 +282,7 @@ for (const level of levels) {
   test('DeepSeek не заменяет уровень ' + level + ' при изменении каталога', async () => {
     for (const reasoning of [
       { supported: false, effort: levels }, { supported: true, effort: levels.filter(item => item !== level) },
-      { effort: [] }, { effort: level }, { supported: 'true' }, false,
+      { effort: [] }, { effort: level }, { supported: 'true' }, false, undefined, true, { supported: true },
     ]) {
       events = [];
       replies = [];
@@ -418,6 +473,82 @@ test('Responses принимает только итоговое сообщен�
 const rawReply = (body: string, type = 'application/json') => () => new Response(body, { headers: { 'content-type': type } });
 const event = (value: unknown) => 'data: ' + JSON.stringify(value) + '\n\n';
 const validGoStream = event(part) + event(stop) + event(last);
+test('Остановка вывода по длине отличается от превышения местного размера спецификации', async () => {
+  const text = 'я'.repeat(262145);
+  replies.push(json({ ...completed, status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }),
+    json({ ...completed, output: [{ ...output, content: [{ type: 'output_text', text }] }] }));
+  await assert.rejects(invoke(), { code: 'PROVIDER_OUTPUT_LIMIT' });
+  await assert.rejects(invoke(), { code: 'PROVIDER_SPEC_LIMIT' });
+  prepareGo(stream(part, { choices: [{ finish_reason: 'length' }] }));
+  await assert.rejects(invoke(go), { code: 'PROVIDER_OUTPUT_LIMIT' });
+  prepareGo(stream({ choices: [{ delta: { content: text } }] }, stop, last, '[DONE]'));
+  await assert.rejects(invoke(go), { code: 'PROVIDER_SPEC_LIMIT' });
+  assert.equal(events.filter(item => item === 'reserve').length, 4);
+});
+test('Go читает больше 16 МиБ служебных событий SSE, оставляет только итоговую спецификацию', async () => {
+  const reasoning = Buffer.from(event({ choices: [{ delta: { reasoning_content: 'x'.repeat(2048) } }] }).repeat(32));
+  const end = Buffer.from(event(part) + event(stop) + event({ ...last, model: deepseek.id,
+    usage: { ...usage, completion_tokens: 120000, total_tokens: 120040 } }) + 'data: [DONE]\n\n');
+  let remaining = 256;
+  prepareGo(() => new Response(new ReadableStream({
+    pull(controller) {
+      if (remaining-- > 0) controller.enqueue(reasoning);
+      else { controller.enqueue(end); controller.close(); }
+    },
+  }), { headers: { 'content-type': 'text/event-stream' } }),
+  { data: [{ ...deepseek, limit: { output: 256000, context: 512000 } }] });
+  const result = await invokeWithEffort('max');
+  assert.equal(result.outputTokens, 120000);
+  assert.deepEqual(result.message, assistant);
+});
+test('Go прекращает чтение при накоплении слишком большой спецификации до завершения потока', async () => {
+  const fragment = Buffer.from(event({ choices: [{ delta: { content: 'x'.repeat(65536) } }] }));
+  let cancelled = false, chunks = 0;
+  prepareGo(() => new Response(new ReadableStream({
+    pull(controller) {
+      if (++chunks <= 20) controller.enqueue(fragment);
+      else controller.close();
+    },
+    cancel() { cancelled = true; },
+  }), { headers: { 'content-type': 'text/event-stream' } }));
+  await assert.rejects(invoke(go), { code: 'PROVIDER_SPEC_LIMIT' });
+  assert.ok(chunks < 20);
+  assert.ok(cancelled);
+});
+test('Слишком большой поток отклоняется до чтения тела даже при большом лимите модели', async () => {
+  prepareGo(() => new Response(validGoStream + 'data: [DONE]\n\n', {
+    headers: { 'content-type': 'text/event-stream', 'content-length': String(1024 ** 3) },
+  }), { data: [{ ...glm, limit: { output: 1500000, context: 2500000 } }] });
+  await assert.rejects(invoke(go), providerFailure);
+});
+test('Сведения для интерфейса читаются без ключа и повторно проверяются при вызове', async () => {
+  const ai = { id: openai.id, maxOutputTokens: 128000, efforts: levels };
+  assert.deepEqual(await approvalModelLimits([openai.id]), [ai]);
+  assert.deepEqual(events, []);
+  replies.push(() => new Response(null, { status: 503 }), json({ data: [deepseek, deepseek] }));
+  assert.deepEqual(await approvalModelLimits([deepSeekProfile.id, openai.id]), [ai]);
+  assert.deepEqual(await approvalModelLimits([deepSeekProfile.id, openai.id]), [ai]);
+  replies.push(json({ data: [{ ...deepseek, capabilities: { reasoning: { effort: ['high', 'extra'] } } }, glm] }));
+  const ids = [deepSeekProfile.id, go.id] as const;
+  const expected = [{ id: ids[0], maxOutputTokens: deepseek.limit.output, efforts: ['high'] },
+    { id: ids[1], maxOutputTokens: glm.limit.output, efforts: levels }];
+  const [both, one] = await Promise.all([approvalModelLimits(ids), approvalModelLimits([go.id])]);
+  assert.deepEqual(both, expected);
+  assert.deepEqual(one, expected.slice(1));
+  assert.deepEqual(await approvalModelLimits(ids), expected);
+  assert.deepEqual(events, [listUrl, listUrl, listUrl]);
+  for (const { init } of sent) {
+    assert.equal(init.method, 'GET');
+    assert.equal(init.redirect, 'error');
+    assert.deepEqual(Object.fromEntries(new Headers(init.headers)), { accept: 'application/json' });
+  }
+  prepareGo(json({ ...goResult, model: deepseek.id }), { data: [
+    { ...deepseek, limit: { context: 240000, output: 120000 } },
+  ] });
+  await invokeWithEffort('max');
+  assert.deepEqual(events.slice(3), [quotaUrl, listUrl, quotaUrl, 'reserve', chatUrl]);
+  assert.equal(JSON.parse(String(sent.at(-1)!.init.body)).max_tokens, 120000);
+});
 const replaceCost = (body: string) => body.replace('"cost":0', '"cost":1,"co\\u0073t":0');
 test('Повторяющиеся имена JSON в ответе и событиях SSE не затирают ошибку', async () => {
   let n = 0;

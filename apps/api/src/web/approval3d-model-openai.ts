@@ -1,3 +1,5 @@
+import { responsesLimit } from './approval3d-model-capabilities.js';
+import type { ApprovalProfileId, ReasoningEffort } from './approval3d-model-profiles.js';
 import { check, record, tokens, type ApprovalRequest } from './approval3d-model-transport-http.js';
 
 function convert(message: unknown) {
@@ -11,10 +13,13 @@ function convert(message: unknown) {
   };
 }
 
-export function responsesRequest(model: string, messages: unknown[]): ApprovalRequest {
+export function responsesRequest(profileId: ApprovalProfileId, messages: unknown[], effort: ReasoningEffort): ApprovalRequest {
+  const { maxOutputTokens, efforts } = responsesLimit(profileId);
+  check(efforts.includes(effort), 'PROVIDER_UNAVAILABLE');
+  const model = profileId.split(':')[1];
   const body = JSON.stringify({
-    model, store: false, text: { format: { type: 'json_object' } }, reasoning: { effort: 'high' },
-    max_output_tokens: 16000, service_tier: 'default', input: messages.map(convert),
+    model, store: false, text: { format: { type: 'json_object' } }, reasoning: { effort },
+    max_output_tokens: maxOutputTokens, service_tier: 'default', input: messages.map(convert),
   });
   return {
     body,
@@ -27,10 +32,14 @@ export function responsesRequest(model: string, messages: unknown[]): ApprovalRe
       const data = reply.data;
       check(data.model === model, 'PROVIDER_MODEL_MISMATCH');
       check(data.store === undefined || data.store === false);
-      if (data.reasoning != null) check(record(data.reasoning).effort === 'high');
+      check(data.max_output_tokens === undefined || data.max_output_tokens === maxOutputTokens);
+      check(data.reasoning_effort === undefined || data.reasoning_effort === effort);
+      if (data.reasoning != null) check(record(data.reasoning).effort === effort);
+      if (data.status === 'incomplete' && data.incomplete_details != null)
+        check(record(data.incomplete_details).reason !== 'max_output_tokens', 'PROVIDER_OUTPUT_LIMIT');
       check(data.status === 'completed' && data.service_tier === 'default' && data.error == null && data.incomplete_details == null);
       const usage = record(data.usage);
-      const counts = tokens(usage.input_tokens, usage.output_tokens, usage.total_tokens, 16000);
+      const counts = tokens(usage.input_tokens, usage.output_tokens, usage.total_tokens, maxOutputTokens);
       check(Array.isArray(data.output));
       const messages = data.output.map(record).filter(item => {
         if (item.type !== 'reasoning') return true;

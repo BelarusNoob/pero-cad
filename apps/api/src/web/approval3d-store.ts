@@ -11,7 +11,7 @@ import { checkApproval } from './approval3d-ai.js';
 import { photoDeskOrigin, type DeskRevision } from './approval3d-desk-origin.js';
 import { canEditDrawerBox, checkDrawerBoxes } from './approval3d-drawer-box.js';
 import {
-  deepSeekId, isReasoningEffort, parseApprovalInference, type ApprovalInference, type ReasoningEffort,
+  checkSavedReasoningEffort, parseApprovalInference, type ApprovalInference, type ReasoningEffort,
 } from './approval3d-model-profiles.js';
 import { approvalTurnHash, repeatedCall } from './approval3d-model-budget.js';
 import { assertLegCount, deskSupportField, type DeskSupport, type DeskSupportReport } from './approval3d-support-input.js';
@@ -42,8 +42,7 @@ type InferenceDetails = { inference?: ApprovalInference; reasoningEffort?: Reaso
 function checkedInference(value: unknown, reasoningEffort: unknown): InferenceDetails {
   const inference = parseApprovalInference(value);
   if (reasoningEffort === undefined) return inference ? { inference } : {};
-  if (inference?.profileId !== deepSeekId || !isReasoningEffort(reasoningEffort))
-    throw new WebError(500, 'Не удалось проверить сохранённый уровень рассуждения модели ИИ.');
+  checkSavedReasoningEffort(reasoningEffort, inference?.profileId);
   return { inference, reasoningEffort };
 }
 

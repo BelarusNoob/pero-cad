@@ -7,6 +7,7 @@ import { dimensionCommand } from './approval3d-ai-revision.js';
 import { drawerProfiles, type Recipe } from './approval3d-ai-recipe.js';
 import { changeDrawerBoxes, drawerBoxNote, parseDrawerBoxCommand } from './approval3d-drawer-box.js';
 import { checkImportLimits } from './approval3d-ai-limits.js';
+import { approvalModelLimits } from './approval3d-model-capabilities.js';
 import { parseApprovalProfileId, parseApprovalReasoningEffort } from './approval3d-model-profiles.js';
 import type { ApprovalModels } from './approval3d-model-runtime.js';
 import { deskSupportInstruction, supportDescription } from './approval3d-support-input.js';
@@ -102,6 +103,14 @@ export function registerApproval3dRoutes(
   app.get('/approval3d/models', async request => {
     const owner = await requireOwner(request);
     return { profiles: models?.list(owner) ?? [] };
+  });
+
+  app.get('/approval3d/model-limits', async request => {
+    const owner = await requireOwner(request);
+    const ids = models?.list(owner).map(profile => profile.id) ?? [];
+    const items = await approvalModelLimits(ids);
+    if (ids.length && await requireOwner(request) !== owner) throw new WebError(403, 'Доступ к моделям изменился.');
+    return { version: 1, items };
   });
 
   app.get('/approval3d/projects', async request => ({ projects: await store.list(await requireOwner(request)) }));

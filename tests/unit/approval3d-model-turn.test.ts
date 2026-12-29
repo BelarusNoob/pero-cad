@@ -29,6 +29,32 @@ test('при явном выборе не назначает прежнюю мо
   }
 });
 
+test('различает предел токенов и размер спецификации без второй отправки', async () => {
+  for (const [code, message] of [
+    ['PROVIDER_OUTPUT_LIMIT', /токен/iu], ['PROVIDER_SPEC_LIMIT', /спецификац/iu],
+  ] as const) {
+    let calls = 0;
+    await assert.rejects(generateApproval({
+      ...settings, compact: false, invoke: async () => {
+        calls++;
+        throw Object.assign(new Error('mock'), { code });
+      },
+    }), { statusCode: 503, message });
+    assert.equal(calls, 1);
+  }
+});
+
+test('слишком большая спецификация старого клиента не запускает корректирующие отправки', async () => {
+  let calls = 0;
+  await assert.rejects(generateApproval({
+    ...settings, compact: false, explicitProfile: false, invoke: async () => {
+      calls++;
+      return { role: 'assistant', content: 'я'.repeat(256 * 1024 + 1) };
+    },
+  }), { statusCode: 502, message: /спецификац.*512 КиБ/iu });
+  assert.equal(calls, 1);
+});
+
 test('прекращает задание при отзыве прав на отправку без повторов и смены поставщика', async () => {
   let calls = 0;
   const revoked = new WebError(403, 'Доступ к проекту изменился.');

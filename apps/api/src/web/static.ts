@@ -52,12 +52,15 @@ export function registerWebStatic(app: FastifyInstance, staticRoot: string, bran
   }
 
   const config = { webEndpoint: true };
-  app.get('/', { config }, async (_request, reply) => {
-    reply.header('Referrer-Policy', 'no-referrer');
-    reply.header('Content-Security-Policy', "frame-ancestors 'none'");
-    reply.header('X-Frame-Options', 'DENY');
-    return sendFile(reply, join(staticRoot, 'index.html'), 'no-cache');
-  });
+  // Старый service worker берёт главную страницу из кэша. Второй адрес открывает сайт из сети.
+  for (const url of ['/', '/api/web/furniture']) {
+    app.get(url, { config }, async (_request, reply) => {
+      reply.header('Referrer-Policy', 'no-referrer');
+      reply.header('Content-Security-Policy', "frame-ancestors 'none'");
+      reply.header('X-Frame-Options', 'DENY');
+      return sendFile(reply, join(staticRoot, 'index.html'), 'no-cache');
+    });
+  }
   app.get('/api/web/embed', { config }, async (_request, reply) => {
     reply.header('Referrer-Policy', 'no-referrer');
     reply.header('X-Robots-Tag', 'noindex, nofollow');

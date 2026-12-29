@@ -1,18 +1,14 @@
 import { prepareGoRequest, type ModelCall } from '../../../../packages/web-model/src/go.js';
-import { advertisedGoLimits } from '../../../../packages/web-model/src/model-catalog.js';
+import { maxSpecBytes } from './approval3d-ai-limits.js';
+import { goCapabilities, goCatalogue, type GoModel } from './approval3d-model-capabilities.js';
 import { parseApprovalReasoningEffort, type ReasoningEffort } from './approval3d-model-profiles.js';
 import { check, parseReplyObject, readReply, record, tokens, type ApprovalRequest } from './approval3d-model-transport-http.js';
 
-const canonical = {
-  'glm-5.3-flash': 'zhipuai/glm-5.3-flash',
-  'deepseek-v4.1-flash': 'deepseek/deepseek-v4.1-flash-1214',
-};
 const validityMs = 15_000;
 
-async function get(path: 'usage' | 'models', key: string, signal: AbortSignal) {
-  const headers: Record<string, string> = { accept: 'application/json' };
-  if (path === 'usage') headers.authorization = 'Bearer ' + key;
-  const response = await fetch('https://opencode.ai/inference/go/v1/' + path, {
+async function usage(key: string, signal: AbortSignal) {
+  const headers = { accept: 'application/json', authorization: 'Bearer ' + key };
+  const response = await fetch('https://opencode.ai/inference/go/v1/usage', {
     method: 'GET', headers, redirect: 'error', signal, cache: 'no-store',
   });
   const reply = await readReply(response, signal);
@@ -32,31 +28,17 @@ function quota(payload: Record<string, unknown>) {
   });
 }
 
-function checkReasoning(capabilities: unknown, requested: ReasoningEffort) {
-  // В старом каталоге Go список уровней не публиковался.
-  if (capabilities === undefined) return;
-  const { reasoning } = record(capabilities);
-  if (reasoning === undefined || reasoning === true) return;
-  const { supported, effort } = record(reasoning);
-  check(supported === undefined || supported === true, 'PROVIDER_UNAVAILABLE');
-  check(effort === undefined || (Array.isArray(effort) && effort.includes(requested)), 'PROVIDER_UNAVAILABLE');
-}
-
 export async function goRequest(
-  model: keyof typeof canonical, input: ModelCall, key: string, signal: AbortSignal, reasoningEffort?: ReasoningEffort,
+  model: GoModel, input: ModelCall, key: string, signal: AbortSignal, reasoningEffort?: ReasoningEffort,
 ): Promise<ApprovalRequest> {
-  const effort = parseApprovalReasoningEffort(reasoningEffort, `go:${model}`) ?? 'low';
-  const first = quota(await get('usage', key, signal));
-  const catalogue = await get('models', key, signal);
-  const limits = advertisedGoLimits(catalogue, model);
-  check(limits && Array.isArray(catalogue.data), 'PROVIDER_UNAVAILABLE');
-  const entry = catalogue.data.find(item => item?.id === model);
-  check(entry.canonical_id === canonical[model], 'PROVIDER_MODEL_MISMATCH');
-  if (model === 'deepseek-v4.1-flash') checkReasoning(entry.capabilities, effort);
-  const output = Math.min(limits.output, 16000);
-  const prepared = prepareGoRequest(input, { model, effort }, output, { type: 'json_object' });
+  const effort = parseApprovalReasoningEffort(reasoningEffort, `go:${model}`)
+    ?? (model === 'deepseek-v4.1-flash' ? 'high' : 'low');
+  const first = quota(await usage(key, signal));
+  const limits = goCapabilities(await goCatalogue(signal), model);
+  check(limits.efforts.includes(effort), 'PROVIDER_UNAVAILABLE');
+  const prepared = prepareGoRequest(input, { model, effort }, limits.output, { type: 'json_object' });
   const started = Date.now();
-  const last = quota(await get('usage', key, signal));
+  const last = quota(await usage(key, signal));
   const checkQuota = () => {
     const now = Date.now();
     check(now >= started && now - started < validityMs, 'PROVIDER_RATE_LIMIT');
@@ -68,7 +50,7 @@ export async function goRequest(
         && Math.abs(window.end - previous.end) <= (floating ? validityMs : 0), 'PROVIDER_RATE_LIMIT');
     }
   };
-  return { ...prepared, checkQuota, parse: reply => parseGo(reply, model, effort, { ...limits, output }) };
+  return { ...prepared, checkQuota, streamOutputTokens: limits.output, parse: reply => parseGo(reply, model, effort, limits) };
 }
 
 async function parseGo(
@@ -78,6 +60,7 @@ async function parseGo(
   let id: string | undefined;
   let counts: ReturnType<typeof tokens> | undefined;
   const text: string[] = [];
+  let chars = 0;
   function checkEffort(data: Record<string, unknown>) {
     check(data.reasoning_effort === undefined || data.reasoning_effort === effort);
     const { reasoning } = data;
@@ -112,8 +95,11 @@ async function parseGo(
       check(message.role === 'assistant' || (reply.stream && message.role === undefined));
       check(message.refusal == null && message.function_call == null
         && (message.tool_calls == null || (Array.isArray(message.tool_calls) && !message.tool_calls.length)));
-      if (message.content != null) {
+      if (message.content != null && message.content !== '') {
         check(typeof message.content === 'string');
+        // Ограничиваем накопление до сборки строки. Точный размер UTF-8 проверяется после join.
+        chars += message.content.length;
+        check(chars <= maxSpecBytes, 'PROVIDER_SPEC_LIMIT');
         text.push(message.content);
       }
     } else check(stopped && data.usage != null);

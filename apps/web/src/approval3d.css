@@ -35,6 +35,8 @@
 .photo-bar .photo-switch { display: none; }
 .photo-project { width: 100%; text-align: left; justify-content: start; padding: 14px; gap: 14px; overflow-wrap: anywhere; }
 .photo-project small { display: block; color: var(--muted); font-weight: 400; margin-top: 3px; }
+.photo-update { padding: 6px var(--gutter); background: var(--accent-surface); font-size: 14px; }
+.photo-update a { color: inherit; text-decoration: underline; }
 .photo-error { padding: 8px var(--gutter); color: var(--error); max-height: 25vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-line; align-items: flex-start; }
 .photo-error button { margin-left: auto; position: sticky; top: 0; }
 .photo-body {
@@ -154,7 +156,10 @@
   font-size: 14px;
 }
 .photo-ai small { text-align: right; }
+.photo-ai .photo-model-limit { color: var(--text); font-variant-numeric: tabular-nums; }
 .photo-ai button { color: inherit; background: none; text-decoration: underline; }
+.photo-ai .photo-model-refresh { display: inline-grid; place-items: center; vertical-align: middle; width: 28px; height: 28px; border-radius: 6px; }
+.photo-ai .photo-model-refresh:hover { background: var(--hover); }
 .photo-quick .mantine-Switch-body { min-height: 44px; align-items: center; justify-content: space-between; cursor: pointer; }
 .photo-quick .mantine-Switch-description { color: var(--muted); font-size: 13px; line-height: 1.4; }
 .photo-form {

@@ -3,7 +3,7 @@ import { callModel } from '../../../../packages/web-model/src/go.js';
 import { isProviderError, tokenCount } from '../../../../packages/web-model/src/model-limit.js';
 import { approvalBudget, repeatedCall, type Receipt } from './approval3d-model-budget.js';
 import {
-  deepSeekId, isReasoningEffort, parseApprovalReasoningEffort,
+  checkSavedReasoningEffort, parseApprovalReasoningEffort,
   type ApprovalInference, type ApprovalProfileConfig, type ApprovalProfileId, type ReasoningEffort,
 } from './approval3d-model-profiles.js';
 import { callApprovalProfile, type ApprovalTransportResult } from './approval3d-model-transport.js';
@@ -35,9 +35,7 @@ export function createApprovalModels(pool: Pool, config?: ApprovalProfileConfig)
   }: Binding): ApprovalTurnModel {
     const profileId = selected ?? previous;
     parseApprovalReasoningEffort(reasoningEffort, selected);
-    if (previousReasoningEffort !== undefined && (previous !== deepSeekId || !isReasoningEffort(previousReasoningEffort))) {
-      throw new WebError(500, 'Не удалось проверить сохранённый уровень рассуждения.');
-    }
+    checkSavedReasoningEffort(previousReasoningEffort, previous);
     const effort = selected ? reasoningEffort : previousReasoningEffort;
     if (selected && selected !== previous && !config?.connection(owner, selected)) {
       throw new WebError(403, 'Эта модель ИИ недоступна. Выберите другую модель из списка.');
