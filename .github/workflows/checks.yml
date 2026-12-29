@@ -29,6 +29,7 @@ jobs:
           npm run typecheck --workspace @bazis/web
           npm run studio:build
           npm exec -- tsc --project studio/kernel/tsconfig.json
+          npm exec -- tsc --project studio/usage/tsconfig.json
       - name: Verify release and deployment scripts
         run: |
           node --test --test-concurrency=1 scripts/ci/test_registry.mjs scripts/ci/test_registry_workflows.mjs scripts/ci/test_staging_registry.mjs scripts/ci/test_legacy_artifacts.mjs scripts/ci/test_checks_workflow.mjs scripts/ci/test_web_build_typecheck.mjs
