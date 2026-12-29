@@ -1,0 +1,330 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, Clock3, Eye, Layers,
+  LoaderCircle, Paperclip, PenLine, Square, TriangleAlert, X } from 'lucide-react';
+import type { ChatProps, EventRow, ImageData, Input, Pin, Question } from './types';
+import { conversation, type Reply } from './ChatThread';
+import { ChatText, displayText } from './ChatText';
+import './chat.css';
+
+const views = { front:'Фасад', top:'Вид сверху', corner:'Общий вид', side:'Вид сбоку' };
+const levels:Record<string,string> = {
+  minimal:'Минимальный', low:'Низкий', medium:'Средний', high:'Высокий', xhigh:'Очень высокий', max:'Максимальный',
+};
+const states = {
+  unknown:'Связь прервалась. Исход запроса неизвестен, повторно он не отправлялся.',
+  cancelled:'Работа остановлена. Последняя сохранённая редакция доступна.',
+  failed:'Не удалось завершить задание. Вы можете продолжить с последней сохранённой редакции.',
+  questions:'', completed:'',
+};
+const pinKey = (pin: Pin) => JSON.stringify([pin.revisionId,pin.partId]);
+const formats = ['image/jpeg','image/png','image/webp'];
+const source = (image:ImageData) => 'data:'+image.mimeType+';base64,'+image.data;
+
+async function photo(file:File):Promise<ImageData> {
+  const data = await new Promise<string>((resolve,reject)=>{
+    const reader = new FileReader();
+    reader.addEventListener('load',()=>resolve(String(reader.result).split(',')[1]));
+    reader.addEventListener('error',()=>reject(reader.error));
+    reader.readAsDataURL(file);
+  });
+  const image = {type:'image',mimeType:file.type,data} as const;
+  const preview = new Image();
+  preview.src = source(image);
+  await preview.decode();
+  return image;
+}
+
+function Signature() {
+  return (
+    <svg viewBox="0 0 32 32" width={23} height={23} className="lc-signature" fill="none" aria-hidden="true">
+      {Array.from({ length: 8 }, (_, i) => (
+        <path key={i} d="M16 16 Q10 11 16 2 Q22 11 16 16" transform={'rotate(' + i * 45 + ' 16 16)'} />
+      ))}
+    </svg>
+  );
+}
+
+function Actions({reply}:{reply:Reply}) {
+  const count=reply.steps.length;
+  const current=reply.steps.at(-1);
+  const title=reply.stopping?'Останавливаю работу':current?.ok===undefined && current?
+    current.label:current?'Проверяю результат':'Изучаю задание';
+  return (
+    <>
+      {count>0 && <details className="lc-actions">
+        <summary><ChevronRight size={14} />Действия агента <span>{count}</span></summary>
+        {reply.steps.map(({label,ok,durationMs},i)=><div key={i}>
+          {ok ? <Check size={14} /> : ok===false || reply.end ? <TriangleAlert size={14} /> : <Clock3 size={14} />}
+          <span>{displayText(label)}{ok===false?' (не выполнено)':''}</span>
+          {durationMs!==undefined && durationMs>=1000 && <time>{Math.round(durationMs/1000)} с</time>}
+        </div>)}
+      </details>}
+      {!reply.end && <div role="status" className="lc-working"><LoaderCircle size={15}/>{displayText(title)}</div>}
+    </>
+  );
+}
+
+type PhotoView = (source:string)=>void;
+
+function UserMessage({event,queued,view,chat,versions}:{
+  event:EventRow;queued:boolean;view:PhotoView;chat:ChatProps;versions:Map<string,number>;
+}) {
+  const {input,id,baseRevisionId}=event;
+  const base=baseRevisionId && versions.get(baseRevisionId);
+  return (
+    <article className="lc-user" aria-label="Ваше сообщение">
+      {queued && <div className="lc-caption"><Clock3 size={14}/>В очереди</div>}
+      {base && <button className="lc-base" onClick={()=>chat.onRevision(baseRevisionId!)}>
+        Из редакции {base}<ArrowUpRight size={14}/></button>}
+      {input?.images?.length && id ? <div className="lc-pictures">
+        {input.images.map(({index})=>{
+          const url=chat.imageUrl(id,index);
+          return <button type="button" key={index} onClick={()=>view(url)}>
+            <img src={url} alt={'Вложение '+(index+1)} loading="lazy" />
+          </button>;
+        })}
+      </div>:null}
+      {input?.text && <p>{displayText(input.text)}</p>}
+      {input?.answers?.map((row,i)=><div className="lc-citation" key={i}>
+        <span>{displayText(row.question)}</span><p>{displayText(row.answer)}</p>
+      </div>)}
+      {input?.notes?.map((note,i)=>{
+        const rev=versions.get(note.revisionId);
+        return <div className="lc-citation" key={i}>
+          <button onClick={()=>chat.onRevision(note.revisionId)}>
+            <PenLine size={13}/>{displayText(chat.partLabel?.(note.partId,note.revisionId) || 'Пометка к детали')}
+            {rev && <small>Ред. {rev}</small>}
+          </button>
+          {note.text!==input.text && <p>{displayText(note.text)}</p>}
+        </div>;
+      })}
+    </article>
+  );
+}
+
+type Answers = Record<number,string>;
+
+function Questions({list,interactive,values,change,imageId,view,chat}:{
+  list:Question[]; interactive:boolean; values:Answers; change:(n:number,value:string)=>void;
+  imageId?:string;view:PhotoView;chat:ChatProps;
+}) {
+  if(!interactive)return <details className="lc-previous">
+    <summary>Вопросы агента</summary>
+    {list.map((q,i)=><p key={i}>{displayText(q.question)}</p>)}
+  </details>;
+  return <section aria-label="Вопросы агента" className="lc-ask">
+    <h3>Уточним детали</h3>
+    {list.map((q,i)=>{
+      const url=imageId && q.imageIndex!==undefined?chat.imageUrl(imageId,q.imageIndex):undefined;
+      const value=values[i]??'';
+      return <fieldset key={i} disabled={chat.sending}>
+        <legend>{list.length>1 && <span>{i+1}.</span>}{displayText(q.question)}</legend>
+        {(url || q.view) && <div className="lc-pictures">
+          {url && <button type="button" onClick={()=>view(url)}><img src={url} alt="Открыть изображение к вопросу"/></button>}
+          {q.view && <button className="lc-base" type="button" onClick={()=>chat.onView(q.view!)}><Eye size={14}/>{views[q.view]}</button>}
+        </div>}
+        {q.options?.map((option,k)=><button type="button" className="lc-option" key={k}
+          aria-pressed={option===value} onClick={()=>change(i,option===value?'':option)}>
+          <span aria-hidden="true">{option===value && <Check size={13}/>}</span>{displayText(option)}
+        </button>)}
+        <textarea rows={1} placeholder="Свой ответ" aria-label={'Ответ на вопрос '+(i+1)}
+          value={q.options?.includes(value)?'':value} onChange={e=>change(i,e.target.value)}/>
+      </fieldset>;
+    })}
+    <small>Выберите варианты или напишите ответ в чате.</small>
+  </section>;
+}
+
+export function Chat(chat:ChatProps) {
+  const {events,active,sending,pins,profiles,profile}=chat;
+  const {messages,versions,waiting}=useMemo(()=>conversation(events),[events]);
+  const [values,setValues]=useState<{seq?:number;answers:Answers}>({answers:{}});
+  const answers=values.seq===waiting?values.answers:{};
+  const [body,setBody]=useState('');
+  const [notes,setNotes]=useState<Record<string,string>>({});
+  const [uploads,setUploads]=useState<{image:ImageData;bytes:number}[]>([]);
+  const [pending,setPending]=useState(false);
+  const [error,setError]=useState('');
+  const [preview,setPreview]=useState('');
+  const [drag,setDrag]=useState(false);
+  const [away,setAway]=useState(false);
+  const dialog=useRef<HTMLDialogElement>(null);
+  const scroll=useRef<HTMLDivElement>(null);
+  const file=useRef<HTMLInputElement>(null);
+  const compose=useRef<HTMLTextAreaElement>(null);
+  const processing=useRef(false);
+  const questions=events.find(e=>e.seq===waiting)?.questions;
+  const stopping=messages.some(m=>m.kind==='reply' && !m.end && m.stopping);
+  const ready=!pending && !sending && !stopping;
+  const hasText=!!body.trim();
+  const canSend=ready && (pins.length?pins.every(p=>notes[pinKey(p)]?.trim()||hasText):
+    hasText || uploads.length>0 || Object.values(answers).some(v=>v.trim()));
+  const entry=events.at(-1);
+
+  function latest(){
+    const node=scroll.current;
+    if(node){node.scrollTop=node.scrollHeight;setAway(false);}
+  }
+  useLayoutEffect(()=>{
+    if(away)return;
+    const node=scroll.current;
+    const prompt=node?.querySelector<HTMLElement>('.lc-ask');
+    if(node && prompt)node.scrollTop=prompt.offsetTop-8;
+    else latest();
+  },[entry?.seq]);
+  useLayoutEffect(()=>{
+    const el=compose.current;
+    if(el){el.style.height='auto';el.style.height=Math.min(el.scrollHeight,122)+'px';}
+  },[body]);
+  useEffect(()=>{
+    if(preview)dialog.current?.showModal();
+  },[preview]);
+  useEffect(()=>{
+    const selected=new Set(pins.map(pinKey));
+    setNotes(prev=>Object.fromEntries(Object.entries(prev).filter(([id])=>selected.has(id))));
+  },[pins]);
+
+  async function attach(files:File[]){
+    if(!files.length || pending || sending)return;
+    if(files.some(f=>!formats.includes(f.type))){
+      setError('Выберите фото в формате JPEG, PNG или WebP.');return;
+    }
+    const size=uploads.reduce((n,f)=>n+f.bytes,0)+files.reduce((n,f)=>n+f.size,0);
+    if(size>46*1024*1024){setError('Суммарный размер фото превышает 46 МБ. Уменьшите изображения или разделите их на несколько сообщений.');return;}
+    setPending(true);
+    setError('');
+    try{
+      const addition:typeof uploads=[];
+      for(const f of files)addition.push({image:await photo(f),bytes:f.size});
+      setUploads(prev=>[...prev,...addition]);
+    }catch{setError('Не удалось прочитать изображение. Проверьте файл и попробуйте ещё раз.');}
+    finally{setPending(false);}
+  }
+
+  async function send(mode:'now'|'queue'){
+    if(!canSend || processing.current)return;
+    processing.current=true;
+    const list=questions?.flatMap((q,i)=>answers[i]?.trim()?[{question:q.question,answer:answers[i]}]:[])??[];
+    const input:Input={};
+    if(hasText)input.text=body;
+    if(list.length)input.answers=list;
+    if(pins.length)input.notes=pins.map(pin=>({
+      revisionId:pin.revisionId,partId:pin.partId,text:notes[pinKey(pin)]?.trim()?notes[pinKey(pin)]:body,
+    }));
+    if(uploads.length)input.images=uploads.map(f=>f.image);
+    try{
+      await chat.onSend(input,mode);
+      setValues({answers:{}});setUploads([]);setBody('');setError('');setNotes({});
+      latest();compose.current?.focus();
+    }catch{
+      // Приложение показывает ошибку и сохраняет идентификатор для повтора.
+    }finally{processing.current=false;}
+  }
+  const action=active?'Отправить уточнение':questions?'Отправить ответы':'Отправить';
+  const empty=!events.length && !active;
+  return (
+    <div className="live-chat" onDragOver={e=>{
+      if(e.dataTransfer.types.includes('Files')){e.preventDefault();setDrag(true);}
+    }} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDrag(false);}}
+       onDrop={e=>{e.preventDefault();setDrag(false);void attach(Array.from(e.dataTransfer.files));}}>
+      <div ref={scroll} className="lc-messages" role="log" aria-label="История обсуждения" aria-live="off"
+        onScroll={e=>{const el=e.currentTarget;setAway(el.scrollHeight-el.scrollTop-el.clientHeight>64);}}>
+        {empty && <div className="lc-intro">
+          <Signature/><h2>Что спроектируем?</h2>
+          <p>Прикрепите эскиз, фото или опишите изделие. Если знаете размеры, добавьте их к сообщению.</p>
+        </div>}
+        {messages.map(m=>{
+          if(m.kind==='user')return <UserMessage key={m.seq} chat={chat} versions={versions} event={m.event} view={setPreview} queued={m.queued}/>;
+          const end=m.end;
+          const content=end?.answer ?? (!end || end.status==='questions'?m.text:'');
+          const rev=end?.revisionId && versions.get(end.revisionId);
+          const failure=end?.status && states[end.status];
+          return <article className="lc-reply" key={m.seq} aria-label="Ответ агента">
+            <Signature/>
+            <Actions reply={m}/>
+            {content && <ChatText text={content}/>}
+            {end?.questions && <Questions chat={chat} list={end.questions} interactive={waiting===end.seq}
+              imageId={m.imageId} view={setPreview} values={answers}
+              change={(index,answer)=>setValues({seq:end.seq,answers:{...answers,[index]:answer}})}/>}
+            {failure && <p className="lc-failure">{failure}</p>}
+            {rev && end?.status==='completed' && <button type="button" className="lc-version"
+              onClick={()=>chat.onRevision(end.revisionId!)}>
+              <Layers size={15}/>Редакция {rev}<ArrowUpRight size={15}/>
+            </button>}
+          </article>;
+        })}
+      </div>
+      {away && <button className="lc-latest" title="К последнему сообщению" aria-label="К последнему сообщению" onClick={latest}>
+        <ArrowDown size={16}/>
+      </button>}
+      <form className="lc-compose" onSubmit={e=>{e.preventDefault();void send('now');}}>
+        {pins.length>0 && <div className="lc-pins" aria-label="Пометки">
+          {pins.map(pin=>{
+            const key=pinKey(pin);
+            return <div key={key}>
+              <label>
+                <span><PenLine size={13}/>{displayText(pin.name)}</span>
+                <input value={notes[key]??''} disabled={sending} placeholder="Пометка к детали"
+                  aria-label={'Пометка к детали '+displayText(pin.name)} onChange={e=>setNotes(prev=>({...prev,[key]:e.target.value}))}/>
+              </label>
+              <button type="button" className="icon" aria-label={'Убрать пометку '+displayText(pin.name)}
+                disabled={sending} onClick={()=>chat.onRemovePin(pin)}><X/></button>
+            </div>;
+          })}
+        </div>}
+        {uploads.length>0 && <div className="lc-uploads">
+          {uploads.map(({image},i)=><div key={i}>
+            <button type="button" onClick={()=>setPreview(source(image))}><img src={source(image)} alt={'Фото '+(i+1)}/></button>
+            <button type="button" aria-label={'Убрать фото '+(i+1)} disabled={sending} onClick={()=>setUploads(list=>list.filter((_,k)=>k!==i))}><X size={14}/></button>
+          </div>)}
+        </div>}
+        {error && <div role="alert" className="lc-error">{error}
+          <button type="button" aria-label="Закрыть сообщение" onClick={()=>setError('')}><X size={15}/></button>
+        </div>}
+        {pending && <small role="status">Загружаю изображения…</small>}
+        <textarea aria-label="Сообщение агенту" ref={compose} rows={2} disabled={sending}
+          value={body} onChange={e=>setBody(e.target.value)}
+          placeholder={pins.length?'Общие пожелания к деталям…':active?'Добавьте уточнение…':empty?'Опишите изделие…':questions?'Ответьте своими словами…':'Что изменить в изделии?'}
+          onPaste={e=>{
+            const files=Array.from(e.clipboardData.files);
+            if(files.length){e.preventDefault();void attach(files);}
+          }}
+          onKeyDown={e=>{
+            if(e.key==='Enter' && !e.shiftKey && !e.nativeEvent.isComposing){
+              e.preventDefault();void send('now');
+            }
+          }}/>
+        <div className="lc-bar">
+          <input type="file" hidden ref={file} multiple accept={formats.join(',')}
+            onChange={e=>{void attach(Array.from(e.target.files??[]));e.target.value='';}}/>
+          <button className="icon" type="button" aria-label="Прикрепить фото" title="Прикрепить фото"
+            disabled={sending || pending} onClick={()=>file.current?.click()}><Paperclip/></button>
+          {profiles.length>0 && <div className="lc-profile">
+            <select aria-label="Модель и уровень рассуждения" value={profile} disabled={sending || active}
+              onChange={e=>chat.onProfile(e.target.value)}>
+              {profiles.map(p=><option key={p.id} value={p.id}>
+                {displayText(p.title)}{p.reasoning?' ('+displayText(levels[p.reasoning]??p.reasoning)+')':''}
+              </option>)}
+            </select>
+            <ChevronDown size={13}/>
+          </div>}
+          {active && <>
+            <button className="icon" type="button" aria-label="В очередь" title="В очередь"
+              disabled={!canSend} onClick={()=>void send('queue')}><Clock3/></button>
+            <button className="lc-stop" type="button" aria-label="Остановить" title="Остановить"
+              disabled={stopping} onClick={chat.onStop}><Square fill="currentColor" size={12}/></button>
+          </>}
+          <button className="lc-send" type="submit" disabled={!canSend} aria-label={action} title={action}>
+            {sending?<LoaderCircle className="lc-spin" size={17}/>:<ArrowUp size={19}/>}
+          </button>
+        </div>
+      </form>
+      {drag && <div className="lc-drop">Отпустите фото здесь</div>}
+      <dialog ref={dialog} className="lc-preview" aria-label="Просмотр вложения" onClose={()=>setPreview('')}
+        onClick={e=>{if(e.target===e.currentTarget)e.currentTarget.close();}}>
+        {preview && <img alt="Вложение в полном размере" src={preview}/>}
+        <button className="icon" aria-label="Закрыть изображение" onClick={()=>dialog.current?.close()}><X/></button>
+      </dialog>
+    </div>
+  );
+}

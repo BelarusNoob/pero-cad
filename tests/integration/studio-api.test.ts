@@ -1,0 +1,255 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Fastify from 'fastify';
+import pg from 'pg';
+import sharp from 'sharp';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { migrate } from '@bazis/storage';
+import { hasB3dExporter } from '../../packages/web-model/tests/b3d-test-helper.js';
+import { SessionArchive } from '../../studio/agent/archive.js';
+import { SessionJournal } from '../../studio/agent/journal.js';
+import type { StudioBackend } from '../../studio/agent/service.js';
+import type { Snapshot } from '../../studio/agent/workspace.js';
+import { deliverArtifact } from '../../studio/kernel/delivery.js';
+import type { KernelScene } from '../../studio/kernel/runtime/result.js';
+import { registerApi } from '../../studio/server/api.js';
+
+const db = process.env.BAZIS_WEB_TEST_DATABASE_URL;
+const migrations = fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url));
+const exporter = process.env.BAZIS_B3D_EXPORTER ?? fileURLToPath(new URL(
+  '../../crates/b3d-export/target/release/pero-b3d-export' + (process.platform === 'win32' ? '.exe' : ''),
+  import.meta.url,
+));
+const url = (id: string) => '/studio-api/items/' + id;
+const profile = { id: 'public', title: 'Пробный профиль', reasoning: 'high' };
+const command = (text: string) => ({ id: randomUUID(), mode: 'now', profile: profile.id, input: { text } });
+const vendor = 'https://service.test/v1';
+const privateMarker = 'do-not-send-private-info';
+const workspaceId = 'local';
+const userId = 'engineer';
+
+function mockReply() {
+  const part = { id: 'sse', model: 'studio-test', object: 'chat.completion.chunk' };
+  const events = [
+    { ...part, choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: privateMarker }, finish_reason: null }] },
+    { ...part, choices: [{ index: 0, delta: { content: 'Проверил.' }, finish_reason: 'stop' }] },
+    { ...part, choices: [], usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 } },
+  ].map(event => 'data: ' + JSON.stringify(event) + '\n\n');
+  return new Response(events.join('') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+describe.skipIf(!db)('Локальный API студии', () => {
+  const schema = 'studio_api_' + randomUUID().replaceAll('-', '');
+  const app = Fastify();
+  const onReport = vi.fn(async () => {});
+  const fetchImpl = vi.fn<typeof fetch>(async () => mockReply());
+  let directory: string;
+  let admin: pg.Pool;
+  let pool: pg.Pool;
+  let created = false;
+  let journal: SessionJournal;
+  let origin: string;
+
+  beforeAll(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'pero-api-'));
+    admin = new pg.Pool({ connectionString: db });
+    await admin.query('CREATE SCHEMA "' + schema + '"');
+    created = true;
+    pool = new pg.Pool({ connectionString: db, options: '-c search_path=' + schema + ',pg_catalog' });
+    expect((await pool.query('SELECT current_schema() AS name')).rows[0].name).toBe(schema);
+    await migrate(pool, migrations);
+    journal = new SessionJournal(pool);
+    const backend: StudioBackend = {
+      pool, exporter, privateArchive: directory,
+      kernel: { runtime: 'vm', image: 'sha256:' + 'a'.repeat(64) },
+      resolveProfile: (workspace, user, selected) => {
+        if (workspace !== workspaceId || user !== userId || selected !== profile.id) throw new Error(privateMarker);
+        return { provider: 'fixture', version: 'v1', model: 'studio-test', protocol: 'chat', baseUrl: vendor,
+          secretRef: privateMarker, maxOutput: 4096, contextWindow: 16384, images: true, tariff: null };
+      },
+      resolver: async () => ({ provider: 'fixture', baseUrl: vendor, apiKey: privateMarker }),
+      fetchImpl,
+    };
+    registerApi(app, { workspaceId, userId, profiles: [profile], backend, onReport });
+    origin = await app.listen({ port: 0, host: '127.0.0.1' });
+  });
+
+  afterAll(async () => {
+    await app.close();
+    await pool?.end();
+    if (created) await admin.query('DROP SCHEMA "' + schema + '" CASCADE');
+    await admin?.end();
+    if (directory) await rm(directory, { recursive: true, force: true });
+  });
+
+  it('передаёт изображение без подписи, сохраняет историю, не повторяет платный ход при повторной доставке', async () => {
+    const id = randomUUID();
+    const picture = await sharp({ create: { width: 3, height: 2, channels: 3, background: '#eab675' } }).png().toBuffer();
+    const payload = { ...command(''), input: { images: [{ type: 'image', data: picture.toString('base64'), mimeType: 'image/png' }] } };
+    const calls = fetchImpl.mock.calls.length;
+    const reports = onReport.mock.calls.length;
+    const send = () => fetch(origin + url(id) + '/messages', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    const results = await Promise.all([send(), send()]);
+    expect(results.map(r => r.status)).toEqual([202, 202]);
+    expect(await results[0].json()).toEqual({ ok: true });
+    await vi.waitFor(async () => {
+      const entries = await journal.read({ workspaceId, itemId: id });
+      expect(entries.at(-1)?.event).toMatchObject({ kind: 'end', status: 'completed' });
+      expect(onReport.mock.calls.length).toBeGreaterThan(reports);
+    }, { timeout: 5000 });
+    expect(fetchImpl.mock.calls.length).toBe(calls + 1);
+    expect(String(fetchImpl.mock.calls.at(-1)![1]!.body)).toContain(picture.toString('base64'));
+    const snapshot = await app.inject({ url: url(id) });
+    expect(snapshot.statusCode).toBe(200);
+    expect(snapshot.json()).toMatchObject({ active: false, revisions: [] });
+    expect(snapshot.json().events.at(-1)).toMatchObject({ status: 'completed', answer: 'Проверил.' });
+    expect(snapshot.body).not.toContain(privateMarker);
+    expect(snapshot.body).not.toContain(picture.toString('base64'));
+    expect(snapshot.body).not.toContain('"ref":');
+    const { seq } = snapshot.json().events.at(-1);
+    const follow = await app.inject({ url: url(id) + '?after=' + seq });
+    expect(follow.json()).toMatchObject({ events: [], active: false });
+    const photo = await app.inject({ url: url(id) + '/images/' + payload.id + '/0' });
+    expect(photo.statusCode).toBe(200);
+    expect(photo.headers['content-type']).toBe('image/png');
+    expect(photo.rawPayload).toEqual(picture);
+    const listing = await app.inject({ url: '/studio-api/items' });
+    expect(listing.json().profiles).toEqual([profile]);
+    expect(listing.json().items).toContainEqual(expect.objectContaining({ id, title: 'Изделие по фото' }));
+    expect(listing.body).not.toContain(privateMarker);
+    const changed = await app.inject({ method: 'POST', url: url(id) + '/messages', payload: { ...payload, input: { text: 'Другой текст' } } });
+    expect(changed.statusCode).toBe(409);
+  });
+
+  it('исключает чужую область, отображает прежний формат сообщений и отказывает в доступе к чужим вложениям', async () => {
+    const itemId = randomUUID(), foreign = randomUUID();
+    const picture = await sharp({ create: { width: 4, height: 6, channels: 3, background: '#947236' } }).jpeg().toBuffer();
+    const ref = await new SessionArchive(directory).save({ workspaceId, itemId }, { history: [{
+      role:'user',timestamp:0,content:[{type:'text',text:'Стол с тумбой'},
+        {type:'image',mimeType:'image/jpeg',data:picture.toString('base64')}],
+    }] });
+    const entry = { kind: 'input', id: 'old', text: 'Стол с тумбой', userId, ref };
+    await journal.append({ workspaceId, itemId }, 0, 'old', entry);
+    await journal.append({ workspaceId: 'other', itemId: foreign }, 0, 'old', { ...entry, text: privateMarker });
+    const list = await app.inject({ url: '/studio-api/items' });
+    expect(list.body).not.toContain(foreign);
+    expect(list.body).not.toContain(privateMarker);
+    const previous = await app.inject({ url: url(itemId) });
+    expect(previous.json().events[0]).toMatchObject({
+      input: { text: entry.text, images: [{index:0, mimeType:'image/jpeg'}] },
+    });
+    expect(previous.body).not.toContain(ref);
+    expect(previous.body).not.toContain(picture.toString('base64'));
+    const photo=await app.inject({url:url(itemId)+'/images/old/0'});
+    expect(photo.statusCode).toBe(200);
+    expect(photo.rawPayload).toEqual(picture);
+    expect(previous.body).not.toContain(privateMarker);
+    expect((await app.inject({ url: url(foreign) })).json()).toEqual({ events: [], active: false, revisions: [] });
+    for (const suffix of ['/images/old/0', '/revisions/' + randomUUID(), '/revisions/' + randomUUID() + '/b3d']) {
+      const denied = await app.inject({ url: url(foreign) + suffix });
+      expect(denied.statusCode).toBe(404);
+      expect(denied.body).not.toContain(privateMarker);
+    }
+    expect((await app.inject({ method: 'POST', url: url(foreign) + '/stop' })).statusCode).toBe(404);
+  });
+
+  it('отказывает до отправки неверному профилю, подмене пользователя и непригодным вложениям', async () => {
+    const id = randomUUID();
+    const calls = fetchImpl.mock.calls.length;
+    for (const change of [
+      { workspaceId: 'other' }, { userId: 'admin' }, { profile: 'undisclosed' }, { input: {} },
+      { input: { images: [{ type: 'image', data: 'PHN2Zy8+', mimeType: 'image/svg+xml' }] } },
+      { input: { images: [{ type: 'image', data: 'PHN2Zy8+', mimeType: 'image/png' }] } },
+    ]) {
+      const reply = await app.inject({ method: 'POST', url: url(id) + '/messages', payload: { ...command('Тест'), ...change } });
+      expect(reply.statusCode).toBeGreaterThanOrEqual(400);
+      expect(reply.statusCode).toBeLessThan(500);
+      expect(reply.body).not.toContain(privateMarker);
+    }
+    expect((await app.inject({ url: url(id) + '?after=-1' })).statusCode).toBe(400);
+    expect((await app.inject({ url: url('not-an-id') })).statusCode).toBe(400);
+    expect(await journal.read({ workspaceId, itemId: id })).toHaveLength(0);
+    expect(fetchImpl.mock.calls.length).toBe(calls);
+  });
+
+  it('подтверждает отправку до окончания потока и отменяет работу из другой вкладки', async () => {
+    const itemId=randomUUID();
+    let interrupted=false;
+    const slow=vi.fn<typeof fetch>(async (_url, init)=>new Promise<Response>((resolve,reject)=>{
+      const timer=setTimeout(()=>resolve(mockReply()),5000);
+      init?.signal?.addEventListener('abort',()=>{
+        clearTimeout(timer);
+        interrupted=true;
+        reject(new DOMException('Запрос отменён','AbortError'));
+      },{once:true});
+    }));
+    fetchImpl.mockImplementationOnce(slow);
+    const submit=await app.inject({method:'POST',url:url(itemId)+'/messages',payload:command('Задание')});
+    expect(submit.statusCode).toBe(202);
+    await vi.waitFor(()=>expect(slow).toHaveBeenCalledOnce(),{timeout:4000});
+    const status=await app.inject({url:url(itemId)});
+    expect(status.json().active).toBe(true);
+    const end=await app.inject({method:'POST',url:url(itemId)+'/stop'});
+    expect(end.statusCode).toBe(200);
+    await vi.waitFor(async()=>{
+      const check=await app.inject({url:url(itemId)});
+      expect(check.json().events.at(-1)).toMatchObject({kind:'end',status:'cancelled'});
+      expect(check.json().active).toBe(false);
+      expect(interrupted).toBe(true);
+    },{timeout:4000});
+  });
+
+  it.skipIf(!hasB3dExporter)('разводит 3D и нативное скачивание, передаёт стабильный ID детали, исключает чужое изделие', async () => {
+    const itemId=randomUUID(), revisionId=randomUUID(), scope={workspaceId,itemId};
+    const scene:KernelScene={
+      name:'Фасад',units:'mm',modules:[{id:'m',name:'Корпус'}],materials:[{id:'oak',name:'Дуб',color:'#AB8060'}],
+      panels:[{id:'face',moduleId:'m',name:'Дверца',materialId:'oak',plane:'xy',
+        min:[0,0,0],max:[300,450,18],edges:[],holes:[],
+        contours:[[{type:'line',start:[0,0],end:[300,0]},{type:'line',start:[300,0],end:[300,450]},
+          {type:'line',start:[300,450],end:[0,450]},{type:'line',start:[0,450],end:[0,0]}]],
+        groupId:'hinge'}],
+      explicitGroupFrames:true,groups:[{id:'hinge',moduleId:'m',name:'Петля',
+        rotationMotion:{origin:[0,0,0],axis:[0,1,0],angleDegrees:90}}],
+    };
+    const artifact=await deliverArtifact(scene,exporter);
+    const snapshot:Snapshot={id:revisionId,parentId:null,program:{source:privateMarker,params:{}},
+      result:{scene,status:'calculated',info:{partCount:1},proof:{
+        protocol:1,runtime:'vm',image:privateMarker,inputHash:'in',sceneHash:'out',elapsedMs:1}},artifact};
+    const ref=await new SessionArchive(directory).save(scope,{history:[],snapshot});
+    await journal.append(scope,0,'input',{kind:'input',id:'earlier',input:{text:'Модель'},ref});
+    await journal.append(scope,1,'start',{kind:'start',id:'earlier',jobId:'first'});
+    await journal.append(scope,2,'end',{kind:'end',jobId:'first',revisionId,ref,status:'completed',parentId:null});
+    const path=url(itemId)+'/revisions/'+revisionId;
+    const result=await app.inject({url:path});
+    expect(result.statusCode).toBe(200);
+    expect(result.body).not.toContain(privateMarker);
+    expect(result.body).not.toContain(ref);
+    expect(result.body).not.toContain(artifact.b3d.toString('base64'));
+    expect(result.json()).toMatchObject({
+      title:'Фасад',glb:artifact.glb.toString('base64'),b3d:'',
+      parts:[{sourceId:'face',name:'Дверца',material:'Дуб'}],
+      motions:[{kind:'door',tracks:[{type:'hinge',partIds:[result.json().parts[0].id]}]}],
+    });
+    const native=await app.inject({url:path+'/b3d'});
+    expect(native.statusCode).toBe(200);
+    expect(native.rawPayload).toEqual(artifact.b3d);
+    expect(native.headers['content-disposition']).toContain('.b3d');
+    const other=url(randomUUID());
+    expect((await app.inject({url:other+'/revisions/'+revisionId})).statusCode).toBe(404);
+    expect((await app.inject({url:other+'/revisions/'+revisionId+'/b3d'})).statusCode).toBe(404);
+    const submit={...command('Отделка'),input:{notes:[{revisionId,partId:'face',text:'Зелёный'}]}};
+    expect((await app.inject({method:'POST',url:other+'/messages',payload:submit})).statusCode).toBe(404);
+    expect((await app.inject({method:'POST',url:url(itemId)+'/messages',payload:submit})).statusCode).toBe(202);
+    await vi.waitFor(async()=>{
+      const status=await app.inject({url:url(itemId)});
+      expect(status.json().active).toBe(false);
+      expect(String(fetchImpl.mock.calls.at(-1)![1]!.body)).toContain('Зелёный');
+      expect(String(fetchImpl.mock.calls.at(-1)![1]!.body)).toContain('face');
+    },{timeout:5000});
+  });
+});

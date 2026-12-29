@@ -134,7 +134,8 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     }
     controls.target.set(0, size.y / 2, 0);
     const direction = mode === 'top' ? new Vector3(0, 1, 0.00001)
-      : mode === 'front' ? new Vector3(0, 0, 1) : new Vector3(0.5, 0.33, 1);
+      : mode === 'front' ? new Vector3(0, 0, 1)
+      : mode === 'side' ? new Vector3(1, 0, 0) : new Vector3(0.5, 0.33, 1);
     camera.position.copy(direction).setLength(distance).add(controls.target);
     controls.update();
     camera.updateMatrixWorld();

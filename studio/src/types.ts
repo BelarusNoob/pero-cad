@@ -16,7 +16,7 @@ export const partNames: Record<string, string> = {
   legs: 'Опоры',
 };
 
-export type CameraAction = 'home' | 'front' | 'zoom-in' | 'zoom-out' | 'top';
+export type CameraAction = 'home' | 'front' | 'zoom-in' | 'zoom-out' | 'top' | 'side';
 export type ViewProps = {
   finish: Finish;
   accents: Record<string, Finish>;
