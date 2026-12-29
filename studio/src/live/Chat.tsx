@@ -246,7 +246,7 @@ export function Chat(chat:ChatProps) {
             {end?.questions && <Questions chat={chat} list={end.questions} interactive={waiting===end.seq}
               imageId={m.imageId} view={setPreview} values={answers}
               change={(index,answer)=>setValues({seq:end.seq,answers:{...answers,[index]:answer}})}/>}
-            {failure && <p className="lc-failure">{failure}</p>}
+            {failure && <p className="lc-failure">{end?.discardPending?'Очередь отменена. Сохранённые редакции доступны.':failure}</p>}
             {rev && end?.status==='completed' && <button type="button" className="lc-version"
               onClick={()=>chat.onRevision(end.revisionId!)}>
               <Layers size={15}/>Редакция {rev}<ArrowUpRight size={15}/>
@@ -257,6 +257,11 @@ export function Chat(chat:ChatProps) {
       {away && <button className="lc-latest" title="К последнему сообщению" aria-label="К последнему сообщению" onClick={latest}>
         <ArrowDown size={16}/>
       </button>}
+      {chat.paused&&<div className="live-paused" role="status">
+        <strong>Работа приостановлена</strong>
+        <span>Следующее сообщение возобновит работу с учётом прежних запросов. Чтобы начать с последней сохранённой редакции, отмените очередь.</span>
+        <button type="button" disabled={sending} onClick={chat.onStop}>Отменить очередь</button>
+      </div>}
       <form className="lc-compose" onSubmit={e=>{e.preventDefault();void send('now');}}>
         {pins.length>0 && <div className="lc-pins" aria-label="Пометки">
           {pins.map(pin=>{

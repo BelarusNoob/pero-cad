@@ -21,6 +21,16 @@ const history=[input('first',undefined,true),start('first'),end('first','A'),
   input('second',undefined,true),start('second'),end('second','B')];
 
 describe('Изображения в истории обсуждения',()=>{
+  it('после отмены паузы сохраняет переписку и показывает прежние заявки без метки ожидания',()=>{
+    const result=journal(...history,input('redo',undefined,true),start('redo'),input('next',undefined,true,'queue'),
+      {kind:'end',jobId:'redo',status:'unknown'},
+      {kind:'end',jobId:'discard',status:'cancelled',discardPending:true});
+    expect(result.messages.filter(m=>m.kind==='user'&&m.queued)).toHaveLength(0);
+    expect(result.messages.filter(m=>m.kind==='user').map(m=>m.event.id)).toContain('next');
+    expect(result.activeImageId).toBe('second');
+    expect(result.messages.at(-1)).toMatchObject({kind:'reply',end:{status:'cancelled'}});
+  });
+
   it('возвращает эскиз выбранной редакции в вопрос и на панель с началом хода',()=>{
     const rows=[...history,input('fork','A'),start('fork')];
     expect(journal(...rows).activeImageId).toBe('first');

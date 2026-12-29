@@ -8,6 +8,8 @@
 .live-resize:hover,.live-resize:focus-visible{background:color-mix(in srgb,var(--accent) 25%,transparent)}
 .live-error{display:flex;align-items:center;justify-content:center;gap:12px;padding:9px 16px;font-size:14px;color:var(--accent);border-bottom:1px solid var(--line)}
 .live-error button{text-decoration:underline}
+.live-paused{display:grid;gap:6px;border:1px solid var(--line);border-radius:12px;padding:12px;font-size:13px;line-height:1.4;margin:0 12px 10px;background:var(--surface)}
+.live-paused button{font-weight:600;justify-self:start;padding:4px 0;color:var(--accent)}
 .live-parent{padding:7px 20px;font-size:13px;background:var(--soft);color:var(--sub)}
 .live-list{background:var(--page);color:var(--text);border:1px solid var(--line);padding:0;box-shadow:0 15px 70px #17191e26;max-width:calc(100vw - 32px);width:540px;border-radius:20px}
 .live-list::backdrop{background:#19181152}

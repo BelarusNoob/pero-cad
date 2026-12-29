@@ -2,9 +2,10 @@ import type { EventRow, Input, Revision } from './types.js';
 
 type Envelope={content:string;body:string};
 // После потери HTTP-ответа новый статус задания не должен менять повторяемую команду.
-export function prepareSend(request:{input:Input;mode:'now'|'queue';profile:string},
+export function prepareSend(request:{input:Input;mode:'now'|'queue';profile:string;resumeJobId?:string},
   base:()=>string|undefined,previous?:Envelope):Envelope{
-  const content=JSON.stringify(request);
+  const {resumeJobId:_,...original}=request;
+  const content=JSON.stringify(original);
   if(previous?.content===content)return previous;
   return {content,body:JSON.stringify({id:crypto.randomUUID(),...request,baseRevisionId:base()})};
 }

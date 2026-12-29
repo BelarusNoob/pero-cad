@@ -35,7 +35,7 @@ export function conversation(events: EventRow[]) {
     const {seq,jobId}=event;
     if(event.kind==='input'){
       if(event.id && started.has(event.id))deferred.set(event.id,event);
-      else if(event.mode==='queue' || (event.baseRevisionId && jobs.size))
+      else if(event.mode==='queue' || ((event.baseRevisionId || event.join===null) && jobs.size))
         queued.push({kind:'user',seq,event,queued:true});
       else showUser(event);
       continue;
@@ -63,6 +63,10 @@ export function conversation(events: EventRow[]) {
         reply.stopping=true;
         break;
       case 'end':
+        if(event.discardPending){
+          for(const row of queued)if(row.kind==='user')messages.push({...row,queued:false});
+          queued.length=0;
+        }
         reply.end=event;
         reply.imageId=imageId;
         messages.push(reply);
