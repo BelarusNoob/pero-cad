@@ -4,6 +4,8 @@ import type { SessionArchive, TrialFile } from './archive.js';
 import { userMessage, type Input, type Questions } from './dialog.js';
 import { JournalConflict, type Entry, type SessionJournal, type SessionKey } from './journal.js';
 import { createDesigner, type Progress } from './loop.js';
+import type {ScreenContext} from './screen-types.js';
+import {ScreenViews} from './screen-views.js';
 import type { Snapshot, Workspace } from './workspace.js';
 import type { Library } from '../library/tools.js';
 import type { Reference } from '../library/references.js';
@@ -12,9 +14,12 @@ import type { createProvider } from '../provider/agent.js';
 export class PauseConflict extends Error {
   constructor(){super('Очередь изменилась. Обновите историю изделия.');}
 }
-type Command = {id:string; input:Input; mode:'now'|'queue'; userId:string; profile:string; baseRevisionId?:string; baseJobId?:string; resumeJobId?:string};
+export class ScreenConflict extends Error {
+  constructor(){super('Вариант на экране изменился. Проверьте выбранное изделие и повторите отправку.');}
+}
+type Command = {id:string; input:Input; mode:'now'|'queue'; userId:string; profile:string; baseRevisionId?:string; baseJobId?:string; screen?:ScreenContext;resumeJobId?:string};
 type Revision = {id:string; parentId:string|null; jobId:string; seq:number};
-type Posted = Omit<Command,'input'> & {kind:'input'; digest:string; ref:string; join:string|null;
+type Posted = Omit<Command,'input'|'screen'> & {kind:'input'; digest:string; ref:string; join:string|null;
   input:Omit<Input,'images'> & {images?:{index:number;mimeType:string}[]}};
 type Run = {kind:'start';jobId:string;id:string;cancelled?:boolean};
 type End = {kind:'end';jobId:string;status:'cancelled'|'unknown'|'completed'|'questions'|'failed';
@@ -37,8 +42,15 @@ type Services = {
 } & (Executor | {provider?:never;workspace?:never});
 const controllers=new Map<string,()=>void>();
 
+type Branch={revisionId:string;jobId?:string};
+function selectedBy(post:Posted|undefined,previous?:Branch):Branch|undefined{
+  return post?.baseRevisionId?{revisionId:post.baseRevisionId,jobId:post.baseJobId}:previous;
+}
+
 function state(entries:Entry[]) {
+  let visible:Branch|undefined;
   let active:Run|undefined;
+  let turnSeq=0;
   let latest:End|undefined;
   let draft:Checkpoint|undefined;
   let stop=false;
@@ -52,6 +64,7 @@ function state(entries:Entry[]) {
   let head:string|null=null;
   for (const row of entries) {
     const event=row.event as Event;
+    if(event.kind==='start'||event.kind==='end')turnSeq=row.seq;
     switch(event.kind) {
       case 'input':
         inputs.set(event.id,event);
@@ -91,6 +104,19 @@ function state(entries:Entry[]) {
           }
           if(id && revisions.has(id))head=id;
           else if(event.parentId!==undefined)head=event.parentId;
+          // У вопроса может быть свой закрытый снимок. Сопоставлять
+          // пользовательский кадр нужно с доступным предком этой ветви.
+          if(id&&event.status==='completed'){
+            visible={revisionId:id,jobId:event.assemblyCleared?undefined:event.hasAssembly?event.jobId:event.carriedJobId};
+          }else if(event.status==='questions'){
+            const post=active&&inputs.get(active.id);
+            visible=selectedBy(post,selectedBy(unapplied[0],visible));
+            if(id&&revisions.has(id)){
+              if(event.assemblyCleared)visible={revisionId:id};
+              else if(event.carriedJobId&&completed.get(event.carriedJobId)?.revisionId===id)
+                visible={revisionId:id,jobId:event.carriedJobId};
+            }
+          }
           latest=event;
           if(event.revisionId===draft?.revisionId)draft=undefined;
           unapplied.length=0;
@@ -105,7 +131,8 @@ function state(entries:Entry[]) {
         break;
     }
   }
-  return {seq:entries.at(-1)?.seq??0,inputs,queue,active,latest,stop,paused,unapplied,draft,revisions,completed,calls,head};
+  const branch=selectedBy(active&&inputs.get(active.id),selectedBy(unapplied[0],visible));
+  return {seq:entries.at(-1)?.seq??0,turnSeq,branch,inputs,queue,active,latest,stop,paused,unapplied,draft,revisions,completed,calls,head};
 }
 
 type State=ReturnType<typeof state>;
@@ -138,34 +165,58 @@ export class DesignSession {
     }
   }
 
+  private async verifyScreen(s:State,screen:ScreenContext,base?:string,job?:string) {
+    const {source,sha256,revisionId,targetJobId,jobId}=screen;
+    if(screen.turnSeq!==s.turnSeq||base!==undefined&&base!==revisionId||
+       base!==undefined&&job!==targetJobId||
+       (source==='assembly'?(!jobId||jobId!==targetJobId):source!=='sketch'||jobId!==undefined))
+      throw new ScreenConflict();
+    if(!base&&(s.branch?.revisionId!==revisionId||targetJobId!==undefined&&s.branch.jobId!==targetJobId))
+      throw new ScreenConflict();
+    const visible=await this.restoreFrom(s,revisionId,targetJobId);
+    // SessionArchive.load заново проверяет байты файла, его принадлежность
+    // диалогу, редакцию, монтажную основу и внутреннюю контрольную сумму.
+    const actual=source==='assembly'?visible.trial?.sha256:visible.snapshot?.artifact.hashes.b3d;
+    if(!actual||actual!==sha256)throw new ScreenConflict();
+  }
+
   async send(command:Command) {
-    const {id,input,mode,userId,profile,baseRevisionId,baseJobId,resumeJobId}=structuredClone(command);
+    const {id,input,mode,userId,profile,baseRevisionId,baseJobId,resumeJobId,screen}=structuredClone(command);
     if(!id.trim() || id.length>200 || !userId.trim() || !profile.trim() || !['now','queue'].includes(mode))
       throw new Error('Проверьте реквизиты сообщения.');
     const msg=userMessage(input,Date.now());
     // Сохраняем прежний отпечаток команды без указания исходной редакции.
     const identity=[userId,profile,mode,msg.content];
-    if(baseRevisionId!==undefined){
-      revision(await this.current(),baseRevisionId);
-      identity.push(baseRevisionId);
-    }
-    if(baseJobId!==undefined){
-      if(!baseRevisionId)throw new Error('В этом изделии нет такой завершённой редакции.');
-      await this.restoreFrom(await this.current(),baseRevisionId,baseJobId);
-      identity.push(JSON.stringify({baseJobId}));
-    }
+    if(baseRevisionId!==undefined)identity.push(baseRevisionId);
+    if(baseJobId!==undefined)identity.push(JSON.stringify({baseJobId}));
     if(resumeJobId!==undefined)identity.push(JSON.stringify({resumeJobId}));
+    if(screen)identity.push(JSON.stringify({screen}));
     const digest=createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+    function delivered(s:State){
+      const previous=s.inputs.get(id);
+      if(previous&&previous.digest!==digest)throw new Error('Номер сообщения уже использован для другого запроса.');
+      return !!previous;
+    }
+    if(screen||baseRevisionId!==undefined||baseJobId!==undefined){
+      const current=await this.current();
+      if(delivered(current))return;
+      if(baseJobId!==undefined&&baseRevisionId===undefined)
+        throw new Error('В этом изделии нет такой завершённой редакции.');
+      if(screen)await this.verifyScreen(current,screen,baseRevisionId,baseJobId);
+      else if(baseRevisionId!==undefined){
+        revision(current,baseRevisionId);
+        if(baseJobId!==undefined)await this.restoreFrom(current,baseRevisionId,baseJobId);
+      }
+    }
     const {images,...rest}=input;
     const visible={...rest,images:images?.map(({mimeType},index)=>({index,mimeType}))};
     // Время доставки содержится в журнале. Повтор создаёт тот же адрес вложения.
-    const ref=await this.services.archive.save(this.scope,{history:[{...msg,timestamp:0}]});
+    const ref=await this.services.archive.save(this.scope,{history:[{...msg,timestamp:0}],...(screen&&{screen})});
     await this.update(s=>{
-      const previous=s.inputs.get(id);
-      if(previous){
-        if(previous.digest!==digest)throw new Error('Номер сообщения уже использован для другого запроса.');
-        return;
-      }
+      if(delivered(s))return;
+      // Ход в другой вкладке мог начаться или завершиться во время чтения файла.
+      if(screen&&(screen.turnSeq!==s.turnSeq||
+        (!baseRevisionId&&!s.active&&!s.paused&&mode==='now'&&s.queue.size)))throw new ScreenConflict();
       // Повтор доставленного сообщения не возобновляет новую паузу. Для новых команд
       // сотрудник должен видеть именно тот остановленный ход, который будет продолжен.
       if(s.paused!==resumeJobId)throw new PauseConflict();
@@ -290,9 +341,11 @@ export class DesignSession {
     }
   }
 
-  private async readInput(input:Posted) {
-    const msg=(await this.services.archive.load(this.scope,input.ref)).history[0];
+  private async readInput(input:Posted,screens?:ScreenViews) {
+    const {history,screen}=await this.services.archive.load(this.scope,input.ref);
+    const msg=history[0];
     if(msg?.role!=='user')throw new Error('Сообщение недоступно.');
+    screens?.attach(msg,screen);
     return msg;
   }
 
@@ -365,8 +418,13 @@ export class DesignSession {
       }
     }
     prior.history.forEach(remember);
-    const incoming=await Promise.all([...unapplied,first].map(m=>this.readInput(m)));
-    incoming.forEach(remember);
+    const screens=new ScreenViews();
+    const incoming:UserMessage[]=[];
+    for(const input of [...unapplied,first]){
+      const msg=await this.readInput(input,screens);
+      incoming.push(msg);
+      remember(msg);
+    }
     const taken=new Set<string>();
     const pending=(s:State)=>Array.from(s.inputs.values()).filter(m=>
       m.join===jobId && m.userId===first.userId && !taken.has(m.id));
@@ -376,7 +434,7 @@ export class DesignSession {
     const held=previousEnd?.status==='questions'?previousEnd.heldJobId:undefined;
     let attempted=false;
     let cleared=previousEnd?.assemblyCleared?previousEnd.revisionId:undefined;
-    const agent=createDesigner({provider,workspace,history:prior.history,priorTrial,library:this.services.library,
+    const agent=createDesigner({provider,workspace,history:prior.history,priorTrial,library:this.services.library,screens,
       onTrial:file=>{attempted=true;trial=file;if(file)cleared=undefined;},
       onClearAssembly:revisionId=>{attempted=true;cleared=revisionId;trial=undefined;},
       references:this.services.references,
@@ -420,7 +478,7 @@ export class DesignSession {
     const collect=async(s:State)=>{
       const messages:UserMessage[]=[];
       for(const post of pending(s)){
-        const user=await this.readInput(post);
+        const user=await this.readInput(post,screens);
         remember(user);
         taken.add(post.id);
         messages.push(user);

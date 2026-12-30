@@ -76,6 +76,136 @@ function setup(actions:Action[],mayRun?:(scope:SessionKey,userId:string)=>Promis
   return {session,entries,data,contexts,build,provider,journal,signals,intercept(fn:()=>Promise<void>){beforeReply=fn;}};
 }
 
+function screenFixture(actions:Action[]=['Выбрана ручка']){
+  const suite=setup(actions);
+  const {entries,data}=suite;
+  const snapshot={id:'one',artifact:{hashes:{b3d:'a'.repeat(64)}}} as Snapshot;
+  for(const jobId of ['first','second']){
+    const ref='file-'+jobId;
+    data.set(ref,{snapshot,history:[{role:'user',timestamp:0,content:'Сборка '+jobId}],
+      trial:{revisionId:'one',sourceSha:snapshot.artifact.hashes.b3d,callId:'mount-'+jobId,
+        maker:'Фабрика',article:jobId,drawerKeys:['box'],meshes:1,runnerAxes:2,
+        sha256:(jobId==='first'?'b':'c').repeat(64),b3d:Buffer.from(jobId)}});
+    for(const event of [{kind:'start',id:'seed',jobId},
+      {kind:'progress',jobId,activity:{type:'tool_end',tool:'assess_runner',id:'mount-'+jobId,ok:true}},
+      {kind:'end',jobId,ref,revisionId:'one',status:'completed',hasAssembly:true}])
+      entries.push({seq:entries.length+1,key:event.kind+jobId,event,at:new Date().toISOString()});
+  }
+  const screen={source:'assembly' as const,revisionId:'one',jobId:'second',targetJobId:'second',
+    turnSeq:entries.length,sha256:'c'.repeat(64),frame:{jpeg:'R0lG',xray:true,grid:false,dimensions:true,
+      selected:{id:'b3d-5',sourceId:'face',name:'Фасад ящика'},motions:[{id:'runner',open:.75}]}};
+  return {...suite,screen};
+}
+
+it('связывает вид с сообщением и отделяет кадр от фото, истории и публичного журнала',async()=>{
+  const {session,screen,contexts,entries,data}=screenFixture([question,'Понятно']);
+  const photo={type:'image' as const,mimeType:'image/png',data:'AAEC'};
+  const task={...command('inspect','Эту деталь покрасить'),input:{text:'Эту деталь покрасить',images:[photo]},screen};
+  const client=session();
+  await client.send(task);
+  await client.work();
+  const last=contexts[0].messages.at(-1)!;
+  const shown=JSON.stringify(last.content);
+  expect(shown).toContain(screen.sha256);
+  expect(shown).toContain('Фасад ящика');
+  expect(shown).toContain('0.75');
+  expect(shown).toContain('R0lG');
+  expect(shown).toContain(photo.data);
+  expect((await client.image('inspect',0)).data).toEqual(photo.data);
+  await expect(client.image('inspect',1)).rejects.toThrow();
+  expect(JSON.stringify(entries)).not.toContain('R0lG');
+  expect(JSON.stringify(await client.events())).not.toMatch(/R0lG|b3d-5|sha256/);
+  const held=entries.at(-1)!.event;
+  expect(held.status).toBe('questions');
+  expect(JSON.stringify(data.get(String(held.ref))?.history)).not.toContain('R0lG');
+  const sketch={...screen,source:'sketch' as const,jobId:undefined,sha256:'a'.repeat(64),turnSeq:entries.length,
+    frame:{...screen.frame,jpeg:'QUJD'}};
+  await session().send({...command('answer','Оставь размеры'),screen:sketch});
+  await session().work();
+  const next=JSON.stringify(contexts.at(-1)!.messages);
+  expect(next).toContain('Высота?');
+  expect(next).toContain('QUJD');
+  expect(next).not.toContain('R0lG');
+  expect(next).toContain('sketch');
+  expect((await client.events()).at(-1)?.assemblyJobId).toBe('second');
+  await client.send(task);
+  expect(entries.filter(e=>e.event.kind==='input')).toHaveLength(2);
+  await expect(client.send({...task,screen:{...screen,frame:{...screen.frame,jpeg:'QUJD'}}})).rejects.toThrow(/уже использован/);
+});
+
+it('отклоняет подмену экрана между двумя сборками одной редакции до начала вызова',async()=>{
+  const {session,screen,entries,provider}=screenFixture();
+  const client=session();
+  const task={...command('inspect','Поправь ручку'),screen};
+  const first={...screen,jobId:'first',targetJobId:'first',sha256:'b'.repeat(64)};
+  for(const change of [{sha256:'a'.repeat(64)},{turnSeq:2},{targetJobId:'first'},
+    {jobId:'first'},{jobId:'other',targetJobId:'other'},{revisionId:'absent'}]){
+    await expect(client.send({...task,screen:{...screen,...change}})).rejects.toThrow();
+  }
+  await expect(client.send({...task,baseJobId:'first',baseRevisionId:'one'})).rejects.toThrow();
+  await expect(client.send({...task,screen:first})).rejects.toThrow();
+  expect(entries).toHaveLength(6);
+  expect(provider).not.toHaveBeenCalled();
+  await client.send({...task,screen:first,baseJobId:'first',baseRevisionId:'one'});
+  await client.work();
+  expect((await client.events()).at(-1)?.assemblyJobId).toBe('first');
+});
+
+it('включает кадр уточнения только после его поступления в текущий ход',async()=>{
+  const {session,contexts,entries,intercept,screen,provider}=screenFixture(['Первый ответ','Понял']);
+  await session().send({...command('a','Проверь'),screen});
+  intercept(async()=>{
+    if(contexts.length!==1)return;
+    const turnSeq=entries.filter(e=>e.event.kind==='start').at(-1)!.seq;
+    await session().send({...command('b','Теперь посмотри здесь'),screen:{...screen,turnSeq,
+      frame:{...screen.frame,jpeg:'QUJD'}}});
+  });
+  await session().work();
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(contexts).toHaveLength(2);
+  expect(JSON.stringify(contexts[0].messages)).not.toContain('QUJD');
+  expect(JSON.stringify(contexts[1].messages.at(-1))).toContain('QUJD');
+  expect(JSON.stringify(contexts[1].messages.at(-1))).toContain('Теперь посмотри здесь');
+});
+
+it.each(['questions','unknown','failed'] as const)('не подменяет показанную сборку при продолжении после %s',async status=>{
+  const {session,screen,entries,data}=screenFixture();
+  const client=session();
+  const questionId='prompt';
+  const base={...command('edited','Сверь ручку'),baseRevisionId:'one',baseJobId:'first'};
+  await client.send(base);
+  const event=(row:Record<string,unknown>)=>entries.push({key:'add-'+entries.length,seq:entries.length+1,
+    event:row,at:new Date().toISOString()});
+  event({kind:'start',jobId:questionId,id:base.id});
+  data.set('pending',{history:[],snapshot:{id:'not-yet-published',parentId:'one'} as Snapshot});
+  event({kind:'end',jobId:questionId,status,...(status==='questions'?{revisionId:'not-yet-published',ref:'pending'}:{})});
+  const message={...command('reply','Сверь эту деталь'),screen:{...screen,turnSeq:entries.length},
+    ...(status==='unknown'?{resumeJobId:questionId}:{})};
+  await expect(client.send(message)).rejects.toThrow(/изменился/);
+  const matching={...message.screen,sha256:'b'.repeat(64),jobId:'first',targetJobId:'first'};
+  await client.send({...message,screen:matching});
+  expect(entries.at(-1)?.event).toMatchObject({kind:'input',id:message.id});
+});
+
+it('не даёт новому сообщению второй вкладки незаметно примкнуть к ещё не стартовавшей чужой задаче',async()=>{
+  const {session,screen,entries}=screenFixture();
+  const client=session();
+  const next={...command('first-work','Сделай новый вариант'),screen};
+  await client.send(next);
+  await expect(client.send({...command('another','Замени только её'),screen})).rejects.toThrow(/изменился/);
+  await client.send(next);
+  expect(entries.filter(e=>e.event.kind==='input')).toHaveLength(1);
+});
+
+it('кадр не считается пользовательским референсом для следующего уточнения',async()=>{
+  const ask={name:'ask_user',arguments:{questions:[{question:'Этот образец?',imageIndex:0}]}};
+  const {session,screen,contexts}=screenFixture([ask as Action,'Запрошу фото']);
+  await session().send({...command('a','Новый декор'),screen});
+  await session().work();
+  expect(contexts).toHaveLength(2);
+  expect(contexts.at(-1)?.messages.at(-1)).toMatchObject({role:'toolResult',isError:true});
+});
+
 it('берёт контекст выбранной сборки даже при нескольких ответах об одной редакции',async()=>{
   const {session,entries,data,contexts}=setup(['Изменено']);
   const snapshot={id:'one',artifact:{hashes:{b3d:'sha'}}} as Snapshot;
