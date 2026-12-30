@@ -89,6 +89,81 @@ async function setup(){
   return {root,library,snapshot,prior:first.file,history:first.history};
 }
 const test=it.skipIf(!hasB3dExporter);
+const sideCam={scheme:'J43',face:'face',edge:'a',cup:'x-'};
+const obstruction={
+  kind:'panel',sourceId:'a',mateSourceId:'face',obstacleSourceId:'l',
+  panel:'Панель a',matePanel:'Панель face',obstaclePanel:'Панель l',
+  distanceMm:6,finding:'approach',cup:{outward:[1,0,0]},
+};
+
+test('выдаёт доступ по собранному файлу и пересчитывает его по выбранной старой выдаче без доверия к тексту',async()=>{
+  const {library,snapshot}=await setup();
+  const first=turn(snapshot,library);
+  const joint=await first.run('join_panels','side',{placements:[sideCam]});
+  expect(joint.access).toMatchObject({coverage:'checked',examined:1,issues:[obstruction]});
+  const mounted=await first.run('mount_hardware','finish',{placements:pulls});
+  expect(mounted).toMatchObject({accessState:'ready',accessSha256:first.file!.sha256,
+    access:{coverage:'checked',examined:1,issues:[obstruction]}});
+  const archived=structuredClone(first.history);
+  for(const entry of archived){
+    if(entry.role!=='toolResult'||entry.content[0]?.type!=='text')throw Error('Нет записи');
+    const data=JSON.parse(entry.content[0].text);
+    if(entry.toolName==='join_panels')data.access={coverage:'checked',examined:0,issues:[]};
+    else delete data.access;
+    delete data.accessState;
+    delete data.accessSha256;
+    entry.content[0].text=JSON.stringify(data);
+  }
+  const selected=turn(snapshot,library,archived,first.file);
+  const catalog=await selected.run('joint_catalog','read',{});
+  expect(catalog).toMatchObject({revision:snapshot.id,accessState:'saved',accessSha256:mounted.sha256,
+    access:{coverage:'checked',examined:1,issues:[obstruction]}});
+  expect(catalog.accessSha256).not.toEqual(joint.sha256);
+  expect(catalog.access).toEqual(mounted.access);
+  expect(selected.file).toBeUndefined();
+  expect(selected.cleared).toEqual([]);
+});
+
+test('различает промежуточную раскладку, готовую к выдаче сборку и сброс после смены редакции',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const edit=turn(snapshot,library,history,prior);
+  const step=await edit.run('join_panels','change',{placements:[sideCam]});
+  expect(step.pending).toBeTruthy();
+  expect(step).toMatchObject({accessState:'pending',accessSha256:step.sha256,
+    access:{coverage:'checked',issues:[obstruction]}});
+  expect(edit.file).toBeUndefined();
+  expect(await edit.run('joint_catalog','review',{})).toMatchObject({
+    accessState:'pending',accessSha256:step.sha256,access:step.access});
+  const ready=await edit.run('mount_hardware','final',{placements:[]});
+  expect(ready).toMatchObject({accessState:'ready',accessSha256:edit.file!.sha256,
+    access:{coverage:'checked',issues:[obstruction]}});
+  expect(ready.accessSha256).not.toEqual(step.sha256);
+  expect((await edit.run('joint_catalog','after',{})).accessSha256).toBe(ready.sha256);
+  Object.assign(edit.workspace,{current:{...snapshot,id:'other'}});
+  const stale=await edit.run('joint_catalog','stale',{});
+  expect(stale.access).toBeUndefined();
+  expect(stale.accessSha256).toBeUndefined();
+});
+
+test('не возвращает старую диагностику после снятия, неудачной правки или подмены контрольной суммы',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const bad={...prior,b3d:Buffer.from(prior.b3d)};
+  bad.b3d[0]^=1;
+  for(const src of [bad,{...prior,revisionId:'stale'},{...prior,sourceSha:'a'.repeat(64)}]){
+    const branch=turn(snapshot,library,[...history],src);
+    expect((await branch.run('joint_catalog','wrong',{})).access).toBeUndefined();
+  }
+  const edit=turn(snapshot,library,history,prior);
+  expect((await edit.run('joint_catalog','before',{})).accessSha256).toBe(prior.sha256);
+  await expect(edit.run('join_panels','fail',{placements:[]})).rejects.toThrow();
+  expect((await edit.run('joint_catalog','failed',{})).access).toBeUndefined();
+  const again=turn(snapshot,library,[...history],prior);
+  await again.run('mount_hardware','clear',{remove:['A','B'],placements:[],omit:['joints','runners']});
+  const after=await again.run('joint_catalog','removed',{});
+  expect(after.access).toBeUndefined();
+  expect(after.accessSha256).toBeUndefined();
+});
+
 test('заменяет одну ручку по ключу, возвращает прежние направляющие, стяжки и соседнюю установку',async()=>{
   const {library,snapshot,prior,history}=await setup();
   const next=turn(snapshot,library,history,prior);

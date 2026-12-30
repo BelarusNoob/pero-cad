@@ -4,7 +4,8 @@ import {nativeChild as child,nativeContour,nativeFrame,nativeProperties,nativeVa
 import {createFastenerCatalog,readFastenerCatalogReference} from '../../packages/web-model/src/b3d-fastener-catalog.js';
 import {readPanelGeometry,type GeometryBudget} from '../../packages/web-model/src/b3d-import-geometry.js';
 import {framePoint,identity,multiplyRotation,unitQuaternion} from '../../packages/web-model/src/frames.js';
-import {distance,inLoop,projectedRange,sampleAtSag,sweep} from '../../packages/web-model/src/contours.js';
+import {inLoop,projectedRange,sampleAtSag} from '../../packages/web-model/src/contours.js';
+import {clearance} from './contour-clearance.js';
 
 type Axis={
   ownerId:number;fastId:number;holeIndex:number;entry:Vec3;direction:Vec3;
@@ -63,19 +64,6 @@ function readPanel(node:NativeNode,id:number,frame:Frame,budget:Work):Panel{
     frame,inverse:[-a,-b,-c,w],min:[u0,v0,0],max:[u1,v1,z],segments:raw,bands,paths,supported};
 }
 
-function clearance(p:Vec2,s:Segment){
-  if(s.type==='line'){
-    const [x,y]=s.start, dx=s.end[0]-x,dy=s.end[1]-y;
-    const t=Math.max(0,Math.min(1,((p[0]-x)*dx+(p[1]-y)*dy)/(dx*dx+dy*dy)));
-    return Math.hypot(p[0]-x-t*dx,p[1]-y-t*dy);
-  }
-  if(s.type==='circle')return Math.abs(distance(p,s.center)-s.radius);
-  const theta=(q:Vec2)=>Math.atan2(q[1]-s.center[1],q[0]-s.center[0]);
-  const turn=sweep(s),full=2*Math.PI;
-  const along=((theta(p)-theta(s.start))*Math.sign(turn)%full+full)%full;
-  return along<=Math.abs(turn)?Math.abs(distance(p,s.center)-distance(s.start,s.center)):
-    Math.min(distance(p,s.start),distance(p,s.end));
-}
 
 // Подтверждаем только прямой вход, когда на продолжении оси есть ровно
 // один прямой противоположный торец. Это доказывает непрерывность материала
