@@ -11,7 +11,7 @@ export type RunnerTrial={
   revisionId:string;sourceSha:string;callId:string;maker:string;article:string;
   drawerKeys:string[];meshes:number;runnerAxes:number;runnerOwners?:number;notes?:readonly string[];sha256:string;b3d:Buffer;
 };
-export type RunnerStamp=Pick<RunnerTrial,'callId'|'maker'|'article'|'drawerKeys'|'meshes'|'runnerAxes'|'runnerOwners'|'notes'>;
+export type RunnerStamp=Pick<RunnerTrial,'callId'|'maker'|'article'|'drawerKeys'|'meshes'|'runnerAxes'|'runnerOwners'|'notes'>&{sha256?:string};
 export type JointTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sha256'|'b3d'> & {
   joints:{connections:number;owners:number;axes:number};
   runner?:RunnerStamp;

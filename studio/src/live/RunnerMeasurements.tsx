@@ -1,10 +1,12 @@
 import {useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
-import {ArrowUpRight, ChevronDown, Download, Ruler} from 'lucide-react';
+import {ArrowUpRight, Box, ChevronDown, Download, Ruler} from 'lucide-react';
+import {assemblyUrl as runnerUrl} from './assembly';
 import {displayText} from './ChatText';
 
 type Props={
   itemId:string;jobId:string;revisionId:string;number:number;current:boolean;onRevision:(id:string)=>void;
-  jointAssembly?:boolean;
+  jointAssembly?:boolean;label?:string;
+  onPreview?:(sha256:string)=>void;showing?:boolean;
 };
 type Row={label:string;actualMm:number|null;requiredMm:number|null};
 type Receipt={
@@ -18,8 +20,8 @@ const statuses={
 const mm=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:6});
 const size=(n:number|null)=>n===null?'Нет данных':mm.format(n);
 const valid=(value:unknown)=>value===null||Number.isFinite(value);
-const runnerUrl=(itemId:string,jobId:string)=>
-  'studio-api/items/'+encodeURIComponent(itemId)+'/jobs/'+encodeURIComponent(jobId)+'/runners';
+
+
 const articleKey=(item:{maker:string;article:string})=>JSON.stringify([item.maker,item.article]);
 const drawerForms=new Intl.PluralRules('ru');
 function drawerCount(n:number){
@@ -48,11 +50,11 @@ function trialGroup(data:unknown,articles:Map<string,Receipt[]>){
   const eligible=new Set(group.filter(r=>r.status==='candidate').map(r=>r.drawerKey));
   const keys=new Set<string>(drawerKeys);
   if(keys.size!==drawerKeys.length||drawerKeys.some(key=>!eligible.has(key)))return;
-  return {group,keys,first:drawerKeys[0] as string,notes};
+  return {group,keys,first:drawerKeys[0] as string,notes,sha256};
 }
 
 type Results={receipts:Receipt[];trial?:unknown;joints?:unknown;hardware?:unknown;boring?:unknown;access?:unknown};
-type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'>&Results&{retry?:()=>void};
+type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'|'showing'|'onPreview'>&Results&{retry?:()=>void};
 const issues={ambiguous:'Несколько панелей',outside:'Вне панели',unsupported:'Не удалось проверить'};
 type Bore={
   panel:string|null;panelId:number|null;side:'face'|'edge'|null;status:'matched'|keyof typeof issues;
@@ -190,20 +192,33 @@ function HardwareList({items}:{items:MountItem[]}){
   </ul>;
 }
 
+function AssemblyActions({itemId,jobId,onPreview,showing,sha256,label}:
+    Pick<MeasurementProps,'itemId'|'jobId'|'onPreview'|'showing'>&{sha256:string;label:string}){
+  return <div className="lc-assembly-actions">
+    {onPreview&&<button type="button" aria-pressed={!!showing} onClick={()=>onPreview(sha256)}>
+      <Box size={15} aria-hidden="true"/>Показать в 3D
+    </button>}
+    <a href={runnerUrl(itemId,jobId)+'/b3d'} download><Download size={15} aria-hidden="true"/>{label}</a>
+  </div>;
+}
+
 export function Measurements(props:MeasurementProps){
   const {itemId,jobId,number,boring,retry,receipts}=props;
   const hardware=mounted(props.hardware)?props.hardware:undefined;
-  const joints=hardware?hardware.joints:assembled(props.joints)?props.joints:undefined;
-  const runner=hardware?hardware.runner:assembled(props.joints)?props.joints.runner:undefined;
+  const standalone=assembled(props.joints)?props.joints:undefined;
+  const joints=hardware?hardware.joints:standalone;
+  const runner=hardware?hardware.runner:standalone?.runner;
   return <>
     {(joints||hardware)&&<div className="lc-runner-trial">
       <strong>{hardware?'Сборка с фурнитурой':'Сборка с крепежом'}, редакция {number}</strong>
       {hardware&&<HardwareList items={hardware.items}/>}
       {joints&&<p>Стыков {joints.connections}, креплений {joints.owners}, отверстий под них {joints.axes}.</p>}
       {runner&&<p>Пар направляющих {displayText(runner.maker)} {displayText(runner.article)} — {runner.drawers}.</p>}
-      <a href={runnerUrl(itemId,jobId)+'/b3d'} download><Download size={15}/>
-        {hardware?'Скачать B3D с фурнитурой':'Скачать B3D с крепежом'}
-      </a>
+      <AssemblyActions itemId={itemId} jobId={jobId} onPreview={props.onPreview} showing={props.showing}
+        sha256={hardware?.sha256??standalone!.sha256}
+        label={hardware?'Скачать B3D с фурнитурой':'Скачать B3D с крепежом'}/>
+
+
       <BoringDetails report={boring} retry={retry}/>
       <AccessReview value={props.access} hasJoints={!!joints}/>
       {joints&&<p>Крепёж записан в каталог БАЗИСа с отверстиями. В 3D часть крепежа не видна.</p>}
@@ -216,7 +231,7 @@ export function Measurements(props:MeasurementProps){
   </>;
 }
 
-function RunnerTable({receipts,trial,boring,access,itemId,jobId,number,retry}:MeasurementProps){
+function RunnerTable({receipts,trial,boring,access,itemId,jobId,number,retry,onPreview,showing}:MeasurementProps){
   // Все артикулы используют один список ящиков. Порядок проверок может отличаться.
   const articles=new Map<string,Receipt[]>();
   const drawers=new Map<string,string>();
@@ -257,10 +272,11 @@ function RunnerTable({receipts,trial,boring,access,itemId,jobId,number,retry}:Me
       {file&&file.group===options[article]&&file.keys.has(drawer)&&
         <div className="lc-runner-trial">
           <strong>Редакция {number}, {drawerCount(file.keys.size)} с направляющими</strong>
-          <a href={runnerUrl(itemId,jobId)+'/b3d'} download><Download size={15}/>Скачать B3D для примерки</a>
+          <AssemblyActions itemId={itemId} jobId={jobId} onPreview={onPreview} showing={showing}
+            sha256={file.sha256} label="Скачать B3D для примерки"/>
           <BoringDetails report={boring} retry={retry}/>
           <AccessReview value={access}/>
-          <p>Откройте файл в разделе «Просмотр». В разных версиях БАЗИСа части направляющих могут двигаться по отдельности.</p>
+          <p>В разных версиях БАЗИСа части направляющих могут двигаться по отдельности.</p>
           {file.notes===undefined?<p>Клипсы, посадка зацепов и присадка требуют проверки.</p>:<Warnings notes={file.notes}/>}
           <strong>Передавать в производство пока нельзя.</strong>
         </div>}
@@ -287,7 +303,7 @@ function Values({choice,children}:{choice:Receipt;children?:React.ReactNode}){
   </>;
 }
 
-export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRevision,jointAssembly}:Props){
+export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRevision,jointAssembly,onPreview,showing,label}:Props){
   const id=useId();
   const panel=useRef<HTMLDivElement>(null);
   const [open,setOpen]=useState(false);
@@ -327,11 +343,12 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
         {current?<span>Редакция {number}</span>:<button type="button" onClick={()=>onRevision(revisionId)}>
           Открыть редакцию {number}<ArrowUpRight size={14}/>
         </button>}
+        {label&&data&&!!(data.hardware||data.joints||data.trial)&&<span>Сборка {label}</span>}
       </div>
       {error?<p role="alert">Не удалось загрузить замеры. <button type="button" onClick={()=>setAttempt(n=>n+1)}>Повторить</button></p>
         :!data?<p role="status">Загружаем замеры…</p>
         :!data.receipts.length&&!assembled(data.joints)&&!mounted(data.hardware)?<p role="status">Для этой редакции нет сохранённых результатов.</p>
-        :<Measurements {...data} retry={()=>{setData(undefined);setAttempt(n=>n+1);}} itemId={itemId} jobId={jobId} number={number}/>}
+        :<Measurements {...data} onPreview={onPreview} showing={showing} retry={()=>{setData(undefined);setAttempt(n=>n+1);}} itemId={itemId} jobId={jobId} number={number}/>}
     </div>
   </div>;
 }

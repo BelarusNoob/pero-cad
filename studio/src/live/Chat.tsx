@@ -5,6 +5,7 @@ import type { ChatProps, EventRow, ImageData, Input, Pin, Question } from './typ
 import { conversation, type Reply } from './ChatThread';
 import { ChatText, displayText } from './ChatText';
 import { RunnerMeasurements } from './RunnerMeasurements';
+import { assemblyLabel } from './assembly';
 import './chat.css';
 
 const views = { front:'Фасад', top:'Вид сверху', corner:'Общий вид', side:'Вид сбоку' };
@@ -75,8 +76,9 @@ function UserMessage({event,queued,view,chat,versions}:{
   return (
     <article className="lc-user" aria-label="Ваше сообщение">
       {queued && <div className="lc-caption"><Clock3 size={14}/>В очереди</div>}
-      {base && <button className="lc-base" onClick={()=>chat.onRevision(baseRevisionId!)}>
-        Из редакции {base}<ArrowUpRight size={14}/></button>}
+      {base && <button className="lc-base" onClick={()=>event.baseJobId&&chat.onPreview
+        ?chat.onPreview({revisionId:baseRevisionId!,jobId:event.baseJobId}):chat.onRevision(baseRevisionId!)}>
+        {event.baseJobId?'Из сборки редакции':'Из редакции'} {base}<ArrowUpRight size={14}/></button>}
       {input?.images?.length && id ? <div className="lc-pictures">
         {input.images.map(({index})=>{
           const url=chat.imageUrl(id,index);
@@ -139,7 +141,9 @@ function Questions({list,interactive,values,change,imageId,view,chat}:{
 export function Chat(chat:ChatProps) {
   const {events,active,sending,pins,profiles,profile}=chat;
   const selectedProfile=profiles.find(p=>p.id===profile);
-  const {messages,versions,waiting}=useMemo(()=>conversation(events),[events]);
+  const {messages,versions,waiting:pendingQuestions}=useMemo(()=>conversation(events),[events]);
+  const waiting=chat.otherAssembly?undefined:pendingQuestions;
+  const queuedAssembly=active&&chat.otherAssembly;
   const [values,setValues]=useState<{seq?:number;answers:Answers}>({answers:{}});
   const answers=values.seq===waiting?values.answers:{};
   const [body,setBody]=useState('');
@@ -215,14 +219,14 @@ export function Chat(chat:ChatProps) {
     }));
     if(uploads.length)input.images=uploads.map(f=>f.image);
     try{
-      await chat.onSend(input,mode);
+      await chat.onSend(input,queuedAssembly?'queue':mode);
       setValues({answers:{}});setUploads([]);setBody('');setError('');setNotes({});
       latest();compose.current?.focus();
     }catch{
       // Приложение показывает ошибку и сохраняет идентификатор для повтора.
     }finally{processing.current=false;}
   }
-  const action=active?'Отправить уточнение':questions?'Отправить ответы':'Отправить';
+  const action=queuedAssembly?'В очередь для выбранной сборки':active?'Отправить уточнение':questions?'Отправить ответы':'Отправить';
   const empty=!events.length && !active;
   return (
     <div className="live-chat" onDragOver={e=>{
@@ -245,7 +249,10 @@ export function Chat(chat:ChatProps) {
             <Signature/>
             <Actions reply={m}/>
             {content && <ChatText text={content}/>}
-            {(m.runnerMeasurements||m.jointAssembly) && rev && end?.revisionId && <RunnerMeasurements jointAssembly={m.jointAssembly}
+            {(m.runnerMeasurements||m.jointAssembly||end?.hasAssembly) && rev && end?.revisionId && !end.assemblyCleared &&
+              <RunnerMeasurements jointAssembly={m.jointAssembly} label={assemblyLabel(events,{revisionId:end.revisionId,jobId:m.jobId})}
+              showing={chat.assemblyJobId===m.jobId}
+              onPreview={chat.onPreview?(sha256)=>chat.onPreview?.({revisionId:end.revisionId!,jobId:m.jobId,sha256}):undefined}
               key={chat.itemId+'/'+m.jobId+'/'+end.revisionId} itemId={chat.itemId} jobId={m.jobId}
               revisionId={end.revisionId} number={rev} current={rev===chat.version} onRevision={chat.onRevision}/>}
             {end?.questions && <Questions chat={chat} list={end.questions} interactive={waiting===end.seq}
@@ -294,7 +301,8 @@ export function Chat(chat:ChatProps) {
         {pending && <small role="status">Загружаю изображения…</small>}
         <textarea aria-label="Сообщение агенту" ref={compose} rows={2} disabled={sending}
           value={body} onChange={e=>setBody(e.target.value)}
-          placeholder={pins.length?'Общие пожелания к деталям…':active?'Добавьте уточнение…':empty?'Опишите изделие…':questions?'Ответьте своими словами…':'Что изменить в изделии?'}
+          placeholder={pins.length?'Общие пожелания к деталям…':chat.otherAssembly?'Что изменить в выбранной сборке?':
+            active?'Добавьте уточнение…':empty?'Опишите изделие…':questions?'Ответьте своими словами…':'Что изменить в изделии?'}
           onPaste={e=>{
             const files=Array.from(e.clipboardData.files);
             if(files.length){e.preventDefault();void attach(files);}
@@ -323,8 +331,8 @@ export function Chat(chat:ChatProps) {
             <ChevronDown size={13}/>
           </div>}
           {active && <>
-            <button className="icon" type="button" aria-label="В очередь" title="В очередь"
-              disabled={!canSend} onClick={()=>void send('queue')}><Clock3/></button>
+            {!queuedAssembly&&<button className="icon" type="button" aria-label="В очередь" title="В очередь"
+              disabled={!canSend} onClick={()=>void send('queue')}><Clock3/></button>}
             <button className="lc-stop" type="button" aria-label="Остановить" title="Остановить"
               disabled={stopping} onClick={chat.onStop}><Square fill="currentColor" size={12}/></button>
           </>}

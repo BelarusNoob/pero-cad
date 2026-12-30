@@ -1,0 +1,285 @@
+import {createHash} from 'node:crypto';
+import {mkdtemp,rm,writeFile,mkdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import type {Message,Model,Api} from '@earendil-works/pi-ai';
+import {afterEach,expect,it} from 'vitest';
+import {hasB3dExporter} from '../../packages/web-model/tests/b3d-test-helper.js';
+import {loadHardwareCatalog,type HardwareDefinition} from '../../studio/library/hardware-catalog.js';
+import {hardwareRunners} from '../../studio/library/hardware-runners.js';
+import {loadJointCatalog} from '../../studio/library/joint-catalog.js';
+import {createDesigner} from '../../studio/agent/loop.js';
+import {auditBoring} from '../../studio/kernel/boring-audit.js';
+import type {TrialFile,HardwareTrial} from '../../studio/agent/archive.js';
+import type {Workspace,Snapshot} from '../../studio/agent/workspace.js';
+import type {Library} from '../../studio/library/tools.js';
+import {drawer,section} from './studio-hardware-runners-fixture.js';
+import {jointFixture} from './studio-joint-catalog-fixture.js';
+
+const exporter=process.env.BAZIS_B3D_EXPORTER??fileURLToPath(new URL(
+  '../../crates/b3d-export/target/release/pero-b3d-export'+(process.platform==='win32'?'.exe':''),import.meta.url));
+const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
+const temp:string[]=[];
+afterEach(async()=>{for(const root of temp.splice(0))await rm(root,{force:true,recursive:true});});
+const pulls=[{id:'one',key:'A',panel:'face',side:'front',uMm:-72,vMm:14,angleDeg:90},
+  {id:'one',key:'B',panel:'face',side:'front',uMm:72,vMm:14}];
+const runner={article:'ED-25',action:'assemble',drawers:[drawer]};
+const joints={placements:[{scheme:'J42',face:'l',edge:'base',cup:'y+'}]};
+const model:Model<Api> = {id:'example',provider:'private',api:'openai-responses',baseUrl:'https://example.test',
+  name:'Test',reasoning:true,contextWindow:10000,maxTokens:4000,input:['text'],
+  cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};
+
+function turn(snapshot:Snapshot,library:Library,history:Message[]=[],priorTrial?:TrialFile){
+  let trial:TrialFile|undefined;
+  const cleared:string[]=[];
+  const workspace={current:snapshot} as unknown as Workspace;
+  const agent=createDesigner({workspace,library,history,priorTrial,onClearAssembly:id=>{cleared.push(id);},onTrial:v=>{trial=v;},provider:{model,
+    streamFn:()=>{throw Error('Для переноса узлов нельзя обращаться к провайдеру.');}}});
+  async function run(toolName:string,id:string,args:Record<string,unknown>){
+    const tool=agent.state.tools!.find(t=>t.name===toolName)!;
+    const r=await tool.execute(id,args as never);
+    history.push({role:'toolResult',toolName,toolCallId:id,isError:false,timestamp:1,content:r.content});
+    const first=r.content[0];
+    if(first.type!=='text')throw Error('Нет результата.');
+    return JSON.parse(first.text);
+  }
+  return {run,history,workspace,cleared,get file(){return trial;}};
+}
+
+async function setup(){
+  const root=await mkdtemp(join(tmpdir(),'mount-plan-'));
+  temp.push(root);
+  async function save(dir:string,name:string,data:unknown){
+    const body=JSON.stringify(data);
+    await writeFile(join(dir,name),body,{mode:0o600});
+    return {sha256:sha(body),bytes:Buffer.byteLength(body)};
+  }
+  const hw=join(root,'hardware'),jk=join(root,'joints');
+  await mkdir(hw,{mode:0o700});await mkdir(jk,{mode:0o700});
+  const defs:HardwareDefinition[]=['one','two'].map((id,i)=>({
+    id,maker:'Фабрика',article:'H-'+(i+1),title:'Ручка',notes:[],fit:{thicknessMm:18},
+    parts:[{type:3001,anchor:'surface',bind:'host',targets:['host'],name:'Кнопка',origin:[0,0,0],rotation:[0,0,0,1],
+      record:{Name:'Кнопка '+id,DatumMode:1,ParamOffset:0,MinX:-5,MinY:-5,MinZ:-18,MaxX:5,MaxY:5,MaxZ:5,
+        RotHoleIndex:-1,RotEdgeIndex:-1,Holes:[{X:0,Y:0,Z:0,DirX:0,DirY:0,DirZ:-1,Radius:2+i,Depth:18,DrillMode:1}]}}]}));
+  defs.push({id:'rail',maker:'Механика',article:runner.article,title:'Профиль',notes:[],
+    fit:{nominalMm:300,physicalDepthMm:314,minWidthExclusiveMm:160,supportThicknessMm:[18],facadeThicknessMm:18,
+      facadeOffsetZMm:0,baseOffsetYMm:14,meshMinY:-12,meshMaxY:30,meshMinZ:-305,reservedAboveWallMm:3,facadeInsetMm:12,
+      box:{bottom:'insetRear',depthMm:287,travelMm:261,wallMm:16,bottomMm:16,riseMm:10,gapMm:6}},
+    parts:[{type:3001,anchor:'left',bind:'fixed',name:'Ось профиля',origin:[0,8,-35],rotation:[0,0,0,1],
+      targets:['leftSupport','leftSupport'],record:{Name:'Две точки',DatumMode:1,ParamOffset:0,
+        MinX:-8,MaxX:8,MinY:-3,MaxY:3,MinZ:-75,MaxZ:3,RotHoleIndex:-1,RotEdgeIndex:-1,
+        Holes:[0,-72].map(Z=>({X:0,Y:0,Z,DirX:-1,DirY:0,DirZ:0,Radius:2,Depth:8,DrillMode:2}))}}]});
+  const items=[];
+  for(const d of defs)items.push({id:d.id,file:d.id+'.json',...await save(hw,d.id+'.json',d)});
+  const pin=await save(hw,'index.json',{kind:'pero-hardware',version:1,releaseAllowed:false,items});
+  const hardware=await loadHardwareCatalog(hw,pin.sha256),runners=hardwareRunners(hardware);
+  const kit=jointFixture();
+  const index=await save(jk,'index.json',{kind:'pero-face-edge-joints-index',version:1,releaseAllowed:false,
+    file:'joints.json',...await save(jk,'joints.json',kit),catalogEntries:kit.catalog.length,
+    schemes:kit.schemes.map(({id,scheme:{mounts,...meta}})=>({id,...meta}))});
+  const jointCatalog=await loadJointCatalog(jk,index.sha256);
+  const library={snapshot:{data:{}},hardware,runners,joints:jointCatalog} as unknown as Library;
+  const snapshot=await section(runners.templates[0],exporter);
+  const first=turn(snapshot,library);
+  await first.run('assess_runner','r',runner);
+  await first.run('join_panels','j',joints);
+  await first.run('mount_hardware','m',{placements:pulls});
+  if(!first.file||!('hardware'in first.file))throw Error('Первая сборка не выдана.');
+  return {root,library,snapshot,prior:first.file,history:first.history};
+}
+const test=it.skipIf(!hasB3dExporter);
+test('заменяет одну ручку по ключу, возвращает прежние направляющие, стяжки и соседнюю установку',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const next=turn(snapshot,library,history,prior);
+  const result=await next.run('mount_hardware','next',{placements:[{key:'A',id:'two'}]});
+  expect(result).toMatchObject({created:true,restored:true,baseSha256:prior.basis!.sha256,baseCall:'j'});
+  expect(result.placements).toEqual([{...pulls[0],id:'two'},pulls[1]]);
+  expect(JSON.stringify(result)).not.toContain('b3d');
+  const current=next.file as HardwareTrial;
+  expect(current.basis).toEqual(prior.basis);
+  const before=auditBoring(prior.b3d),after=auditBoring(current.b3d);
+  expect(after.coverage).toBe('checked');
+  expect(after.holes).toHaveLength(6);
+  expect(after.holes.map(h=>h.entry)).toEqual(before.holes.map(h=>h.entry));
+  expect(after.holes.filter(h=>h.diameterMm!==before.holes.find(b=>b.ownerId===h.ownerId&&b.holeIndex===h.holeIndex)!.diameterMm)).toHaveLength(1);
+});
+
+test('не теряет стяжки при добавлении узла и не захватывает другую редакцию или неподтверждённую запись',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  for(const log of [history.slice(1),[...history,history[0]],history.slice(0,2)]){
+    const turn2=turn(snapshot,library,[...log],prior);
+    await expect(turn2.run('mount_hardware','edit',{mode:'update',placements:[{key:'A',id:'two'}]})).rejects.toThrow();
+    expect(turn2.file).toBeUndefined();
+  }
+  const bad={...prior,b3d:Buffer.from(prior.b3d)};
+  bad.b3d[0]^=1;
+  for(const invalid of [bad,{...prior,revisionId:'stale'},{...prior,sourceSha:'1'.repeat(64)}]){
+    const turn2=turn(snapshot,library,[...history],invalid);
+    await expect(turn2.run('mount_hardware','edit',{mode:'update',placements:[pulls[0]]})).rejects.toThrow();
+    expect(turn2.file).toBeUndefined();
+  }
+});
+
+test('явно удаляет одну установку либо заменяет всю схему без прежних слоёв',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const next=turn(snapshot,library,[...history],prior);
+  const result=await next.run('mount_hardware','remove',{placements:[],remove:['A']});
+  expect(result.placements).toEqual([pulls[1]]);
+  expect((next.file as HardwareTrial).basis).toEqual(prior.basis);
+  const raw=turn(snapshot,library,[...history],prior);
+  await raw.run('mount_hardware','only',{placements:[pulls[1]],mode:'replace',omit:['runners','joints']});
+  const alone=raw.file as HardwareTrial;
+  expect(alone.hardware.items).toHaveLength(1);
+  expect(alone.basis).toBeUndefined();
+  expect(auditBoring(alone.b3d).holes).toHaveLength(1);
+});
+
+test('восстанавливает из старых ответов без отдельного хеша направляющих через сверку полной сборки',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  if(!prior.basis||!('joints' in prior.basis)||!prior.basis.runner)throw Error('Нет связей');
+  delete prior.basis.runner.sha256;
+  for(const entry of history){
+    if(entry.role!=='toolResult'||entry.content[0]?.type!=='text')throw Error('Нет ответа');
+    const data=JSON.parse(entry.content[0].text);
+    if(data.trial){delete data.trial.sha256; delete data.trial.hardwareId;}
+    delete data.runnerSha256;
+    delete data.baseSha256;
+    entry.content[0].text=JSON.stringify(data);
+  }
+  const next=turn(snapshot,library,[...history],prior);
+  const old=await next.run('mount_hardware','again',{placements:[]});
+  expect(old).toMatchObject({created:true,restored:true,sha256:prior.sha256});
+  expect(next.file?.b3d.equals(prior.b3d)).toBe(true);
+  const one=turn(snapshot,library,[...history],prior);
+  const step=await one.run('join_panels','adjust',{mode:'update',placements:[]});
+  expect(step).toMatchObject({runnerRestored:true,runnerCallId:'r'});
+  expect(step.runnerSha256).toMatch(/^[a-f0-9]{64}$/);
+  expect(step.pending).toContain('mount_hardware');
+  expect(one.file).toBeUndefined();
+  await one.run('mount_hardware','updated',{placements:[]});
+  expect(one.file?.b3d.equals(prior.b3d)).toBe(true);
+});
+
+test('после явного снятия группы её отложенный результат больше не участвует в сборке',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const turn2=turn(snapshot,library,[...history],prior);
+  await turn2.run('assess_runner','rr',runner);
+  await turn2.run('join_panels','jj',{mode:'update',omit:['runners'],placements:[]});
+  const result=await turn2.run('mount_hardware','hh',{placements:[]});
+  expect(result.baseCall).toBe('jj');
+  expect(auditBoring(turn2.file!.b3d).holes).toHaveLength(4);
+  const noJoints=turn(snapshot,library,[...history],prior);
+  await noJoints.run('mount_hardware','hh',{omit:['joints'],placements:[]});
+  expect((noJoints.file as HardwareTrial).basis?.callId).toBe('r');
+  expect(auditBoring(noJoints.file!.b3d).holes).toHaveLength(4);
+});
+
+test('не возвращает устаревшие назначения после явной выдачи без стяжек и ручек',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const second=turn(snapshot,library,[...history],prior);
+  await second.run('assess_runner','rr',{...runner,omit:['joints','hardware']});
+  const next=turn(snapshot,library,second.history,second.file);
+  const card=await next.run('hardware_catalog','query',{});
+  expect(card.previous).toEqual([]);
+  const joins=await next.run('joint_catalog','query2',{});
+  expect(joins.previous).toEqual([]);
+});
+
+test('уточнение по новой карточке не меняет выбранную базу и не переопределяет соседнюю ручку',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const advice=turn(snapshot,library,[...history],prior);
+  const items=await advice.run('hardware_catalog','query',{});
+  expect(items.previous).toEqual(pulls);
+  expect(advice.file).toBeUndefined();
+  advice.history.push({role:'user',timestamp:2,content:'Подойдёт вторая карточка?'});
+  const branch=turn(snapshot,library,[...advice.history],prior);
+  await branch.run('mount_hardware','other',{mode:'replace',placements:[{...pulls[0],key:'foreign'}]});
+  const selected=turn(snapshot,library,branch.history,prior);
+  const answer=await selected.run('mount_hardware','after',{placements:[{key:'A',id:'two'}]});
+  expect(answer.placements).toEqual([{...pulls[0],id:'two'},pulls[1]]);
+  expect(auditBoring(selected.file!.b3d).holes).toHaveLength(6);
+  const again=turn(snapshot,library,[...selected.history],selected.file);
+  const rebased=await again.run('mount_hardware','second-edit',{placements:[{key:'B',uMm:96}]});
+  expect(rebased.placements).toEqual([{...pulls[0],id:'two'},{...pulls[1],uMm:96}]);
+  expect(rebased.baseSha256).toBe(prior.basis!.sha256);
+});
+
+test('сняв единственную ручку, помнит чистый эскиз даже после консультации и не возрождает прошлое назначение',async()=>{
+  const {library,snapshot}=await setup();
+  const first=turn(snapshot,library);
+  await first.run('mount_hardware','first',{placements:[pulls[0]]});
+  const edit=turn(snapshot,library,[...first.history],first.file);
+  const answer=await edit.run('mount_hardware','last',{placements:[],remove:['A']});
+  expect(answer).toMatchObject({created:false,cleared:true,revisionId:snapshot.id});
+  expect(edit.cleared).toEqual([snapshot.id]);
+  expect(edit.file).toBeUndefined();
+  expect((await edit.run('hardware_catalog','query',{})).previous).toEqual([]);
+  await expect(edit.run('mount_hardware','attempt',{placements:[{key:'A',id:'two'}]})).rejects.toThrow();
+  expect(edit.file).toBeUndefined();
+  await edit.run('mount_hardware','valid',{placements:[pulls[1]]});
+  expect((edit.file as HardwareTrial).hardware.items.map(x=>x.key)).toEqual(['B']);
+  expect(edit.cleared).toEqual([snapshot.id]);
+  const reopened=turn(snapshot,library,edit.history);
+  expect((await reopened.run('hardware_catalog','after',{})).previous).toEqual([]);
+});
+
+test('без явного отказа от крепежа и направляющих последняя снятая ручка оставляет указание по сохранению слоёв',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const edit=turn(snapshot,library,[...history],prior);
+  const answer=await edit.run('mount_hardware','last',{placements:[],remove:['A','B']});
+  expect(answer).toMatchObject({created:false,cleared:false});
+  expect(answer.pending).toContain('join_panels');
+  expect(edit.cleared).toEqual([]);
+  expect(edit.file).toBeUndefined();
+  const next=await edit.run('join_panels','finish',{placements:[],mode:'update',omit:['hardware']});
+  expect(next.created).toBe(true);
+  expect(edit.file?.sha256).toBe(prior.basis!.sha256);
+  expect(edit.cleared).toEqual([]);
+  const onlyRunner=turn(snapshot,library,[...history],prior);
+  const step=await onlyRunner.run('mount_hardware','last',{placements:[],remove:['A','B'],omit:['joints']});
+  expect(step.pending).toContain('assess_runner');
+  await onlyRunner.run('assess_runner','finish',{...runner,omit:['hardware','joints']});
+  expect(auditBoring(onlyRunner.file!.b3d).holes).toHaveLength(2);
+  expect(onlyRunner.cleared).toEqual([]);
+});
+
+test('не очищает по неверному ключу, пустому replace или чужой редакции, допускает исправление после отказа',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const edit=turn(snapshot,library,[...history],prior);
+  const clear={placements:[],remove:['A','B'],omit:['runners','joints']};
+  for(const request of [{...clear,remove:['A','C']},{...clear,remove:['A','A']},
+    {...clear,remove:[],mode:'replace'}]){
+    await expect(edit.run('mount_hardware','wrong',request)).rejects.toThrow();
+    expect(edit.cleared).toEqual([]);
+  }
+  expect((await edit.run('hardware_catalog','intact',{})).previous).toEqual(pulls);
+  const wrong=turn({...snapshot,id:'other'},library,[...history],prior);
+  await expect(wrong.run('mount_hardware','wrong',clear)).rejects.toThrow();
+  expect(wrong.cleared).toEqual([]);
+  const ok=await edit.run('mount_hardware','ok',clear);
+  expect(ok.cleared).toBe(true);
+  expect(edit.file).toBeUndefined();
+  expect(edit.cleared).toEqual([snapshot.id]);
+  const catalog=await edit.run('hardware_catalog','now',{});
+  expect(catalog.previous).toEqual([]);
+  expect(catalog.assembly.layers).toEqual([]);
+  expect(catalog.assembly.article).toBeUndefined();
+  expect((await edit.run('joint_catalog','now2',{})).previous).toEqual([]);
+});
+
+test('после пересчёта эскиза требует восстановить потерянные группы, отказ не публикует прошлый файл',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const next=turn(snapshot,library,[...history],prior);
+  Object.assign(next.workspace,{current:{...snapshot,id:'new'}});
+  await expect(next.run('mount_hardware','edit',{placements:[pulls[0]]})).rejects.toThrow(/assess_runner/);
+  expect(next.file).toBeUndefined();
+  const step=await next.run('assess_runner','rr',runner);
+  expect(step.trial.pending).toContain('join_panels');
+  expect(next.file).toBeUndefined();
+  const attach=await next.run('join_panels','jj',{mode:'update',placements:[]});
+  expect(attach.pending).toContain('mount_hardware');
+  expect(next.file).toBeUndefined();
+  await next.run('mount_hardware','next',{mode:'update',placements:[]});
+  expect(next.file?.revisionId).toBe('new');
+});

@@ -9,6 +9,7 @@ import {auditBoring} from '../kernel/boring-audit.js';
 import {reviewJointAccess} from '../kernel/joint-access.js';
 import {explicitRotation} from '../kernel/explicit-rotation.js';
 import {importB3dWithNativeMeshes} from '../../packages/web-model/src/b3d-import.js';
+import type {MountMemory} from './mount-memory.js';
 import type {JointTrial,RunnerTrial} from './archive.js';
 import type {Workspace,Snapshot} from './workspace.js';
 import {geometryFor} from './geometry.js';
@@ -70,7 +71,7 @@ export async function makeJointTrial(snapshot:Snapshot,runner:RunnerTrial|undefi
     nativeMeshes.length!==(runner?.meshes??0)||(scene.motions?.length??0)!==artifact.readback.slides.length+artifact.readback.rotations.length||
     scene.panels.length+(scene.solids?.length??0)!==artifact.readback.parts.length)throw Error();
   const stamp=runner&&{callId:runner.callId,maker:runner.maker,article:runner.article,
-    drawerKeys:runner.drawerKeys,meshes:runner.meshes,runnerAxes:runner.runnerAxes,runnerOwners:runner.runnerOwners,notes:runner.notes};
+    drawerKeys:runner.drawerKeys,sha256:runner.sha256,meshes:runner.meshes,runnerAxes:runner.runnerAxes,runnerOwners:runner.runnerOwners,notes:runner.notes};
   return {callId,revisionId:snapshot.id,sourceSha:artifact.hashes.b3d,runner:stamp,
     joints:{owners,axes,connections:placements.length},sha256:sha(b3d),b3d};
 }
@@ -101,6 +102,17 @@ export function updateJointLayout(changes:readonly Selection[],previous:readonly
   return result;
 }
 
+export function storedLayout(stamp:Omit<JointTrial,'b3d'>,raw:unknown):StudioJointPlacement[]{
+  const {revisionId,joints,runner,sha256}=stamp;
+  const data=z.object({
+    revisionId:z.literal(revisionId),created:z.literal(true),releaseAllowed:z.literal(false),
+    sha256:z.literal(sha256),connections:z.literal(joints.connections),owners:z.literal(joints.owners),
+    axes:z.literal(joints.axes),layout:placed.length(joints.connections),
+    runnerCallId:z.literal(runner?.callId??null),runnerAxes:z.literal(runner?.runnerAxes??0),
+  }).parse(raw);
+  return data.layout;
+}
+
 function previousLayout(history:readonly Message[],revision?:string):StudioJointPlacement[]{
   if(!revision)return [];
   const calls=new Map<string,unknown>();
@@ -123,8 +135,17 @@ function previousLayout(history:readonly Message[],revision?:string):StudioJoint
 }
 
 export function jointTools(space:Workspace,catalog:JointCatalog,currentRunner:()=>RunnerTrial|undefined,
-  publish?:(trial:JointTrial|undefined)=>void,history:readonly Message[]=[]){
-  let previous=previousLayout(history,space.current?.id);
+  publish?:(trial:JointTrial|undefined)=>void,history:readonly Message[]=[],memory?:MountMemory){
+  let previous:StudioJointPlacement[]|undefined;
+  memory?.onDrop('joints',()=>{previous=[];});
+  const saved=()=>{
+    if(previous)return previous;
+    if(memory?.hasJoints){
+      try{return memory.getJoints();}
+      catch{throw Error('Не удалось прочитать прежние стыки. Передайте полную схему в режиме replace.');}
+    }
+    return memory?[]:previousLayout(history,space.current?.id);
+  };
   const browse=obj({offset:opt(int({minimum:0})),limit:opt(int({minimum:1}))});
   const offer:AgentTool<typeof browse>={
     name:'joint_catalog',label:'Подбор крепежа PERO',replay:'safe',parameters:browse,
@@ -139,7 +160,7 @@ export function jointTools(space:Workspace,catalog:JointCatalog,currentRunner:()
           bores:h.bores.map(b=>[b.panel,b.diameter,b.depth,b.drillMode]),
         })),
       }));
-      return response({templates,previous,revision:snapshot?.id,contacts:contacts.slice(offset,offset+limit),
+      return response({templates,previous:saved(),assembly:memory?.summary(),revision:snapshot?.id,contacts:contacts.slice(offset,offset+limit),
         total:contacts.length,next:offset+limit<contacts.length?offset+limit:undefined,
         note:'Список стыков справочный. spanMm по габаритам, byThickness только по толщине. Отверстия в порядке панель, диаметр, глубина, режим (1 сквозное, 2 глухое). Нет геометрии головок. Учитывай материал, доступ инструмента, зацепы и кромки.'});
     },
@@ -147,28 +168,33 @@ export function jointTools(space:Workspace,catalog:JointCatalog,currentRunner:()
   const entry=obj({face:str({description:'ID панели A с пластью'}),edge:str({description:'ID панели B с торцом'}),
     scheme:str({description:'ID из joint_catalog'}),cup:oneOf([...choices]),
     layout:opt(oneOf(['keep','reset']))});
-  const join=obj({mode:opt(oneOf(['replace','update'])),placements:arr(entry)});
+  const join=obj({mode:opt(oneOf(['replace','update'])),placements:arr(entry),
+    omit:opt(arr(oneOf(['runners','hardware'] as const),{description:'Явно исключить направляющие или фурнитуру на панелях из новой выдачи.'}))});
   const install:AgentTool<typeof join>={
     name:'join_panels',label:'Монтаж крепежа и проверка отверстий',replay:'never',parameters:join,
-    description:'Установить крепёж в копию B3D. По умолчанию replace — укажи все стыки. В update передай только меняемые пары из previous, остальные сохранятся. Для повторной установки всего прежнего списка используй update и пустой массив. cup — наружная нормаль пласти B для затяжки в осях программы, например y- для доступа снизу. Для наклонных панелей n+ по нативной нормали B, n- против неё. При смене стороны расположение вдоль стыка сохраняется, layout=reset только для новой раскладки. Для совместной сборки сначала установи направляющие через assess_runner с assemble в этом же ходе.',
-    execute:async(callId,{placements,mode},signal)=>{
-      publish?.(undefined);
-      if(!publish)throw Error('В текущем режиме сборка недоступна.');
+    description:'Установить крепёж в копию B3D. По умолчанию replace — укажи все стыки. В update передай только меняемые пары из previous, остальные сохранятся. Для повторной установки всего прежнего списка используй update и пустой массив. cup — наружная нормаль пласти B для затяжки в осях программы, например y- для доступа снизу. Для наклонных панелей n+ по нативной нормали B, n- против неё. При смене стороны расположение вдоль стыка сохраняется, layout=reset только для новой раскладки. Прежние направляющие на той же редакции восстанавливаются автоматически. При pending выполни заключительную установку.',
+    execute:async(callId,{placements,mode,omit=[]},signal)=>{
+      if(memory)memory.begin('joints');
+      else publish?.(undefined);
+      if(!memory&&!publish)throw Error('В текущем режиме сборка недоступна.');
       const current=space.current;
       if(!current)throw Error('Сначала постройте изделие.');
-      const layout=mode==='update'?updateJointLayout(placements,previous):inheritJointLayout(placements,previous);
+      const layout=mode==='update'?updateJointLayout(placements,saved()):inheritJointLayout(placements,saved());
+      const base=memory?await memory.forJoints(current,omit):{file:currentRunner(),restored:false};
       if(!layout.length)throw Error('Выберите хотя бы один стык.');
       signal?.throwIfAborted();
       try{
-        const file=await makeJointTrial(current,currentRunner(),catalog,layout,callId);
+        const file=await makeJointTrial(current,base.file,catalog,layout,callId);
         signal?.throwIfAborted();
         const access=reviewJointAccess(file.b3d);
-        publish(file);
+        const pending=memory?.joints(file,omit);
+        if(!memory)publish?.(file);
         previous=layout;
 
-        return response({created:true,access,layout,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...file.joints,
+        return response({created:true,pending,access,layout,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...file.joints,
           runnerCallId:file.runner?.callId??null,runnerAxes:file.runner?.runnerAxes??0,
-          note:'Один B3D с привязками осей. Скачать в «Сборка и присадка». В access отдельная проверка доступа в закрытой модели. front — чашка может быть видна спереди. panel — соседняя панель, при distanceMm=0 устье перекрыто. profile — на оси инструмента фурнитура. Устрани внешние чашки и зажатые устья по возможности, можно передать только правки в режиме update, учитывай порядок монтажа. При смене ориентации выбирай доступ с внутренней стороны. Если доступа нет после установки направляющих или клипс, объясни, что затянуть раньше. Укажи оставшиеся ограничения. Это не полная проверка сборки. Не для цеха.'});
+          runnerRestored:base.restored??false,runnerSha256:base.file?.sha256,
+          note:pending?'Файл не опубликован. '+pending:'Один B3D с привязками осей. Скачать в «Сборка и присадка». В access отдельная проверка доступа в закрытой модели. front — чашка может быть видна спереди. panel — соседняя панель, при distanceMm=0 устье перекрыто. profile — на оси инструмента фурнитура. Устрани внешние чашки и зажатые устья по возможности, можно передать только правки в режиме update, учитывай порядок монтажа. При смене ориентации выбирай доступ с внутренней стороны. Если доступа нет после установки направляющих или клипс, объясни, что затянуть раньше. Укажи оставшиеся ограничения. Это не полная проверка сборки. Не для цеха.'});
       }catch(error){
         signal?.throwIfAborted();
         if(error instanceof StudioJointError)throw Error(error.message);

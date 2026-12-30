@@ -6,13 +6,48 @@ import type {RunnerCard,RunnerCatalog} from '../library/runner-catalog.js';
 import {readHardware,type HardwareDefinition} from '../library/hardware-catalog.js';
 import {importB3dWithNativeMeshes} from '../../packages/web-model/src/b3d-import.js';
 import type {Scene,Frame} from '../../packages/web-model/src/spec.js';
-import type {RunnerTrial} from './archive.js';
+import type {RunnerStamp,RunnerTrial} from './archive.js';
+import {z} from 'zod';
 import {auditBoring,type BoringAudit} from '../kernel/boring-audit.js';
 import type {Snapshot} from './workspace.js';
 import type {DrawerSelection} from './drawer.js';
 import {assessRunner} from './runner-fit.js';
 
 type Selection={parts:DrawerSelection;report:ReturnType<typeof assessRunner>};
+const id=z.string().min(1);
+const savedRoles=z.object({
+  leftSide:id,rightSide:id,front:id.optional(),facade:id,rear:id,bottom:id,
+  leftSupport:id,rightSupport:id,backSupport:id,
+}).strict();
+
+// Повторяется только вычисление в ядре. Нет обращения к поставщику ИИ
+// и переноса неподтверждённых чисел из сохранённого инструмента.
+export async function restoreRunner(snapshot:Snapshot,catalog:RunnerCatalog,stamp:RunnerStamp,result:unknown){
+  const {maker,article,drawerKeys,meshes,runnerAxes}=stamp;
+  const receipt=z.object({
+    installed:z.literal(false),releaseAllowed:z.literal(false),
+    checks:z.array(z.object({index:z.number().int(),parts:savedRoles,
+      report:z.object({maker:z.literal(maker),article:z.literal(article),revisionId:z.literal(snapshot.id),
+        releaseAllowed:z.literal(false),drillingVerified:z.literal(false),status:z.literal('candidate')})})).length(drawerKeys.length),
+    trial:z.object({created:z.literal(true),drawers:z.literal(drawerKeys.length),meshes:z.literal(meshes),
+      runnerAxes:z.literal(runnerAxes),sha256:id.optional(),hardwareId:id.optional()}),
+  }).parse(result);
+  const candidates=catalog.templates.filter(c=>c.maker===maker&&c.article===article&&
+    (!receipt.trial.hardwareId||c.hardwareId===receipt.trial.hardwareId));
+  requireFit(candidates.length===1);
+  const [card]=candidates;
+  const checks=receipt.checks.map(({index,parts},i)=>{
+    requireFit(index===i&&drawerKeys[i]===JSON.stringify([parts.leftSide,parts.rightSide]));
+    return {parts,report:assessRunner(snapshot,parts,card)};
+  });
+  const {file}=await assembleTrial(snapshot,catalog,card,checks,stamp.callId);
+  requireFit(file.meshes===meshes&&file.runnerAxes===runnerAxes&&
+    (stamp.runnerOwners===undefined||stamp.runnerOwners===file.runnerOwners)&&
+    (stamp.sha256===undefined||stamp.sha256===file.sha256)&&
+    (receipt.trial.sha256===undefined||receipt.trial.sha256===file.sha256));
+  return file;
+}
+
 const sha=(b:Buffer)=>createHash('sha256').update(b).digest('hex');
 
 // Индекс отверстия отсчитывается заново у каждого экземпляра фурнитуры.

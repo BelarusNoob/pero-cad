@@ -12,13 +12,13 @@ import type { createProvider } from '../provider/agent.js';
 export class PauseConflict extends Error {
   constructor(){super('Очередь изменилась. Обновите историю изделия.');}
 }
-type Command = {id:string; input:Input; mode:'now'|'queue'; userId:string; profile:string; baseRevisionId?:string; resumeJobId?:string};
+type Command = {id:string; input:Input; mode:'now'|'queue'; userId:string; profile:string; baseRevisionId?:string; baseJobId?:string; resumeJobId?:string};
 type Revision = {id:string; parentId:string|null; jobId:string; seq:number};
 type Posted = Omit<Command,'input'> & {kind:'input'; digest:string; ref:string; join:string|null;
   input:Omit<Input,'images'> & {images?:{index:number;mimeType:string}[]}};
 type Run = {kind:'start';jobId:string;id:string;cancelled?:boolean};
 type End = {kind:'end';jobId:string;status:'cancelled'|'unknown'|'completed'|'questions'|'failed';
-  answer?:string; revisionId?:string; parentId?:string|null; ref?:string; questions?:Questions; discardPending?:boolean};
+  answer?:string; hasAssembly?:boolean; assemblyCleared?:boolean; carriedJobId?:string; revisionId?:string; parentId?:string|null; ref?:string; questions?:Questions; discardPending?:boolean};
 type Checkpoint = {kind:'checkpoint';jobId:string;ref:string;revisionId:string};
 type Event = Posted | Run | End | Checkpoint | {kind:'stop';jobId:string} | {kind:'progress';jobId:string;activity:Progress};
 type Job = SessionKey & {jobId:string;userId:string;profile:string;operation:'create'|'edit'};
@@ -46,6 +46,8 @@ function state(entries:Entry[]) {
   const queue=new Map<string,Posted>();
   const unapplied:Posted[]=[];
   const revisions=new Map<string,Revision & {ref:string}>();
+  const completed=new Map<string,End>();
+  const calls=new Map<string,Set<string>>();
   let head:string|null=null;
   for (const row of entries) {
     const event=row.event as Event;
@@ -59,6 +61,14 @@ function state(entries:Entry[]) {
         break;
       case 'start': active=event; stop=!!event.cancelled; paused=undefined; queue.delete(event.id); break;
       case 'stop': if(event.jobId===active?.jobId) stop=true; break;
+      case 'progress':
+        if(event.activity.type==='tool_end'&&event.activity.ok&&
+          ['assess_runner','join_panels','mount_hardware'].includes(event.activity.tool)){
+          const ids=calls.get(event.jobId)??new Set<string>();
+          ids.add(event.activity.id);
+          calls.set(event.jobId,ids);
+        }
+        break;
       case 'checkpoint': draft=event; break;
       case 'end':
         if(event.discardPending){
@@ -71,6 +81,7 @@ function state(entries:Entry[]) {
         if(event.status==='unknown' && active?.jobId===event.jobId)paused=event.jobId;
         if(event.ref){
           const id=event.revisionId;
+          if(id&&event.status==='completed')completed.set(event.jobId,event);
           // У старых записей родитель не записан, поэтому восстанавливаем путь по порядку завершений.
           // Повторные ответы и вопросы об одной и той же сборке не сдвигают точку ответвления.
           if(id && event.status==='completed' && !revisions.has(id)){
@@ -93,7 +104,7 @@ function state(entries:Entry[]) {
         break;
     }
   }
-  return {seq:entries.at(-1)?.seq??0,inputs,queue,active,latest,stop,paused,unapplied,draft,revisions,head};
+  return {seq:entries.at(-1)?.seq??0,inputs,queue,active,latest,stop,paused,unapplied,draft,revisions,completed,calls,head};
 }
 
 type State=ReturnType<typeof state>;
@@ -127,7 +138,7 @@ export class DesignSession {
   }
 
   async send(command:Command) {
-    const {id,input,mode,userId,profile,baseRevisionId,resumeJobId}=structuredClone(command);
+    const {id,input,mode,userId,profile,baseRevisionId,baseJobId,resumeJobId}=structuredClone(command);
     if(!id.trim() || id.length>200 || !userId.trim() || !profile.trim() || !['now','queue'].includes(mode))
       throw new Error('Проверьте реквизиты сообщения.');
     const msg=userMessage(input,Date.now());
@@ -136,6 +147,11 @@ export class DesignSession {
     if(baseRevisionId!==undefined){
       revision(await this.current(),baseRevisionId);
       identity.push(baseRevisionId);
+    }
+    if(baseJobId!==undefined){
+      if(!baseRevisionId)throw new Error('В этом изделии нет такой завершённой редакции.');
+      await this.restoreFrom(await this.current(),baseRevisionId,baseJobId);
+      identity.push(JSON.stringify({baseJobId}));
     }
     if(resumeJobId!==undefined)identity.push(JSON.stringify({resumeJobId}));
     const digest=createHash('sha256').update(JSON.stringify(identity)).digest('hex');
@@ -155,15 +171,15 @@ export class DesignSession {
       const first=s.active && s.inputs.get(s.active.id);
       const join=baseRevisionId===undefined && mode==='now' && !s.stop && first?.profile===profile && first.userId===userId
         ? s.active?.jobId??null : null;
-      return {key:'input/'+id,event:{kind:'input',id,profile,mode,userId,join,ref,digest,input:visible,baseRevisionId}};
+      return {key:'input/'+id,event:{kind:'input',id,profile,mode,userId,join,ref,digest,input:visible,baseRevisionId,baseJobId}};
     });
   }
 
   async events(after=0) {
     const rows=await this.services.journal.read(this.scope,after);
     return rows.map(({seq,at,event})=>{
-      const {ref,digest,...visible}=event;
-      return {seq,at,...visible};
+      const {ref,digest,carriedJobId,...visible}=event;
+      return {seq,at,...visible,...(visible.kind==='end'&&!visible.hasAssembly&&carriedJobId?{assemblyJobId:carriedJobId}:{})};
     });
   }
 
@@ -194,10 +210,15 @@ export class DesignSession {
     return Array.from(revisions.values(),({ref,...record})=>record);
   }
 
-  private async restoreFrom(s:State,revisionId?:string) {
-    const ref=revisionId===undefined ? s.latest?.ref : revision(s,revisionId).ref;
+  private async restoreFrom(s:State,revisionId?:string,baseJobId?:string) {
+    const selected=baseJobId===undefined?undefined:s.completed.get(baseJobId);
+    if(baseJobId!==undefined&&(!selected?.ref||selected.revisionId!==revisionId))
+      throw new Error('В этом изделии нет такой завершённой редакции.');
+    const ref=selected?.ref??(revisionId===undefined?s.latest?.ref:revision(s,revisionId).ref);
     if(!ref)return {history:[],snapshot:undefined};
     const data=await this.services.archive.load(this.scope,ref);
+    if(baseJobId!==undefined&&(!data.trial||!s.calls.get(baseJobId)?.has(data.trial.callId)))
+      throw new Error('В этом изделии нет такой завершённой редакции.');
     if(revisionId!==undefined && data.snapshot?.id!==revisionId)
       throw new Error('Архив не соответствует выбранной редакции.');
     return data;
@@ -300,7 +321,35 @@ export class DesignSession {
     }
     const unapplied=previous.filter(m=>authors.get(m.userId));
     const base=first.baseRevisionId??unapplied[0]?.baseRevisionId;
-    const prior=await this.restoreFrom(start,base);
+    const baseJob=first.baseJobId??unapplied[0]?.baseJobId;
+    const prior=await this.restoreFrom(start,base,baseJob);
+    // Вопросы и консультации не создают новую сборку. Привязка следует
+    // за выбранной ветвью, даже если на той же редакции были другие варианты.
+    const previousEnd=baseJob?start.completed.get(baseJob):base?start.completed.get(revision(start,base).jobId):start.latest;
+    let sourceJob=prior.trial?previousEnd?.jobId:previousEnd?.carriedJobId;
+    if(!sourceJob&&prior.snapshot&&!previousEnd?.hasAssembly&&!previousEnd?.assemblyCleared){
+      // Архив до появления ссылок на варианты. Используем только явно
+      // сохранённый результат монтажа из выбранной ветви переписки.
+      for(const row of [...prior.history].reverse()){
+        if(row.role!=='toolResult'||row.isError!==false||!['join_panels','mount_hardware','assess_runner'].includes(row.toolName))continue;
+        if(row.content[0]?.type!=='text')continue;
+        let result;
+        try{result=JSON.parse(row.content[0].text);}catch{continue;}
+        const sha=result?.sha256;
+        if(result?.created!==true||typeof sha!=='string'||result.revisionId!==prior.snapshot.id)continue;
+        const eligible=Array.from(start.completed.values()).filter(e=>e.ref&&e.revisionId===prior.snapshot!.id&&
+          start.calls.get(e.jobId)?.has(row.toolCallId));
+        if(eligible.length!==1)break;
+        const archived=await this.services.archive.load(this.scope,eligible[0].ref!).catch(()=>undefined);
+        if(archived?.trial?.callId===row.toolCallId&&archived.trial.sha256===sha)sourceJob=eligible[0].jobId;
+        break;
+      }
+    }
+    let priorTrial=prior.trial;
+    if(!priorTrial&&sourceJob&&prior.snapshot){
+      const inherited=await this.restoreFrom(start,prior.snapshot.id,sourceJob);
+      if(inherited.trial?.sourceSha===prior.snapshot.artifact.hashes.b3d)priorTrial=inherited.trial;
+    }
     if(signal?.aborted)return;
     const workspace=executor.workspace(prior.snapshot);
     const provider=executor.provider({...this.scope,userId:first.userId,profile:first.profile,jobId,
@@ -323,8 +372,10 @@ export class DesignSession {
     const valid=(s:State)=>!signal?.aborted && s.active?.jobId===jobId && !s.stop;
     let cursor=start.seq;
     let trial:TrialFile|undefined;
-    const agent=createDesigner({provider,workspace,history:prior.history,library:this.services.library,
-      onTrial:file=>{trial=file;},
+    let cleared=previousEnd?.assemblyCleared?previousEnd.revisionId:undefined;
+    const agent=createDesigner({provider,workspace,history:prior.history,priorTrial,library:this.services.library,
+      onTrial:file=>{trial=file;if(file)cleared=undefined;},
+      onClearAssembly:revisionId=>{cleared=revisionId;trial=undefined;},
       references:this.services.references,
       questions:[async questions=>{waiting=questions;},()=>({imageCount,hasModel:!!workspace.current})],
       onProgress:async activity=>{
@@ -420,6 +471,9 @@ export class DesignSession {
           const snapshot=workspace.current;
           const attachment=trial && !waiting && trial.revisionId===snapshot?.id ? trial : undefined;
           done.ref=await this.services.archive.save(this.scope,{snapshot,history,...(attachment&&{trial:attachment})});
+          if(attachment)done.hasAssembly=true;
+          if(!attachment&&cleared&&cleared===snapshot?.id)done.assemblyCleared=true;
+          else if(priorTrial&&sourceJob&&snapshot?.id===priorTrial.revisionId)done.carriedJobId=sourceJob;
           done.status=waiting?'questions':'completed';
           done.questions=waiting;
           if(last?.role==='assistant')done.answer=last.content.filter(c=>c.type==='text').map(c=>c.text).join('');

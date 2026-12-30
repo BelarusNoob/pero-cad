@@ -12,6 +12,7 @@ import {readJointLayout,StudioJointError,vector} from '../kernel/joint-native-la
 import {explicitRotation} from '../kernel/explicit-rotation.js';
 import {readHardware,type HardwareCatalog} from '../library/hardware-catalog.js';
 import type {Snapshot,Workspace} from './workspace.js';
+import type {MountMemory} from './mount-memory.js';
 import type {BaseTrial,HardwareTrial,MountItem} from './archive.js';
 
 const sides=['front','back','left','right','top','bottom','n+','n-'] as const;
@@ -37,6 +38,20 @@ export function mountingFace(center:Vec3,normal:Vec3,thickness:number,p:Placemen
   const rotation=new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x,y,n));
   rotation.multiply(new Quaternion().setFromAxisAngle(new Vector3(0,0,1),(p.angleDeg??0)*Math.PI/180));
   return {origin:origin.toArray(),rotation:rotation.toArray()};
+}
+
+export function storedPlacements(file:HardwareTrial,raw:unknown):Placement[]{
+  const {revisionId,sha256,hardware,basis}=file;
+  const data=z.object({
+    revisionId:z.literal(revisionId),created:z.literal(true),releaseAllowed:z.literal(false),
+    sha256:z.literal(sha256),baseCall:z.literal(basis?.callId??null),count:z.literal(hardware.items.length),
+    placements:z.array(request).length(hardware.items.length),axes:z.literal(hardware.axes),
+  }).parse(raw);
+  if(!data.placements.every(({id,key,panel},i)=>{
+    const item=hardware.items[i];
+    return item.id===id&&item.key===key&&item.panel===panel;
+  }))throw Error();
+  return data.placements;
 }
 
 function priorSettings(history:readonly Message[],revision?:string):Placement[]{
@@ -106,8 +121,17 @@ export async function makeHardwareTrial(snapshot:Snapshot,catalog:HardwareCatalo
 }
 
 export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>BaseTrial|undefined,
-  publish?:(trial:HardwareTrial|undefined)=>void,history:readonly Message[]=[]){
-  let previous=priorSettings(history,space.current?.id);
+  publish?:(trial:HardwareTrial|undefined)=>void,history:readonly Message[]=[],memory?:MountMemory){
+  let previous:Placement[]|undefined;
+  memory?.onDrop('hardware',()=>{previous=[];});
+  const saved=()=>{
+    if(previous)return previous;
+    if(memory?.hasHardware){
+      try{return memory.getHardware();}
+      catch{throw new PlacementError('Не удалось прочитать прежние установки. Укажите полный список через mode=replace.');}
+    }
+    return memory?[]:priorSettings(history,space.current?.id);
+  };
   const browse=obj({offset:opt(int({minimum:0})),limit:opt(int({minimum:1}))});
   const list:AgentTool<typeof browse>={
     name:'hardware_catalog',label:'Библиотека фурнитуры',parameters:browse,replay:'safe',
@@ -116,32 +140,51 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
       try{await catalog.recheck();}catch{throw Error('Не удалось подтвердить библиотеку фурнитуры.');}
       const items=catalog.templates.slice(offset,offset+limit).map(t=>({...t,
         operation:'box'in t.fit?'assess_runner':'mount_hardware'}));
-      return result({items,previous,total:catalog.templates.length,next:offset+items.length<catalog.templates.length?offset+items.length:undefined});
+      return result({items,previous:saved(),assembly:memory?.summary(),total:catalog.templates.length,next:offset+items.length<catalog.templates.length?offset+items.length:undefined});
     },
   };
-  const entry=obj({key:str({description:'Устойчивое имя установки, например pull1'}),id:str({description:'ID из hardware_catalog'}),
-    panel:str({description:'ID панели'}),side:oneOf([...sides]),uMm:opt(num()),vMm:opt(num()),angleDeg:opt(num())});
-  const params=obj({mode:opt(oneOf(['replace','update'])),placements:arr(entry)});
+  const entry=obj({key:str({description:'Устойчивое имя установки, например pull1'}),id:opt(str({description:'ID из hardware_catalog'})),
+    panel:opt(str({description:'ID панели'})),side:opt(oneOf([...sides])),uMm:opt(num()),vMm:opt(num()),angleDeg:opt(num())});
+  const params=obj({mode:opt(oneOf(['replace','update'])),placements:arr(entry),
+    remove:opt(arr(str(),{description:'Ключи снимаемых установок. В update сохраняются все остальные.'})),
+    omit:opt(arr(oneOf(['runners','joints'] as const),{description:'Явно отказаться от указанных частей прежней сборки.'}))});
   const attach:AgentTool<typeof params>={
     name:'mount_hardware',label:'Установка фурнитуры на панели',parameters:params,replay:'never',
-    description:'Установить компоненты на пласти в общей копии B3D. Вызывай последним, после сборки направляющих и стяжек в этом же ходе. От центра габаритов панели uMm вправо и vMm вверх при взгляде на выбранную сторону, для горизонтальной панели vMm в глубину корпуса. Поворот angleDeg против часовой стрелки. Ноль по умолчанию. Стороны n+/n- в осях нативной плиты. В update меняются указанные ключи предыдущей установки. В replace список полный. Прежние имитации удаляй из программы перед монтажом.',
-    execute:async(callId,{placements,mode},signal)=>{
-      publish?.(undefined);
-      if(!publish)throw Error('В текущем режиме сборка недоступна.');
+    description:'Установить компоненты на пласти в общей копии B3D. Прежние стяжки и направляющие на этой редакции восстанавливаются автоматически. От центра габаритов панели uMm вправо и vMm вверх при взгляде на выбранную сторону, для горизонтальной панели vMm в глубину корпуса. Поворот angleDeg против часовой стрелки. Ноль по умолчанию. Стороны n+/n- в осях нативной плиты. По умолчанию update сохраняет другие ключи и незаданные поля прежней установки. Чтобы заменить только артикул, достаточно key и id. У новой позиции укажи key,id,panel,side. Для снятия последней установки передай её ключ в remove, placements=[] и при необходимости omit. При pending заверши указанное действие. В replace список установок на пластях полностью заменяется. Прежние имитации удаляй из программы перед монтажом.',
+    execute:async(callId,{placements,mode='update',remove=[],omit=[]},signal)=>{
+      if(memory)memory.begin('hardware');
+      else publish?.(undefined);
+      if(!memory&&!publish)throw Error('В текущем режиме сборка недоступна.');
       const current=space.current;
       if(!current)throw Error('Постройте изделие перед установкой.');
-      const changes=z.array(request).parse(placements);
-      if(new Set(changes.map(p=>p.key)).size!==changes.length)throw Error('Повторяется ключ установки.');
-      const saved=new Map((mode==='update'?previous:[]).map(p=>[p.key,p]));
-      for(const entry of changes)saved.set(entry.key,entry);
-      const effective=Array.from(saved.values());
+      signal?.throwIfAborted();
+      const keys=[...placements.map(p=>p.key),...remove];
+      if(new Set(keys).size!==keys.length)throw Error('Повторяется ключ установки.');
+      const selected=new Map((mode==='update'?saved():[]).map(p=>[p.key,p]));
+      for(const key of remove)if(!selected.delete(key))throw Error('Неизвестный ключ снятия. Сверьте список в hardware_catalog.');
+      for(const change of placements){
+        const full=request.safeParse({...selected.get(change.key),...change});
+        if(!full.success)throw Error('Для новой установки нужны key, id, panel и side. Для замены используйте прежний key.');
+        selected.set(change.key,full.data);
+      }
+      const effective=Array.from(selected.values());
+      if(!effective.length){
+        if(!memory||mode!=='update'||!remove.length)throw Error('Для снятия перечислите ключи установок в remove.');
+        signal?.throwIfAborted();
+        const pending=memory.clearHardware(current,omit);
+        return result({created:false,cleared:!pending,pending,releaseAllowed:false,revisionId:current.id,
+          placements:[],note:pending??'Вся фурнитура снята. Теперь доступен исходный эскиз, предыдущая сборка сохранена в истории.'});
+      }
+      const base=memory?await memory.forHardware(current,omit,mode==='replace'):{file:basis(),restored:false};
       try{
         signal?.throwIfAborted();
-        const file=await makeHardwareTrial(current,catalog,effective,callId,basis());
+        const file=await makeHardwareTrial(current,catalog,effective,callId,base.file);
         signal?.throwIfAborted();
-        publish(file);
+        if(memory)memory.hardware(file,omit);
+        else publish?.(file);
         previous=effective;
         return result({created:true,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,
+          restored:base.restored??false,baseSha256:base.file?.sha256,
           placements:effective,baseCall:file.basis?.callId??null,count:file.hardware.items.length,axes:file.hardware.axes,
           note:'Скачать общий B3D с фурнитурой можно под этим ответом в «Сборка и присадка». Подтверждены только записанные установки и привязка осей. Сверь доступ, пересечения с другими деталями, монтажные условия и недостающие операции. Не для цеха.'});
       }catch(error){

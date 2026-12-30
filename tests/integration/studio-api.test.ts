@@ -540,6 +540,16 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(download.headers.get('content-disposition')).toMatch(/^attachment;.*\.b3d"/);
       const bytes=Buffer.from(await download.arrayBuffer());
       expect(hash(bytes)).toBe(receipt.hardware.sha256);
+      const preview=await get(path+'/preview');
+      expect(preview.status).toBe(200);
+      expect(preview.headers.get('cache-control')).toContain('no-store');
+      const mounted=await preview.json();
+      expect(mounted).toMatchObject({revisionId,jobId,sha256:hash(bytes),b3d:''});
+      expect(mounted.glb.length).toBeGreaterThan(0);
+      expect(mounted.parts.some((p:{name:string})=>p.name==='Кнопка')).toBe(true);
+      expect(mounted.motions[0].tracks.flatMap((t:{partIds:string[]})=>t.partIds)).toHaveLength(2);
+      expect(JSON.stringify(mounted)).not.toContain(privateMarker);
+      expect((await get('/jobs/'+failedId+'/runners/preview')).status).toBe(404);
       const read=auditBoring(bytes);
       expect(read.holes).toHaveLength(1);
       expect(read.holes[0]).toMatchObject({sourceId:'leaf',entry:[70,235,0],direction:[0,0,1]});
@@ -551,7 +561,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect((await fetch(address+'/access',{method:'POST',headers:{cookie:'designer','Content-Type':'application/json'},
         body:JSON.stringify({userId:'employee:guest',role:'viewer'})})).status).toBe(200);
       expect((await get('/revisions/'+revisionId,'guest')).status).toBe(200);
-      for(const suffix of ['','/b3d'])expect((await get(path+suffix,'guest')).status).toBe(403);
+      for(const suffix of ['','/b3d','/preview'])expect((await get(path+suffix,'guest')).status).toBe(403);
     }finally{await server.close();}
   });
 

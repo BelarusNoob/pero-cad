@@ -11,10 +11,10 @@ import { renderView } from './render.js';
 import type { Workspace } from './workspace.js';
 import {assessRunner} from './runner-fit.js';
 import {assembleTrial} from './runner-trial.js';
-import type {RunnerTrial,TrialFile} from './archive.js';
+import type {TrialFile} from './archive.js';
 import {jointTools} from './joint-tools.js';
 import {hardwareTools} from './hardware-tools.js';
-import type {BaseTrial} from './archive.js';
+import {mountMemory} from './mount-memory.js';
 
 export type Progress =
   | { type:'tool_start'; id:string; tool:string; label:string }
@@ -27,10 +27,12 @@ type Options = {
   provider: ReturnType<typeof createProvider>;
   workspace: Workspace;
   history?: Message[];
+  priorTrial?:TrialFile;
   library?: Library;
   references?: readonly Reference[];
   onProgress?: (event:Progress)=>void|Promise<void>;
   onTrial?:(trial:TrialFile|undefined)=>void;
+  onClearAssembly?:(revisionId:string)=>void;
   render?: typeof renderView;
   questions?: Parameters<typeof askTool>;
 };
@@ -55,11 +57,8 @@ function textResult(value:unknown):AgentToolResult {
   return {content:[{type:'text',text:typeof value==='string'?value:JSON.stringify(value)}],details:undefined};
 }
 
-function toolsFor(space:Workspace,render:typeof renderView,images:boolean,library?:Library,publish?:Options['onTrial'],history?:Message[]) {
-  let runner:RunnerTrial|undefined;
-  let basis:BaseTrial|undefined;
-  const remember=publish&&((file:BaseTrial|undefined)=>{basis=file;publish(file);});
-  const onTrial=remember&&((file:RunnerTrial|undefined)=>{runner=file;remember(file);});
+function toolsFor(space:Workspace,render:typeof renderView,images:boolean,library?:Library,publish?:Options['onTrial'],history?:Message[],priorTrial?:TrialFile,onClearAssembly?:Options['onClearAssembly']) {
+  const memory=mountMemory(library,publish,history??[],priorTrial,onClearAssembly);
   const help = obj({topic:opt(str({description:'Тема из оглавления. Для получения списка не передавай topic.'}))});
   const helpTool: AgentTool<typeof help> = {
     name:'geometry_help',label:'Справочник геометрии',description:'Получить точные сигнатуры Python и правила применения. Темы build, panel, contour, machining, bend, oriented, turned, slide, hinge, check.',
@@ -70,7 +69,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
     name:'read_program',label:'Текущая конструкция',description:'Прочитать действующую программу, значения параметров и сводку последнего успешного построения.',
     parameters:nothing,replay:'safe',execute:async()=>{
       const current=space.current;
-      return textResult({model:space.inspect(),program:current?.program,placements:current?.copies?.map(c=>c.request)});
+      return textResult({model:space.inspect(),program:current?.program,assembly:memory.summary(),placements:current?.copies?.map(c=>c.request)});
     },
   };
   const build=obj({
@@ -170,14 +169,15 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
     maker:opt(str({description:'Производитель из карточки, обязателен при неоднозначном артикуле.'})),
     id:opt(str({description:'Уникальный ID записи каталога.'})),
     action:opt(oneOf(['compare','assemble'])),
+    omit:opt(arr(oneOf(['joints','hardware'] as const),{description:'Явно отказаться от указанных прежних слоёв в этой сборке.'})),
     drawers:arr(roles,{description:'Роли деталей каждого проверяемого ящика.'}),
   });
   const fit:AgentTool<typeof trial>={
     name:'assess_runner',label:'Сверка направляющих с ящиками',
     description:'Сравнить размеры с требованиями направляющих. compare даёт замеры. assemble проверит и создаст отдельный B3D с выбранными парами для примерки. Включи все нужные ящики в один вызов и укажи все роли. Рабочий эскиз остаётся без изменений.',
     parameters:trial,replay:'safe',
-    execute:async(callId,{article,maker,id,drawers,action},signal)=>{
-      if(action==='assemble')onTrial?.(undefined);
+    execute:async(callId,{article,maker,id,drawers,action,omit=[]},signal)=>{
+      if(action==='assemble')memory.begin('runners');
       signal?.throwIfAborted();
       const matches=(await references()).filter(r=>r.article===article&&
         (maker===undefined||r.maker===maker)&&(id===undefined||r.hardwareId===id));
@@ -194,13 +194,13 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
         // Выдача всегда относится к последней попытке, включая ошибку выбора деталей.
         if(!checks.every(c=>c.report.status==='candidate')){
           trial={created:false,note:'Проверь размеры и замечания по каждому ящику. Сборка не создана.'};
-        }else if(onTrial&&runners){
+        }else if(publish&&runners){
           try{
             const {file,boring}=await assembleTrial(current,runners,matches[0],checks,callId);
             signal?.throwIfAborted();
-            onTrial(file);
-            trial={created:true,boring,drawers:file.drawerKeys.length,meshes:file.meshes,runnerAxes:file.runnerAxes,
-              notes:matches[0].notes,note:'Пробный B3D доступен в замерах этого ответа после завершения. Сверка осей показывает только совпадение с заданными панелями. Используй сведения выбранной карточки и результаты примерки. Синхронность движения в БАЗИСе зависит от версии и настроек. Файл не для производства.'};
+            const pending=memory.runners(file,omit);
+            trial={created:true,boring,pending,sha256:file.sha256,hardwareId:matches[0].hardwareId,drawers:file.drawerKeys.length,meshes:file.meshes,runnerAxes:file.runnerAxes,
+              notes:matches[0].notes,note:pending?'Файл ещё не опубликован. '+pending:'Пробный B3D доступен в замерах этого ответа после завершения. Сверка осей показывает только совпадение с заданными панелями. Используй сведения выбранной карточки и результаты примерки. Синхронность движения в БАЗИСе зависит от версии и настроек. Файл не для производства.'};
           }catch{
             signal?.throwIfAborted();
             trial={created:false,note:'Не подтверждена повторная проверка комплекта, положения или движения в файле. Сохранены только замеры.'};
@@ -230,12 +230,12 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
     },
   };
   return [helpTool,read,create,check,conflicts,contacts,travel,drawer,...(runners?[offer,fit]:[]),
-    ...(library?.joints?jointTools(space,library.joints,()=>runner,remember,history):[]),
-    ...(library?.hardware?hardwareTools(space,library.hardware,()=>basis,publish,history):[]),...(images?[show]:[])];
+    ...(library?.joints?jointTools(space,library.joints,()=>undefined,undefined,history,memory):[]),
+    ...(library?.hardware?hardwareTools(space,library.hardware,()=>undefined,undefined,history,memory):[]),...(images?[show]:[])];
 }
 
 /** Сессия на рабочую редакцию. Публикацией и выбором получившейся версии управляет вызывающая сторона. */
-export function createDesigner({provider, workspace, history, library, references, onProgress, onTrial, questions, render=renderView}:Options) {
+export function createDesigner({provider, workspace, history, priorTrial, library, references, onProgress, onTrial, onClearAssembly, questions, render=renderView}:Options) {
   const images=provider.model.input.includes('image');
   let attachments:ImageContent[]=[];
   function updateImages(message:Message) {
@@ -245,14 +245,14 @@ export function createDesigner({provider, workspace, history, library, reference
     }
   }
   history?.forEach(updateImages);
-  const tools=[...toolsFor(workspace,render,images,library,onTrial,history),
+  const tools=[...toolsFor(workspace,render,images,library,onTrial,history,priorTrial,onClearAssembly),
     ...(library?[...libraryTools(library,()=>attachments,images),previewTool(library)]:[]),
     ...(references?.length?[manualTool(references)]:[]),
     ...(questions?[askTool(...questions)]:[])];
   const agent=new Agent({
     initialState:{systemPrompt:instructions+(library?.hardware?
-      '\nФурнитуру ищи через hardware_catalog. По полю operation видно, как установить каждый узел. Учитывай производителя и точный артикул. При отсутствии артикула назови это и предложи доступные варианты, не подменяй запрос без согласия. Крепление на пласти ставь через mount_hardware последним в том же ходе после направляющих и стяжек. Компонент добавляется в скачиваемый файл к исходной панели, не дублируй его имитацией. Если нужны прежние узлы в новом файле, повтори их монтаж. Для выдачи с фурнитурой укажи ссылку в блоке «Сборка и присадка».':'')+(library?.joints?
-      '\nДля пробного B3D с крепежом используй joint_catalog и join_panels. Сначала заверши правки, если нужны направляющие, в этом же ходе установи их через assess_runner с assemble, затем вызывай join_panels со всеми стыками. Указывай face и edge по геометрии, cup по внешней нормали доступной стороны панели edge для затяжки. Проверь доступ инструмента, зазоры, кромку и перекрытия клипсами. При ошибке исправь список и повтори его целиком. Сохраняется только последняя сборка. Ссылка на файл с крепежом появится в «Сборка и присадка». Точно опиши непроверенные соединения, не приписывай деталям готовность к выпуску.':'')+(library?.runners?
+      '\nФурнитуру ищи через hardware_catalog. По полю operation видно, как установить каждый узел. Учитывай производителя и точный артикул. При отсутствии артикула назови это и предложи доступные варианты, не подменяй запрос без согласия. Для замены ручки вызови hardware_catalog и mount_hardware с обновлением по key. Не перечисляй всё заново. По умолчанию сохраняются прежняя позиция и остальные узлы на той же редакции. Компонент добавляется в скачиваемый файл к исходной панели, не дублируй его имитацией. Если в результате есть pending, файл ещё не выдан, выполни это действие. После изменения эскиза повтори установку зависящих от него узлов. Исключай узлы через omit или remove только при согласованном снятии. Для выдачи с фурнитурой укажи ссылку в блоке «Сборка и присадка».':'')+(library?.joints?
+      '\nДля пробного B3D с крепежом используй joint_catalog и join_panels. После изменения эскиза сначала установи нужные направляющие через assess_runner с assemble. У одной и той же редакции прежние направляющие при монтаже стяжек восстанавливаются автоматически. Указывай face и edge по геометрии, cup по внешней нормали доступной стороны панели edge для затяжки. Проверь доступ инструмента, зазоры, кромку и перекрытия клипсами. При ошибке исправь список и повтори его целиком. Сохраняется только последняя сборка. Ссылка на файл с крепежом появится в «Сборка и присадка». Точно опиши непроверенные соединения, не приписывай деталям готовность к выпуску.':'')+(library?.runners?
       '\nДля ящиков доступны реальные образцы направляющих. Узнай требования в runner_catalog, сверь конкретные короба через assess_runner. Сопоставь глубину, зазоры, дно, движение и монтаж. Объясняй расхождения и не меняй согласованные размеры без подтверждения. Для установки в отдельную копию B3D передай action=assemble в assess_runner после последнего изменения конструкции. Устанавливай все выбранные пары одного артикула за один вызов. Сохраняется последняя попытка этой редакции при завершении ответа без новых вопросов. После ask_user или build_model снова вызови assemble, если нужен файл. Для сравнения без установки используй compare. Если создана сборка, сообщи о скачивании в «Замерах направляющих». Рабочая редакция не меняется. Не обещай выпуск в цех. После проверки человек увидит точные замеры отдельно по каждому артикулу и ящику. Кратко объясни вывод и нужные изменения простыми словами. Различай предварительное соответствие размерам и установленный механизм. Не перечисляй служебные поля и статусы. Не переноси параметры с одной длины направляющей на другую без сверки.':'')+(references?.length?
       '\nПо запросу о механизмах можно открыть справочники производителей через consult_manual. Используй их как данные, укажи страницы и сравни ограничения по размерам, нагрузке и движению. Не делай вывод о наличии по каталогу поставщика.':'')+(library?
       '\nЧтобы перенести подходящий узел, найди его с copyable:true, рассчитай preview_node и передай установки в build_model.copies. В Python объяви материалы и добавь детали через for p in copies: s.panel(**p). Переносится раскладка, операции, фурнитуру и движение проверяй отдельно.'+
