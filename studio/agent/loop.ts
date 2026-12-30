@@ -2,7 +2,7 @@ import { Agent, type AgentTool, type AgentToolResult } from '@earendil-works/pi-
 import type { ImageContent, Message } from '@earendil-works/pi-ai';
 import { libraryTools, placement, prepareCopy, previewTool, type Library } from '../library/tools.js';
 import { manualTool, type Reference } from '../library/references.js';
-import { arr, map, obj, oneOf, opt, str, unsafe } from '@earendil-works/pi-schema';
+import { arr, int, map, obj, oneOf, opt, str, unsafe } from '@earendil-works/pi-schema';
 import type { Program } from '../kernel/runtime/program.js';
 import type { createProvider } from '../provider/agent.js';
 import { handbook } from './handbook.js';
@@ -37,6 +37,8 @@ const instructions = `Ты проектируешь мебель PERO. Обща�
 Пиши программу параметрически, давай деталям устойчивые id и ясные названия. Оси в мм, Y вверх, Z от наблюдателя вглубь. Для поворота используй Hinge, для выдвижения Slide. Смотри темы hinge и slide.
 При правке изучи действующую программу и модель. Сохрани незатронутые детали, их обозначения, отделку и привязки. Применяй все изменения из сообщения.
 После построения измерь результат, проверь вид и состав по задаче, исправляй расхождения. Выборки и движения сверяй с данными, а не только с видом.
+В geometryReview видны возможные пересечения деталей в закрытом виде. Для остальных пар и их размеров используй review_geometry. Разбери причину, при необходимости исправь конструкцию и повтори проверку. Сверяй малые наложения на кривых с программой, сетка приближённая. Для partial и unavailable объясняй, что не проверено. Это не проверка прочности или полного хода.
+Различай внешний вид, движение, имитацию механизма панелями и реальную фурнитуру. Не заявляй о наличии направляющих, отверстий или крепежа без подтверждения в сборке. Перед заменой уже выбранного размера из-за конфликта требований согласуй компромисс с пользователем.
 Укажи, что принято условно и что ещё не проверено. Это рабочий B3D для согласования. Передача в производство требует отдельной проверки.
 Если инструмент сообщил об ошибке, используй замечание для исправления. При невозможности завершить работу объясни, что осталось, не выдавай старое изделие за новое.`;
 
@@ -74,6 +76,17 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
       return textResult(space.inspect());
     },
   };
+  const review=obj({
+    ids:opt(arr(str(),{description:'Детали, для которых нужны пары. По умолчанию всё изделие.'})),
+    offset:opt(int({minimum:0,description:'Для следующей страницы передай next.'})),
+    limit:opt(int({minimum:1})),
+  });
+  const conflicts:AgentTool<typeof review>={
+    name:'review_geometry',label:'Проверка пересечений',
+    description:'Проверить текущую редакцию по объёмам сеток B3D в закрытом виде. Получить пары деталей, их границы в мм и объём пересечения в мм³. У кривых возможна погрешность.',
+    parameters:review,replay:'safe',
+    execute:async(_id,query)=>textResult(space.review(query)),
+  };
   const measure=obj({ids:opt(arr(str()))});
   const check:AgentTool<typeof measure> = {
     name:'measure',label:'Измерение деталей',
@@ -93,7 +106,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
       return {content:[{type:'image',data:data.toString('base64'),mimeType:'image/png'}],details:undefined};
     },
   };
-  return [helpTool,read,create,check,...(images?[show]:[])];
+  return [helpTool,read,create,check,conflicts,...(images?[show]:[])];
 }
 
 /** Сессия на рабочую редакцию. Публикацией и выбором получившейся версии управляет вызывающая сторона. */

@@ -1,6 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import {
-  Blend, Box, Check, ChevronDown, ClipboardPenLine, Columns2, Download, Eye, EyeOff, Grid2X2, History, RotateCcw,
+  Blend, Box, Check, ChevronDown, ClipboardPenLine, Columns2, Download, Eye, EyeOff, Grid2X2, History, RotateCcw, TriangleAlert,
   Info, Layers, LoaderCircle, MessageSquare, Minus, PanelLeft, PanelLeftClose, Plus, Ruler, Scan, Search, X,
 } from 'lucide-react';
 import type { Motion, Point3 } from '../artifacts';
@@ -9,6 +9,7 @@ import { Tool, useDismiss } from '../controls';
 import type { CanvasProps, LiveArtifact, Revision } from './types';
 import { Changes } from './Changes';
 import { Measure } from './Measure';
+import { ReviewDetails, reviewNotice } from './GeometryReview';
 import './canvas.css';
 
 const View = lazy(() => import('../scene/ArtifactView').then(m => ({ default: m.ArtifactView })));
@@ -68,10 +69,15 @@ function Versions({ revisions, revisionId, onRevision, active, toggle, compare }
   );
 }
 
-function Details({ artifact }: { artifact: LiveArtifact }) {
+type Part = LiveArtifact['parts'][number];
+function Details({ artifact, onSelect, onPin }: {
+  artifact: LiveArtifact; onSelect: (part: Part) => void; onPin?: (part: Part) => void;
+}) {
   return (
     <div className="lc-menu lc-details" data-menu="">
       <h2>{artifact.sourceFormat?'Сведения о файле':'Эскиз для согласования'}</h2>
+      {artifact.geometryReview && <ReviewDetails review={artifact.geometryReview} parts={artifact.parts}
+        onSelect={onSelect} onPin={onPin} />}
       <p>{artifact.sourceFormat?'Файл открыт для просмотра. Исходная модель сохранена без изменений.':
         'Показаны габариты с выступающими деталями. Для изготовления ещё нужно проверить конструкцию, фурнитуру и присадку.'}</p>
       <p>Деталей в модели — {artifact.parts.length}. Подвижных групп — {artifact.motions.length}.</p>
@@ -169,13 +175,15 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   const [hiddenIds, setHiddenIds] = useState(() => new Set<string>());
   const [transparentIds, setTransparentIds] = useState(() => new Set<string>());
   const [measuredIds, setMeasuredIds] = useState(() => new Set<string>());
+  // Выбор из сведений о модели, дерева или сравнения возвращает скрытую деталь на экран.
+  useLayoutEffect(() => {
+    if (!selected || !hiddenIds.has(selected)) return;
+    const shown = new Set(hiddenIds);
+    shown.delete(selected);
+    setHiddenIds(shown);
+  }, [selected, hiddenIds]);
   function select(id: string | null) {
     const next = id ? artifact.parts.find(p => p.id === id) : undefined;
-    if (next && hiddenIds.has(next.id)) {
-      const shown = new Set(hiddenIds);
-      shown.delete(next.id);
-      setHiddenIds(shown);
-    }
     if (!next) setMeasuredIds(new Set());
     pick(next?.sourceId ?? null);
   }
@@ -326,6 +334,11 @@ function ItemCanvas(props: CanvasProps) {
   const visible = artifact && revisionId && !loading;
   const matches = visible && sourceId ? artifact.parts.filter(p => p.sourceId === sourceId) : [];
   const selected = matches.length === 1 ? matches[0].id : null;
+  const notice = reviewNotice(artifact?.geometryReview);
+  function show(part: Part) {
+    pick(part.sourceId);
+    dismiss();
+  }
   useEffect(() => {
     if (visible && !selected && sourceId) pick(null);
   }, [visible, selected, sourceId]);
@@ -347,13 +360,19 @@ function ItemCanvas(props: CanvasProps) {
           <h1 title={artifact.title}>{artifact.title}</h1>
           <div className="lc-info">
             <span aria-label="Габариты изделия" title="Общие габариты, включая выступающие детали">{dimensions(artifact.bounds)}</span>
-            <button data-menu="" className="lc-status" aria-label="Сведения о модели" aria-expanded={menu === 'details'}
-              title="Сведения о модели" onClick={() => toggle('details')}>
-              {active ? <LoaderCircle className="lc-spin" size={14} /> : <Info size={14} />}
-              <span>{active ? 'Агент работает' : artifact.sourceFormat?.toUpperCase()??'Эскиз'}</span>
+            <button data-menu="" className={'lc-status'+(notice?' lc-notice':'')} aria-label="Сведения о модели"
+              aria-description={notice} aria-expanded={menu === 'details'} title={notice??'Сведения о модели'}
+              onClick={() => toggle('details')}>
+              {active && <LoaderCircle className="lc-spin" size={14} />}
+              {notice ? <TriangleAlert size={14} /> : !active && <Info size={14} />}
+              <span>{notice ?? (active ? 'Агент работает' : artifact.sourceFormat?.toUpperCase()??'Эскиз')}</span>
             </button>
           </div>
-          {menu === 'details' && <Details artifact={artifact} />}
+          {menu === 'details' && <Details artifact={artifact} onSelect={show}
+            onPin={viewer ? undefined : part => {
+              show(part);
+              props.onPin({revisionId,partId:part.sourceId,name:part.name});
+            }} />}
         </div>}
         {props.openFile && <div className="lc-file-choice">
           <button type="button" className="lc-save" onClick={props.openFile} disabled={props.importing}

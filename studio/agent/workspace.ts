@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { checkCopies, type Copy } from '../library/transfer.js';
 import { ImportPartError, type makeArtifact } from '../kernel/artifact.js';
 import { deliverArtifact } from '../kernel/delivery.js';
+import type {GeometryReview} from '../kernel/geometry-review.js';
+import {geometryFor,reviewSummary} from './geometry.js';
 import type { createKernel, Program } from '../kernel/runtime/program.js';
 import { KernelBuildError } from '../kernel/runtime/result.js';
 
@@ -12,7 +14,7 @@ export type Snapshot = {
   program: Program;
   copies?: Copy[];
   result: Awaited<ReturnType<Kernel>>;
-  artifact: Awaited<ReturnType<typeof makeArtifact>>;
+  artifact: Awaited<ReturnType<typeof makeArtifact>> & {geometryReview?:GeometryReview};
 };
 
 export class WorkspaceError extends Error {
@@ -52,6 +54,7 @@ function summary({id,parentId,result,artifact}: Snapshot) {
   return {
     id,parentId,name:result.scene.name,units:'mm',bounds,dimensionsMm:dimensions(bounds),
     partCount:parts.length,partIds:parts.map(p=>p.id),slides,rotations:artifact.readback.rotations??[],issues:artifact.issues,
+    geometryReview:reviewSummary(artifact),
   };
 }
 
@@ -111,6 +114,23 @@ export class Workspace {
 
   inspect() {
     return this.#head ? structuredClone(summary(this.#head)) : {id:null,partCount:0,partIds:[]};
+  }
+
+  review({ids,offset=0,limit=12}:{ids?:string[];offset?:number;limit?:number}={}){
+    if(!this.#head)throw new WorkspaceError('missing','Сначала постройте модель.');
+    const {id,artifact,result:{scene}}=this.#head;
+    const source=new Map([...scene.panels,...scene.solids??[]].map(p=>[p.id,p]));
+    const selected=new Set(ids);
+    if(ids?.some(key=>!source.has(key)))throw new WorkspaceError('missing','Проверьте идентификаторы деталей текущей редакции.');
+    const {findings,...coverage}=geometryFor(artifact);
+    const matches=findings.filter(f=>!selected.size||f.partIds.some(key=>selected.has(key)));
+    const page=matches.slice(offset,offset+limit);
+    const involved=new Set(page.flatMap(f=>f.partIds));
+    const parts=artifact.readback.parts.filter(p=>involved.has(p.id)).map(p=>({
+      id:p.id,name:source.get(p.id)?.name,bounds:p.bounds,
+    }));
+    return structuredClone({id,...coverage,total:matches.length,findings:page,parts,
+      next:offset+page.length<matches.length?offset+page.length:undefined});
   }
 
   measure(ids?: string[]) {

@@ -334,6 +334,59 @@ describe.skipIf(!db)('Локальный API студии', () => {
     },{timeout:4000});
   });
 
+  it.skipIf(!hasB3dExporter)('показывает геометрию обеих редакций владельцу и зрителю без служебных полей',async()=>{
+    const itemId=randomUUID(),scope={workspaceId:'review',itemId};
+    const scene:KernelScene={
+      name:'Узел',units:'mm',modules:[{id:'m',name:'Модуль'}],
+      materials:[{id:'oak',name:'Дуб',color:'#AB8060'}],
+      panels:[0,80].map((x,i)=>({
+        id:i?'gamma':'alpha',moduleId:'m',name:'Плита',materialId:'oak',plane:'xy',
+        min:[x,0,0],max:[x+100,80,18],edges:[],holes:[],
+        contours:[[{type:'line',start:[0,0],end:[100,0]},{type:'line',start:[100,0],end:[100,80]},
+          {type:'line',start:[100,80],end:[0,80]},{type:'line',start:[0,80],end:[0,0]}]],
+      })),
+    };
+    const artifact=await deliverArtifact(scene,exporter);
+    const {geometryReview:report,...legacy}=artifact;
+    const expected=structuredClone(report);
+    expect(expected.findings).toEqual([{kind:'overlap',partIds:['alpha','gamma'],volumeMm3:expect.closeTo(28800,1)}]);
+    // В архиве допустимы дополнительные внутренние поля. Публичный контракт от них не зависит.
+    Object.assign(report,{source:privateMarker});
+    Object.assign(report.findings[0],{debug:privateMarker});
+    const old=randomUUID(),latest=randomUUID(),archive=new SessionArchive(directory);
+    await journal.append(scope,0,'input',{kind:'input',id:'seed',userId:'employee:owner',input:{text:privateMarker}});
+    for(const [seq,id,parentId,version] of [[1,old,null,legacy],[2,latest,old,artifact]] as const){
+      const snapshot:Snapshot={id,parentId,program:{source:privateMarker,params:{}},artifact:version,
+        result:{scene,status:'calculated',info:{partCount:2},proof:{
+          protocol:1,runtime:'vm',image:privateMarker,inputHash:'in',sceneHash:'out',elapsedMs:1}}};
+      const ref=await archive.save(scope,{history:[{role:'user',timestamp:0,content:privateMarker}],snapshot});
+      await journal.append(scope,seq,'end/'+id,{kind:'end',jobId:id,status:'completed',revisionId:id,parentId,ref});
+    }
+    const server=Fastify();
+    const headers=(name:string)=>({cookie:name});
+    const request=(name:string,path:string)=>server.inject({url:url(itemId)+path,headers:headers(name)});
+    registerApi(server,{workspaceId:scope.workspaceId,execution:'external',profiles:[profile],
+      backend:{pool,privateArchive:directory,exporter},
+      team:{invites:new Map(['owner','reader'].map(name=>['employee:'+name,'invite-'+name])),
+        currentSession:async req=>({kind:'invite',owner_key:'employee:'+req.headers.cookie,invite_hash:'invite-'+req.headers.cookie})}});
+    try{
+      expect((await request('reader','/revisions/'+latest)).statusCode).toBe(404);
+      expect((await server.inject({method:'POST',url:url(itemId)+'/access',headers:headers('owner'),
+        payload:{userId:'employee:reader',role:'viewer'}})).statusCode).toBe(200);
+      expect((await request('reader','')).json()).toMatchObject({events:[],access:'viewer'});
+      for(const revision of [latest,old]){
+        const path='/revisions/'+revision;
+        for(const who of ['owner','reader']){
+          const response=await request(who,path);
+          expect(response.statusCode).toBe(200);
+          expect(response.json().geometryReview).toEqual(expected);
+          expect(response.body).not.toContain(privateMarker);
+        }
+        expect((await request('reader',path+'/b3d')).statusCode).toBe(403);
+      }
+    }finally{await server.close();}
+  });
+
   it.skipIf(!hasB3dExporter)('разводит 3D и нативное скачивание, передаёт стабильный ID детали, исключает чужое изделие', async () => {
     const itemId=randomUUID(), revisionId=randomUUID(), scope={workspaceId,itemId};
     const scene:KernelScene={
@@ -362,6 +415,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
     expect(result.body).not.toContain(artifact.b3d.toString('base64'));
     expect(result.json()).toMatchObject({
       title:'Фасад',glb:artifact.glb.toString('base64'),b3d:'',
+      geometryReview:{coverage:'checked',examined:0,notes:[],findings:[]},
       parts:[{sourceId:'face',name:'Дверца',material:'Дуб'}],
       motions:[{kind:'door',tracks:[{type:'hinge',partIds:[result.json().parts[0].id]}]}],
     });

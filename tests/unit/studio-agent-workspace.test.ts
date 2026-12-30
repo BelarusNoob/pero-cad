@@ -49,6 +49,44 @@ function setup() {
 }
 
 describe('Рабочее состояние проектировщика',()=>{
+  it('передаёт в цикл адреса пересечений и после правки не сохраняет устаревшие дефекты',async()=>{
+    const {kernel,exporter}=setup();
+    let overlap=true;
+    const space=new Workspace(kernel,exporterPath,undefined,async(...args)=>({
+      ...await exporter(...args),geometryReview:{coverage:'checked' as const,examined:1,notes:[],findings:overlap?[
+        {kind:'overlap' as const,partIds:['face','top'] as [string,string],volumeMm3:320},
+      ]:[]},
+    }));
+    const first=await space.build({source});
+    expect(space.inspect()).toMatchObject({geometryReview:{coverage:'checked',total:1,
+      findings:[{partIds:['face','top'],volumeMm3:320}]}});
+    overlap=false;
+    await space.build({params:{width:320}});
+    expect(space.inspect()).toMatchObject({geometryReview:{coverage:'checked',total:0,findings:[]}});
+    expect(new Workspace(kernel,exporterPath,first).inspect()).toMatchObject({geometryReview:{total:1}});
+  });
+  it('выдаёт детали отчёта отдельными страницами и не путает идентификатор с именем',async()=>{
+    const {workspace,kernel}=setup();
+    expect(()=>workspace.review()).toThrow(/постройте/);
+    const saved=await workspace.build({source});
+    saved.artifact.geometryReview={coverage:'partial',examined:2,notes:['Часть сетки не замкнута.'],
+      findings:[{kind:'overlap',partIds:['top','face'],volumeMm3:320},
+        {kind:'duplicate',partIds:['face','top'],volumeMm3:450}]};
+    const loaded=new Workspace(kernel,exporterPath,saved);
+    expect(loaded.review({limit:1})).toMatchObject({
+      coverage:'partial',total:2,next:1,findings:[{kind:'overlap',volumeMm3:320}],
+      parts:[{id:'face',name:'Фасад'},{id:'top',name:'Крышка'}],
+    });
+    const tail=loaded.review({offset:1,ids:['face']});
+    expect(tail.next).toBeUndefined();
+    expect(tail.findings).toHaveLength(1);
+    expect(tail.findings[0].kind).toBe('duplicate');
+    tail.findings[0].volumeMm3=1;
+    expect(loaded.review({offset:1}).findings[0].volumeMm3).toBe(450);
+    expect(()=>loaded.review({ids:['Фасад']})).toThrow(/идентификатор/);
+    expect(kernel).toHaveBeenCalledOnce();
+  });
+
   it('передаёт панели копии в программу, сохраняет источник и отбрасывает неполный перенос',async()=>{
     const {workspace,kernel}=setup();
     const planned={

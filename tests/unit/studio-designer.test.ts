@@ -33,6 +33,7 @@ function fixture(sequence:(Call|string)[]) {
   });
   const workspace={
     build,inspect:()=>({id:'rev'+width}),measure:(ids:string[])=>({ids,width}),
+    review:({offset}:{offset:number})=>({coverage:'partial',offset,total:12,findings:[{partIds:['rib','wall'],volumeMm3:142}]}),
     get current(){return width?{id:'rev'+width,program:{source:'private-code'},artifact:{glb:Buffer.from('glb')}}:undefined;},
   } as unknown as Workspace;
   const updates:Progress[]=[];
@@ -61,6 +62,18 @@ it('передаёт фото без подписи в Pi, результат и
   expect(JSON.stringify(updates)).not.toMatch(/внутренняя запись|private-code|AAEC/);
   expect(updates.filter(e=>e.type==='tool_start')).toHaveLength(4);
   expect(api.state.messages.at(-1)?.content).toEqual([{type:'text',text:'Проверил новую ширину.'}]);
+});
+
+it('агент запрашивает следующие пары и пересобирает после замечаний без нового сообщения человека',async()=>{
+  const {api,contexts,build,updates}=fixture([
+    ['build_model',{source:'private-code',params:{w:520}}],
+    ['review_geometry',{offset:6,ids:['wall']}],
+    ['build_model',{params:{w:500},base:'rev520'}],'Скорректировал стык.',
+  ]);
+  await api.prompt('Проверь, как встаёт полка');
+  expect(JSON.stringify(contexts[2].messages.at(-1))).toContain('142');
+  expect(build).toHaveBeenCalledTimes(2);
+  expect(updates).toContainEqual(expect.objectContaining({type:'tool_end',tool:'review_geometry',ok:true}));
 });
 
 it('обычное сообщение без команд остаётся целым, уточнение не запускает сборку',async()=>{

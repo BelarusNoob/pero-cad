@@ -15,7 +15,16 @@ export type EventRow = {seq:number;at:string;kind:'input'|'start'|'stop'|'end'|'
   questions?:Question[];answer?:string;profile?:string;parentId?:string|null;baseRevisionId?:string};
 export type ItemSummary = {id:string;title:string;updatedAt:string;revisionId?:string;access:'owner'|'editor'|'viewer'|'admin'};
 export type AgentProfile = {id:string;title:string;reasoning?:string};
-export type LiveArtifact = Omit<Artifact,'b3d'|'parts'> & {b3d:string;parts:(Artifact['parts'][number]&{sourceId:string})[]};
+export type GeometryReview = {
+  coverage:'checked'|'partial'|'unavailable';
+  examined:number;
+  notes:string[];
+  findings:{kind:'overlap'|'duplicate';partIds:[string,string];volumeMm3:number}[];
+};
+export type LiveArtifact = Omit<Artifact,'b3d'|'parts'> & {
+  b3d:string;parts:(Artifact['parts'][number]&{sourceId:string})[];
+  geometryReview?:GeometryReview;
+};
 export type ChatProps={
   events:EventRow[]; active:boolean; sending:boolean; pins:Pin[]; paused?:boolean;
   profiles:AgentProfile[]; profile:string; onProfile:(id:string)=>void;
