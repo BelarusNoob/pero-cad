@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { link, lstat, mkdir, open, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import type { Message } from '@earendil-works/pi-ai';
+import type { ScreenContext } from './screen-types.js';
 import type { Snapshot } from './workspace.js';
 
 type Scope = {workspaceId: string; itemId: string};
@@ -23,9 +24,10 @@ export type HardwareTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sh
   basis?:Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>;
 };
 export type TrialFile=BaseTrial|HardwareTrial;
-type Data = {history: Message[]; snapshot?: Snapshot; trial?:TrialFile};
+type Data = {history: Message[]; snapshot?: Snapshot; trial?:TrialFile; screen?:ScreenContext};
 type Meta = {
   version: 1;
+  screen?:ScreenContext;
   trial?:(Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>|Omit<HardwareTrial,'b3d'>) & {b3d:string};
   history: Message[];
   snapshot?: Omit<Snapshot,'artifact'> & {
@@ -92,9 +94,14 @@ function verifyStamp(trial:RunnerStamp){
 // Файлы редакции остаются в исходном формате. Старые читатели пропускают
 // необязательную примерку в заголовке и могут открыть исходный B3D и GLB.
 // Все байты копируются до первого await, пока вызывающий код не изменил состояние.
-function encode({history,snapshot,trial}:Data) {
+function encode({history,snapshot,trial,screen}:Data) {
   check(Array.isArray(history));
   const meta:Meta={version:1,history};
+  // Кадр существует только у входящего сообщения, отдельно от его фотографий.
+  if(screen!==undefined){
+    check(screen && !snapshot && !trial && history.length===1 && history[0].role==='user');
+    meta.screen=screen;
+  }
   if(trial){
     verifyTrial(trial,snapshot);
     meta.trial={...trial,b3d:trial.b3d.toString('base64')};
@@ -109,11 +116,12 @@ function encode({history,snapshot,trial}:Data) {
 function decode(bytes:Buffer):Data {
   const end=bytes.indexOf(10);
   check(end>0);
-  const {version,history,snapshot,trial}=JSON.parse(bytes.toString('utf8',0,end)) as Meta;
+  const {version,history,snapshot,trial,screen}=JSON.parse(bytes.toString('utf8',0,end)) as Meta;
   check(version===1 && Array.isArray(history));
+  if(screen!==undefined)check(screen && !snapshot && !trial && history.length===1 && history[0].role==='user');
   if(!snapshot) {
     check(!trial && end+1===bytes.length);
-    return {history};
+    return screen ? {history,screen} : {history};
   }
   const {b3d,glb,...rest}=snapshot.artifact;
   check(Number.isSafeInteger(b3d) && b3d>=0 && Number.isSafeInteger(glb) && glb>=0

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { Message } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { SessionArchive } from '../../studio/agent/archive.js';
+import type { ScreenContext } from '../../studio/agent/screen-types.js';
 import type { Snapshot } from '../../studio/agent/workspace.js';
 
 let root: string;
@@ -36,6 +37,30 @@ it('восстанавливает историю с изображениями 
   expect(files).toHaveLength(1);
   expect(files[0]).not.toMatch(/team|изделие|верх/);
   if(process.platform!=='win32') expect((await stat(join(root,files[0]))).mode & 0o077).toBe(0);
+});
+
+it('сохраняет кадр конкретного сообщения отдельно от истории и прежних записей версии 1',async()=>{
+  const input=history.slice(1,2);
+  const screen:ScreenContext={revisionId:'6a1e112a-efd8-4956-b1c1-3bab168a3670',source:'sketch',
+    sha256:sha('эскиз'),turnSeq:15,frame:{jpeg:'/9j/2Q==',xray:false,grid:true,dimensions:true,
+      selected:{id:'b3d-101',sourceId:'face',name:'Фасад'},hidden:['b3d-102'],
+      transparent:['b3d-103'],motions:[{id:'import-motion-b3d-112',open:.75}]}};
+  const expected=structuredClone(screen);
+  const old=await archive.save(scope,{history:input});
+  const saved=archive.save(scope,{history:input,screen});
+  screen.frame!.jpeg='AA==';
+  screen.frame!.selected!.name='Переименовано';
+  const ref=await saved;
+  expect(ref).not.toBe(old);
+  const copy=await new SessionArchive(root).load(scope,ref);
+  expect(copy).toEqual({history:input,screen:expected});
+  expect(JSON.stringify(copy.history)).not.toContain(expected.frame!.jpeg);
+  const meta=JSON.parse(await readFile(join(root,ref+'.session'),'utf8'));
+  expect(meta).toEqual({version:1,history:input,screen:expected});
+  expect(await archive.load(scope,old)).toEqual({history:input});
+  await expect(archive.load({...scope,itemId:'other'},ref)).rejects.toThrow();
+  await expect(archive.save(scope,{history,screen:expected})).rejects.toThrow();
+  await expect(archive.save(scope,{history:input,screen:expected,snapshot:fixture()})).rejects.toThrow();
 });
 
 it('не раскрывает историю другой рабочей области или изделия и не принимает путь вместо ссылки',async()=>{

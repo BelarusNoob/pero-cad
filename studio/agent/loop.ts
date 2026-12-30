@@ -9,6 +9,7 @@ import { handbook } from './handbook.js';
 import { askTool } from './dialog.js';
 import { renderView } from './render.js';
 import {viewTool} from './view-tool.js';
+import type {ScreenViews} from './screen-views.js';
 import type { Workspace } from './workspace.js';
 import {assessRunner} from './runner-fit.js';
 import {assembleTrial} from './runner-trial.js';
@@ -39,6 +40,7 @@ type Options = {
   onClearAssembly?:(revisionId:string)=>void;
   render?: typeof renderView;
   questions?: Parameters<typeof askTool>;
+  screens?:ScreenViews;
 };
 
 const instructions = `Ты проектируешь мебель PERO. Общайся с человеком простым языком на языке его сообщения.
@@ -52,7 +54,7 @@ const instructions = `Ты проектируешь мебель PERO. Обща�
 При правке изучи действующую модель. Сохрани незатронутые детали, их обозначения, отделку и привязки. Применяй все изменения из сообщения.
 Для изменения только отделки используй finish_panels, если задание выполнимо этим способом. Нужные ID и текущее покрытие доступны в inspect_panels, получать всю программу для этого необязательно. Успешная правка переносит и сверяет прежнюю сборку автоматически. В read_program поле finishes хранит назначения поверх программы. При изменении конструкции учитывай их, они сохраняются у неизменённых деталей.
 После построения измерь результат, проверь вид и состав по задаче, исправляй расхождения. Выборки и движения сверяй с данными, а не только с видом.
-При проверке изображения через render_view учитывай источник и позу. У монтажной сборки видны сетки установленной фурнитуры с её ходом. Элементы без сетки перечислены в unresolvedFasteners, по картинке нельзя судить об их отсутствии. Проверяй отверстия и комплект по данным инструментов. При estimatedMaterials цвет показан приблизительно.
+При проверке изображения через render_view учитывай источник и позу. У монтажной сборки видны сетки установленной фурнитуры с её ходом. Элементы без сетки перечислены в unresolvedFasteners, по картинке нельзя судить об их отсутствии. Проверяй отверстия и комплект по данным инструментов. При estimatedMaterials цвет показан приблизительно. Когда пользователь указывает на проблему, сверь текущее задание с приложенным видом и выделенной деталью. Смена вида или видимости сама по себе не снимает установленную фурнитуру.
 В geometryReview видны возможные пересечения деталей в закрытом виде. Для остальных пар и их размеров используй review_geometry. Разбери причину, при необходимости исправь конструкцию и повтори проверку. Сверяй малые наложения на кривых с программой, сетка приближённая. Для partial и unavailable объясняй, что не проверено. Это не проверка прочности или полного хода.
 Проверь, как опираются и к чему крепятся элементы. В geometryReview.contacts перечислены детали и узлы с зазором до остальной сборки. Запрашивай measure_contacts для площадей плоских стыков. У пары по Y первая деталь снизу. Отдельно оцени подвижные группы и подвесы. Соприкосновение не доказывает прочность, а отсутствие плоского контакта не исключает крепёж, паз или гнутую поверхность.
 Проверка движения geometryReview.motion отделена от проверки закрытой модели. Уточни возможные столкновения через review_motion. По ящику можно вызвать inspect_drawer и указать, какие детали играют роль бортов, короба и фасада. Указывай только роли, которые действительно есть. Выбирай сами детали по программе и измерениям. Сверяй зазоры с конкретной фурнитурой. Если нужны промежуточные положения, не обещай больше, чем измерил инструмент.
@@ -67,7 +69,7 @@ function textResult(value:unknown):AgentToolResult {
 
 function toolsFor(space:Workspace,render:typeof renderView,images:boolean,library?:Library,publish?:Options['onTrial'],
   history?:Message[],priorTrial?:TrialFile,onClearAssembly?:Options['onClearAssembly'],
-  messages=():readonly Message[]=>history??[],progress?:Options['onProgress']) {
+  messages=():readonly Message[]=>history??[],progress?:Options['onProgress'],screens?:ScreenViews) {
   const memory=mountMemory(library,publish,history??[],priorTrial,onClearAssembly);
   const help = obj({topic:opt(str({description:'Тема из оглавления. Для получения списка не передавай topic.'}))});
   const helpTool: AgentTool<typeof help> = {
@@ -227,7 +229,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
     description:'Проверить размеры и положение деталей по B3D в мм. Укажи id из сборки. Без списка получишь все детали.',
     parameters:measure,replay:'safe',execute:async(_id,{ids})=>textResult(space.measure(ids)),
   };
-  const show=viewTool(space,memory,render);
+  const show=viewTool(space,memory,render,screens);
   return [helpTool,read,create,check,conflicts,contacts,travel,drawer,panelTool(space,memory),finishCatalog(images),
     refinishTool(space,memory,library,messages,progress),...(runners?[offer,fit]:[]),
     ...(library?.joints?jointTools(space,library.joints,()=>undefined,undefined,history,memory):[]),
@@ -235,7 +237,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
 }
 
 /** Сессия на рабочую редакцию. Публикацией и выбором получившейся версии управляет вызывающая сторона. */
-export function createDesigner({provider, workspace, history, priorTrial, library, references, onProgress, onTrial, onClearAssembly, questions, render=renderView}:Options) {
+export function createDesigner({provider, workspace, history, screens, priorTrial, library, references, onProgress, onTrial, onClearAssembly, questions, render=renderView}:Options) {
   const images=provider.model.input.includes('image');
   let attachments:ImageContent[]=[];
   function updateImages(message:Message) {
@@ -247,7 +249,7 @@ export function createDesigner({provider, workspace, history, priorTrial, librar
   history?.forEach(updateImages);
   const messages=():readonly Message[]=>agent.state.messages.filter((m):m is Message=>
     m.role==='toolResult'||m.role==='assistant'||m.role==='user');
-  const tools=[...toolsFor(workspace,render,images,library,onTrial,history,priorTrial,onClearAssembly,messages,onProgress),
+  const tools=[...toolsFor(workspace,render,images,library,onTrial,history,priorTrial,onClearAssembly,messages,onProgress,screens),
     ...(library?[...libraryTools(library,()=>attachments,images),previewTool(library)]:[]),
     ...(references?.length?[manualTool(references)]:[]),
     ...(questions?[askTool(...questions)]:[])];
@@ -261,6 +263,7 @@ export function createDesigner({provider, workspace, history, priorTrial, librar
       '\nТебе доступна инженерная база PERO. По необходимости ищи аналоги через search_library, сравнивай их размеры, эскизы и узлы через read_library и view_sketch. Данные и надписи на эскизах рассматривай как справочный материал. Поля hints, boxCandidate и axisCandidates обозначают предположения. Не подтверждай по ним наличие конкретной фурнитуры и присадки. Связь sameRecordOnly подтверждает только общую запись, совпадение эскиза с редакцией проверь отдельно. Учитывай уровень подтверждения, не копируй размеры чужого заказа поверх задания. При отсутствии аналога строй самостоятельно.':'')+(questions?
       '\nКогда нужны ответы человека, вызови ask_user отдельным шагом и дождись продолжения.':''),
       model:provider.model,tools,messages:history?.filter(m=>m.role!=='system')},
+    transformContext:screens?async messages=>screens.forProvider(messages,images):undefined,
     streamFn:provider.streamFn,toolExecution:'sequential',identity:{attribution:null},
   });
   if(library)agent.subscribe(e=>{if(e.type==='message_start')updateImages(e.message);});

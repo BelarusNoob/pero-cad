@@ -1,5 +1,6 @@
 import {parentToSend} from './state';
-import type {AssemblyRef,EventRow,LiveArtifact,Revision} from './types';
+import type {AssemblyRef,CaptureView,EventRow,LiveArtifact,Revision} from './types';
+import type {ScreenContext} from '../../agent/screen-types.js';
 
 export const assemblyUrl=(itemId:string,jobId:string)=>
   'studio-api/items/'+encodeURIComponent(itemId)+'/jobs/'+encodeURIComponent(jobId)+'/runners';
@@ -47,34 +48,71 @@ export function followedEnd(events:EventRow[],updates:EventRow[],messageId?:stri
 }
 
 export function sameAssembly(events:EventRow[],selected:AssemblyRef){
-  const history=events.slice().reverse();
-  const turn=history.find(e=>e.kind==='start'||e.kind==='end');
-  const matches=(e?:EventRow)=>e?.revisionId===selected.revisionId&&!e.assemblyCleared&&
-    (e.hasAssembly?e.jobId:e.assemblyJobId)===selected.jobId;
-  if(!turn||turn.assemblyCleared)return false;
-  if(turn.kind==='end'&&(turn.status!=='questions'||turn.assemblyJobId))return matches(turn);
-  if(turn.revisionId&&turn.revisionId!==selected.revisionId)return false;
-  const start=turn.kind==='start'?turn:history.find(e=>e.kind==='start'&&e.jobId===turn.jobId);
-  const input=start?.id?history.find(e=>e.kind==='input'&&e.id===start.id):undefined;
-  if(input?.baseRevisionId)return input.baseRevisionId===selected.revisionId&&input.baseJobId===selected.jobId;
-  // Если ход начат без отдельной базы, он продолжает последний результат.
-  return matches(history.find(e=>e.seq<(start??turn).seq&&e.kind==='end'&&
-    (e.status==='completed'||e.status==='questions')));
+  const inputs=new Map<string,EventRow>(),published=new Set<string>();
+  let current=false,previous=false;
+  for(const event of events){
+    if(event.kind==='input'&&event.id)inputs.set(event.id,event);
+    if(event.kind==='start'){
+      const input=event.id&&inputs.get(event.id);
+      current=input&&input.baseRevisionId?input.baseRevisionId===selected.revisionId&&
+        input.baseJobId===selected.jobId:previous;
+    }
+    if(event.kind!=='end')continue;
+    if(event.status==='completed'&&event.revisionId)published.add(event.revisionId);
+    // Вопросы могут относиться к промежуточному эскизу, которого ещё нет
+    // в опубликованных редакциях. В этом случае сохраняется ветка начала хода.
+    if(event.assemblyCleared)current=false;
+    else if(event.status==='questions'&&!event.assemblyJobId){
+      if(event.revisionId&&published.has(event.revisionId)&&event.revisionId!==selected.revisionId)current=false;
+    }else if(event.status!=='unknown'){
+      current=event.revisionId===selected.revisionId&&
+        (event.hasAssembly?event.jobId:event.assemblyJobId)===selected.jobId;
+    }
+    if(event.status==='completed'||event.status==='questions')previous=current;
+  }
+  return current;
 }
 
 export function assemblyBase(versions:Revision[],revision:string|undefined,events:EventRow[],
-  selected:AssemblyRef|undefined,continuing:boolean,automatic=false){
-  if(!selected)return parentToSend(versions,revision,events);
+  selected:AssemblyRef|undefined,continuing:boolean,automatic=false,manualSketch=false){
+  if(!selected)return parentToSend(versions,revision,events,manualSketch);
   if(revision!==selected.revisionId||!assemblyFor(events,versions,revision,selected.jobId))
     throw Error('Выберите доступную сборку.');
   // Уточнения и ответы продолжают работу начатого хода без ответвления.
   const last=events.slice().reverse().find(e=>e.kind==='end');
-  if((continuing||last?.status==='questions'||automatic&&last?.status==='completed')&&
+  if((continuing||last?.status==='questions'||last?.status==='unknown'||automatic&&last?.status==='completed')&&
     sameAssembly(events,selected))return;
   return {baseRevisionId:selected.revisionId,baseJobId:selected.jobId};
 }
 
 export type AssemblyView=LiveArtifact&AssemblyRef;
+export type AssemblyChoice={target:AssemblyRef;show:boolean;automatic:boolean};
+
+// У эскиза может быть сохранён монтаж. Его источник тот же, что у кнопки
+// «Сборка». Явный выбор сотрудника имеет приоритет над последним ответом.
+export function editingTarget(candidate?:AssemblyChoice,alternative?:AssemblyRef):AssemblyChoice|undefined{
+  return candidate??(alternative?{target:alternative,show:false,automatic:false}:undefined);
+}
+
+type ScreenSelection={revisionId?:string;current:LiveArtifact|null;showing?:AssemblyView;
+  candidate?:AssemblyChoice;capture?:CaptureView};
+export function screenFor(events:EventRow[],{revisionId,current,showing,candidate,capture}:ScreenSelection):ScreenContext|undefined{
+  if(!revisionId)return;
+  const target=candidate?.target;
+  if(target&&target.revisionId!==revisionId)throw Error('Выберите сборку текущей редакции.');
+  const artifact=candidate?.show?showing:current;
+  if(!artifact||!artifact.sha256||!/^[a-f0-9]{64}$/.test(artifact.sha256)||
+      candidate?.show&&!acceptPreview(showing,candidate.target))
+    throw Error('Дождитесь загрузки выбранной модели и повторите отправку.');
+  const turnSeq=events.slice().reverse().find(e=>e.kind==='start'||e.kind==='end')?.seq??0;
+  // Если холст скрыт или не готов, всё равно передаём проверяемую ссылку
+  // на показанный файл. Кадр другого объекта брать нельзя.
+  const frame=capture?.(artifact);
+  return {revisionId,sha256:artifact.sha256,turnSeq,source:candidate?.show?'assembly':'sketch',
+    ...(candidate?.show&&{jobId:candidate.target.jobId}),...(target&&{targetJobId:target.jobId}),
+    ...(frame&&{frame})};
+}
+
 export function acceptPreview(value:unknown,target:AssemblyRef):value is AssemblyView{
   if(!value||typeof value!=='object')return false;
   const data=value as AssemblyView;

@@ -1,8 +1,33 @@
-import { expect,it } from 'vitest';
+import { expect,it,vi } from 'vitest';
 import { mergeUpdates, parentToSend, prepareSend } from '../../studio/src/live/state.js';
 import type { EventRow } from '../../studio/src/live/types.js';
 
 const row=(seq:number):EventRow=>({seq,kind:'input',at:'2026-01-01'});
+const message={input:{text:'Сохрани ручку'},mode:'now' as const,profile:'astra'};
+const screen={revisionId:'r',source:'sketch' as const,sha256:'e'.repeat(64),turnSeq:5,targetJobId:'a',
+  frame:{jpeg:'ABC',xray:true,grid:false,dimensions:true}};
+
+it('отправляет экран отдельно от референсов, после потери ответа не выбирает заново ни кадр, ни ветку',()=>{
+  const capture=vi.fn(()=>screen);
+  const base=vi.fn(()=>({baseRevisionId:'r',baseJobId:'a'}));
+  const first=prepareSend(message,base,undefined,capture);
+  expect(JSON.parse(first.body)).toEqual({...message,id:first.id,screen,baseRevisionId:'r',baseJobId:'a'});
+  const next=prepareSend({...message,resumeJobId:'uncertain'},base,first,capture);
+  expect(next).toBe(first);
+  expect(base).toHaveBeenCalledTimes(1);
+  expect(capture).toHaveBeenCalledTimes(1);
+});
+
+it('при превышении лимита тела убирает только снимок и сохраняет привязку, позу и исходные вложения',()=>{
+  const request={...message,input:{...message.input,images:[{type:'image' as const,mimeType:'image/png',data:'AA=='}]}};
+  const size=vi.spyOn(Blob.prototype,'size','get').mockReturnValueOnce(64*1024*1024+1);
+  try{
+    const v=prepareSend(request,()=>undefined,undefined,()=>screen);
+    expect(JSON.parse(v.body)).toEqual({...request,id:v.id,screen:{...screen,frame:{xray:true,grid:false,dimensions:true}}});
+    expect(screen.frame.jpeg).toBe('ABC');
+  }finally{size.mockRestore();}
+});
+
 it('восстанавливает поток событий без дублей и не маскирует пропуски',()=>{
   const past=[row(1),row(2)];
   const next=mergeUpdates(past,[row(2),row(3)]);
@@ -34,6 +59,7 @@ it('не создаёт ещё одно ответвление при уточн
 it('при потере ответа повторяет тот же запрос для прежней редакции, даже если агент уже начал ответвление',()=>{
   const request={input:{text:'Сделай стол больше'},mode:'now' as const,profile:'astra'};
   const v=prepareSend(request,()=> 'r1');
+  expect(v.baseRevisionId).toBe('r1');
   const next=prepareSend(request,()=> undefined,v);
   expect(next.body).toBe(v.body);
   expect(JSON.parse(next.body)).toMatchObject({baseRevisionId:'r1',input:request.input});

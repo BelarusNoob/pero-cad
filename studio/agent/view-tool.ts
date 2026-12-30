@@ -8,6 +8,7 @@ import type {TrialFile} from './archive.js';
 import type {MountMemory} from './mount-memory.js';
 import type {renderView} from './render.js';
 import type {Workspace} from './workspace.js';
+import type {ScreenViews} from './screen-views.js';
 
 const fraction=num({minimum:0,maximum:1});
 const parameters=obj({
@@ -47,15 +48,19 @@ function pose(scene:Scene,open:number,overrides:readonly {id:string;open:number}
 }
 
 /** Для каждого агента сохраняется только одна подготовленная сцена. */
-export function viewTool(space:Workspace,memory:MountMemory,render:typeof renderView):AgentTool<typeof parameters>{
+export function viewTool(space:Workspace,memory:MountMemory,render:typeof renderView,screens?:ScreenViews):AgentTool<typeof parameters>{
   let cache:ReturnType<typeof assembly>|undefined;
   return {name:'render_view',label:'Просмотр модели',parameters,replay:'safe',
-    description:'Посмотреть текущий вариант. По умолчанию выбранная монтажная сборка, при её отсутствии эскиз. source=assembly требует сборку, sketch показывает эскиз отдельно. Ракурсы front, top, corner, side, below (снизу). open от 0 до 1 для всех движений сразу, по умолчанию 0. Для отдельных механизмов передай motions с id из предыдущего вида и долей open.',
-    execute:async(_id,{view,source,open=0,motions=[],sha256},signal)=>{
+    description:'Посмотреть текущий вариант. По умолчанию показанный пользователю вариант. После правок текущая сборка или эскиз. source=assembly требует сборку, sketch показывает эскиз отдельно. Ракурсы front, top, corner, side, below (снизу). open от 0 до 1 для всех движений сразу, по умолчанию раскрытие с экрана или 0. Для отдельных механизмов передай motions с id из предыдущего вида и долей open.',
+    execute:async(_id,{view,source,open,motions,sha256},signal)=>{
       signal?.throwIfAborted();
       const current=space.current;
       if(!current)throw Error('Сначала постройте модель.');
-      const selected=source==='sketch'?undefined:memory.preview(current);
+      const shown=screens?.latest;
+      const retained=source==='sketch'?undefined:memory.preview(current);
+      const useSketch=source===undefined&&shown?.source==='sketch'&&shown.revisionId===current.id&&
+        shown.sha256===current.artifact.hashes.b3d&&retained?.state==='saved';
+      const selected=useSketch?undefined:retained;
       if(source==='assembly'&&!selected)throw Error('В текущей редакции пока нет выбранной монтажной сборки.');
       const file=selected?.file;
       const hash=file?.sha256??current.artifact.hashes.b3d;
@@ -63,7 +68,12 @@ export function viewTool(space:Workspace,memory:MountMemory,render:typeof render
       // Выбор и целостность файла проверяются и при повторном обращении к кэшу.
       if(file&&cache?.sha256!==hash)cache=assembly(file);
       const {scene,glb}=file?cache!:current.artifact;
-      const position=pose(scene,open,motions);
+      // Открывание с экрана относится только к этому файлу. У нового
+      // варианта даже на той же редакции может быть другая кинематика.
+      const screenPose=shown?.revisionId===current.id&&shown.sha256===hash&&
+        shown.source===(file?'assembly':'sketch')&&open===undefined&&motions===undefined
+        ?shown.frame?.motions:undefined;
+      const position=pose(scene,open??0,motions??screenPose??[]);
       signal?.throwIfAborted();
       let data:Buffer;
       try{

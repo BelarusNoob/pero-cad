@@ -12,6 +12,7 @@ import { hasB3dExporter } from '../../packages/web-model/tests/b3d-test-helper.j
 import { sampleFixture } from '../../packages/web-model/tests/studio-runner-native-fixture.js';
 import { installStudioRunners } from '../unit/studio-legacy-runner-native.js';
 import { SessionArchive } from '../../studio/agent/archive.js';
+import type { ScreenContext } from '../../studio/agent/screen-types.js';
 import { SessionJournal } from '../../studio/agent/journal.js';
 import type { StudioBackend } from '../../studio/agent/service.js';
 import type { Snapshot } from '../../studio/agent/workspace.js';
@@ -135,6 +136,101 @@ describe.skipIf(!db)('Локальный API студии', () => {
     }finally{await second.close();}
   });
 
+  it.skipIf(!hasB3dExporter)('передаёт кадр сборки и уточнение только в закрытых сообщениях, отдельно от фото',async()=>{
+    const scope={workspaceId:'screen',itemId:randomUUID()},path=url(scope.itemId);
+    const {snapshot,library}=await mountSetup();
+    const revisionId=randomUUID(),jobId=randomUUID();
+    snapshot.id=revisionId;
+    const seed=mountTurn(snapshot,library);
+    await seed.run('assess_runner','r',rails);
+    await seed.run('join_panels','j',layout);
+    await seed.run('mount_hardware','m',{placements:pulls});
+    const archive=new SessionArchive(directory);
+    const ref=await archive.save(scope,{snapshot,history:seed.history,trial:seed.file});
+    await journal.append(scope,0,'input',{kind:'input',id:'seed',userId,input:{text:'Пример'}});
+    await journal.append(scope,1,'start/'+jobId,{kind:'start',id:'seed',jobId});
+    let seq=2;
+    for(const entry of seed.history){
+      if(entry.role!=='toolResult')throw Error();
+      await journal.append(scope,seq++,'progress/'+entry.toolCallId,{kind:'progress',jobId,
+        activity:{type:'tool_end',tool:entry.toolName,id:entry.toolCallId,ok:true}});
+    }
+    await journal.append(scope,seq,'end/'+jobId,{kind:'end',jobId,ref,revisionId,status:'completed',parentId:null,hasAssembly:true});
+    const web=webOnly(scope.workspaceId);
+    const send=(payload:object,root=path)=>web.inject({method:'POST',url:root+'/messages',payload});
+    const raster=(width:number,height:number)=>sharp({create:{width,height,channels:3,background:'#643211'}});
+    const photo=await raster(4,5).png().toBuffer();
+    const jpeg=(await raster(1280,2).jpeg().toBuffer()).toString('base64');
+    const frame={jpeg,xray:false,grid:true,dimensions:true};
+    const screen:ScreenContext={revisionId,jobId,targetJobId:jobId,source:'assembly',turnSeq:seq+1,
+      sha256:seed.file!.sha256,frame};
+    const image={type:'image',mimeType:'image/png',data:photo.toString('base64')};
+    const assembly={...command('Уточни цвет'),baseRevisionId:revisionId,baseJobId:jobId,screen,
+      input:{text:'Уточни цвет',images:[image]}};
+    const ask={question:'Какой цвет нужен?',options:['Белый','Зелёный']};
+    let turns=0;
+    async function work(){
+      const session=new DesignSession(scope,{archive,journal,library,
+        workspace:previous=>new Workspace(async()=>{throw Error('Неожиданный запуск');},exporter,previous),
+        provider:()=>({model:{...testModel,input:['text','image']},streamFn:()=>{
+          const stream=new AssistantMessageEventStream();
+          const first=++turns===1;
+          const response:AssistantMessage={role:'assistant',api:testModel.api,model:testModel.id,provider:testModel.provider,
+            timestamp:1,usage:{cacheRead:0,cacheWrite:0,input:0,output:0,totalTokens:0,cost:{...testModel.cost,total:0}},
+            stopReason:first?'toolUse':'stop',content:first?
+              [{type:'toolCall',id:'ask',name:'ask_user',arguments:{questions:[ask]}}]:[{type:'text',text:'Запомнил'}]};
+          stream.push({type:'start',partial:response});
+          stream.push({type:'done',reason:first?'toolUse':'stop',message:response});
+          stream.end();
+          return stream;
+        }}),
+      });
+      await session.work();
+      return (await journal.read(scope)).at(-1)!;
+    }
+    try{
+      expect([404,409]).toContain((await send(assembly,url(randomUUID()))).statusCode);
+      expect((await send({...assembly,screen:{...screen,sha256:'f'.repeat(64)}})).statusCode).toBe(409);
+      const tall=(await raster(3,1281).jpeg().toBuffer()).toString('base64');
+      for(const invalid of [
+        {...screen,source:'sketch'},{...screen,targetJobId:randomUUID()},{...screen,jobId:undefined},
+        {...screen,targetJobId:undefined},{...screen,sha256:'bad'},{...screen,turnSeq:-1},
+        {...screen,extra:'a'},...[
+          {jpeg:image.data},{jpeg:'AAAA'},{jpeg:tall},{jpeg:'A'.repeat(1_400_004)},
+          {jpeg:jpeg.slice(0,-16)},{xray:'yes'},{nested:1},{motions:[{id:'motion',open:2}]},
+          {selected:{id:'b3d-101',name:'Плита',secret:1}},
+        ].map(value=>({...screen,frame:{...frame,...value}})),
+      ])expect((await send({...assembly,screen:invalid})).statusCode).toBe(400);
+      expect((await send({...assembly,screen:undefined,input:{text:'Не вложение',screen}})).statusCode).toBe(400);
+      expect(await journal.read(scope)).toHaveLength(seq+1);
+      expect((await send(assembly)).statusCode).toBe(202);
+      const entry=(await journal.read(scope)).at(-1)!.event;
+      const archived=await archive.load(scope,String(entry.ref));
+      expect(archived.screen).toEqual(screen);
+      expect(JSON.stringify(archived.history)).not.toContain(jpeg);
+      expect(JSON.stringify(entry)).not.toContain(jpeg);
+      expect((await web.inject({url:path+'/images/'+assembly.id+'/0'})).rawPayload).toEqual(photo);
+      expect((await web.inject({url:path+'/images/'+assembly.id+'/1'})).statusCode).toBe(404);
+      const question=await work();
+      expect(question.event).toMatchObject({kind:'end',status:'questions'});
+      const follow={...command('Зелёный'),screen:{...screen,turnSeq:question.seq}};
+      expect((await send(follow)).statusCode).toBe(202);
+      const done=await work();
+      expect(done.event).toMatchObject({kind:'end',status:'completed',revisionId});
+      expect(turns).toBe(2);
+      const result=await archive.load(scope,String(done.event.ref));
+      expect(result.screen).toBeUndefined();
+      expect(JSON.stringify(result)).not.toContain(jpeg);
+      expect((await web.inject({url:path+'/images/'+follow.id+'/0'})).statusCode).toBe(404);
+      const visible=await web.inject({url:path});
+      expect(visible.body).not.toContain(jpeg);
+      expect(visible.body).not.toContain('"screen"');
+      expect(JSON.stringify(await journal.read(scope))).not.toContain(jpeg);
+      const sketch={source:'sketch',revisionId,sha256:snapshot.artifact.hashes.b3d,turnSeq:done.seq};
+      expect((await send({...command('Сверь эскиз'),screen:sketch})).statusCode).toBe(202);
+    }finally{await web.close();}
+  });
+
   it('показывает остановленную очередь после потери работника и позволяет сбросить ожидание',async()=>{
     const scope={workspaceId:'paused',itemId:randomUUID()};
     const path=url(scope.itemId);
@@ -196,6 +292,20 @@ describe.skipIf(!db)('Локальный API студии', () => {
         .toEqual({userId:'employee:author',admin:false});
       expect((await submit('author')).statusCode).toBe(202);
       await vi.waitFor(async()=>expect((await details('author')).json().active).toBe(false));
+      // Допустимые в программах и импорте ID должны пройти проверку формы
+      // и попасть на проверку доступа к изделию, которая здесь откажет.
+      const withScreen=(key:string,name:string)=>team.inject({method:'POST',url:url(key)+'/messages',
+        headers:headers(name),payload:{...command('По текущему виду'),
+          screen:{revisionId:randomUUID(),source:'sketch',sha256:'a'.repeat(64),turnSeq:0,
+            frame:{xray:false,grid:true,dimensions:false,
+              selected:{id:'b3d-path-0.1.2',sourceId:'Левая деталь {№ 1}',name:'Левая боковина'},
+              hidden:['Фасад {первый}'],transparent:['модуль 3/дно'],
+              motions:[{id:'Ход ящика {верхний}',open:.5}]}}}});
+      const empty=randomUUID();
+      expect((await withScreen(empty,'colleague')).statusCode).toBe(404);
+      expect((await pool.query('SELECT 1 FROM studio_items WHERE workspace_id=$1 AND item_id=$2',
+        [scope.workspaceId,empty])).rowCount).toBe(0);
+      expect((await withScreen(id,'colleague')).statusCode).toBe(404);
       expect((await team.inject({url:'/studio-api/items',headers:headers('colleague')})).json().items).toHaveLength(0);
       expect((await team.inject({url:'/studio-api/items',headers:headers('boss')})).json().items).toHaveLength(1);
       expect((await members('author')).json().members).toContainEqual({userId:'employee:colleague',name:'colleague',role:null});
@@ -205,6 +315,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect((await details('colleague')).json()).toMatchObject({access:'viewer',events:[]});
       expect(await mayRun(scope,'employee:colleague')).toBe(false);
       expect((await submit('colleague')).statusCode).toBe(403);
+      expect((await withScreen(id,'colleague')).statusCode).toBe(403);
       expect((await team.inject({method:'POST',url:url(id)+'/stop',headers:headers('colleague')})).statusCode).toBe(403);
       expect((await change('author','editor')).statusCode).toBe(200);
       expect(await mayRun(scope,'employee:colleague')).toBe(true);

@@ -10,7 +10,9 @@ import { leaveStudio } from './invitation';
 import { conversation } from './ChatThread';
 import { Canvas } from './Canvas';
 import { mergeUpdates, prepareSend } from './state';
-import {acceptPreview,assemblyBase,assemblyFor,assemblyLabel,assemblyUrl,followedEnd,sameAssembly,type AssemblyView} from './assembly';
+import {acceptPreview,assemblyBase,assemblyFor,assemblyLabel,assemblyUrl,editingTarget,followedEnd,sameAssembly,screenFor,
+  type AssemblyChoice,type AssemblyView} from './assembly';
+import type {CaptureView} from './types';
 import type { AgentProfile, AssemblyRef, CanvasProps, EventRow, Input, ItemSummary, LiveArtifact, Pin, Revision } from './types';
 import './studio.css';
 import './viewer.css';
@@ -314,7 +316,10 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   const [view,setView]=useState<CanvasProps['requestedView']>();
   const [revisions,setRevisions]=useState<Revision[]>([]);
   const [chosen,setChosen]=useState(startRevision);
-  const [assembly,setAssembly]=useState<{target:AssemblyRef;show:boolean;automatic:boolean}>();
+  const [assembly,setAssembly]=useState<AssemblyChoice>();
+  const [manualSketch,setManualSketch]=useState(!!startRevision&&!startJob);
+  const [loaded,setLoaded]=useState(false);
+  const capture=useRef<CaptureView|undefined>(undefined);
   const [preview,setPreview]=useState<AssemblyView>();
   const [previewError,setPreviewError]=useState('');
   const selection=useRef(0);
@@ -362,6 +367,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
         setSyncError('');
         cursor.current=merged;
         setEvents(merged);
+        setLoaded(true);
         setActive(data.active);
         setPaused(data.pausedJobId);
         setRevisions(prev=>prev.length===data.revisions.length?prev:data.revisions);
@@ -380,6 +386,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           const end=followedEnd(merged,data.events,queued);
           if(end?.revisionId && (end.status==='completed'||end.status==='questions'&&end.assemblyCleared)){
             setChosen(end.revisionId);
+            setManualSketch(false);
             const source=end.hasAssembly?end.jobId:end.assemblyJobId;
             const next=source&&!limited?assemblyFor(merged,data.revisions,end.revisionId,source):undefined;
             setAssembly(prior=>{
@@ -416,6 +423,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   const candidate=!viewer&&assembly?.target.revisionId===revision?assembly:undefined;
   const alternative=useMemo(()=>!viewer&&revision
     ?candidate?.target??assemblyFor(events,revisions,revision):undefined,[viewer,revision,candidate,events,revisions]);
+  const editing=editingTarget(candidate,alternative);
   const requested=candidate?.show?candidate.target:undefined;
   const previewJob=requested?.jobId;
   const previewSHA=requested?.sha256;
@@ -456,8 +464,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
       setPreview(data);
     }).catch(e=>{
       if(signal.aborted)return;
-      setAssembly(undefined);
-      retry.current=undefined;
+      setAssembly(previous=>previous?.target.jobId===previewJob?{...previous,show:false}:previous);
       if(e instanceof RequestError&&e.status===401){onSessionLost();return;}
       if(e instanceof RequestError&&[403,404].includes(e.status))onAccessLost();
       setPreviewError('Не удалось показать сборку. Открыт эскиз. '+errorText(e));
@@ -473,11 +480,13 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     retry.current=undefined;
     setPreviewError('');
     setChosen(target.revisionId);
+    setManualSketch(false);
     setAssembly({target,show,automatic});
     setHidden(narrow||hidden);
   }
   function select(rev:string){
     selection.current++;
+    setManualSketch(true);
     setAssembly(undefined);
     setPreviewError('');
     follow.current=false;
@@ -492,13 +501,17 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     try{
       const continuing=active&&(mode==='now'||!!follow.current);
       const envelope=prepareSend({input,mode,profile,resumeJobId:paused},
-        ()=>assemblyBase(revisions,revision,cursor.current,candidate?.target,continuing,candidate?.automatic),retry.current);
+        ()=>assemblyBase(revisions,revision,events,editing?.target,continuing,editing?.automatic,manualSketch),
+        retry.current,()=>{
+          if(!fresh&&!loaded)throw Error('Дождитесь загрузки изделия.');
+          return screenFor(events,{revisionId:revision,current,showing,candidate:editing,capture:capture.current});
+        });
       retry.current=envelope;
       await request(base+'/messages',{method:'POST',body:envelope.body});
       setSubmitted(true);
       retry.current=undefined;
       setPins([]);
-      if(initialSelection===selection.current)follow.current=active&&envelope.baseJobId?envelope.id:true;
+      if(initialSelection===selection.current)follow.current=active&&envelope.baseRevisionId?envelope.id:true;
       storeSetting('last',id);
       if(!revision)history.replaceState(null,'','?item='+id);
       setActive(true);
@@ -517,7 +530,9 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   }
   const pinned=revision&&revisions.at(-1)?.id!==revision;
   const {activeImageId,waiting}=conversation(events);
-  const otherAssembly=!!candidate&&(active||waiting!==undefined)&&!sameAssembly(events,candidate.target);
+  const otherAssembly=(active||waiting!==undefined)&&(editing?!sameAssembly(events,editing.target):
+    !!revision&&manualSketch&&revisions.some(v=>v.id===revision)&&
+    !!assemblyBase(revisions,revision,events,undefined,true,false,true));
   const lastPhoto=activeImageId?events.find(e=>e.kind==='input' && e.id===activeImageId):undefined;
   const referenceUrls=lastPhoto?.input?.images?.map(img=>base+'/images/'+encodeURIComponent(lastPhoto.id!)+'/'+img.index);
   function showChat(){openChat();setHidden(false);}
@@ -536,8 +551,9 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           <Tool icon={SquarePen} label="Новое изделие" onClick={onCreate}/>
           <Tool icon={X} label="Скрыть чат" onClick={()=>setHidden(true)}/>
         </div>
-        {candidate&&label?<div className="live-parent" role="status">
-          Правки к сборке {label} редакции {revisions.findIndex(r=>r.id===revision)+1}
+        {editing&&label?<div className="live-parent" role="status">
+          {pending?'Загружаем сборку ':showing?'Правки к сборке ':'Показан эскиз. Для правок выбрана сборка '}
+          {label} редакции {revisions.findIndex(r=>r.id===revision)+1}
           {otherAssembly&&(active?'. Выполним после текущего задания.':'. Вопросы агента относятся к другой сборке.')}
         </div>:pinned&&<div className="live-parent">Изменения создадут вариант от редакции {revisions.findIndex(r=>r.id===revision)+1}</div>}
         <Chat itemId={id} events={events} active={active} paused={!!paused} sending={sending} pins={pins} profiles={profiles}
@@ -570,7 +586,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
             {importing&&<button onClick={()=>{transfer.current?.abort();}}>Отменить</button>}
           </div>}
         </>}
-        <Canvas itemId={viewer&&imported?imported.sha256:id}
+        <Canvas itemId={viewer&&imported?imported.sha256:id} capture={viewer?undefined:capture}
           artifact={viewer&&imported?imported:requested?showing??null:current} dark={dark}
           assembly={alternative&&label?{ref:alternative,label,showing:!!showing,loading:pending,
             change:show=>chooseAssembly(alternative,show,candidate?.automatic)}:undefined}

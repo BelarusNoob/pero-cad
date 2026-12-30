@@ -8,6 +8,7 @@ import {partMotion} from '../../packages/web-model/src/glb-artifact.js';
 import {createDesigner} from '../../studio/agent/loop.js';
 import {renderView} from '../../studio/agent/render.js';
 import type {Snapshot,Workspace} from '../../studio/agent/workspace.js';
+import {ScreenViews} from '../../studio/agent/screen-views.js';
 import type {TrialFile} from '../../studio/agent/archive.js';
 import {mountBase,mountFixture} from './studio-mount-import-fixture.js';
 import {model,setup} from './studio-mount-fixture.js';
@@ -25,9 +26,9 @@ function withMeshes(){
   return {snapshot,prior};
 }
 
-function from(snapshot:Snapshot,priorTrial?:TrialFile,render?:typeof renderView){
+function from(snapshot:Snapshot,priorTrial?:TrialFile,render?:typeof renderView,screens?:ScreenViews){
   const workspace={current:snapshot} as unknown as Workspace;
-  const agent=createDesigner({workspace,priorTrial,render,onTrial:()=>{throw Error('Просмотр не меняет сборку.');},
+  const agent=createDesigner({workspace,priorTrial,render,screens,onTrial:()=>{throw Error('Просмотр не меняет сборку.');},
     provider:{model:{...model,input:['text','image']},streamFn:()=>{throw Error('Доступ в сеть не требуется.');}}});
   const tool=agent.state.tools!.find(t=>t.name==='render_view')!;
   return {
@@ -41,6 +42,26 @@ function from(snapshot:Snapshot,priorTrial?:TrialFile,render?:typeof renderView)
     },
   };
 }
+
+test('повторяет открытие показанного файла и сохраняет монтаж при просмотре эскиза',async()=>{
+  const {snapshot,prior}=withMeshes();
+  const views=new ScreenViews();
+  const {show}=from(snapshot,prior,undefined,views);
+  const channel=importB3dWithNativeMeshes(prior.b3d,'assembly.b3d').scene.motions![1].id;
+  const screen={source:'assembly' as const,revisionId:'v2',jobId:'job',targetJobId:'job',turnSeq:1,sha256:prior.sha256,
+    frame:{xray:false,grid:true,dimensions:false,motions:[{id:channel,open:.6}]}};
+  views.attach({role:'user',timestamp:0,content:'Сверь'},screen);
+  const visible=await show({view:'below'});
+  expect(visible.meta.motions.map((m:{open:number})=>m.open)).toEqual([0,.6]);
+  const closed=await show({view:'below',open:0});
+  expect(visible.data.equals(closed.data)).toBe(false);
+  views.attach({role:'user',timestamp:0,content:'Этот эскиз'},{
+    ...screen,source:'sketch',jobId:undefined,sha256:snapshot.artifact.hashes.b3d});
+  expect((await show({view:'corner'})).meta.source).toBe('sketch');
+  expect((await show({view:'corner',source:'assembly'})).meta.source).toBe('assembly');
+  views.attach({role:'user',timestamp:0,content:'Другая редакция'},{...screen,revisionId:'earlier'});
+  expect((await show({view:'below'})).meta.motions.map((m:{open:number})=>m.open)).toEqual([0,0]);
+});
 
 test('по умолчанию агент видит сетки выбранного B3D, отдельно запрашивает эскиз и полный ход',async()=>{
   const {snapshot,prior}=withMeshes();

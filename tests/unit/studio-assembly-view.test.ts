@@ -3,7 +3,8 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
 import {Measurements} from '../../studio/src/live/RunnerMeasurements.js';
 import {Chat} from '../../studio/src/live/Chat.js';
-import {assemblyBase,assemblyFor,acceptPreview,assemblyUrl,assemblyLabel,followedEnd} from '../../studio/src/live/assembly.js';
+import {assemblyBase,assemblyFor,acceptPreview,assemblyUrl,assemblyLabel,followedEnd,editingTarget,screenFor,
+  type AssemblyView} from '../../studio/src/live/assembly.js';
 import {prepareSend} from '../../studio/src/live/state.js';
 import type {EventRow,Revision} from '../../studio/src/live/types.js';
 
@@ -13,6 +14,53 @@ const end=(seq:number,jobId:string,revisionId:string):EventRow=>({
   seq,at:'2026-01-03T10:00:00Z',kind:'end',jobId,revisionId,status:'completed',hasAssembly:true});
 const rows=[end(1,'old','one'),end(2,'first','two'),end(3,'second','two')];
 const selected={revisionId:'two',jobId:'second'};
+
+const mounted:AssemblyView={...selected,sha256,sourceFormat:'b3d',title:'Пример',b3d:'',
+  parts:[{sourceId:'p',id:'b3d-1',name:'Плита',material:'Дуб',color:'#AB8060',min:[0,0,0],max:[1,1,1]}],
+  motions:[],issues:[],glb:'AA==',bounds:{min:[0,0,0],max:[1,1,1]}};
+const current={...mounted,sha256:'f'.repeat(64)};
+const frame={jpeg:'JPG',xray:true,dimensions:false,grid:true};
+
+it('передаёт отметку реально видимого файла и оставляет выбранный монтаж при показе эскиза',()=>{
+  const candidate={target:selected,show:true,automatic:true};
+  const seen:unknown[]=[];
+  const data={revisionId:'two',current,candidate,showing:mounted,capture:(value:unknown)=>{seen.push(value);return frame;}};
+  const history:EventRow[]=[...rows,{seq:4,at:'',kind:'start',jobId:'editing'},{seq:5,at:'',kind:'progress'}];
+  expect(screenFor(history,data)).toEqual({source:'assembly',revisionId:'two',jobId:'second',targetJobId:'second',sha256,turnSeq:4,frame});
+  expect(screenFor(rows,{...data,candidate:{...candidate,show:false}})).toEqual({
+    source:'sketch',revisionId:'two',targetJobId:'second',sha256:current.sha256,turnSeq:3,frame});
+  expect(seen).toHaveLength(2);
+  expect(seen[0]).toBe(mounted);
+  expect(seen[1]).toBe(current);
+});
+
+it('при переключении между двумя сборками не отправляет прошлый кадр или файл с неверной суммой',()=>{
+  const stale={revisionId:'two',current,showing:mounted,candidate:{target:{...selected,jobId:'first'},show:true,automatic:false}};
+  expect(()=>screenFor(rows,stale)).toThrow();
+  expect(()=>screenFor(rows,{...stale,showing:undefined})).toThrow();
+  expect(()=>screenFor(rows,{...stale,candidate:{...stale.candidate,target:{...selected,sha256:'f'.repeat(64)}}})).toThrow();
+  expect(()=>screenFor(rows,{revisionId:'two',current:null})).toThrow();
+  expect(()=>screenFor(rows,{revisionId:'two',current:{...current,sha256:'bad'}})).toThrow();
+  expect(()=>screenFor(rows,{...stale,revisionId:'one',candidate:{...stale.candidate,show:false}})).toThrow();
+  expect(screenFor([],{current:null})).toBeUndefined();
+  expect(screenFor([],{revisionId:'one',current,capture:()=>undefined})).toEqual({
+    source:'sketch',revisionId:'one',sha256:current.sha256,turnSeq:0});
+});
+
+it('ручной выбор эскиза сохраняет вариант кнопки «Сборка» и не выдаёт его за файл на экране',()=>{
+  const fromSwitcher=editingTarget(undefined,assemblyFor(rows,versions,'two'));
+  expect(fromSwitcher).toEqual({target:selected,show:false,automatic:false});
+  expect(assemblyBase(versions,'two',rows,fromSwitcher?.target,false,fromSwitcher?.automatic))
+    .toEqual({baseRevisionId:'two',baseJobId:'second'});
+  expect(screenFor(rows,{revisionId:'two',current,candidate:fromSwitcher})).toEqual({
+    source:'sketch',revisionId:'two',targetJobId:'second',sha256:current.sha256,turnSeq:3});
+  const first={target:{revisionId:'two',jobId:'first'},show:false,automatic:true};
+  expect(editingTarget(first,selected)).toBe(first);
+  expect(assemblyBase(versions,'two',rows,undefined,false,false,true)).toBe('two');
+  const asking:EventRow[]=[{seq:1,at:'',kind:'input',id:'q',baseRevisionId:'two'},
+    {seq:2,at:'',kind:'start',id:'q',jobId:'question'},{...end(3,'question','two'),status:'questions',hasAssembly:false}];
+  expect(assemblyBase(versions,'two',asking,undefined,false,false,true)).toBeUndefined();
+});
 
 it('выбирает последний подтверждённый файл редакции, игнорирует неудавшиеся и чужие сборки',()=>{
   const history:EventRow[]=[...rows,{...end(4,'failed','two'),status:'failed'},
@@ -103,6 +151,21 @@ it('уточняет только активную сборку и сохран�
     .toEqual(link);
   expect(assemblyBase(versions,'two',[...rows,{...working[3],baseJobId:undefined,baseRevisionId:undefined},
     working[4]],selected,true)).toBeUndefined();
+});
+
+it('не уводит ответы с выбранной сборки на неопубликованную редакцию после промежуточного расчёта',()=>{
+  const question={...end(6,'active','draft'),status:'questions' as const,hasAssembly:undefined,
+    questions:[{question:'Оставить ручку?',options:['Да','Нет']}]};
+  const asked=[...working,question];
+  const continuing:EventRow[]=[...asked,{seq:7,at:'',kind:'input',id:'answer'},
+    {seq:8,at:'',kind:'start',id:'answer',jobId:'follow'}];
+  const paused:EventRow[]=[...working,{seq:6,kind:'end',jobId:'active',at:'',status:'unknown'}];
+  expect(assemblyBase(versions,'two',paused,first,false)).toBeUndefined();
+  expect(assemblyBase(versions,'two',paused,selected,false)).toEqual({baseRevisionId:'two',baseJobId:'second'});
+  for(const log of [asked,continuing]){
+    expect(assemblyBase(versions,'two',log,first,true)).toBeUndefined();
+    expect(assemblyBase(versions,'two',log,selected,true)).toEqual({baseRevisionId:'two',baseJobId:'second'});
+  }
 });
 
 it('не отправляет ответы на вопросы другой сборки и объясняет очередь вместо уточнения',()=>{

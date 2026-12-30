@@ -16,7 +16,8 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { registerViewer } from './viewer.js';
 import {convertFile} from './convert.js';
-import { PauseConflict } from '../agent/session.js';
+import { PauseConflict, ScreenConflict } from '../agent/session.js';
+import type { ScreenContext } from '../agent/screen-types.js';
 import { SessionArchive } from '../agent/archive.js';
 import { runnerReceipts, visibleTrial, visibleJoints, visibleHardware, inheritCalls } from './runner-receipts.js';
 import {mountHistory} from '../agent/finish-history.js';
@@ -45,6 +46,24 @@ const formats = new Map([
 ]);
 const note = z.object({ revisionId: uuid, partId: z.string(), text: z.string() }).strict();
 const answer = z.object({ question: z.string(), answer: z.string() }).strict();
+// Сохраняем ID программы как есть, включая пробелы, кириллицу и пути импортёра.
+const screenId=z.string().regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u).refine(value=>value.trim()!=='');
+const frame=z.object({
+  jpeg:z.string().min(1).max(1_400_000).optional(),
+  xray:z.boolean(),grid:z.boolean(),dimensions:z.boolean(),
+  selected:z.object({
+    id:screenId,sourceId:screenId.optional(),name:z.string().regex(/\S/u),
+  }).strict().optional(),
+  hidden:z.array(screenId).optional(),transparent:z.array(screenId).optional(),
+  motions:z.array(z.object({id:screenId,open:z.number().min(0).max(1)}).strict()).optional(),
+}).strict();
+const screen:z.ZodType<ScreenContext>=z.object({
+  revisionId:uuid,source:z.enum(['assembly','sketch']),sha256:z.string().regex(/^[0-9a-f]{64}$/u),
+  jobId:uuid.optional(),targetJobId:uuid.optional(),turnSeq:z.number().int().safe().nonnegative(),
+  frame:frame.optional(),
+}).strict().refine(value=>value.source==='assembly'
+  ? value.jobId!==undefined && value.jobId===value.targetJobId
+  : value.jobId===undefined);
 const message = z.object({
   id: messageId,
   profile: z.string(),
@@ -52,6 +71,7 @@ const message = z.object({
   baseRevisionId: uuid.optional(),
   baseJobId: uuid.optional(),
   resumeJobId:uuid.optional(),
+  screen:screen.optional(),
   input: z.object({
     text: z.string().optional(),
     images: z.array(z.object({ type: z.literal('image'), data: z.string(), mimeType: z.string() }).strict()).optional(),
@@ -164,13 +184,18 @@ async function preview({artifact}:Snapshot,queue:GeometryQueue,signal:AbortSigna
     glb:glb.toString('base64'), b3d:'', sha256:hashes.b3d };
 }
 
-async function imageBytes(image: {mimeType:string;data:string}) {
+async function imageBytes(image: {mimeType:string;data:string},maxSide?:number) {
   const format=formats.get(image.mimeType);
   if(!format) return;
   const bytes=Buffer.from(image.data,'base64');
   if(bytes.toString('base64')!==image.data) return;
-  const meta=await sharp(bytes).metadata().catch(()=>undefined);
-  if(meta?.format===format && meta.width && meta.height)return bytes;
+  const decoder=sharp(bytes);
+  const meta=await decoder.metadata().catch(()=>undefined);
+  if(meta?.format!==format || !meta.width || !meta.height)return;
+  // Метаданные JPEG читаются даже при обрыве потока после заголовка.
+  if(maxSide!==undefined && (Math.max(meta.width,meta.height)>maxSide ||
+    !await decoder.raw().toBuffer().catch(()=>undefined)))return;
+  return bytes;
 }
 
 type Row = {item_id:string;title:string|null;revision:string|null;updated:Date};
@@ -269,7 +294,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
     routes.addHook('preClose',async()=>{await Promise.all([geometry.close(),boringQueue.close()]);});
     routes.addHook('onClose',async()=>{await Promise.allSettled([...workers]);});
     routes.setErrorHandler((error,_,reply)=>{
-      if(error instanceof PauseConflict)return reply.code(409).send({error:error.message});
+      if(error instanceof PauseConflict || error instanceof ScreenConflict)return reply.code(409).send({error:error.message});
       const code=error instanceof Error && 'statusCode' in error ? error.statusCode:undefined;
       if(code===403)return forbidden(reply);
       if(code===413)return reply.code(413).send({error:'Вложения слишком велики. Уменьшите изображения.'});
@@ -363,9 +388,11 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const data=message.parse(request.body);
       if(data.baseJobId!==undefined&&!data.baseRevisionId)return invalid(reply);
       if(!profiles.some(p=>p.id===data.profile))return invalid(reply);
+      if(service.team && !roles.has(request) && (data.baseRevisionId || data.screen || data.input.notes?.length))return missing(reply);
       try {userMessage(data.input,Date.now());} catch {return invalid(reply);}
       for(const image of data.input.images??[])if(!await imageBytes(image))return invalid(reply);
-      if(service.team && !roles.has(request) && (data.baseRevisionId || data.input.notes?.length))return missing(reply);
+      const jpeg=data.screen?.frame?.jpeg;
+      if(jpeg!==undefined && !await imageBytes({mimeType:'image/jpeg',data:jpeg},1280))return invalid(reply);
       for(const revision of new Set(data.input.notes?.map(n=>n.revisionId))){
         const previous=await item.session.restore(revision).catch(()=>undefined);
         if(!previous?.snapshot)return missing(reply);

@@ -1,5 +1,6 @@
 import type { Artifact } from '../artifacts.js';
 import type { PanelSheet } from '../../kernel/panel-sheet-types.js';
+import type { ViewFrame } from '../../agent/screen-types.js';
 
 export type Revision = {id:string;parentId:string|null;jobId:string;seq:number};
 export type ImageData = {type:'image';mimeType:string;data:string};
@@ -46,6 +47,7 @@ export type LiveArtifact = Omit<Artifact,'b3d'|'parts'> & {
   panelSheet?:PanelSheet;
 };
 export type AssemblyRef={revisionId:string;jobId:string;sha256?:string};
+export type CaptureView=(artifact:LiveArtifact)=>ViewFrame|undefined;
 export type ChatProps={
   onPreview?:(ref:AssemblyRef)=>void;
   assemblyJobId?:string;otherAssembly?:boolean;
@@ -62,6 +64,7 @@ export type ChatProps={
   partLabel?:(id:string,revisionId:string)=>string;
 };
 export type CanvasProps={
+  capture?:{current:CaptureView|undefined};
   assembly?:{ref:AssemblyRef;label:string;showing:boolean;loading:boolean;change:(show:boolean)=>void};
   canPin?:(part:LiveArtifact['parts'][number])=>boolean;
   itemId:string;
