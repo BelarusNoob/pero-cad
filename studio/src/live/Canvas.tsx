@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
   Blend, Box, Check, ChevronDown, ClipboardPenLine, Columns2, Download, Eye, EyeOff, Grid2X2, History, RotateCcw, TriangleAlert,
   Info, Layers, LoaderCircle, MessageSquare, Minus, PanelLeft, PanelLeftClose, Plus, Ruler, Scan, Search, X,
@@ -13,6 +13,7 @@ import { ReviewDetails, reviewNotice } from './GeometryReview';
 import { motionLabels, motionSummary } from './MotionChecks';
 import { PartContacts } from './PartContacts';
 import { PanelMaterials } from './PanelMaterials';
+import { sceneCapture } from '../scene/screen-capture';
 import './canvas.css';
 
 const View = lazy(() => import('../scene/ArtifactView').then(m => ({ default: m.ArtifactView })));
@@ -151,11 +152,12 @@ function Waiting({ active, loading, missing, viewer }: {
   );
 }
 
-function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, canPin, viewer,
+function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, canPin, viewer, capture,
   chatHidden, onToggleChat, requestedView, menu, toggle, dismiss }: {
   artifact: LiveArtifact; itemId: string; revisions: Revision[]; selected: string | null; pick: (sourceId: string | null) => void;
   dark: boolean; revisionId: string; onPin: CanvasProps['onPin']; viewer?: boolean; canPin?: CanvasProps['canPin'];
   chatHidden: boolean; onToggleChat: () => void; requestedView?: CanvasProps['requestedView'];
+  capture?: CanvasProps['capture'];
   menu: Menu | null; toggle: (menu: Menu) => void; dismiss: () => void;
 }) {
   const [opened, setOpened] = useState(() => new Set(artifact.motions.filter(m=>m.base===1).map(m=>m.id)));
@@ -206,7 +208,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
 
   return <>
     <Suspense fallback={<div className="loading">Загружаем модель…</div>}>
-      <View artifact={artifact} dark={dark} opened={opened} selected={selected}
+      <View artifact={artifact} dark={dark} opened={opened} selected={selected} capture={capture}
         onSelect={select} xray={xray} grid={grid} dimensions={measure} camera={camera}
         hiddenIds={hiddenIds} transparentIds={transparentIds} measuredIds={measuredIds} viewKey={itemId} />
     </Suspense>
@@ -323,6 +325,29 @@ function ItemCanvas(props: CanvasProps) {
   // Идентификаторы сцены БАЗИСа могут измениться при каждой записи файла.
   const [sourceId, pick] = useState<string | null>(null);
   const visible = artifact && revisionId && !loading;
+  const screen = useMemo(() => {
+    if (!props.capture || viewer || !visible || !artifact || assembly?.loading) return;
+    if (artifact.sourceFormat && !(artifact.sourceFormat === 'b3d' && assembly?.showing)) return;
+    return sceneCapture(artifact);
+  }, [props.capture, viewer, visible, artifact, revisionId, assembly?.loading, assembly?.showing]);
+  useLayoutEffect(() => {
+    if (!screen || !props.capture) return;
+    const release = screen.bind(props.capture);
+    const narrow = matchMedia('(max-width:760px)');
+    narrow.addEventListener('change', screen.resume);
+    return () => {
+      narrow.removeEventListener('change', screen.resume);
+      release();
+    };
+  }, [screen, props.capture]);
+  useLayoutEffect(() => { if (chatHidden) screen?.resume(); }, [chatHidden, screen]);
+  function beforeChat() {
+    if (screen && chatHidden && matchMedia('(max-width:760px)').matches) screen.remember();
+  }
+  const pin: CanvasProps['onPin'] = note => {
+    beforeChat();
+    props.onPin(note);
+  };
   const matches = visible && sourceId ? artifact.parts.filter(p => p.sourceId === sourceId) : [];
   const selected = matches.length === 1 ? matches[0].id : null;
   const notice = reviewNotice(artifact?.geometryReview, artifact?.motions.length);
@@ -335,7 +360,7 @@ function ItemCanvas(props: CanvasProps) {
   }, [visible, selected, sourceId]);
   return (
     <section className="live-canvas" aria-label="3D-модель">
-      {visible ? <Model key={revisionId} {...props} revisionId={revisionId} artifact={artifact}
+      {visible ? <Model key={revisionId} {...props} revisionId={revisionId} artifact={artifact} capture={screen} onPin={pin}
         selected={selected} pick={pick} menu={menu} toggle={toggle} dismiss={dismiss} />
         : !viewer && !loading && !revisions.length && props.referenceUrls?.length
           ? <References urls={props.referenceUrls} active={active} waitingForReply={props.waitingForReply}
@@ -344,7 +369,7 @@ function ItemCanvas(props: CanvasProps) {
       <div className="lc-top">
         {viewer ? <button className="lc-chat" onClick={onToggleChat} aria-label="Изделия" title="Изделия">
           <PanelLeft size={18} />
-        </button> : chatHidden && <button className="lc-chat" onClick={onToggleChat} aria-label="Показать чат" title="Показать чат">
+        </button> : chatHidden && <button className="lc-chat" onClick={() => { beforeChat(); onToggleChat(); }} aria-label="Показать чат" title="Показать чат">
           <MessageSquare size={18} />
         </button>}
         {visible && <div className="lc-name">
@@ -362,7 +387,7 @@ function ItemCanvas(props: CanvasProps) {
           {menu === 'details' && <Details artifact={artifact} assembly={assembly?.showing} viewer={viewer} onSelect={show}
             onPin={viewer||assembly?.showing ? undefined : part => {
               show(part);
-              props.onPin({revisionId,partId:part.sourceId,name:part.name});
+              pin({revisionId,partId:part.sourceId,name:part.name});
             }} />}
         </div>}
         {!viewer&&assembly&&<div className="lc-assembly-switch" role="group" aria-label="Вид редакции">

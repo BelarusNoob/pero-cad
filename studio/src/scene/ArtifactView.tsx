@@ -13,6 +13,8 @@ import { xrayLight } from './xray-light.js';
 import { OrbitMemory, pickPart, type Preset } from './artifact-inspect.js';
 import { illuminate, paintModel } from './artifact-light.js';
 import { dimensionLines } from './dimensions.js';
+import { captureJpeg, viewDetails, type CaptureSlot } from './screen-capture.js';
+import type { CaptureView } from '../live/types.js';
 
 const lastOrbit = new OrbitMemory();
 
@@ -109,6 +111,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   });
   model.pose(fractions);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let painted = false;
 
   function schedule() {
     if (!pending) pending = requestAnimationFrame(render);
@@ -127,8 +130,13 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
       model.pose(fractions);
       renderer.shadowMap.needsUpdate = true;
     }
+    draw();
+    painted = true;
+  }
+  function draw() {
     renderer.render(scene, camera);
-    if (state.dimensions) dimensionLines(labels, camera, state.dark, size);
+    if (state.dimensions && labels.clientWidth && labels.clientHeight)
+      dimensionLines(labels, camera, state.dark, size);
   }
 
   let fittedWidth = 0, fittedHeight = 0;
@@ -238,6 +246,12 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
 
   return {
     update,
+    // Используем выставленную позу. Вызов render(now) здесь сдвинул бы
+    // открывающийся ящик и нарушил очередь кадров анимации.
+    capture() {
+      if (!painted || !context) return;
+      return { fractions, jpeg: captureJpeg(canvas, state.dimensions ? labels : undefined, context, draw) };
+    },
     dispose() {
       lastOrbit.save(initial.viewKey, size, preset, camera.position, controls.target);
       observer.disconnect();
@@ -264,7 +278,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   };
 }
 
-export function ArtifactView(props: ArtifactViewProps) {
+export function ArtifactView(props: ArtifactViewProps & { capture?: CaptureSlot }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const labels = useRef<HTMLCanvasElement>(null);
   const latest = useRef(props);
@@ -274,6 +288,19 @@ export function ArtifactView(props: ArtifactViewProps) {
     latest.current = props;
     instance.current?.update(props);
   }, [props]);
+  useLayoutEffect(() => {
+    const { capture, artifact } = props;
+    if (!capture) return;
+    const read: CaptureView = source => {
+      if (capture.current !== read || source !== artifact || latest.current.artifact !== source) return;
+      const shot = instance.current?.capture();
+      const frame = viewDetails(source, latest.current, shot?.fractions);
+      if (shot?.jpeg) frame.jpeg = shot.jpeg;
+      return frame;
+    };
+    capture.current = read;
+    return () => { if (capture.current === read) capture.current = undefined; };
+  }, [props.capture, props.artifact, props.viewKey]);
   useLayoutEffect(() => {
     const loading = new AbortController();
     setStatus('Загружаем модель…');
