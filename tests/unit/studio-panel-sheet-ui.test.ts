@@ -98,3 +98,63 @@ it('на первой странице большой ведомости ост�
   expect(html).toContain('Следующие участки');
   expect((html.match(/Лента дуб/g)??[]).length).toBeLessThanOrEqual(10);
 });
+
+const trimmed={
+  contourMm:[680,290],finishedMm:[681,290],coreMm:[679.4,290],blankMm:[679.8,290],
+  basis:'trim-assumed',note:'Проверьте настройку ленты.',
+};
+
+it('различает размеры контура, заданной панели, основы и заготовки по локальным осям',()=>{
+  const value={...sheet,panels:[{...panel,sizes:trimmed}]};
+  const view=renderToStaticMarkup(createElement(PanelMaterials,{value,part:selected,assembly:true}));
+  for(const html of [details(value),view]){
+    expect(html).toMatch(/<details[^>]*>.*Локальные размеры.*U × V.*<\/details>/);
+    expect(html).not.toMatch(/<details[^>]* open|ширина фасада|ширина изделия|trim-assumed|blankMm/i);
+    const words=html.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ');
+    for(const text of ['Контур 680 × 290 мм','Заданная панель 681 × 290 мм',
+      'Плита после обработки торцов 679,4 × 290 мм','Заготовка до прифуговки 679,8 × 290 мм',
+      'Условный расчёт при подрезке','Раскроем не подтверждено','Проверьте настройку ленты.',
+      'Припуск 0,4 мм'])expect(words).toContain(text);
+  }
+});
+
+it('показывает один размер без поворота, если у панели без кромок он совпадает на всех стадиях',()=>{
+  const pair=[274,725];
+  const sizes={basis:'plain',note:'Без обработки торцов.',contourMm:pair,finishedMm:pair,coreMm:pair,blankMm:pair};
+  const html=details({...sheet,panels:[{...plain,sizes}]});
+  expect(html.match(/274 × 725 мм/g)).toHaveLength(1);
+  expect(html).toContain('U × V');
+  expect(html).toContain('Контур, готовая панель, плита и заготовка');
+  expect(html).not.toMatch(/725 × 274|Условный расчёт|Припуск/);
+});
+
+it('подменяет данные о размерах вместе с выбранной панелью, в том числе у одноимённых деталей',()=>{
+  const sizes={...trimmed,contourMm:[202,377],basis:'unresolved',note:'У другой стенки кромка не определена.'};
+  const value={...sheet,panels:[{...panel,sizes:trimmed},{...plain,sizes}]};
+  const choose=(part:typeof selected)=>renderToStaticMarkup(createElement(PanelMaterials,{value,part,assembly:true}));
+  expect(choose(selected)).toContain('679,8 × 290 мм');
+  expect(choose(selected)).not.toContain('202 × 377 мм');
+  const second=choose({id:'b3d-72',sourceId:'second'});
+  expect(second).toContain('202 × 377 мм');
+  expect(second).not.toMatch(/679,8 × 290|Проверьте настройку ленты/);
+});
+
+it('при неопределённой обработке показывает только контур с пояснением без подстановки остальных размеров',()=>{
+  const sizes={...trimmed,basis:'unresolved',note:'Участок с дугой требует сверки.'};
+  for(const row of [sizes,{...sizes,finishedMm:null,coreMm:null,blankMm:null}]){
+    const html=details({...sheet,panels:[{...panel,sizes:row}]});
+    expect(html).toContain('680 × 290 мм');
+    expect(html).toContain('Участок с дугой требует сверки.');
+    expect(html).not.toMatch(/681 ×|679,4 ×|679,8 ×|прифуговки|подтверждено раскроем/);
+  }
+});
+
+it('не теряет сведения о панели при прежнем формате или ошибке в размерах, не выдумывает припуск',()=>{
+  for(const sizes of [undefined,null,{...trimmed,contourMm:[32]}, {...trimmed,contourMm:[NaN,-1]}]){
+    const html=details({...sheet,panels:[{...panel,sizes,bands:[{...band,allowanceMm:null}]}]});
+    expect(html).toContain('Дуб светлый');
+    expect(html).toContain('Лента дуб');
+    expect(html).not.toMatch(/Локальные размеры|Припуск|NaN|undefined/);
+  }
+  expect(details({...sheet,panels:[{...panel,bands:[{...band,allowanceMm:0}]}]})).toContain('Припуск 0 мм');
+});

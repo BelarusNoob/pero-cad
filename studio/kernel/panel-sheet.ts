@@ -1,10 +1,11 @@
 import {segmentLength} from '../../packages/web-model/src/contours.js';
 import {nativeChild as child,nativeContour,nativeProperties,nativeValue as value,readNativePreviewModel,
-  type NativeNode} from '../../packages/web-model/src/native-artifact.js';
+  type B3dImportProfile,type NativeNode} from '../../packages/web-model/src/native-artifact.js';
 import {auditBoring,type BoringAudit} from './boring-audit.js';
+import {panelSizes} from './panel-blank.js';
 import type {PanelBand,PanelCard,PanelSheet} from './panel-sheet-types.js';
 
-export type {PanelBand,PanelCard,PanelSheet} from './panel-sheet-types.js';
+export type {PanelBand,PanelCard,PanelSheet,PanelSizes} from './panel-sheet-types.js';
 
 function valid(ok:unknown):asserts ok{
   if(!ok)throw Error('Не удалось однозначно прочитать данные панели.');
@@ -26,7 +27,7 @@ function optional(node:NativeNode,field:string){
   return x;
 }
 
-function readPanel(node:NativeNode,panelId:number):PanelCard{
+function readPanel(node:NativeNode,panelId:number,profile:B3dImportProfile):PanelCard{
   const props=nativeProperties(node);
   const sourceId=props.get('PERO_ORIGIN_PART_ID')??props.get('PERO_PANEL_ID')??null;
   const thicknessMm=value(node,'Thick');
@@ -58,7 +59,7 @@ function readPanel(node:NativeNode,panelId:number):PanelCard{
   }
   return {panelId,sourceId,name:title(value(node,'Name'))??'',material:title(value(node,'Mat')),
     thicknessMm,textureDirection,textureAngleRad:optional(node,'TexAngle'),
-    segmentCount:contour.length,bands,catalogHoles:null,edgeHoles:null};
+    segmentCount:contour.length,bands,catalogHoles:null,edgeHoles:null,sizes:panelSizes(node,profile,contour,bands)};
 }
 
 function countHoles(panels:PanelCard[],owners:Map<number,unknown>,audit:BoringAudit){
@@ -102,7 +103,7 @@ function countHoles(panels:PanelCard[],owners:Map<number,unknown>,audit:BoringAu
 /** Нативная ведомость плит и кромок выбранного B3D, включая вложенные сборки. */
 export function panelSheet(b3d:Buffer,audit?:BoringAudit):PanelSheet{
   try{
-    const {model}=readNativePreviewModel(b3d);
+    const {model,profile}=readNativePreviewModel(b3d);
     const panels:PanelCard[]=[];
     const owners=new Map<number,unknown>(),ids=new Set<number>();
     function visit(node:NativeNode){
@@ -111,7 +112,7 @@ export function panelSheet(b3d:Buffer,audit?:BoringAudit):PanelSheet{
       if(type===4002||type===3001){
         valid(typeof id==='number'&&Number.isSafeInteger(id)&&id>0&&!ids.has(id));
         ids.add(id);
-        if(type===4002)panels.push(readPanel(node,id));
+        if(type===4002)panels.push(readPanel(node,id,profile));
         else owners.set(id,value(node,'FastID'));
       }
       for(const nested of child(node,'Objs')?.children??[])visit(nested);

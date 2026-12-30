@@ -159,6 +159,17 @@ test('inspect_panels показывает на какой кромке свер�
   expect(found).toMatchObject({total:1,rows:[{sourceId:'base',panelId:expect.any(Number),name:'Панель base',
     band:{segment:expect.any(Number),holes:1,thicknessMm:.8,widthMm:22}}]});
   expect((await edit.run('inspect_panels','all',{view:'bands',sourceId:'base'})).total).toBe(4);
+  const sizes=await edit.run('inspect_panels','sizes',{view:'sizes',sourceId:'base'});
+  const board=scene.panels.find(p=>p.id==='base')!;
+  const [u,v]=[0,2].map(i=>board.max[i]-board.min[i]);
+  expect(sizes).toMatchObject({total:1,view:'sizes',sha256:mounted.sha256,
+    rows:[{sourceId:'base',sizes:{basis:'trim-assumed',contourMm:[u,v],finishedMm:[u,v],
+      coreMm:[expect.closeTo(u-1.6,6),expect.closeTo(v-1.6,6)],
+      blankMm:[expect.closeTo(u-1.6,6),expect.closeTo(v-1.6,6)]}}]});
+  expect(sizes.rows[0]).not.toHaveProperty('bands');
+  expect(sizes.notes.join(' ')).toMatch(/раскро/i);
+  const compact=await edit.run('inspect_panels','compact',{view:'panels',sourceId:'base'});
+  expect(compact.rows[0]).not.toHaveProperty('sizes');
   expect(auditBoring(edit.file!.b3d)).toMatchObject({banded:1,matched:4});
 });
 

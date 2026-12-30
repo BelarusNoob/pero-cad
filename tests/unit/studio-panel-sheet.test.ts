@@ -61,6 +61,7 @@ it('показывает фактические поля двух панелей
   expect(result.coverage).toBe('checked');
   expect(result.panels).toHaveLength(2);
   expect(result.panels.find(p=>p.panelId===23)).toEqual({panelId:23,sourceId:'origin',name:'Деталь',material:'Дуб',
+    sizes:{basis:'unresolved',contourMm:[100,60],finishedMm:null,coreMm:null,blankMm:null,note:expect.any(String)},
     thicknessMm:18,textureDirection:2,textureAngleRad:Math.PI/2,segmentCount:4,catalogHoles:0,edgeHoles:0,bands:[
       {segment:1,material:'Лента',thicknessMm:1,widthMm:22,clip:false,allowanceMm:2,overhungMm:.4,lengthMm:60,holes:0},
       {segment:2,material:null,thicknessMm:.8,widthMm:null,clip:null,allowanceMm:null,overhungMm:null,lengthMm:100,holes:0},
