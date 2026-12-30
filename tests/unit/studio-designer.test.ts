@@ -2,13 +2,14 @@ import { expect, it, vi } from 'vitest';
 import { AssistantMessageEventStream, type AssistantMessage, type Context, type Model, type Api } from '@earendil-works/pi-ai';
 import { createDesigner, type Progress } from '../../studio/agent/loop.js';
 import type { Workspace } from '../../studio/agent/workspace.js';
+import type {Library} from '../../studio/library/tools.js';
 
 const model:Model<Api> = {id:'test',provider:'private',api:'openai-responses',baseUrl:'https://example.test',
   name:'Test',reasoning:true,contextWindow:10000,maxTokens:4000,input:['text','image'],
   cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};
 
 type Call = [string, Record<string,unknown>];
-function fixture(sequence:(Call|string)[]) {
+function fixture(sequence:(Call|string)[],library?:Library) {
   const contexts:Context[]=[];
   const streamFn=(_model:Model<Api>,context:Context)=>{
     const stream=new AssistantMessageEventStream();
@@ -41,7 +42,7 @@ function fixture(sequence:(Call|string)[]) {
   } as unknown as Workspace;
   const updates:Progress[]=[];
   const render=vi.fn(async()=>Buffer.from('png'));
-  const api=createDesigner({provider:{model,streamFn},workspace,render,onProgress:event=>{updates.push(event);}});
+  const api=createDesigner({provider:{model,streamFn},workspace,library,render,onProgress:event=>{updates.push(event);}});
   return {api,build,render,updates,contexts};
 }
 
@@ -100,6 +101,32 @@ it('передаёт в проверку ящика выбранные аген�
   expect(result).toContain('11.5');
   expect(result).toContain('leftSupport');
   expect(updates).toContainEqual(expect.objectContaining({type:'tool_end',tool:'inspect_drawer',ok:true}));
+});
+
+it('спрашивает о доступных парах без изменения модели и не получает закрытые файлы',async()=>{
+  const privateData='PRIVATE_CATALOG_PATH';
+  const recheck=vi.fn(async()=>{});
+  const lib={snapshot:{data:{}},runners:{templates:[{
+    maker:'Производитель',article:'RX-2',nominalMm:470,box:{depthMm:457},privateData,
+  }],recheck}} as unknown as Library;
+  const {api,contexts,build}=fixture([['runner_catalog',{}],'Сравню подходящие длины.'],lib);
+  await api.prompt('Какие есть направляющие?');
+  const reply=JSON.stringify(contexts[1].messages.at(-1));
+  expect(reply).toContain('RX-2');
+  expect(reply).toContain('457');
+  expect(reply).not.toContain(privateData);
+  expect(build).not.toHaveBeenCalled();
+  expect(recheck).toHaveBeenCalledOnce();
+  expect(api.state.tools?.some(t=>t.name==='assess_runner')).toBe(true);
+});
+
+it('при повреждении комплекта агент получает понятную ошибку без имени файла',async()=>{
+  const library={snapshot:{data:{}},runners:{templates:[],recheck:async()=>{throw Error('PRIVATE_CATALOG_PATH');}}} as unknown as Library;
+  const {api,contexts}=fixture([['runner_catalog',{}],'Нет подтверждения.'],library);
+  await api.prompt('Как собрать ящик?');
+  const reply=JSON.stringify(contexts[1].messages.at(-1));
+  expect(reply).toMatch(/подтвердить комплект/);
+  expect(reply).not.toContain('PRIVATE_CATALOG_PATH');
 });
 
 it('обычное сообщение без команд остаётся целым, уточнение не запускает сборку',async()=>{

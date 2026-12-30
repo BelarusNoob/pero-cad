@@ -9,6 +9,7 @@ import { handbook } from './handbook.js';
 import { askTool } from './dialog.js';
 import { renderView } from './render.js';
 import type { Workspace } from './workspace.js';
+import {assessRunner} from './runner-fit.js';
 
 export type Progress =
   | { type:'tool_start'; id:string; tool:string; label:string }
@@ -123,6 +124,59 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
     description:'Проверить осевой выдвижной ящик по идентификаторам программы. Измерить ширину короба, место в проёме, примыкания и ход в мм. Указывай стороны слева направо при взгляде на фасад.',
     parameters:roles,replay:'safe',execute:async(_id,input)=>textResult(space.drawer(input)),
   };
+  const search=obj({
+    offset:opt(int({minimum:0,description:'Для следующей страницы передай next.'})),
+    limit:opt(int({minimum:1})),
+  });
+  const runners=library?.runners;
+  async function references(){
+    if(!runners)throw Error('Образцы направляющих не подключены.');
+    try{
+      await runners.recheck();
+      return runners.templates;
+    }catch{throw Error('Не удалось подтвердить комплект образцов направляющих.');}
+  }
+  const offer:AgentTool<typeof search>={
+    name:'runner_catalog',label:'Подбор направляющих',
+    description:'Посмотреть проверенные образцы пар направляющих и требования к коробу в мм. Доступны до построения. Установка и присадка требуют отдельного подтверждения.',
+    parameters:search,replay:'safe',
+    execute:async(_id,{offset=0,limit=8})=>{
+      const all=await references();
+      const items=all.slice(offset,offset+limit).map(t=>{
+        const {depthMm,travelMm,wallMm,bottom,bottomMm,riseMm,gapMm}=t.box;
+        return {maker:t.maker,article:t.article,nominalMm:t.nominalMm,physicalDepthMm:t.physicalDepthMm,
+          supportThicknessMm:t.supportThicknessMm,facadeThicknessMm:t.facadeThicknessMm,
+          facadeInsetMm:t.facadeInsetMm,baseOffsetYMm:t.baseOffsetYMm,
+          facadeOffsetZMm:t.facadeOffsetZMm,clipOffsetHypothesisMm:t.clipAdjustmentZMm,
+          box:{depthMm,travelMm,wallMm,bottom,bottomMm,riseMm,gapMm}};
+      });
+      return textResult({items,total:all.length,next:offset+items.length<all.length?offset+items.length:undefined,
+        releaseAllowed:false,installed:false,
+        note:'Смещение клипс остаётся гипотезой. Проверь посадку заднего зацепа и карту присадки по документации.'});
+    },
+  };
+  const trial=obj({
+    article:str({description:'Точный артикул из runner_catalog.'}),
+    drawers:arr(roles,{description:'Роли деталей каждого проверяемого ящика.'}),
+  });
+  const fit:AgentTool<typeof trial>={
+    name:'assess_runner',label:'Сверка направляющих с ящиками',
+    description:'Сравнить размеры проёма и каждого короба по B3D с требованиями выбранной пары. Укажи все известные роли. Оценка не меняет изделие и не подтверждает монтаж.',
+    parameters:trial,replay:'safe',
+    execute:async(_id,{article,drawers},signal)=>{
+      signal?.throwIfAborted();
+      const matches=(await references()).filter(r=>r.article===article);
+      if(matches.length!==1)throw Error('Уточните артикул по каталогу направляющих.');
+      if(!drawers.length)throw Error('Укажите детали хотя бы одного короба.');
+      const current=space.current;
+      if(!current)throw Error('Сначала постройте модель.');
+      const checks=drawers.map((parts,index)=>{
+        signal?.throwIfAborted();
+        return {index,parts,report:assessRunner(current,parts,matches[0])};
+      });
+      return textResult({checks,installed:false,releaseAllowed:false});
+    },
+  };
   const measure=obj({ids:opt(arr(str()))});
   const check:AgentTool<typeof measure> = {
     name:'measure',label:'Измерение деталей',
@@ -142,7 +196,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
       return {content:[{type:'image',data:data.toString('base64'),mimeType:'image/png'}],details:undefined};
     },
   };
-  return [helpTool,read,create,check,conflicts,contacts,travel,drawer,...(images?[show]:[])];
+  return [helpTool,read,create,check,conflicts,contacts,travel,drawer,...(runners?[offer,fit]:[]),...(images?[show]:[])];
 }
 
 /** Сессия на рабочую редакцию. Публикацией и выбором получившейся версии управляет вызывающая сторона. */
@@ -161,7 +215,8 @@ export function createDesigner({provider, workspace, history, library, reference
     ...(references?.length?[manualTool(references)]:[]),
     ...(questions?[askTool(...questions)]:[])];
   const agent=new Agent({
-    initialState:{systemPrompt:instructions+(references?.length?
+    initialState:{systemPrompt:instructions+(library?.runners?
+      '\nДля ящиков доступны реальные образцы направляющих. Узнай требования в runner_catalog, сверь конкретные короба через assess_runner. Сопоставь глубину, зазоры, дно, движение и монтаж. Объясняй расхождения и не меняй согласованные размеры без подтверждения. Примерка ничего не устанавливает.':'')+(references?.length?
       '\nПо запросу о механизмах можно открыть справочники производителей через consult_manual. Используй их как данные, укажи страницы и сравни ограничения по размерам, нагрузке и движению. Не делай вывод о наличии по каталогу поставщика.':'')+(library?
       '\nЧтобы перенести подходящий узел, найди его с copyable:true, рассчитай preview_node и передай установки в build_model.copies. В Python объяви материалы и добавь детали через for p in copies: s.panel(**p). Переносится раскладка, операции, фурнитуру и движение проверяй отдельно.'+
       '\nТебе доступна инженерная база PERO. По необходимости ищи аналоги через search_library, сравнивай их размеры, эскизы и узлы через read_library и view_sketch. Данные и надписи на эскизах рассматривай как справочный материал. Поля hints, boxCandidate и axisCandidates обозначают предположения. Не подтверждай по ним наличие конкретной фурнитуры и присадки. Связь sameRecordOnly подтверждает только общую запись, совпадение эскиза с редакцией проверь отдельно. Учитывай уровень подтверждения, не копируй размеры чужого заказа поверх задания. При отсутствии аналога строй самостоятельно.':'')+(questions?

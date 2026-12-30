@@ -5,6 +5,7 @@ import pg from 'pg';
 import {ROOT_DIR,type AppConfig} from '../../apps/api/src/config.js';
 import {webConfig} from '../../apps/api/src/web/config.js';
 import {compactLibrary} from '../library/compact.js';
+import {loadRunnerCatalog} from '../library/runner-catalog.js';
 import {loadSnapshot} from '../library/files.js';
 import {manualTool,type Reference} from '../library/references.js';
 import {goBackend} from '../provider/go.js';
@@ -49,6 +50,15 @@ export async function startStaging(env:Record<string,string>,postgres:AppConfig[
     const references=JSON.parse(await readFile('/run/pero-designs/references.json','utf8')) as Reference[];
     manualTool(references);
     const library=compactLibrary(snapshot);
+    // Комплект доступен только на закрытом томе исполнителя. Студия без образцов
+    // сохраняет измерение ящиков и не предлагает проверку по неподтверждённым данным.
+    try{
+      const digest=(await readFile('/run/pero-designs/runner-sha256','utf8')).trim();
+      library.runners=await loadRunnerCatalog('/run/pero-designs/runner-kit',digest);
+    }catch(error){
+      if((error as NodeJS.ErrnoException)?.code!=='ENOENT')
+        console.error('Примерка направляющих недоступна. Проверьте комплект на стенде.');
+    }
     signal.throwIfAborted();
     const provider=await goBackend(env.OPENCODE_GO_API_KEY);
     signal.throwIfAborted();

@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { search, type Scores } from './search.js';
 import { browse } from './browse.js';
 import type { loadSnapshot } from './files.js';
+import type {RunnerCatalog} from './runner-catalog.js';
 
 type Rank<T>=(input:T,signal?:AbortSignal)=>Promise<ReadonlyMap<string,number>>;
 export type Library={
@@ -14,6 +15,7 @@ export type Library={
   semantic?:Rank<string>;
   visual?:Rank<ImageContent>;
   visualNote?:string;
+  runners?:RunnerCatalog;
 };
 
 const pagination={
