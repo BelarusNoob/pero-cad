@@ -245,7 +245,7 @@ export function Chat(chat:ChatProps) {
             <Signature/>
             <Actions reply={m}/>
             {content && <ChatText text={content}/>}
-            {m.runnerMeasurements && rev && end?.revisionId && <RunnerMeasurements
+            {(m.runnerMeasurements||m.jointAssembly) && rev && end?.revisionId && <RunnerMeasurements jointAssembly={m.jointAssembly}
               key={chat.itemId+'/'+m.jobId+'/'+end.revisionId} itemId={chat.itemId} jobId={m.jobId}
               revisionId={end.revisionId} number={rev} current={rev===chat.version} onRevision={chat.onRevision}/>}
             {end?.questions && <Questions chat={chat} list={end.questions} interactive={waiting===end.seq}

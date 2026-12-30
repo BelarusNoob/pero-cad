@@ -19,6 +19,8 @@ import { deliverArtifact } from '../../studio/kernel/delivery.js';
 import type { KernelScene } from '../../studio/kernel/runtime/result.js';
 import { registerApi } from '../../studio/server/api.js';
 import { teamMayRun } from '../../studio/server/access.js';
+import {installStudioJoints} from '../../studio/kernel/joint-native.js';
+import {joint,teachingKit} from '../unit/studio-joint-native-fixture.js';
 
 const db = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const migrations = fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url));
@@ -419,6 +421,44 @@ describe.skipIf(!db)('Локальный API студии', () => {
         expect((await request('reader',path+'/b3d')).statusCode).toBe(403);
       }
     }finally{await server.close();}
+  });
+
+  it.skipIf(!hasB3dExporter)('выдаёт крепёж в сборке без направляющих только через результат подходящего хода',async()=>{
+    const itemId=randomUUID(),revisionId=randomUUID(),scope={workspaceId,itemId};
+    const scene:KernelScene={name:'Модуль',units:'mm',modules:[{id:'m',name:'Секция'}],
+      materials:[{id:'plate',name:'Плита',color:'#AB8060'}],
+      panels:[
+        {id:'cover',name:'Крышка',plane:'xz',moduleId:'m',materialId:'plate',edges:[],holes:[],
+          min:[0,200,0],max:[400,218,300],contours:[[
+            {type:'line',start:[0,0],end:[400,0]},{type:'line',start:[400,0],end:[400,300]},
+            {type:'line',start:[400,300],end:[0,300]},{type:'line',start:[0,300],end:[0,0]}]]},
+        {id:'upright',name:'Боковина',plane:'yz',moduleId:'m',materialId:'plate',edges:[],holes:[],
+          min:[364,0,0],max:[380,200,300],contours:[[
+            {type:'line',start:[0,0],end:[200,0]},{type:'line',start:[200,0],end:[200,300]},
+            {type:'line',start:[200,300],end:[0,300]},{type:'line',start:[0,300],end:[0,0]}]]},
+      ]};
+    const artifact=await deliverArtifact(scene,exporter);
+    const snapshot:Snapshot={id:revisionId,parentId:null,program:{source:privateMarker,params:{}},artifact,
+      result:{scene,status:'calculated',info:{partCount:2},proof:{
+        protocol:1,runtime:'vm',image:privateMarker,inputHash:'in',sceneHash:'out',elapsedMs:1}}};
+    const {b3d,owners,axes}=installStudioJoints({base:artifact.b3d,kit:teachingKit(),placements:[joint]});
+    const sha256=createHash('sha256').update(b3d).digest('hex');
+    const callId='mount',jobId=randomUUID(),joints={owners,axes,connections:1};
+    const text=JSON.stringify({...joints,sha256,runnerAxes:0,runnerCallId:null,created:true,releaseAllowed:false,revisionId});
+    const ref=await new SessionArchive(directory).save(scope,{snapshot,
+      trial:{joints,revisionId,sha256,callId,b3d,sourceSha:artifact.hashes.b3d},
+      history:[{role:'toolResult',toolName:'join_panels',toolCallId:callId,isError:false,timestamp:1,content:[{type:'text',text}]}]});
+    await journal.append(scope,0,'input',{kind:'input',id:'seed',userId,input:{text:privateMarker}});
+    await journal.append(scope,1,'start/'+jobId,{kind:'start',id:'seed',jobId});
+    await journal.append(scope,2,'progress/'+jobId,{kind:'progress',jobId,
+      activity:{type:'tool_end',tool:'join_panels',id:callId,ok:true}});
+    await journal.append(scope,3,'end/'+jobId,{kind:'end',jobId,revisionId,ref,status:'completed',parentId:null});
+    const endpoint=origin+url(itemId)+'/jobs/'+jobId+'/runners';
+    const receipt=await (await fetch(endpoint)).json();
+    expect(receipt).toMatchObject({revisionId,joints:{...joints,sha256},boring:{matched:6,expected:6},receipts:[]});
+    expect(JSON.stringify(receipt)).not.toContain(privateMarker);
+    expect(Buffer.from(await (await fetch(endpoint+'/b3d')).arrayBuffer())).toEqual(b3d);
+    expect(Buffer.from(await (await fetch(origin+url(itemId)+'/revisions/'+revisionId+'/b3d')).arrayBuffer())).toEqual(artifact.b3d);
   });
 
   it.skipIf(!hasB3dExporter)('выдаёт B3D с направляющими только участнику успешной сверки, сохраняя исходник',async()=>{

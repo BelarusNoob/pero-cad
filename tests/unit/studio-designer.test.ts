@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { AssistantMessageEventStream, type AssistantMessage, type Context, type Model, type Api } from '@earendil-works/pi-ai';
 import { createDesigner, type Progress } from '../../studio/agent/loop.js';
+import {inheritJointLayout} from '../../studio/agent/joint-tools.js';
 import type { Workspace } from '../../studio/agent/workspace.js';
 import type {Library} from '../../studio/library/tools.js';
 
@@ -120,6 +121,31 @@ it('спрашивает о доступных парах без изменен�
   expect(api.state.tools?.some(t=>t.name==='assess_runner')).toBe(true);
   expect(api.state.tools?.find(t=>t.name==='assess_runner')?.parameters.properties).toHaveProperty('action');
   expect(api.state.systemPrompt).toContain('assemble');
+});
+
+it('сохраняет порядок отступов только у прежних пар и позволяет явно заменить его',()=>{
+  const old={face:'a',edge:'b',scheme:'S4',cup:'y+' as const};
+  const turn={...old,cup:'y-' as const};
+  const [same,other]=inheritJointLayout([turn,{...turn,edge:'c'}],[old]);
+  expect(same.anchorCup).toBe('y+');
+  expect(other.anchorCup).toBe('y-');
+  expect(inheritJointLayout([turn],[same])[0].anchorCup).toBe('y+');
+  expect(inheritJointLayout([{...turn,layout:'reset'}],[same])[0].anchorCup).toBe('y-');
+  expect(inheritJointLayout([{...turn,scheme:'S5'}],[same])[0].anchorCup).toBe('y-');
+});
+
+it('даёт агенту подобрать соединитель по карточкам, оставляет комплект и исходные артикулы в разных полях',async()=>{
+  const recheck=vi.fn(async()=>{});
+  const lib={snapshot:{data:{}},joints:{templates:[{
+    id:'S1',faceMm:16,edgeMm:18,owners:2,axes:4,cupOnPositiveY:false,
+    hardware:[{name:'Шкант',article:'0201',bores:[],placements:[{anchor:'start',offsetMm:35}]}],
+  }],recheck}} as unknown as Library;
+  const {api,contexts}=fixture([['joint_catalog',{}],'Проверю образец.'],lib);
+  await api.prompt('Закрепи полку, чтобы снаружи ничего не было видно');
+  expect(api.state.tools?.some(t=>t.name==='join_panels')).toBe(true);
+  expect(JSON.stringify(contexts[1].messages.at(-1))).toContain('Шкант');
+  expect(recheck).toHaveBeenCalledOnce();
+  expect(api.state.systemPrompt).toContain('join_panels');
 });
 
 it('убирает прежний файл даже при ошибке артикула следующей установки, при сравнении оставляет его на месте',async()=>{

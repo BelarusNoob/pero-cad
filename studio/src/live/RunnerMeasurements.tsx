@@ -4,6 +4,7 @@ import {displayText} from './ChatText';
 
 type Props={
   itemId:string;jobId:string;revisionId:string;number:number;current:boolean;onRevision:(id:string)=>void;
+  jointAssembly?:boolean;
 };
 type Row={label:string;actualMm:number|null;requiredMm:number|null};
 type Receipt={
@@ -48,7 +49,7 @@ function trialGroup(data:unknown,articles:Map<string,Receipt[]>){
   return {group,keys,first:drawerKeys[0] as string};
 }
 
-type Results={receipts:Receipt[];trial?:unknown;boring?:unknown};
+type Results={receipts:Receipt[];trial?:unknown;joints?:unknown;boring?:unknown};
 type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'>&Results&{retry?:()=>void};
 const issues={ambiguous:'Несколько панелей',outside:'Вне панели',unsupported:'Не удалось проверить'};
 type Bore={
@@ -107,7 +108,33 @@ function BoringDetails({report,retry}:{report:unknown;retry?:()=>void}){
   </details>;
 }
 
-export function Measurements({receipts,trial,boring,itemId,jobId,number,retry}:MeasurementProps){
+type JointOutcome={connections:number;owners:number;axes:number;sha256:string;runner?:{maker:string;article:string;drawers:number}};
+function assembled(value:unknown):value is JointOutcome{
+  if(!value||typeof value!=='object')return false;
+  const {connections,owners,axes,sha256,runner}=value as JointOutcome;
+  return [connections,owners,axes].every(n=>Number.isSafeInteger(n)&&n>0)&&
+    typeof sha256==='string'&&/^[a-f0-9]{64}$/.test(sha256)&&
+    (!runner||typeof runner.maker==='string'&&typeof runner.article==='string'&&Number.isSafeInteger(runner.drawers));
+}
+
+export function Measurements(props:MeasurementProps){
+  const {joints,itemId,jobId,number,boring,retry,receipts}=props;
+  return <>
+    {assembled(joints)&&<div className="lc-runner-trial">
+      <strong>Сборка с крепежом, редакция {number}</strong>
+      <p>Стыков {joints.connections}, креплений {joints.owners}, отверстий под них {joints.axes}.</p>
+      {joints.runner&&<p>Пар направляющих {displayText(joints.runner.maker)} {displayText(joints.runner.article)} — {joints.runner.drawers}.</p>}
+      <a href={runnerUrl(itemId,jobId)+'/b3d'} download><Download size={15}/>Скачать B3D с крепежом</a>
+      <BoringDetails report={boring} retry={retry}/>
+      <p>Крепёж записан в каталог БАЗИСа с отверстиями. В 3D часть крепежа не видна. Проверьте материалы, полноту соединений и порядок сборки.</p>
+      {joints.runner&&<p>Проверьте также посадку зацепов и крепления клипс.</p>}
+      <strong>Передавать в производство пока нельзя.</strong>
+    </div>}
+    {receipts.length>0&&<RunnerTable {...props}/>}
+  </>;
+}
+
+function RunnerTable({receipts,trial,boring,itemId,jobId,number,retry}:MeasurementProps){
   // Все артикулы используют один список ящиков. Порядок проверок может отличаться.
   const articles=new Map<string,Receipt[]>();
   const drawers=new Map<string,string>();
@@ -177,7 +204,7 @@ function Values({choice,children}:{choice:Receipt;children?:React.ReactNode}){
   </>;
 }
 
-export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRevision}:Props){
+export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRevision,jointAssembly}:Props){
   const id=useId();
   const panel=useRef<HTMLDivElement>(null);
   const [open,setOpen]=useState(false);
@@ -193,7 +220,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       if(!response.ok)throw Error();
       const result=await response.json();
       if(result?.revisionId!==revisionId||!Array.isArray(result.receipts)||!result.receipts.every(receipt))throw Error();
-      if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial,boring:result.boring});
+      if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial,joints:result.joints,boring:result.boring});
     }).catch(()=>{if(!signal.aborted)setError(true);});
     return ()=>controller.abort();
   },[open,itemId,jobId,revisionId,attempt,data]);
@@ -209,7 +236,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
   },[open,error,data]);
   return <div ref={panel} className="lc-runner">
     <button type="button" className="lc-runner-toggle" aria-expanded={open} aria-controls={id} onClick={()=>setOpen(!open)}>
-      <Ruler size={16}/>Замеры направляющих<ChevronDown size={14}/>
+      <Ruler size={16}/>{jointAssembly?'Сборка и присадка':'Замеры направляющих'}<ChevronDown size={14}/>
     </button>
     <div id={id} hidden={!open}>
       <div className="lc-runner-head">
@@ -219,7 +246,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       </div>
       {error?<p role="alert">Не удалось загрузить замеры. <button type="button" onClick={()=>setAttempt(n=>n+1)}>Повторить</button></p>
         :!data?<p role="status">Загружаем замеры…</p>
-        :!data.receipts.length?<p role="status">Для этой редакции нет сохранённых замеров.</p>
+        :!data.receipts.length&&!assembled(data.joints)?<p role="status">Для этой редакции нет сохранённых результатов.</p>
         :<Measurements {...data} retry={()=>{setData(undefined);setAttempt(n=>n+1);}} itemId={itemId} jobId={jobId} number={number}/>}
     </div>
   </div>;

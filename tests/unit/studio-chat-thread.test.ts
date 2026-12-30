@@ -31,6 +31,12 @@ it('замеры связаны только с завершённым ходо�
   expect(messages.filter(m=>m.kind==='reply'&&m.runnerMeasurements).map(m=>m.seq)).toEqual([1]);
 });
 
+it('показывает сборку стыков даже при отсутствии направляющих и скрывает неудавшиеся попытки',()=>{
+  const tool=(jobId:string,ok:boolean)=>({kind:'progress' as const,jobId,activity:{type:'tool_end' as const,tool:'join_panels',ok}});
+  const {messages}=journal(start('a'),tool('a',true),end('a','A'),start('b'),tool('b',false),end('b','A'));
+  expect(messages.filter(m=>m.kind==='reply'&&m.jointAssembly).map(m=>m.seq)).toEqual([1]);
+});
+
 describe('Изображения в истории обсуждения',()=>{
   it('после отмены паузы сохраняет переписку и показывает прежние заявки без метки ожидания',()=>{
     const result=journal(...history,input('redo',undefined,true),start('redo'),input('next',undefined,true,'queue'),

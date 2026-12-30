@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { registerViewer } from './viewer.js';
 import { PauseConflict } from '../agent/session.js';
 import { SessionArchive } from '../agent/archive.js';
-import { runnerReceipts, visibleTrial } from './runner-receipts.js';
+import { runnerReceipts, visibleTrial, visibleJoints } from './runner-receipts.js';
 import { SessionJournal } from '../agent/journal.js';
 import { openItem, openStoredItem, type StudioBackend, type StudioStorage } from '../agent/service.js';
 import type { Snapshot } from '../agent/workspace.js';
@@ -405,34 +405,39 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const end=events.at(-1)?.event;
       if(events[0]?.event.kind!=='start'||end?.kind!=='end'||end.status!=='completed'||
         typeof end.ref!=='string'||!uuid.safeParse(end.revisionId).success)return missing(reply);
-      const calls=new Set<string>();
+      const calls=new Set<string>(),jointCalls=new Set<string>();
       for(const {event} of events){
         if(event.kind!=='progress')continue;
         const activity=eventRow.shape.activity.safeParse(event.activity).data;
         if(activity?.type==='tool_end' && activity.id && activity.tool==='assess_runner' && activity.ok)
           calls.add(activity.id);
+        if(activity?.type==='tool_end' && activity.id && activity.tool==='join_panels' && activity.ok)
+          jointCalls.add(activity.id);
       }
-      if(!calls.size)return missing(reply);
+      if(!calls.size&&!jointCalls.size)return missing(reply);
       const data=await archive.load(scope,end.ref).catch(()=>undefined);
       if(!data?.snapshot||data.snapshot.id!==end.revisionId)return missing(reply);
       const receipts=runnerReceipts(data.history,calls,data.snapshot);
-      const trial=visibleTrial(data.history,calls,data.snapshot,data.trial,receipts);
+      const file=data.trial;
+      const trial=file&&'joints' in file?undefined:visibleTrial(data.history,calls,data.snapshot,file,receipts);
+      const joints=file&&'joints' in file?visibleJoints(data.history,calls,jointCalls,data.snapshot,file,receipts):undefined;
+      const expected=trial?.runnerAxes??(joints&&file&&'joints' in file?joints.axes+(file.runner?.runnerAxes??0):undefined);
       if(!download){
-        const result={revisionId:end.revisionId,receipts,trial};
-        if(!trial||!data.trial)return result;
+        const result={revisionId:end.revisionId,receipts,trial,joints};
+        if(!expected||!file)return result;
         if(reply.raw.destroyed)return;
         const controller=new AbortController();
         const cancel=()=>controller.abort();
         reply.raw.once('close',cancel);
         try{
-          const audit=await boringQueue.get(data.trial,controller.signal);
+          const audit=await boringQueue.get(file,controller.signal);
           if(controller.signal.aborted)return;
-          return {...result,boring:boringReport(audit,trial.runnerAxes,data.snapshot)};
+          return {...result,boring:boringReport(audit,expected,data.snapshot)};
         }finally{reply.raw.off('close',cancel);}
       }
-      if(!trial||!data.trial)return missing(reply);
+      if(!expected||!file)return missing(reply);
       return reply.type('application/octet-stream').header('X-Content-Type-Options','nosniff')
-        .header('Content-Disposition','attachment; filename="PERO-trial-'+end.revisionId+'.b3d"').send(data.trial.b3d);
+        .header('Content-Disposition','attachment; filename="PERO-trial-'+end.revisionId+'.b3d"').send(file.b3d);
     }
     routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners',(req,rep)=>runners(req,rep,false));
     routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners/b3d',(req,rep)=>runners(req,rep,true));

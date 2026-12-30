@@ -100,6 +100,19 @@ it('сохраняет программу как данные вместе с B3
   await expect(archive.load(scope,ref)).rejects.toThrow();
 });
 
+it('хранит комплекс крепежей с отдельным файлом только при наличии всех счётчиков и разных операций',async()=>{
+  const snapshot=fixture(),b3d=Buffer.from('BZ85-тест-крепежа');
+  const trial={revisionId:snapshot.id,sourceSha:snapshot.artifact.hashes.b3d,sha256:sha(b3d),callId:'join-id',
+    joints:{owners:6,axes:12,connections:2},b3d};
+  for(const record of [trial,{...trial,runner:{callId:'r',maker:'Фабрика',article:'J',drawerKeys:['1'],meshes:18,runnerAxes:6}}]){
+    const ref=await archive.save(scope,{history,snapshot,trial:record});
+    expect((await archive.load(scope,ref)).trial).toEqual(record);
+  }
+  for(const bad of [{...trial,joints:{owners:0,axes:0,connections:0}},
+    {...trial,runner:{callId:'join-id',maker:'Фабрика',article:'J',drawerKeys:['1'],meshes:18,runnerAxes:6}}])
+    await expect(archive.save(scope,{history,snapshot,trial:bad})).rejects.toThrow();
+});
+
 it('связывает пробный файл с ходом и исходным B3D, не передаёт его в контекст или следующую редакцию',async()=>{
   const snapshot=fixture();
   const b3d=Buffer.from('BZ85-только для примерки');
