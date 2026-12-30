@@ -56,16 +56,25 @@ export class GeometryQueue {
   }
 
   async get({geometryReview,hashes,b3d}:Artifact,signal?:AbortSignal):Promise<GeometryReview>{
-    if(geometryReview)return geometryReview;
+    if(geometryReview?.contacts)return geometryReview;
+    const review=await this.calculate(b3d,hashes.b3d,signal);
+    // В кэше хранится только результат вычислителя. Сохранённые замечания относятся к своей редакции.
+    if(!geometryReview)return review;
+    return {...geometryReview,contacts:review.contacts??{
+      coverage:'unavailable',examined:0,pairs:[],unconnected:[],
+      notes:['Не удалось измерить примыкания архивной редакции.'],
+    }};
+  }
+
+  private async calculate(b3d:Buffer,key:string,signal?:AbortSignal):Promise<GeometryReview>{
     if(this.closed || signal?.aborted || !b3d.length || b3d.length>32*1024*1024)return unavailable();
-    const key=hashes.b3d;
     const cached=this.cache.get(key);
     if(cached)return cached;
     let task=this.pending.get(key);
     if(task?.stop.signal.aborted){
       // Дождаться закрытия прерванного процесса. Его результат не относится к новой вкладке.
       await task.result;
-      return this.get({b3d,hashes},signal);
+      return this.calculate(b3d,key,signal);
     }
     if(!task){
       // Один файл рассчитывается и один ждёт. В памяти не растёт очередь полных сборок.

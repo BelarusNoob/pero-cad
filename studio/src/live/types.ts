@@ -15,7 +15,16 @@ export type EventRow = {seq:number;at:string;kind:'input'|'start'|'stop'|'end'|'
   questions?:Question[];answer?:string;profile?:string;parentId?:string|null;baseRevisionId?:string};
 export type ItemSummary = {id:string;title:string;updatedAt:string;revisionId?:string;access:'owner'|'editor'|'viewer'|'admin'};
 export type AgentProfile = {id:string;title:string;reasoning?:string};
+export type ContactReport = {
+  coverage:'checked'|'partial'|'unavailable';
+  examined:number;
+  notes:string[];
+  pairs:{partIds:[string,string];axis:'x'|'y'|'z';areaMm2:number;gapMm:number}[];
+  unconnected:string[];
+  islands?:string[][];
+};
 export type GeometryReview = {
+  contacts?:ContactReport;
   coverage:'checked'|'partial'|'unavailable';
   examined:number;
   notes:string[];

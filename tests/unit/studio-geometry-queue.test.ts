@@ -4,7 +4,12 @@ import {expect,it,vi} from 'vitest';
 import type {GeometryReview} from '../../studio/kernel/geometry-review.js';
 import {GeometryQueue} from '../../studio/server/geometry-queue.js';
 
-const checked:GeometryReview={coverage:'checked',examined:1,notes:[],findings:[]};
+const checked:GeometryReview={coverage:'checked',examined:1,notes:[],findings:[],
+  contacts:{coverage:'checked',examined:3,notes:[],unconnected:[],pairs:[
+    {partIds:['side','lid'],axis:'y',areaMm2:2650,gapMm:0},
+  ]}};
+const previous:GeometryReview={coverage:'partial',examined:2,notes:['Проверка по сетке.'],
+  findings:[{kind:'overlap',partIds:['lid','back'],volumeMm3:3100}]};
 function stored(value:string){
   const b3d=Buffer.from(value);
   return {b3d,hashes:{b3d:createHash('sha256').update(b3d).digest('hex')}};
@@ -15,6 +20,18 @@ it('готовая проверка не обращается к исполни�
   const queue=new GeometryQueue(run);
   expect(await queue.get({...stored('ready'),geometryReview:checked})).toEqual(checked);
   expect(run).not.toHaveBeenCalled();
+});
+
+it('добавляет контакты к архивной проверке, не меняет ни исходник, ни результат для той же сборки без отчёта',async()=>{
+  const run=vi.fn(async()=>checked);
+  const queue=new GeometryQueue(run);
+  const bare=stored('mixed'),artifact={...bare,geometryReview:previous};
+  const [before,without]=await Promise.all([queue.get(artifact),queue.get(bare)]);
+  expect(before).toEqual({...previous,contacts:checked.contacts});
+  expect(without).toEqual(checked);
+  expect(await queue.get(artifact)).toEqual(before);
+  expect(artifact.geometryReview.contacts).toBeUndefined();
+  expect(run).toHaveBeenCalledTimes(1);
 });
 
 it('объединяет совпадающие B3D, проверяет по одному и мягко отвечает при переполнении',async()=>{
@@ -35,6 +52,17 @@ it('объединяет совпадающие B3D, проверяет по о�
   expect([first,second,again,ready]).toEqual([checked,checked,checked,checked]);
   expect(busy.coverage).toBe('unavailable');
   expect(await queue.get(stored('one'))).toEqual(checked);
+  expect(run).toHaveBeenCalledTimes(2);
+});
+
+it('при сбое расчёта контактов оставляет прежние замечания и повторяет проверку по запросу',async()=>{
+  const run=vi.fn(async()=>checked).mockRejectedValueOnce(Error('secret'));
+  const queue=new GeometryQueue(run);
+  const old={...stored('old'),geometryReview:previous};
+  const failed=await queue.get(old);
+  expect(failed).toMatchObject({...previous,contacts:{coverage:'unavailable',pairs:[],unconnected:[]}});
+  expect(JSON.stringify(failed)).not.toContain('secret');
+  expect(await queue.get(old)).toEqual({...previous,contacts:checked.contacts});
   expect(run).toHaveBeenCalledTimes(2);
 });
 

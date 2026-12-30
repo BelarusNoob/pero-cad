@@ -334,14 +334,14 @@ describe.skipIf(!db)('Локальный API студии', () => {
     },{timeout:4000});
   });
 
-  it.skipIf(!hasB3dExporter)('показывает геометрию обеих редакций владельцу и зрителю без служебных полей',async()=>{
+  it.skipIf(!hasB3dExporter)('показывает пересечения и примыкания в новых и архивных редакциях без служебных полей',async()=>{
     const itemId=randomUUID(),scope={workspaceId:'review',itemId};
     const scene:KernelScene={
       name:'Узел',units:'mm',modules:[{id:'m',name:'Модуль'}],
       materials:[{id:'oak',name:'Дуб',color:'#AB8060'}],
-      panels:[0,80].map((x,i)=>({
-        id:i?'gamma':'alpha',moduleId:'m',name:'Плита',materialId:'oak',plane:'xy',
-        min:[x,0,0],max:[x+100,80,18],edges:[],holes:[],
+      panels:[0,80,100].map((x,i)=>({
+        id:['alpha','gamma','cap'][i],moduleId:'m',name:'Плита',materialId:'oak',plane:'xy',
+        min:[x,i===2?80:0,0],max:[x+100,i===2?160:80,18],edges:[],holes:[],
         contours:[[{type:'line',start:[0,0],end:[100,0]},{type:'line',start:[100,0],end:[100,80]},
           {type:'line',start:[100,80],end:[0,80]},{type:'line',start:[0,80],end:[0,0]}]],
       })),
@@ -350,14 +350,25 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const {geometryReview:report,...legacy}=artifact;
     const expected=structuredClone(report);
     expect(expected.findings).toEqual([{kind:'overlap',partIds:['alpha','gamma'],volumeMm3:expect.closeTo(28800,1)}]);
+    expect(expected.contacts?.pairs).toEqual([
+      {partIds:['gamma','cap'],axis:'y',areaMm2:expect.closeTo(1440,1),gapMm:expect.closeTo(0,3)},
+    ]);
+    const {contacts,...previous}=report;
     // В архиве допустимы дополнительные внутренние поля. Публичный контракт от них не зависит.
+    Object.assign(contacts!,{secret:privateMarker});
+    Object.assign(contacts!.pairs[0],{debug:privateMarker});
     Object.assign(report,{source:privateMarker});
     Object.assign(report.findings[0],{debug:privateMarker});
-    const old=randomUUID(),latest=randomUUID(),archive=new SessionArchive(directory);
+    const damaged=structuredClone(report);
+    damaged.contacts!.pairs[0].partIds[0]=privateMarker;
+    const old=randomUUID(),middle=randomUUID(),latest=randomUUID(),bad=randomUUID(),archive=new SessionArchive(directory);
     await journal.append(scope,0,'input',{kind:'input',id:'seed',userId:'employee:owner',input:{text:privateMarker}});
-    for(const [seq,id,parentId,version] of [[1,old,null,legacy],[2,latest,old,artifact]] as const){
+    for(const [seq,id,parentId,version] of [
+      [1,old,null,legacy], [2,middle,old,{...legacy,geometryReview:previous}],
+      [3,latest,middle,artifact], [4,bad,latest,{...legacy,geometryReview:damaged}],
+    ] as const){
       const snapshot:Snapshot={id,parentId,program:{source:privateMarker,params:{}},artifact:version,
-        result:{scene,status:'calculated',info:{partCount:2},proof:{
+        result:{scene,status:'calculated',info:{partCount:3},proof:{
           protocol:1,runtime:'vm',image:privateMarker,inputHash:'in',sceneHash:'out',elapsedMs:1}}};
       const ref=await archive.save(scope,{history:[{role:'user',timestamp:0,content:privateMarker}],snapshot});
       await journal.append(scope,seq,'end/'+id,{kind:'end',jobId:id,status:'completed',revisionId:id,parentId,ref});
@@ -374,7 +385,13 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect((await server.inject({method:'POST',url:url(itemId)+'/access',headers:headers('owner'),
         payload:{userId:'employee:reader',role:'viewer'}})).statusCode).toBe(200);
       expect((await request('reader','')).json()).toMatchObject({events:[],access:'viewer'});
-      for(const revision of [latest,old]){
+      const invalid=await request('reader','/revisions/'+bad);
+      expect(invalid.statusCode).toBe(200);
+      expect(invalid.json().geometryReview).toMatchObject({
+        findings:expected.findings,contacts:{coverage:'unavailable',pairs:[],unconnected:[]},
+      });
+      expect(invalid.body).not.toContain(privateMarker);
+      for(const revision of [latest,middle,old]){
         const path='/revisions/'+revision;
         for(const who of ['owner','reader']){
           const response=await request(who,path);
