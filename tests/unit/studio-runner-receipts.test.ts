@@ -1,7 +1,25 @@
 import {expect,it} from 'vitest';
 import type {ToolResultMessage} from '@earendil-works/pi-ai';
 import type {Snapshot} from '../../studio/agent/workspace.js';
-import {runnerReceipts,visibleTrial} from '../../studio/server/runner-receipts.js';
+import {runnerReceipts,visibleTrial,visibleJoints} from '../../studio/server/runner-receipts.js';
+
+it('выдаёт стяжки только по ответу с совпадающей контрольной суммой файла того же хода и той же редакции',()=>{
+  const base=snapshot();
+  const sha256='d'.repeat(64),callId='joint';
+  const trial={callId,sourceSha:'base',revisionId:base.id,sha256,b3d:Buffer.from('b3d'),joints:{connections:3,owners:12,axes:30}};
+  const entry:ToolResultMessage={role:'toolResult',toolName:'join_panels',toolCallId:callId,isError:false,timestamp:1,
+    content:[{type:'text',text:JSON.stringify({created:true,releaseAllowed:false,revisionId:base.id,
+      ...trial.joints,runnerAxes:0,runnerCallId:null,sha256})}]};
+  const match=(history:ToolResultMessage[],file=trial)=>visibleJoints(history,new Set(),new Set(['joint']),base,file,[]);
+  expect(match([entry])).toEqual({...trial.joints,sha256});
+  expect(match([entry,entry])).toBeUndefined();
+  expect(match([{...entry,toolName:'assess_runner'}])).toBeUndefined();
+  expect(match([{...entry,isError:true}])).toBeUndefined();
+  expect(match([entry],{...trial,sha256:'f'.repeat(64)})).toBeUndefined();
+  expect(match([entry],{...trial,revisionId:'stale'})).toBeUndefined();
+  expect(visibleJoints([entry],new Set(['joint']),new Set(),base,trial,[])).toBeUndefined();
+});
+
 import {createHash} from 'node:crypto';
 
 it('отдаёт примерку только с замерами тех же ящиков, артикула и успешной операции',()=>{

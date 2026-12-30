@@ -17,6 +17,17 @@ function render(data:unknown,entries:ComponentProps<typeof Measurements>['receip
   return renderToStaticMarkup(createElement(Measurements,props));
 }
 
+it('показывает сводку крепежа и ссылку даже при отсутствии замеров направляющих',()=>{
+  const joints={connections:4,owners:11,axes:27,sha256:'1'.repeat(64)};
+  const html=renderToStaticMarkup(createElement(Measurements,{receipts:[],joints,itemId:'a',jobId:'b',number:3}));
+  expect(html).toContain('Скачать B3D с крепежом');
+  expect(html).toContain('/jobs/b/runners/b3d');
+  expect(html).toContain('11');
+  expect(html).toContain('27');
+  expect(html).toContain('Передавать в производство пока нельзя');
+  expect(html).not.toContain('Замеры направляющих');
+});
+
 it('показывает один примерочный файл для редакции и всей выбранной группы одноимённых ящиков',()=>{
   const html=render({...trial,url:'https://example.test/other'},[{...row,article:'S/400'},...receipts]);
   expect(html).toContain('href="studio-api/items/a%2Fb/jobs/x%3Fy/runners/b3d"');

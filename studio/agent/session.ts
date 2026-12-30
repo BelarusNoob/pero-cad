@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Message, UserMessage } from '@earendil-works/pi-ai';
-import type { SessionArchive, RunnerTrial } from './archive.js';
+import type { SessionArchive, TrialFile } from './archive.js';
 import { userMessage, type Input, type Questions } from './dialog.js';
 import { JournalConflict, type Entry, type SessionJournal, type SessionKey } from './journal.js';
 import { createDesigner, type Progress } from './loop.js';
@@ -322,7 +322,7 @@ export class DesignSession {
       m.join===jobId && m.userId===first.userId && !taken.has(m.id));
     const valid=(s:State)=>!signal?.aborted && s.active?.jobId===jobId && !s.stop;
     let cursor=start.seq;
-    let trial:RunnerTrial|undefined;
+    let trial:TrialFile|undefined;
     const agent=createDesigner({provider,workspace,history:prior.history,library:this.services.library,
       onTrial:file=>{trial=file;},
       references:this.services.references,

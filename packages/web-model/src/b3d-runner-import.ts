@@ -1,5 +1,6 @@
 import {badNative,nativeChild as child,nativeValue as value,nativeProperties,nativeContour,nativeFrame,type NativeNode} from './native-artifact.js';
 import {createFastenerCatalog,readFastenerCatalogReference} from './b3d-fastener-catalog.js';
+import type {ApprovalImportTags} from './b3d-approval-import.js';
 
 function check(ok:unknown):asserts ok {
   if(!ok)badNative('не подтверждена структура пробной сборки направляющих.');
@@ -7,6 +8,22 @@ function check(ok:unknown):asserts ok {
 function fields(node:NativeNode|undefined,names:string[]):asserts node is NativeNode{
   check(node && node.value===undefined && node.children.length===names.length &&
     node.children.every((c,i)=>c.name===names[i]));
+}
+// Карта сверлений без сетки. Формат ограничен полями, которые записывает студия.
+// Геометрию каждого отверстия и его границы проверяет общий декодер FurnList.
+function jointFields(node:NativeNode|undefined,tags:ApprovalImportTags,names:string[],types:number[]){
+  fields(node,names);
+  if(tags.get(node)!==0||node.children.some((c,i)=>tags.get(c)!==types[i]))
+    badNative('не подтверждены поля соединения 3001.');
+}
+function jointRecord(node:NativeNode,tags:ApprovalImportTags){
+  jointFields(node,tags,['Name','FastID','DatumMode','ParamType','ParamOffset',
+    'MinX','MinY','MinZ','MaxX','MaxY','MaxZ','Holes','RotHoleIndex','RotEdgeIndex'],
+    [6,4,3,3,5,5,5,5,5,5,5,0,4,4]);
+  const holes=child(node,'Holes')!.children;
+  if(holes.length!==2&&holes.length!==3)badNative('не подтверждена карта сверлений соединения 3001.');
+  for(const hole of holes)
+    jointFields(hole,tags,['X','Y','Z','DirX','DirY','DirZ','Radius','Depth','DrillMode'],[5,5,5,5,5,5,5,5,3]);
 }
 function axis(node:NativeNode|undefined) {
   fields(node,['x','y','z']);
@@ -34,6 +51,8 @@ const contents={
 export class RunnerBranches {
   readonly leaves=new WeakSet<NativeNode>();
   readonly middle=new WeakSet<NativeNode>();
+  readonly joints=new WeakSet<NativeNode>();
+  private jointEntries=new Set<number>();
   private ids=new Set<number>();
   private fasteners=new Map<number,{owner:string;stage:Stage;count:number}>();
   private pairs=new Map<string,{article:string;halves:Set<Stage>;module:NativeNode;origin:number[]}>();
@@ -48,6 +67,24 @@ export class RunnerBranches {
     fields(t,['X','Y','Z','Rx','Ry','Rz','Rw']);
     check(t.children.every(c=>!c.children.length&&typeof c.value==='number'&&Math.abs(c.value)<=1e6));
     return nativeFrame(n);
+  }
+
+  // В одной записи каталога может быть несколько осей, а пользоваться ею
+  // могут разные экземпляры и в корпусе, и внутри подвижных ящиков.
+  takeJoint(n:NativeNode,parent:NativeNode,tags:ApprovalImportTags){
+    if(value(n,'Type')!==3001)return false;
+    this.register(n);
+    jointFields(n,tags,['Type','Name','ID','Trans','Params','FastID','SalonType'],[4,6,4,0,0,4,3]);
+    jointFields(child(n,'Trans'),tags,['X','Y','Z','Rx','Ry','Rz','Rw'],[5,5,5,5,5,5,5]);
+    fields(child(n,'Params'),[]);
+    const fastId=readFastenerCatalogReference(n,value(parent,'Type'));
+    this.catalog??=createFastenerCatalog(this.furniture);
+    const entry=this.catalog(fastId);
+    if(entry.hasMesh||entry.name!==value(n,'Name'))badNative('не подтверждена ссылка на соединение 3001.');
+    if(!this.jointEntries.has(fastId))jointRecord(entry.node,tags);
+    this.jointEntries.add(fastId);
+    this.joints.add(n);
+    return true;
   }
 
   private leaf(n:NativeNode,parent:number,owner:string,stage:Stage) {
@@ -126,11 +163,12 @@ export class RunnerBranches {
   }
 
   verify(lastOriginal:number){
-    if(!this.pairs.size)return 0;
+    if(!this.pairs.size&&!this.jointEntries.size)return 0;
+    check([...this.jointEntries].every(id=>id>Math.max(255,lastOriginal)&&!this.fasteners.has(id)&&!this.ids.has(id)));
     check([...this.pairs.values()].every(p=>p.halves.size===2) &&
       [...this.ids].every(id=>id>lastOriginal&&!this.fasteners.has(id))&&
       [...this.fasteners].every(([id,f])=>id>lastOriginal&&f.count===(f.stage==='drawer'?1:2))&&
-      this.fasteners.size===this.pairs.size*4&&this.furniture?.children.length===this.fasteners.size);
+      this.fasteners.size===this.pairs.size*4&&this.furniture?.children.length===this.fasteners.size+this.jointEntries.size);
     return this.pairs.size;
   }
 }

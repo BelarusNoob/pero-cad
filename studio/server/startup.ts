@@ -6,6 +6,7 @@ import {ROOT_DIR,type AppConfig} from '../../apps/api/src/config.js';
 import {webConfig} from '../../apps/api/src/web/config.js';
 import {compactLibrary} from '../library/compact.js';
 import {loadRunnerCatalog} from '../library/runner-catalog.js';
+import {loadJointCatalog} from '../library/joint-catalog.js';
 import {loadSnapshot} from '../library/files.js';
 import {manualTool,type Reference} from '../library/references.js';
 import {goBackend} from '../provider/go.js';
@@ -58,6 +59,14 @@ export async function startStaging(env:Record<string,string>,postgres:AppConfig[
     }catch(error){
       if((error as NodeJS.ErrnoException)?.code!=='ENOENT')
         console.error('Примерка направляющих недоступна. Проверьте комплект на стенде.');
+    }
+    signal.throwIfAborted();
+    try{
+      const digest=(await readFile('/run/pero-designs/joint-sha256','utf8')).trim();
+      library.joints=await loadJointCatalog('/run/pero-designs/joint-kit',digest);
+    }catch(error){
+      if((error as NodeJS.ErrnoException)?.code!=='ENOENT')
+        console.error('Установка стяжек недоступна. Проверьте комплект на стенде.');
     }
     signal.throwIfAborted();
     const provider=await goBackend(env.OPENCODE_GO_API_KEY);

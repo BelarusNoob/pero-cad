@@ -2,7 +2,7 @@ import type {Message} from '@earendil-works/pi-ai';
 import {z} from 'zod';
 import {runnerItem} from '../../apps/api/src/web/approval3d-runner-manifest.js';
 import type {Snapshot} from '../agent/workspace.js';
-import type {RunnerTrial} from '../agent/archive.js';
+import type {RunnerTrial,JointTrial} from '../agent/archive.js';
 
 const mm=z.number().finite();
 const measured=mm.nullable();
@@ -142,4 +142,25 @@ export function visibleTrial(history:readonly Message[],calls:ReadonlySet<string
     !original.every((r,i)=>same(r)&&r.drawerKey===drawerKeys[i])||
     !drawerKeys.every(key=>receipts.some(r=>r.drawerKey===key&&same(r))))return;
   return {maker,article,drawerKeys,meshes,runnerAxes,sha256};
+}
+
+export function visibleJoints(history:readonly Message[],runnerCalls:ReadonlySet<string>,calls:ReadonlySet<string>,
+  snapshot:Snapshot,trial:JointTrial,receipts:RunnerReceipt[]){
+  const {revisionId,sha256,joints,callId,runner}=trial;
+  if(revisionId!==snapshot.id||!uniqueCalls(history,calls).has(callId))return;
+  const record=history.find(m=>m.role==='toolResult'&&m.toolCallId===callId);
+  if(record?.role!=='toolResult'||record.toolName!=='join_panels'||record.isError!==false||
+    record.content.length!==1||record.content[0]?.type!=='text')return;
+  let result:unknown;
+  try{result=JSON.parse(record.content[0].text);}catch{return;}
+  const schema=z.object({
+    revisionId:z.literal(revisionId),created:z.literal(true),releaseAllowed:z.literal(false),
+    connections:z.literal(joints.connections),owners:z.literal(joints.owners),axes:z.literal(joints.axes),
+    runnerAxes:z.literal(runner?.runnerAxes??0),runnerCallId:z.literal(runner?.callId??null),sha256:z.literal(sha256),
+  });
+  if(!schema.safeParse(result).success)return;
+  if(!runner)return {...joints,sha256};
+  const confirmed=visibleTrial(history,runnerCalls,snapshot,{...trial,...runner},receipts);
+  if(!confirmed)return;
+  return {...joints,sha256,runner:{maker:runner.maker,article:runner.article,drawers:runner.drawerKeys.length}};
 }

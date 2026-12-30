@@ -473,6 +473,7 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, tags: Appr
     for (const [index, node] of nodes.entries()) {
       if (visited++ === objectLimit) badNative('в модели слишком много объектов.');
       const sourceType = nativeValue(node, 'Type');
+      if (runners.joints.has(node)) { unresolvedB3dFasteners++; continue; }
       const hardware = runners.leaves.has(node);
       // Оси и контуры профиля уже сверены, в 3D выводятся его физические детали.
       if (hardware && sourceType !== 10000) continue;

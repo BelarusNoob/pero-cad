@@ -45,7 +45,11 @@ function checkPartProperties(props: ReadonlyMap<string, string>, panel: boolean)
 // Признаки проверяем для всего дерева, включая неподвижные ветви. Движение
 // задаёт только Anim, служебные поля эскиза здесь недопустимы.
 export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags, runners: RunnerBranches): number {
-  if (!tags.animations || !model.children.some(node => nativeValue(node, 'Type') === 1005)) return 0;
+  const animated = tags.animations && model.children.some(node => nativeValue(node, 'Type') === 1005);
+  // У полностью статического изделия нет Anim. Вложенное соединение внутри
+  // модуля 4001 требует такой же сверки с экспортёром, как подвижная сборка.
+  if (!animated && !model.children.some(node => nativeValue(node, 'Type') === 4001 &&
+      nativeChild(node, 'Objs')?.children.some(c => nativeValue(c, 'Type') === 3001))) return 0;
   check(tags.models === 1 && tags.animations <= maxImportedMotions && tags.get(model) === 0);
   const modules = new Set<string>(), groups = new Set<string>(), parts = new Set<string>();
   const ids = new Map<number, 'panel' | 'solid' | 'group' | 'module'>();
@@ -149,6 +153,7 @@ export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags
     check(tags.get(children) === 0 && children.children.length);
     for (const child of children.children) {
       if (assembly && runners.take(child, node, module)) continue;
+      if ((root || anim) && runners.takeJoint(child, node, tags)) continue;
       visit(child, assembly, false, module);
     }
   }

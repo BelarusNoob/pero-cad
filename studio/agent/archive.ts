@@ -11,10 +11,16 @@ export type RunnerTrial={
   revisionId:string;sourceSha:string;callId:string;maker:string;article:string;
   drawerKeys:string[];meshes:number;runnerAxes:number;sha256:string;b3d:Buffer;
 };
-type Data = {history: Message[]; snapshot?: Snapshot; trial?:RunnerTrial};
+export type RunnerStamp=Pick<RunnerTrial,'callId'|'maker'|'article'|'drawerKeys'|'meshes'|'runnerAxes'>;
+export type JointTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sha256'|'b3d'> & {
+  joints:{connections:number;owners:number;axes:number};
+  runner?:RunnerStamp;
+};
+export type TrialFile=RunnerTrial|JointTrial;
+type Data = {history: Message[]; snapshot?: Snapshot; trial?:TrialFile};
 type Meta = {
   version: 1;
-  trial?:Omit<RunnerTrial,'b3d'> & {b3d:string};
+  trial?:(Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>) & {b3d:string};
   history: Message[];
   snapshot?: Omit<Snapshot,'artifact'> & {
     artifact: Omit<Snapshot['artifact'],'b3d'|'glb'> & {b3d:number; glb:number};
@@ -38,10 +44,20 @@ function checkArtifact({b3d,glb,scene,hashes}:Snapshot['artifact']) {
     && hashes.glb===sha(glb) && hashes.scene===sha(JSON.stringify(scene)));
 }
 
-function verifyTrial(trial:RunnerTrial,snapshot:Snapshot|undefined) {
+function verifyTrial(trial:TrialFile,snapshot:Snapshot|undefined) {
   check(snapshot && trial.revisionId===snapshot.id && trial.sourceSha===snapshot.artifact.hashes.b3d);
   check(Buffer.isBuffer(trial.b3d) && trial.b3d.length>4 && trial.b3d.length<=32*1024*1024 &&
     sha(trial.b3d)===trial.sha256 && trial.sha256!==trial.sourceSha);
+  check(trial.callId);
+  if('joints' in trial){
+    const {connections,owners,axes}=trial.joints;
+    check([connections,owners,axes].every(n=>Number.isSafeInteger(n)&&n>0)&&axes>=owners&&owners>=connections);
+    if(!trial.runner)return;
+    check(trial.runner.callId!==trial.callId);
+    verifyStamp(trial.runner);
+  }else verifyStamp(trial);
+}
+function verifyStamp(trial:RunnerStamp){
   check(trial.callId && trial.maker && trial.article && trial.drawerKeys?.length &&
     new Set(trial.drawerKeys).size===trial.drawerKeys.length &&
     trial.meshes>0 && Number.isSafeInteger(trial.meshes) && trial.runnerAxes>0 && Number.isSafeInteger(trial.runnerAxes));

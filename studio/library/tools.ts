@@ -8,6 +8,7 @@ import { search, type Scores } from './search.js';
 import { browse } from './browse.js';
 import type { loadSnapshot } from './files.js';
 import type {RunnerCatalog} from './runner-catalog.js';
+import type {JointCatalog} from './joint-catalog.js';
 
 type Rank<T>=(input:T,signal?:AbortSignal)=>Promise<ReadonlyMap<string,number>>;
 export type Library={
@@ -16,6 +17,7 @@ export type Library={
   visual?:Rank<ImageContent>;
   visualNote?:string;
   runners?:RunnerCatalog;
+  joints?:JointCatalog;
 };
 
 const pagination={
