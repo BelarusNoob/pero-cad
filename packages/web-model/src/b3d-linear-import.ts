@@ -1,4 +1,5 @@
 import type { ApprovalImportTags } from './b3d-approval-import.js';
+import type { RunnerBranches } from './b3d-runner-import.js';
 import { maxImportedMotions } from './imported-motion.js';
 import { badNative, nativeChild, nativeProperties, nativeValue, type NativeNode } from './native-artifact.js';
 
@@ -43,7 +44,7 @@ function checkPartProperties(props: ReadonlyMap<string, string>, panel: boolean)
 // Экспортёр 10.13 ставит тип 1005 всему модулю с выдвижением или поворотом.
 // Признаки проверяем для всего дерева, включая неподвижные ветви. Движение
 // задаёт только Anim, служебные поля эскиза здесь недопустимы.
-export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags): number {
+export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags, runners: RunnerBranches): number {
   if (!tags.animations || !model.children.some(node => nativeValue(node, 'Type') === 1005)) return 0;
   check(tags.models === 1 && tags.animations <= maxImportedMotions && tags.get(model) === 0);
   const modules = new Set<string>(), groups = new Set<string>(), parts = new Set<string>();
@@ -95,7 +96,7 @@ export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags
     }
     animations++;
   }
-  function visit(node: NativeNode, assembly: boolean, root = false) {
+  function visit(node: NativeNode, assembly: boolean, root = false, module = node) {
     const type = nativeValue(node, 'Type'), uid = nativeValue(node, 'ID');
     check(node.name === 'Obj' && typeof uid === 'number' && uid > 100 && !ids.has(uid));
     scalar(nativeChild(node, 'Type'), 4);
@@ -146,7 +147,10 @@ export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags
     }
     const children = nativeChild(node, 'Objs')!;
     check(tags.get(children) === 0 && children.children.length);
-    for (const child of children.children) visit(child, assembly);
+    for (const child of children.children) {
+      if (assembly && runners.take(child, node, module)) continue;
+      visit(child, assembly, false, module);
+    }
   }
   for (const root of model.children) {
     const before = animations, assembly = nativeValue(root, 'Type') === 1005;
@@ -158,6 +162,6 @@ export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags
     const category = i < panels ? 'panel' : i < parts.size ? 'solid' : i < parts.size + groups.size ? 'group' : 'module';
     check(ids.get(101 + i) === category);
   }
-  check(animations === tags.animations);
+  check(animations + runners.verify(100 + ids.size) === tags.animations);
   return animations;
 }

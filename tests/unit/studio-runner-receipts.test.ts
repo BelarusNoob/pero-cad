@@ -1,7 +1,38 @@
 import {expect,it} from 'vitest';
 import type {ToolResultMessage} from '@earendil-works/pi-ai';
 import type {Snapshot} from '../../studio/agent/workspace.js';
-import {runnerReceipts} from '../../studio/server/runner-receipts.js';
+import {runnerReceipts,visibleTrial} from '../../studio/server/runner-receipts.js';
+import {createHash} from 'node:crypto';
+
+it('отдаёт примерку только с замерами тех же ящиков, артикула и успешной операции',()=>{
+  const base=snapshot();
+  const a=check();
+  a.report.status='candidate';
+  const recorded=result('check-a',a);
+  const bytes=Buffer.from('проверяемый файл');
+  const trial={article:a.report.article,maker:a.report.maker,revisionId:base.id,sourceSha:'base',
+    b3d:bytes,sha256:createHash('sha256').update(bytes).digest('hex'),
+    drawerKeys:['["a","b"]'],meshes:18,runnerAxes:6,callId:'check-a'};
+  expect(visibleTrial([recorded],calls,base,trial)).toBeUndefined();
+  const response=JSON.parse((recorded.content[0] as {text:string}).text);
+  const mark=(created:boolean,meshes:number)=>{recorded.content=[{type:'text',text:JSON.stringify({...response,
+    trial:{created,drawers:1,meshes,runnerAxes:6}})}];};
+  mark(false,18);
+  expect(visibleTrial([recorded],calls,base,trial)).toBeUndefined();
+  mark(true,24);
+  expect(visibleTrial([recorded],calls,base,trial)).toBeUndefined();
+  mark(true,18);
+  const valid=visibleTrial([recorded],calls,base,trial);
+  expect(valid).toEqual({article:a.report.article,maker:a.report.maker,drawerKeys:trial.drawerKeys,
+    meshes:18,runnerAxes:6,sha256:trial.sha256});
+  for(const change of [{callId:'check-b'},{maker:'Другая'},{article:'R/900'},{drawerKeys:['["a","z"]']},
+    {drawerKeys:[...trial.drawerKeys,'unknown']},{revisionId:'stale'}])
+    expect(visibleTrial([recorded],calls,base,{...trial,...change})).toBeUndefined();
+  expect(visibleTrial([recorded],new Set(),base,trial)).toBeUndefined();
+  expect(visibleTrial([recorded,recorded],calls,base,trial)).toBeUndefined();
+  expect(visibleTrial([result('check-a',check())],calls,base,trial)).toBeUndefined();
+  expect(visibleTrial([recorded,result('check-b',check())],calls,base,trial)).toBeUndefined();
+});
 
 const selection={leftSide:'a',rightSide:'b',bottom:'c',facade:'d',leftSupport:'u',rightSupport:'v'};
 const calls=new Set(['check-a','check-b']);

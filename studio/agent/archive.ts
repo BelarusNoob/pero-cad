@@ -6,9 +6,15 @@ import type { Message } from '@earendil-works/pi-ai';
 import type { Snapshot } from './workspace.js';
 
 type Scope = {workspaceId: string; itemId: string};
-type Data = {history: Message[]; snapshot?: Snapshot};
+// Выдача принадлежит конкретной сверке. Она не попадает в историю модели или в следующую сборку.
+export type RunnerTrial={
+  revisionId:string;sourceSha:string;callId:string;maker:string;article:string;
+  drawerKeys:string[];meshes:number;runnerAxes:number;sha256:string;b3d:Buffer;
+};
+type Data = {history: Message[]; snapshot?: Snapshot; trial?:RunnerTrial};
 type Meta = {
   version: 1;
+  trial?:Omit<RunnerTrial,'b3d'> & {b3d:string};
   history: Message[];
   snapshot?: Omit<Snapshot,'artifact'> & {
     artifact: Omit<Snapshot['artifact'],'b3d'|'glb'> & {b3d:number; glb:number};
@@ -32,11 +38,25 @@ function checkArtifact({b3d,glb,scene,hashes}:Snapshot['artifact']) {
     && hashes.glb===sha(glb) && hashes.scene===sha(JSON.stringify(scene)));
 }
 
-// JSON занимает одну строку. Оба бинарных файла следуют за ней без перекодировки.
+function verifyTrial(trial:RunnerTrial,snapshot:Snapshot|undefined) {
+  check(snapshot && trial.revisionId===snapshot.id && trial.sourceSha===snapshot.artifact.hashes.b3d);
+  check(Buffer.isBuffer(trial.b3d) && trial.b3d.length>4 && trial.b3d.length<=32*1024*1024 &&
+    sha(trial.b3d)===trial.sha256 && trial.sha256!==trial.sourceSha);
+  check(trial.callId && trial.maker && trial.article && trial.drawerKeys?.length &&
+    new Set(trial.drawerKeys).size===trial.drawerKeys.length &&
+    trial.meshes>0 && Number.isSafeInteger(trial.meshes) && trial.runnerAxes>0 && Number.isSafeInteger(trial.runnerAxes));
+}
+
+// Файлы редакции остаются в исходном формате. Старые читатели пропускают
+// необязательную примерку в заголовке и могут открыть исходный B3D и GLB.
 // Все байты копируются до первого await, пока вызывающий код не изменил состояние.
-function encode({history,snapshot}:Data) {
+function encode({history,snapshot,trial}:Data) {
   check(Array.isArray(history));
   const meta:Meta={version:1,history};
+  if(trial){
+    verifyTrial(trial,snapshot);
+    meta.trial={...trial,b3d:trial.b3d.toString('base64')};
+  }
   if(!snapshot) return Buffer.from(JSON.stringify(meta)+'\n');
   checkArtifact(snapshot.artifact);
   const {b3d,glb,...rest}=snapshot.artifact;
@@ -47,10 +67,10 @@ function encode({history,snapshot}:Data) {
 function decode(bytes:Buffer):Data {
   const end=bytes.indexOf(10);
   check(end>0);
-  const {version,history,snapshot}=JSON.parse(bytes.toString('utf8',0,end)) as Meta;
+  const {version,history,snapshot,trial}=JSON.parse(bytes.toString('utf8',0,end)) as Meta;
   check(version===1 && Array.isArray(history));
   if(!snapshot) {
-    check(end+1===bytes.length);
+    check(!trial && end+1===bytes.length);
     return {history};
   }
   const {b3d,glb,...rest}=snapshot.artifact;
@@ -61,7 +81,14 @@ function decode(bytes:Buffer):Data {
   bytes.copy(artifact.b3d,0,end+1,end+1+b3d);
   bytes.copy(artifact.glb,0,end+1+b3d);
   checkArtifact(artifact);
-  return {history,snapshot:{...snapshot,artifact}};
+  const data:Data={history,snapshot:{...snapshot,artifact}};
+  if(trial){
+    const mounted=Buffer.alloc(Buffer.byteLength(trial.b3d,'base64'));
+    check(mounted.write(trial.b3d,'base64')===mounted.length);
+    data.trial={...trial,b3d:mounted};
+    verifyTrial(data.trial,data.snapshot);
+  }
+  return data;
 }
 
 /** Закрытый каталог сервиса на локальном диске. В Windows права наследуются от его ACL. */

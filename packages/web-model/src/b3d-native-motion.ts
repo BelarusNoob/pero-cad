@@ -7,10 +7,10 @@ import type { NativeNode } from './native-artifact.js';
 import { motionSchema } from './spec.js';
 import type { Frame, Motion, Scene, Vec3 } from './spec.js';
 
-export type B3dMotionSource = { id: string; parentId?: string; node: NativeNode; frame: Frame; approvalDelta?: Vec3 };
+export type B3dMotionSource = { id: string; parentId?: string; node: NativeNode; frame: Frame; intermediate?: boolean; approvalDelta?: Vec3 };
 type KnownMotion = NonNullable<ImportedMotionChange['motion']>;
 type NativeMotion = KnownMotion | { kind: 'unsupported' };
-type MotionBranch = { targetId: string; motion: NativeMotion; children: MotionBranch[] };
+type MotionBranch = { targetId: string; motion: NativeMotion; intermediate?: boolean; children: MotionBranch[] };
 
 const compensationToleranceMm = 1e-6;
 const unsupported: NativeMotion = { kind: 'unsupported' };
@@ -62,32 +62,40 @@ function motionBranches(objects: readonly B3dMotionSource[]) {
       if (ancestor) nearest.set(object.id, ancestor);
       continue;
     }
-    const branch: MotionBranch = { targetId: object.id, motion, children: [] };
+    const branch: MotionBranch = { targetId: object.id, motion, intermediate: object.intermediate, children: [] };
     (ancestor?.children ?? roots).push(branch);
     nearest.set(object.id, branch);
   }
   return roots;
 }
 
-function stationaryParts(scene: Scene, branch: MotionBranch, stroke: Vec3) {
+function compensatedParts(scene: Scene, branch: MotionBranch, stroke: Vec3) {
   const stationary = new Set<string>();
+  let offset: Vec3 = [0, 0, 0];
   for (const child of branch.children) {
     const compensation = child.motion;
     if (child.children.length || compensation.kind !== 'drawer') return;
     const remainingTravel = Math.hypot(...compensation.offset.map((coordinate, axis) => coordinate + stroke[axis]));
-    if (!(remainingTravel <= compensationToleranceMm)) return;
+    if (child.intermediate && branch.children.length === 1) {
+      // Для промежуточного звена компенсация частичная. Перемещения в
+      // мировых осях получены из двух Anim, длина не выводится из габаритов.
+      offset = stroke.map((v, i) => v + compensation.offset[i]) as Vec3;
+      const ratio = remainingTravel / Math.hypot(...stroke);
+      if (!(ratio > 0 && ratio < 1) || offset.some((v, i) => Math.abs(v - ratio * stroke[i]) > compensationToleranceMm)) return;
+    } else if (!(remainingTravel <= compensationToleranceMm)) return;
     const target = importedMotionTarget(scene, child.targetId);
     if (!target?.partIds.length || target.partIds.some(id => stationary.has(id))) return;
     target.partIds.forEach(id => stationary.add(id));
   }
-  return stationary;
+  return {ids: stationary, offset};
 }
 
 function materializeMotion(scene: Scene, branch: MotionBranch): Motion | undefined {
   const { motion, targetId } = branch;
   if (motion.kind === 'unsupported' || (motion.kind === 'door' && branch.children.length)) return;
-  const stationary = motion.kind === 'drawer' ? stationaryParts(scene, branch, motion.offset) : new Set<string>();
-  if (!stationary) return;
+  const compensation = motion.kind === 'drawer' ? compensatedParts(scene, branch, motion.offset) : {ids:new Set<string>(),offset:[0,0,0] as Vec3};
+  if (!compensation) return;
+  const stationary = compensation.ids;
 
   let candidate: Motion | undefined;
   try {
@@ -106,7 +114,7 @@ function materializeMotion(scene: Scene, branch: MotionBranch): Motion | undefin
     if (fixed.length !== stationary.size) return;
     candidate = { ...candidate, tracks: splitImportedMotionTracks([
       { ...main, partIds: partIds.filter(id => !stationary.has(id)) },
-      { type: 'slide', partIds: fixed, offset: [0, 0, 0] },
+      { type: 'slide', partIds: fixed, offset: compensation.offset },
     ]) };
   }
   const verified = motionSchema.safeParse(candidate);

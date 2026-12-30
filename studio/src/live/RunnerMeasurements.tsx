@@ -1,5 +1,5 @@
 import {useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
-import {ArrowUpRight, ChevronDown, Ruler} from 'lucide-react';
+import {ArrowUpRight, ChevronDown, Download, Ruler} from 'lucide-react';
 import {displayText} from './ChatText';
 
 type Props={
@@ -17,6 +17,14 @@ const statuses={
 const mm=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:6});
 const size=(n:number|null)=>n===null?'Нет данных':mm.format(n);
 const valid=(value:unknown)=>value===null||Number.isFinite(value);
+const runnerUrl=(itemId:string,jobId:string)=>
+  'studio-api/items/'+encodeURIComponent(itemId)+'/jobs/'+encodeURIComponent(jobId)+'/runners';
+const articleKey=(item:{maker:string;article:string})=>JSON.stringify([item.maker,item.article]);
+const drawerForms=new Intl.PluralRules('ru');
+function drawerCount(n:number){
+  const form=drawerForms.select(n);
+  return n+' '+(form==='one'?'ящик':form==='few'?'ящика':'ящиков');
+}
 
 function receipt(data:Receipt){
   return data&&typeof data.maker==='string'&&typeof data.article==='string'&&typeof data.title==='string'&&
@@ -25,13 +33,30 @@ function receipt(data:Receipt){
     Array.isArray(data.rows)&&data.rows.every(row=>row&&typeof row.label==='string'&&valid(row.actualMm)&&valid(row.requiredMm));
 }
 
-function Measurements({receipts}:{receipts:Receipt[]}){
+function trialGroup(data:unknown,articles:Map<string,Receipt[]>){
+  if(!data||typeof data!=='object')return;
+  const {maker,article,drawerKeys,meshes,runnerAxes,sha256}=data as Record<string,unknown>;
+  if(typeof maker!=='string'||typeof article!=='string'||!Array.isArray(drawerKeys)||!drawerKeys.length||
+    typeof meshes!=='number'||!Number.isSafeInteger(meshes)||meshes<=0||
+    typeof runnerAxes!=='number'||!Number.isSafeInteger(runnerAxes)||runnerAxes<=0||
+    typeof sha256!=='string'||!/^[a-f0-9]{64}$/i.test(sha256))return;
+  const group=articles.get(articleKey({maker,article}));
+  if(!group)return;
+  const eligible=new Set(group.filter(r=>r.status==='candidate').map(r=>r.drawerKey));
+  const keys=new Set<string>(drawerKeys);
+  if(keys.size!==drawerKeys.length||drawerKeys.some(key=>!eligible.has(key)))return;
+  return {group,keys,first:drawerKeys[0] as string};
+}
+
+type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'>&{receipts:Receipt[];trial?:unknown};
+
+export function Measurements({receipts,trial,itemId,jobId,number}:MeasurementProps){
   // Все артикулы используют один список ящиков. Порядок проверок может отличаться.
   const articles=new Map<string,Receipt[]>();
   const drawers=new Map<string,string>();
   const names=new Map<string,string[]>();
   for(const entry of receipts){
-    const key=JSON.stringify([entry.maker,entry.article]);
+    const key=articleKey(entry);
     if(!articles.has(key))articles.set(key,[]);
     articles.get(key)!.push(entry);
     if(drawers.has(entry.drawerKey))continue;
@@ -41,8 +66,9 @@ function Measurements({receipts}:{receipts:Receipt[]}){
     names.get(label)!.push(entry.drawerKey);
   }
   const options=Array.from(articles.values());
-  const [article,setArticle]=useState(0);
-  const [drawer,setDrawer]=useState(receipts[0].drawerKey);
+  const file=trialGroup(trial,articles);
+  const [article,setArticle]=useState(file?options.indexOf(file.group):0);
+  const [drawer,setDrawer]=useState(file?.first??receipts[0].drawerKey);
   const choice=options[article].find(item=>item.drawerKey===drawer);
   return <>
     <div className="lc-runner-selects">
@@ -61,14 +87,25 @@ function Measurements({receipts}:{receipts:Receipt[]}){
         </select>
       </label>
     </div>
-    {choice?<Values choice={choice}/>:<p role="status">Для этого ящика и артикула нет замеров.</p>}
+    {choice?<Values choice={choice}>
+      {file&&file.group===options[article]&&file.keys.has(drawer)&&
+        <div className="lc-runner-trial">
+          <strong>Редакция {number}, {drawerCount(file.keys.size)} с направляющими</strong>
+          <a href={runnerUrl(itemId,jobId)+'/b3d'} download><Download size={15}/>Скачать B3D для примерки</a>
+          <p>Откройте файл в разделе «Просмотр». Клипсы, посадка зацепов и присадка требуют проверки.
+            В разных версиях БАЗИСа части направляющих могут двигаться по отдельности.</p>
+          <strong>Передавать в производство пока нельзя.</strong>
+        </div>}
+    </Values>:<p role="status">Для этого ящика и артикула нет замеров.</p>}
   </>;
 }
 
-function Values({choice}:{choice:Receipt}){
+function Values({choice,children}:{choice:Receipt;children?:React.ReactNode}){
   return <>
-    <strong className={'lc-runner-result '+choice.status}>{statuses[choice.status]}</strong>
-    <p>Замеры по файлу и образцу. Монтаж и присадка не подтверждены.</p>
+    {children||<>
+      <strong className={'lc-runner-result '+choice.status}>{statuses[choice.status]}</strong>
+      <p>Замеры по файлу и образцу. Монтаж и присадка не подтверждены.</p>
+    </>}
     <table aria-label="Замеры по файлу и образцу в миллиметрах">
       <thead><tr><th scope="col">Размер, мм</th><th scope="col">В модели</th><th scope="col">По образцу</th></tr></thead>
       <tbody>
@@ -86,23 +123,22 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
   const id=useId();
   const panel=useRef<HTMLDivElement>(null);
   const [open,setOpen]=useState(false);
-  const [receipts,setReceipts]=useState<Receipt[]>();
+  const [data,setData]=useState<{receipts:Receipt[];trial?:unknown}>();
   const [error,setError]=useState(false);
   const [attempt,setAttempt]=useState(0);
   useEffect(()=>{
-    if(!open||receipts)return;
+    if(!open||data)return;
     const controller=new AbortController();
     const {signal}=controller;
     setError(false);
-    const url='studio-api/items/'+encodeURIComponent(itemId)+'/jobs/'+encodeURIComponent(jobId)+'/runners';
-    fetch(url,{signal,cache:'no-store'}).then(async response=>{
+    fetch(runnerUrl(itemId,jobId),{signal,cache:'no-store'}).then(async response=>{
       if(!response.ok)throw Error();
-      const data=await response.json();
-      if(data?.revisionId!==revisionId||!Array.isArray(data.receipts)||!data.receipts.every(receipt))throw Error();
-      if(!signal.aborted)setReceipts(data.receipts);
+      const result=await response.json();
+      if(result?.revisionId!==revisionId||!Array.isArray(result.receipts)||!result.receipts.every(receipt))throw Error();
+      if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial});
     }).catch(()=>{if(!signal.aborted)setError(true);});
     return ()=>controller.abort();
-  },[open,itemId,jobId,revisionId,attempt,receipts]);
+  },[open,itemId,jobId,revisionId,attempt,data]);
   useLayoutEffect(()=>{
     if(!open)return;
     const el=panel.current;
@@ -112,7 +148,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
     if(box.top<view.top || box.top>=view.bottom)return;
     // При прокрутке появляется кнопка перехода к последнему сообщению.
     if(box.bottom>view.bottom-36)chat.scrollTop+=box.top-view.top-6;
-  },[open,error,receipts]);
+  },[open,error,data]);
   return <div ref={panel} className="lc-runner">
     <button type="button" className="lc-runner-toggle" aria-expanded={open} aria-controls={id} onClick={()=>setOpen(!open)}>
       <Ruler size={16}/>Замеры направляющих<ChevronDown size={14}/>
@@ -124,9 +160,9 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
         </button>}
       </div>
       {error?<p role="alert">Не удалось загрузить замеры. <button type="button" onClick={()=>setAttempt(n=>n+1)}>Повторить</button></p>
-        :!receipts?<p role="status">Загружаем замеры…</p>
-        :!receipts.length?<p role="status">Для этой редакции нет сохранённых замеров.</p>
-        :<Measurements receipts={receipts}/>}
+        :!data?<p role="status">Загружаем замеры…</p>
+        :!data.receipts.length?<p role="status">Для этой редакции нет сохранённых замеров.</p>
+        :<Measurements {...data} itemId={itemId} jobId={jobId} number={number}/>}
     </div>
   </div>;
 }
