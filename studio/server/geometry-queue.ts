@@ -1,0 +1,98 @@
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import type {GeometryReview} from '../kernel/geometry-review.js';
+
+type Artifact={b3d:Buffer;hashes:{b3d:string};geometryReview?:GeometryReview};
+type Runner=(bytes:Buffer,signal:AbortSignal)=>Promise<GeometryReview>;
+type Job={stop:AbortController;result:Promise<GeometryReview>;observers:number};
+const worker=fileURLToPath(new URL('./geometry-worker.ts',import.meta.url));
+const root=fileURLToPath(new URL('../../',import.meta.url));
+const unavailable=(note='Не удалось проверить сетки архивной редакции.'):GeometryReview=>
+  ({coverage:'unavailable',examined:0,notes:[note],findings:[]});
+
+const reviewInWorker:Runner=(bytes,signal)=>new Promise((resolve,reject)=>{
+  const env:NodeJS.ProcessEnv={};
+  for(const key of ['PATH','SystemRoot','WINDIR','TEMP','TMP','TMPDIR']){
+    if(process.env[key])env[key]=process.env[key];
+  }
+  const child=spawn(process.execPath,['--max-old-space-size=384','--import','tsx',worker],{
+    cwd:root,env,timeout:60000,killSignal:'SIGKILL',windowsHide:true,stdio:['pipe','pipe','ignore'],
+  });
+  let size=0,failed=false;
+  const chunks:Buffer[]=[];
+  const stop=()=>{failed=true;child.kill('SIGKILL');};
+  // Дожидаемся close даже при отмене. Новое задание не должно стартовать, пока старое ещё живо.
+  child.once('error',()=>{failed=true;});
+  child.once('close',code=>{
+    signal.removeEventListener('abort',stop);
+    if(failed || code!==0)return reject(Error());
+    try{resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));}
+    catch{reject(Error());}
+  });
+  child.stdin.once('error',stop);
+  child.stdout.once('error',stop);
+  child.stdout.on('data',(chunk:Buffer)=>{
+    if(failed)return;
+    size+=chunk.length;
+    if(size>1024*1024)stop();
+    else chunks.push(chunk);
+  });
+  signal.addEventListener('abort',stop,{once:true});
+  child.stdin.end(bytes);
+});
+
+export class GeometryQueue {
+  private readonly cache=new Map<string,GeometryReview>();
+  private readonly pending=new Map<string,Job>();
+  private tail=Promise.resolve();
+  private closed=false;
+  constructor(private readonly run:Runner=reviewInWorker){}
+
+  async close(){
+    this.closed=true;
+    for(const job of this.pending.values())job.stop.abort();
+    await this.tail;
+    this.cache.clear();
+  }
+
+  async get({geometryReview,hashes,b3d}:Artifact,signal?:AbortSignal):Promise<GeometryReview>{
+    if(geometryReview)return geometryReview;
+    if(this.closed || signal?.aborted || !b3d.length || b3d.length>32*1024*1024)return unavailable();
+    const key=hashes.b3d;
+    const cached=this.cache.get(key);
+    if(cached)return cached;
+    let task=this.pending.get(key);
+    if(task?.stop.signal.aborted){
+      // Дождаться закрытия прерванного процесса. Его результат не относится к новой вкладке.
+      await task.result;
+      return this.get({b3d,hashes},signal);
+    }
+    if(!task){
+      // Один файл рассчитывается и один ждёт. В памяти не растёт очередь полных сборок.
+      if(this.pending.size>=2)return unavailable('Проверка занята. Откройте редакцию повторно чуть позже.');
+      const stop=new AbortController();
+      const result=this.tail.then(async()=>{
+        try{
+          stop.signal.throwIfAborted();
+          const review=await this.run(b3d,stop.signal);
+          stop.signal.throwIfAborted();
+          if(review.coverage!=='unavailable'){
+            if(this.cache.size>=32)this.cache.delete(this.cache.keys().next().value!);
+            this.cache.set(key,review);
+          }
+          return review;
+        }catch{return unavailable();}
+        finally{this.pending.delete(key);}
+      });
+      task={stop,result,observers:0};
+      this.pending.set(key,task);
+      this.tail=result.then(()=>{});
+    }
+    const job=task;
+    job.observers++;
+    const leave=()=>{if(--job.observers===0)job.stop.abort();};
+    signal?.addEventListener('abort',leave,{once:true});
+    try{return await job.result;}
+    finally{signal?.removeEventListener('abort',leave);}
+  }
+}

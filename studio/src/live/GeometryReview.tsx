@@ -1,0 +1,64 @@
+import { ArrowUpRight, ClipboardPenLine, TriangleAlert } from 'lucide-react';
+import type { GeometryReview, LiveArtifact } from './types';
+
+const volume = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:3});
+const plural = new Intl.PluralRules('ru-RU');
+type Part = LiveArtifact['parts'][number];
+
+export function reviewNotice(review?:GeometryReview) {
+  if(!review)return;
+  const count=review.findings.length;
+  if(count){
+    const category=plural.select(count);
+    return count+' '+(category==='one'?'замечание':category==='few'?'замечания':'замечаний');
+  }
+  if(review.coverage==='partial')return 'Проверено частично';
+  if(review.coverage==='unavailable')return 'Проверка недоступна';
+}
+
+export function ReviewDetails({parts,review,onSelect,onPin}:{
+  parts:Part[];review:GeometryReview;
+  onSelect:(part:Part)=>void;onPin?:(part:Part)=>void;
+}){
+  const {coverage,examined,findings,notes}=review;
+  const title=coverage==='unavailable'?'Проверка пересечений недоступна':
+    coverage==='partial'?'Проверка пересечений выполнена частично':
+    findings.length?'Проверка пересечений':examined?'Пересечений не найдено':'Нет пар для сравнения';
+  // Имя детали может повторяться, а идентификаторы сцены меняются после записи B3D.
+  const bySource=new Map<string,Part|null>();
+  const names=new Map<string,number>();
+  const labels=new Map<Part,string>();
+  for(const part of parts){
+    const count=(names.get(part.name)??0)+1;
+    names.set(part.name,count);
+    labels.set(part,part.name+' №'+count);
+    bySource.set(part.sourceId,bySource.has(part.sourceId)?null:part);
+  }
+  function target(id:string,index:number){
+    const part=bySource.get(id);
+    if(!part)return <span key={index} className="lc-review-missing">Деталь недоступна</span>;
+    const label=names.get(part.name)===1?part.name:labels.get(part);
+    return <div key={index} className="lc-review-part">
+      <button onClick={()=>onSelect(part)} aria-label={'Выбрать деталь «'+label+'»'} title="Показать на модели">
+        <ArrowUpRight size={15}/><span>{label}</span>
+      </button>
+      {onPin&&<button onClick={()=>onPin(part)} aria-label={'Добавить пометку к детали «'+label+'»'}
+        title="Добавить пометку"><ClipboardPenLine size={16}/></button>}
+    </div>;
+  }
+  return <section className="lc-review" aria-label="Проверка пересечений">
+    <h3>{reviewNotice(review)&&<TriangleAlert size={16}/>}{title}</h3>
+    {coverage!=='unavailable'&&<small>Пар в проверке — {examined.toLocaleString('ru-RU')}</small>}
+    {coverage!=='unavailable'&&<p>Проверено в закрытом виде по сетке B3D. У изогнутых поверхностей возможны погрешности. Контакт деталей не подтверждает крепление.</p>}
+    {notes.map((note,i)=><p key={i}>{note}</p>)}
+    {findings.length>0&&<ol>
+      {findings.map(({kind,partIds,volumeMm3},i)=><li key={i}>
+        <div className="lc-review-heading">
+          <strong>{kind==='duplicate'?'Совпадение деталей':'Возможное пересечение'}</strong>
+          <span title="Общий объём двух деталей">{volumeMm3<0.001?'<0,001':volume.format(volumeMm3)} мм³</span>
+        </div>
+        {partIds.map(target)}
+      </li>)}
+    </ol>}
+  </section>;
+}

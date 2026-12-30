@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { userMessage } from '../agent/dialog.js';
 import { compare } from '../agent/compare.js';
+import { GeometryQueue } from './geometry-queue.js';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { registerViewer } from './viewer.js';
@@ -79,7 +80,20 @@ function invalid(reply: FastifyReply) {
   return reply.code(400).send({ error: 'Проверьте сообщение, вложения и выбранную редакцию.' });
 }
 
-function preview({artifact:{ scene, issues, glb, hashes }}: Snapshot) {
+// Зрителю доступны измерения сеток. Вспомогательные данные проверки остаются на сервере.
+const visibleReview=z.object({
+  coverage:z.enum(['checked','partial','unavailable']),
+  examined:z.number().int().safe().nonnegative(),
+  notes:z.array(z.string()),
+  findings:z.array(z.object({
+    kind:z.enum(['overlap','duplicate']),partIds:z.tuple([z.string(),z.string()]),
+    volumeMm3:z.number().finite().positive(),
+  })),
+});
+
+async function preview({artifact}:Snapshot,queue:GeometryQueue,signal:AbortSignal) {
+  const {scene,issues,glb,hashes}=artifact;
+  const reviewed=visibleReview.safeParse(await queue.get(artifact,signal));
   const materials = new Map(scene.materials.map(m=>[m.id,m]));
   const parts = [...scene.panels,...scene.solids??[]].map(p=>{
     const finish = materials.get(p.materialId);
@@ -87,13 +101,19 @@ function preview({artifact:{ scene, issues, glb, hashes }}: Snapshot) {
     return { id:p.id, sourceId:p.sourcePartId, name:p.name, material:finish.name,
       materialId:p.materialId, color:finish.color, min:p.min, max:p.max };
   });
+  const ids=new Set(parts.map(p=>p.sourceId));
+  const geometryReview=reviewed.success && ids.size===parts.length &&
+    reviewed.data.findings.every(f=>f.partIds[0]!==f.partIds[1] && f.partIds.every(id=>ids.has(id)))
+    ? reviewed.data : {
+      coverage:'unavailable',examined:0,notes:['Не удалось подтвердить результат проверки по геометрии сетки.'],findings:[],
+    };
   const motions = (scene.motions??[]).map(({id,label,kind,base,tracks})=>({
     id,label,kind,base:base??0,
     tracks:tracks.map(t=>t.type==='slide'
       ? {type:t.type,partIds:t.partIds,offset:t.offset}
       : {type:t.type,partIds:t.partIds,pivot:t.pivot,axis:t.axis,angleDegrees:t.angleDegrees}),
   }));
-  return { title:scene.name, bounds:scene.bounds, parts, motions, issues,
+  return { title:scene.name, bounds:scene.bounds, parts, motions, issues, geometryReview,
     glb:glb.toString('base64'), b3d:'', sha256:hashes.b3d };
 }
 
@@ -153,6 +173,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
   };
   const forbidden=(reply:FastifyReply)=>reply.code(403).send({error:'Недостаточно прав на это действие.'});
   const thumbnails=new Thumbnails();
+  const geometry=new GeometryQueue();
   const profiles=service.profiles.map(({id,title,reasoning})=>({id,title,reasoning}));
   const titles=new Map<string,string>();
   const archive=new SessionArchive(backend.privateArchive);
@@ -197,6 +218,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
     });
     registerViewer(routes,{root:join(backend.privateArchive,'incoming',directory),skpConverter:service.skpConverter});
     if(service.origin)registerExpenses(routes,{authorize,pool:backend.pool,origin:service.origin});
+    routes.addHook('preClose',()=>geometry.close());
     routes.addHook('onClose',async()=>{await Promise.allSettled([...workers]);});
     routes.setErrorHandler((error,_,reply)=>{
       if(error instanceof PauseConflict)return reply.code(409).send({error:error.message});
@@ -346,9 +368,16 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const id=uuid.parse(request.params.id), revision=uuid.parse(request.params.rev);
       const data=await open(id).session.restore(revision).catch(()=>undefined);
       if(!data?.snapshot)return missing(reply);
-      const result=preview(data.snapshot);
-      titles.set(id+'/'+revision,result.title);
-      return result;
+      if(reply.raw.destroyed)return;
+      const controller=new AbortController();
+      const cancel=()=>controller.abort();
+      reply.raw.once('close',cancel);
+      try{
+        const result=await preview(data.snapshot,geometry,controller.signal);
+        if(controller.signal.aborted)return;
+        titles.set(id+'/'+revision,result.title);
+        return result;
+      }finally{reply.raw.off('close',cancel);}
     });
 
     routes.get<{Params:{id:string;rev:string;before:string}}>(root+'/:id/revisions/:rev/compare/:before',async(request,reply)=>{
