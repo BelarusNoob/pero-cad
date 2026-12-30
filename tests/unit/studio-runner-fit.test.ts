@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import type {RunnerTemplate} from '../../apps/api/src/web/approval3d-runner-types.js';
+import type {RunnerCard} from '../../studio/library/runner-catalog.js';
 import type {Vec3} from '../../packages/web-model/src/spec.js';
 import type {DrawerSelection} from '../../studio/agent/drawer.js';
 import type {Snapshot} from '../../studio/agent/workspace.js';
@@ -8,9 +8,9 @@ import {assessRunner} from '../../studio/agent/runner-fit.js';
 const roles:DrawerSelection={leftSide:'a',rightSide:'b',bottom:'c',rear:'d',facade:'e',
   leftSupport:'f',rightSupport:'g',backSupport:'h'};
 // Условный паспорт с другими пропорциями, отличными от закрытых образцов.
-const profile:RunnerTemplate & {facadeInsetMm:number}={
+const profile:RunnerCard={
   maker:'Образец',article:'Контроль',nominalMm:360,physicalDepthMm:370,minWidthExclusiveMm:194,
-  supportThicknessMm:[16,18],facadeThicknessMm:20,facadeOffsetZMm:3,clipAdjustmentZMm:3,
+  supportThicknessMm:[16,18],facadeThicknessMm:20,facadeOffsetZMm:3,
   baseOffsetYMm:20,meshMinY:-17,meshMaxY:42,meshMinZ:-364,reservedAboveWallMm:2,facadeInsetMm:12,
   box:{bottom:'insetRear',gapMm:8,wallMm:12,bottomMm:10,riseMm:8,depthMm:350,travelMm:320},
 };
@@ -66,6 +66,54 @@ it('сверяет ширину, глубину, нижнюю и верхнюю 
   });
 });
 
+function band(part:Part,count=1){
+  part.edges=Array.from({length:count},(_,i)=>({material:'Контрольная лента',thickness:i%2 ? .6 : 1,
+    width:i%2?null:22,contourIndex:0,segmentIndex:i,nativeIndex:i}));
+}
+
+it('сверяет номинальные размеры по тому же паспорту с кромкой на фасаде и любых деталях ящика',()=>{
+  const plain=assessRunner(sample(),roles,profile);
+  for(const id of Object.values(roles)){
+    const snapshot=sample();
+    band(snapshot.artifact.readback.parts.find(p=>p.id===id)!,id===roles.facade?4:1);
+    const copy=structuredClone(snapshot.artifact.readback);
+    const report=assessRunner(snapshot,roles,profile);
+    expect(report).toMatchObject({status:'candidate',bandedPanelIds:[id],actual:plain.actual,required:plain.required,
+      differences:[],blockers:[],unknowns:[],releaseAllowed:false,drillingVerified:false});
+    expect(report.notes.join(' ')).toMatch(/номинальн/i);
+    expect(report.notes.join(' ')).toMatch(/технолог/i);
+    expect(snapshot.artifact.readback).toEqual(copy);
+  }
+});
+
+it('при кромлении сохраняет проверку зазоров и препятствий, не пересчитывает габариты по толщине ленты',()=>{
+  const snapshot=sample();
+  const {parts}=snapshot.artifact.readback;
+  for(const part of parts.slice(0,8))band(part,4);
+  const mismatch=assessRunner(snapshot,roles,{...profile,box:{...profile.box,gapMm:7}});
+  expect(mismatch.status).toBe('change');
+  expect(new Set(mismatch.bandedPanelIds)).toEqual(new Set(Object.values(roles)));
+  expect(mismatch.bandedPanelIds).toHaveLength(8);
+  expect(mismatch.differences).toContainEqual({field:'leftGapMm',expectedMm:7,actualMm:8});
+  parts.push(plate('obstacle',0,[35,43,360],[40,51,400]));
+  expect(assessRunner(snapshot,roles,profile)).toMatchObject({status:'blocked',actual:{obstacleId:'obstacle'}});
+});
+
+it('не принимает разрыв контура, повтор ребра или наклонную грань за прямоугольную панель с кромкой',()=>{
+  for(const damage of ['gap','repeated','diagonal','normal']){
+    const snapshot=sample();
+    const part=snapshot.artifact.readback.parts[4];
+    band(part,4);
+    const line=part.segments[0];
+    if(line.type!=='line')throw Error('Для проверки нужен прямой участок.');
+    if(damage==='gap')line.end[0]-=2;
+    if(damage==='repeated')part.segments[0]=part.segments[2];
+    if(damage==='diagonal')line.end[1]+=1;
+    if(damage==='normal')part.worldMatrixColumnMajor[10]=0;
+    expect(assessRunner(snapshot,roles,profile).status).toBe('incomplete');
+  }
+});
+
 it('выявляет несовместимые толщину, положение, длину и ход без подгонки уже сохранённой сборки',()=>{
   const snapshot=sample();
   const original=JSON.stringify(snapshot);
@@ -104,7 +152,7 @@ it('не даёт положительного заключения без фа�
 
 it('ограничивает ширину строго, учитывает глубину и высоту узла, резерв сверху и препятствия',()=>{
   const saved=sample();
-  const blocked=(changes:Partial<RunnerTemplate>)=>assessRunner(saved,roles,{...profile,...changes});
+  const blocked=(changes:Partial<RunnerCard>)=>assessRunner(saved,roles,{...profile,...changes});
   expect(blocked({physicalDepthMm:453})).toMatchObject({status:'blocked',actual:{freeDepthMm:452}});
   expect(blocked({physicalDepthMm:452}).status).toBe('candidate');
   expect(blocked({minWidthExclusiveMm:500}).status).toBe('blocked');

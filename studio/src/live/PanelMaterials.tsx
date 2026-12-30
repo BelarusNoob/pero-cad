@@ -58,11 +58,44 @@ function BandList({bands}:{bands:PanelBand[]}){
         <strong>Участок {b.segment+1}, длина {size(b.lengthMm)}</strong>
         <span>{text(b.material)}. {b.thicknessMm>0?'Толщина '+size(b.thicknessMm):'Толщина кромки не подтверждена'}
           {b.widthMm!==null&&b.widthMm>0?', ширина '+size(b.widthMm):''}.</span>
+        {b.allowanceMm!==null&&Number.isFinite(b.allowanceMm)&&<span>Припуск {size(b.allowanceMm)}.</span>}
         {b.holes===null||b.thicknessMm===0?<span>Сверления через кромку не проверены.</span>:
           b.holes>0&&<span className="lc-sheet-check">Через кромку {b.holes} {holeNoun(b.holes)}.</span>}
       </li>)}
     </ul>
   </>;
+}
+
+type Pair=[number,number];
+const validPair=(v:unknown):v is Pair=>Array.isArray(v)&&v.length===2&&v.every(positive);
+
+function Dimension({label,pair}:{label:string;pair:Pair|null}){
+  return <div><dt>{label}</dt><dd>{validPair(pair)?format.format(pair[0])+' × '+size(pair[1]):'Нет данных'}</dd></div>;
+}
+
+// Размеры приходят с конкретной панелью. Положение детали в сборке
+// и кромки других панелей не влияют на порядок локальных осей U и V.
+function PanelSizes({value}:{value:PanelCard['sizes']}){
+  if(!value||!validPair(value.contourMm)||!['plain','trim-assumed','unresolved'].includes(value.basis))return null;
+  const {basis,contourMm,finishedMm,coreMm,blankMm,note}=value;
+  const plain=basis==='plain'&&[finishedMm,coreMm,blankMm].every(pair=>
+    validPair(pair)&&pair[0]===contourMm[0]&&pair[1]===contourMm[1]);
+  const trim=basis==='trim-assumed';
+  const explanation=typeof note==='string'?displayText(note.trim()):'';
+  return <section className="lc-sheet-sizes" aria-label="Размеры панели">
+    <strong>Локальные размеры U × V</strong>
+    {trim&&<div className="lc-sheet-check">Условный расчёт при подрезке. Раскроем не подтверждено.</div>}
+    <dl>
+      <Dimension label={plain?'Контур, готовая панель, плита и заготовка':'Контур'} pair={contourMm}/>
+      {trim&&<>
+        <Dimension label="Заданная панель" pair={finishedMm}/>
+        <Dimension label="Плита после обработки торцов" pair={coreMm}/>
+        <Dimension label="Заготовка до прифуговки" pair={blankMm}/>
+      </>}
+    </dl>
+    {explanation?<div className="lc-sheet-caption">{explanation}</div>:
+      !plain&&!trim&&<div className="lc-sheet-caption">Остальные размеры не подтверждены.</div>}
+  </section>;
 }
 
 function PanelInfo({panel:p}:{panel:PanelCard}){
@@ -75,6 +108,7 @@ function PanelInfo({panel:p}:{panel:PanelCard}){
     {p.catalogHoles===null?<span>Каталожные отверстия не проверены.</span>:
       p.catalogHoles===0?<span>Без отверстий под крепёж по каталогу.</span>:
         <span>Отверстий по каталогу {p.catalogHoles}. {p.edgeHoles===null?'Торцы не проверены.':'В торец '+p.edgeHoles+'.'}</span>}
+    <PanelSizes value={p.sizes}/>
     {p.bands.length?<BandList bands={p.bands}/>:<span>Кромка не указана.</span>}
   </div>;
 }

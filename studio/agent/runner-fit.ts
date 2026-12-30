@@ -17,9 +17,31 @@ const roleNames:Record<keyof DrawerSelection,string>={
 };
 
 function rectangular(p:Part,k:number){
-  return normal(p,k)&&p.thickness!==null&&Math.abs(p.bounds.max[k]-p.bounds.min[k]-p.thickness)<=eps&&
-    !p.cuts.length&&!p.edges.length&&p.segments.length===4&&p.segments.every(edge=>
-      edge.type==='line'&&edge.start.filter((v,i)=>Math.abs(v-edge.end[i])>eps).length===1);
+  const {min,max}=p.bounds;
+  if(!normal(p,k)||p.thickness===null||Math.abs(max[k]-min[k]-p.thickness)>eps||
+     p.cuts.length||p.segments.length!==4)return false;
+  // Контур уже в мировых осях. Проверяем четыре разные стороны одной пласти
+  // независимо от порядка участков, направления обхода и назначения кромок.
+  const u=(k+1)%3,v=(k+2)%3;
+  const first=p.segments[0];
+  if(first.type!=='line')return false;
+  const plane=first.start[k];
+  if(Math.min(Math.abs(plane-min[k]),Math.abs(plane-max[k]))>eps)return false;
+  const sides=new Set<number>();
+  for(const segment of p.segments){
+    if(segment.type!=='line')return false;
+    const {start:a,end:b}=segment;
+    const along=Math.abs(a[u]-b[u])>eps?u:v;
+    const across=along===u?v:u;
+    if(Math.abs(a[k]-plane)>eps||Math.abs(b[k]-plane)>eps||
+       Math.abs(a[across]-b[across])>eps||Math.abs(a[along]-b[along])<=eps||
+       Math.abs(Math.min(a[along],b[along])-min[along])>eps||
+       Math.abs(Math.max(a[along],b[along])-max[along])>eps)return false;
+    if(Math.abs(a[across]-min[across])<=eps)sides.add(across);
+    else if(Math.abs(a[across]-max[across])<=eps)sides.add(across+3);
+    else return false;
+  }
+  return sides.size===4;
 }
 function workingInterval(parts:Part[],left:Bounds,right:Bounds,facade:Bounds,inset:number){
   const front=left.min[2],x=left.max[0],end=right.min[0];
@@ -93,6 +115,7 @@ export function assessRunner(snapshot:Snapshot,selection:DrawerSelection,
   if(box.bottom!=='insetRear')unknowns.push('Положение дна для этого паспорта нужно проверить отдельно.');
   if(selection.front)unknowns.push('Паспорт не описывает установку с дополнительной передней стенкой.');
   const targets:[Part|undefined,number][]=[[l,0],[r,0],[left,0],[right,0],[back,2],[facade,2],[floor,1],[rear,2]];
+  const bandedPanelIds=[...new Set(targets.flatMap(([p])=>p?.edges.length?[p.id]:[]))];
   for(const [p,axis] of targets)if(p&&!rectangular(p,axis))
     unknowns.push('Проверьте контур, обработку и монтажную плоскость детали «'+p.id+'».');
   const width=drawer.opening.widthMm;
@@ -213,11 +236,13 @@ export function assessRunner(snapshot:Snapshot,selection:DrawerSelection,
     'Размеры по паспорту предназначены для примерки. Не меняйте согласованные параметры без подтверждения.',
     ...(template.notes??['Проверьте присадку, способ монтажа и регулировки по документации этого артикула.']),
   ];
+  if(bandedPanelIds.length)
+    notes.push('Размеры и зазоры проверены по номинальному контуру B3D. Для деталей с кромкой из bandedPanelIds уточните технологию обработки и проверьте итоговые размеры и зазоры после облицовки.');
   if(differences.some(d=>d.field==='travelMm'))
     notes.push('Проверка движения текущего ящика не распространяется на новый ход. Проверьте траектории после пересчёта.');
   if(differences.some(d=>d.field==='leftRearExtensionMm'||d.field==='rightRearExtensionMm'))
     notes.push('Задние торцы опор отличаются от узла в образце. Проверьте примыкание к заднику перед изменением корпуса.');
   return {revisionId:snapshot.id,maker:template.maker,article:template.article,nominalMm:template.nominalMm,
-    actual,required,differences,blockers,unknowns,review,notes,status,
+    actual,required,differences,blockers,unknowns,review,notes,status,bandedPanelIds,
     releaseAllowed:false,drillingVerified:false};
 }

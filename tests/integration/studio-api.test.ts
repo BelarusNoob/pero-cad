@@ -480,6 +480,10 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect.objectContaining({sourceId:'cover',catalogHoles:2,material:'Плита'}),
       expect.objectContaining({sourceId:'obstacle',name:'Планка',catalogHoles:0}),
     ])});
+    const side=receipt.panelSheet.panels.find((p:{sourceId:string})=>p.sourceId==='upright');
+    expect(side.sizes).toMatchObject({basis:'trim-assumed',contourMm:[200,300],finishedMm:[200,300],
+      coreMm:[199,300],blankMm:[199,300]});
+    expect(plain.panels.find((p:{sourceId:string})=>p.sourceId==='upright').sizes).toEqual(side.sizes);
     expect(receipt.boring.banded).toBe(2);
     expect(preview).toEqual(receipt.panelSheet);
     expect(receipt.access).toMatchObject({examined:2,implicitRotation:false});

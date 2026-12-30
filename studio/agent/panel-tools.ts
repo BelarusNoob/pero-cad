@@ -69,7 +69,7 @@ export function panelReader(){
 }
 
 const input=obj({
-  view:opt(oneOf(['summary','panels','bands','bandHoles','withoutCatalog'])),
+  view:opt(oneOf(['summary','panels','sizes','bands','bandHoles','withoutCatalog'])),
   sourceId:opt(str({description:'ID панели в программе'})),panelId:opt(int({minimum:1,description:'Номер панели в файле'})),
   offset:opt(int({minimum:0})),limit:opt(int({minimum:1,maximum:30})),
   sha256:opt(str({description:'Для следующей страницы передай хеш предыдущего ответа'})),
@@ -78,7 +78,7 @@ const input=obj({
 export function panelTool(space:Workspace,memory:MountMemory):AgentTool<typeof input>{
   return {
     name:'inspect_panels',label:'Проверка панелей и кромок',replay:'safe',parameters:input,
-    description:'Ведомость выбранного файла. Без аргументов сводка. panels — материал, толщина, направление текстуры и отверстия. bands — участки кромки, segment с нуля. bandHoles — входы через кромку. withoutCatalog — панели без каталожных осей. По sourceId или panelId можно сузить список. Для продолжения передай next как offset и тот же sha256.',
+    description:'Ведомость выбранного файла. Без аргументов сводка. panels — материал, толщина, направление текстуры и отверстия. sizes — локальный контур, готовый размер и условный расчёт заготовки с учётом обработки торцов. bands — участки кромки, segment с нуля. bandHoles — входы через кромку. withoutCatalog — панели без каталожных осей. По sourceId или panelId можно сузить список. Для продолжения передай next как offset и тот же sha256.',
     execute:async(_id,{sourceId,panelId,view,sha256,offset=0,limit=12})=>{
       const {summary,panels}=memory.panels(space.current);
       if(sha256!==undefined&&sha256!==summary.sha256)throw Error('Файл изменился. Запроси сводку и начни чтение заново.');
@@ -92,8 +92,11 @@ export function panelTool(space:Workspace,memory:MountMemory):AgentTool<typeof i
       const rows:unknown[]=[];
       let total=0;
       for(const row of candidates){
-        const {bands,...panel}=row;
-        if(mode==='bands'||mode==='bandHoles'){
+        const {bands,sizes,...panel}=row;
+        if(mode==='sizes'){
+          if(total++>=offset&&rows.length<size)
+            rows.push({panelId:panel.panelId,sourceId:panel.sourceId,name:panel.name,sizes:sizes??null});
+        }else if(mode==='bands'||mode==='bandHoles'){
           for(const band of bands){
             if(mode==='bandHoles'&&!band.holes)continue;
             if(total++>=offset&&rows.length<size)
@@ -103,7 +106,9 @@ export function panelTool(space:Workspace,memory:MountMemory):AgentTool<typeof i
           if(total++>=offset&&rows.length<size)rows.push({...panel,bandCount:bands.length});
         }
       }
-      return result({...summary,view:mode,rows,total,next:offset+rows.length<total?offset+rows.length:undefined});
+      const notes=mode==='sizes'?[...summary.notes,
+        'Размеры по локальным осям U и V до поворота панели. trim-assumed — расчёт при подрезке, требует подтверждения технологией и ведомостью раскроя. Не называй его подтверждённым размером для станка.']:summary.notes;
+      return result({...summary,notes,view:mode,rows,total,next:offset+rows.length<total?offset+rows.length:undefined});
     },
   };
 }
