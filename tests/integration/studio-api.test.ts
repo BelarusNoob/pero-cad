@@ -432,7 +432,8 @@ describe.skipIf(!db)('Локальный API студии', () => {
     expect(result.body).not.toContain(artifact.b3d.toString('base64'));
     expect(result.json()).toMatchObject({
       title:'Фасад',glb:artifact.glb.toString('base64'),b3d:'',
-      geometryReview:{coverage:'checked',examined:0,notes:[],findings:[]},
+      geometryReview:{coverage:'checked',examined:0,notes:[],findings:[],
+        motion:{motions:[{id:result.json().motions[0].id,kind:'door'}],findings:[]}},
       parts:[{sourceId:'face',name:'Дверца',material:'Дуб'}],
       motions:[{kind:'door',tracks:[{type:'hinge',partIds:[result.json().parts[0].id]}]}],
     });

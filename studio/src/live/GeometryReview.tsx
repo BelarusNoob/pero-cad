@@ -1,20 +1,24 @@
 import { ArrowUpRight, ClipboardPenLine, TriangleAlert } from 'lucide-react';
 import type { GeometryReview, LiveArtifact } from './types';
+import { MotionChecks } from './MotionChecks';
 
 const volume = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:3});
 const plural = new Intl.PluralRules('ru-RU');
 type Part = LiveArtifact['parts'][number];
 
-export function reviewNotice(review?:GeometryReview) {
+export function reviewNotice(review?:GeometryReview,motionCount=0) {
   if(!review)return;
   const {contacts}=review;
-  const count=review.findings.length+(contacts?.unconnected.length??0)+(contacts?.islands?.length??0);
+  const motion=motionCount?review.motion:undefined;
+  const count=review.findings.length+(contacts?.unconnected.length??0)+(contacts?.islands?.length??0)+
+    (motion?.findings.length??0);
   if(count){
     const category=plural.select(count);
     return count+' '+(category==='one'?'замечание':category==='few'?'замечания':'замечаний');
   }
-  if(review.coverage==='unavailable' && (!contacts || contacts.coverage==='unavailable'))return 'Проверка недоступна';
-  if(review.coverage!=='checked' || (contacts && contacts.coverage!=='checked'))return 'Проверено частично';
+  const checks=[review,contacts,motion].filter(check=>!!check);
+  if(checks.every(check=>check.coverage==='unavailable'))return 'Проверка недоступна';
+  if(checks.some(check=>check.coverage!=='checked'))return 'Проверено частично';
 }
 
 export function partLookup(parts:Part[]){
@@ -34,14 +38,15 @@ export function partLookup(parts:Part[]){
   };
 }
 
-export function ReviewDetails({parts,review,onSelect,onPin}:{
-  parts:Part[];review:GeometryReview;
+export function ReviewDetails({parts,review,motions,onSelect,onPin}:{
+  parts:Part[];review:GeometryReview;motions:LiveArtifact['motions'];
   onSelect:(part:Part)=>void;onPin?:(part:Part)=>void;
 }){
   const {coverage,examined,findings,notes,contacts}=review;
   const title=coverage==='unavailable'?'Проверка пересечений недоступна':
     coverage==='partial'?'Проверка пересечений выполнена частично':
-    findings.length?'Проверка пересечений':examined?'Пересечений не найдено':'Нет пар для сравнения';
+    findings.length?'Проверка пересечений':motions.length?'В закрытом виде пересечений не найдено':
+      examined?'Пересечений не найдено':'Нет пар для сравнения';
   const isolated=contacts?[...contacts.unconnected.map(id=>[id]),...contacts.islands??[]]:[];
   const lookup=partLookup(parts);
   function target(id:string,index:number){
@@ -57,6 +62,7 @@ export function ReviewDetails({parts,review,onSelect,onPin}:{
     </div>;
   }
   return <section className="lc-review" aria-label="Геометрия модели">
+    {review.motion&&motions.length>0&&<MotionChecks report={review.motion} motions={motions} parts={parts} target={target}/>}
     {contacts && <div className="lc-contact-summary">
       <h3>{(isolated.length>0 || contacts.coverage!=='checked')&&<TriangleAlert size={16}/>}
         {contacts.coverage==='partial'?'Примыкания проверены частично':contacts.coverage==='unavailable'
