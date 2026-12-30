@@ -49,7 +49,7 @@ function trialGroup(data:unknown,articles:Map<string,Receipt[]>){
   return {group,keys,first:drawerKeys[0] as string};
 }
 
-type Results={receipts:Receipt[];trial?:unknown;joints?:unknown;boring?:unknown};
+type Results={receipts:Receipt[];trial?:unknown;joints?:unknown;boring?:unknown;access?:unknown};
 type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'>&Results&{retry?:()=>void};
 const issues={ambiguous:'Несколько панелей',outside:'Вне панели',unsupported:'Не удалось проверить'};
 type Bore={
@@ -108,6 +108,36 @@ function BoringDetails({report,retry}:{report:unknown;retry?:()=>void}){
   </details>;
 }
 
+type AccessIssue={ownerId:number;panelId:number;panel:string|null;kind:'profile'|'panel'|'front';distanceMm:number};
+type Access={coverage:'checked'|'partial'|'unavailable';examined:number;implicitRotation?:boolean;issues:AccessIssue[]};
+
+function AccessReview({value,hasJoints=false}:{value:unknown;hasJoints?:boolean}){
+  if(!value||typeof value!=='object')return null;
+  const {coverage,issues,examined,implicitRotation}=value as Access;
+  if(!['checked','partial','unavailable'].includes(coverage)||!Array.isArray(issues)||!Number.isSafeInteger(examined))return null;
+  const opening=issues.filter(x=>x.kind==='panel'&&x.distanceMm===0);
+  const count=(kind:string)=>new Set(issues.filter(i=>i.kind===kind).map(i=>i.ownerId)).size;
+  return <div className="lc-access">
+    {implicitRotation===true&&<p>В этом файле возможен дополнительный сдвиг двери в БАЗИСе 10. Для точного поворота запросите новую сборку.</p>}
+    {hasJoints&&<>
+      {count('front')>0&&<p>Чашка может быть видна спереди. Проверьте крепления ({count('front')}).</p>}
+      {opening.length>0&&<p>Вход в чашку перекрывает соседняя панель ({opening.length}). Проверьте монтаж.</p>}
+      {count('profile')>0&&<p>Доступ к стяжкам перекрывает фурнитура ({count('profile')}). Затяните их до установки профилей и клипс.</p>}
+      <details>
+        <summary>Доступ к стяжкам</summary>
+        <p>{coverage==='checked'?'Проверено чашек '+examined+'.':coverage==='partial'?'Проверка неполная.':'Проверка недоступна.'}
+          {' '}Учтена закрытая модель. Ось подхода проверяется на 40 мм, без учёта габаритов инструмента.</p>
+        {issues.length>0&&<ul>{issues.map((row,i)=><li key={i}>
+          {displayText(row.panel||'Панель')} №{row.panelId}, крепление №{row.ownerId}.{' '}
+          {row.kind==='front'?'Чашка может быть видна спереди.':
+            row.kind==='profile'?'На оси подхода фурнитура.':row.distanceMm===0?
+            'Вход частично закрывает соседняя панель.':'На пути инструмента соседняя панель.'}
+        </li>)}</ul>}
+      </details>
+    </>}
+  </div>;
+}
+
 type JointOutcome={connections:number;owners:number;axes:number;sha256:string;runner?:{maker:string;article:string;drawers:number}};
 function assembled(value:unknown):value is JointOutcome{
   if(!value||typeof value!=='object')return false;
@@ -126,6 +156,7 @@ export function Measurements(props:MeasurementProps){
       {joints.runner&&<p>Пар направляющих {displayText(joints.runner.maker)} {displayText(joints.runner.article)} — {joints.runner.drawers}.</p>}
       <a href={runnerUrl(itemId,jobId)+'/b3d'} download><Download size={15}/>Скачать B3D с крепежом</a>
       <BoringDetails report={boring} retry={retry}/>
+      <AccessReview value={props.access} hasJoints/>
       <p>Крепёж записан в каталог БАЗИСа с отверстиями. В 3D часть крепежа не видна. Проверьте материалы, полноту соединений и порядок сборки.</p>
       {joints.runner&&<p>Проверьте также посадку зацепов и крепления клипс.</p>}
       <strong>Передавать в производство пока нельзя.</strong>
@@ -134,7 +165,7 @@ export function Measurements(props:MeasurementProps){
   </>;
 }
 
-function RunnerTable({receipts,trial,boring,itemId,jobId,number,retry}:MeasurementProps){
+function RunnerTable({receipts,trial,boring,access,itemId,jobId,number,retry}:MeasurementProps){
   // Все артикулы используют один список ящиков. Порядок проверок может отличаться.
   const articles=new Map<string,Receipt[]>();
   const drawers=new Map<string,string>();
@@ -177,6 +208,7 @@ function RunnerTable({receipts,trial,boring,itemId,jobId,number,retry}:Measureme
           <strong>Редакция {number}, {drawerCount(file.keys.size)} с направляющими</strong>
           <a href={runnerUrl(itemId,jobId)+'/b3d'} download><Download size={15}/>Скачать B3D для примерки</a>
           <BoringDetails report={boring} retry={retry}/>
+          <AccessReview value={access}/>
           <p>Откройте файл в разделе «Просмотр». Клипсы, посадка зацепов и присадка требуют проверки.
             В разных версиях БАЗИСа части направляющих могут двигаться по отдельности.</p>
           <strong>Передавать в производство пока нельзя.</strong>
@@ -220,7 +252,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       if(!response.ok)throw Error();
       const result=await response.json();
       if(result?.revisionId!==revisionId||!Array.isArray(result.receipts)||!result.receipts.every(receipt))throw Error();
-      if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial,joints:result.joints,boring:result.boring});
+      if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial,joints:result.joints,boring:result.boring,access:result.access});
     }).catch(()=>{if(!signal.aborted)setError(true);});
     return ()=>controller.abort();
   },[open,itemId,jobId,revisionId,attempt,data]);

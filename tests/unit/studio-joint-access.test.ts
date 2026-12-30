@@ -1,0 +1,85 @@
+import {expect,it} from 'vitest';
+import {encodeTree,type Tags} from '../../packages/web-model/src/approval-b3d-assembly-codec.js';
+import type {NativeNode} from '../../packages/web-model/src/native-artifact.js';
+import type {Vec3} from '../../packages/web-model/src/spec.js';
+import {reviewJointAccess} from '../../studio/kernel/joint-access.js';
+
+// У всех деталей одно и то же имя. Подсказки о назначении крепежа в тексте нет.
+function example(opts:{oblique?:boolean;reverse?:boolean;type?:number;panel?:Vec3;profile?:Vec3;tilt?:boolean;missing?:boolean}={}){
+  const tags:Tags=new WeakMap();
+  function node(name:string,tag:number,value?:NativeNode['value'],children:NativeNode[]=[]){
+    const n={name,value,children};
+    tags.set(n,tag);
+    return n;
+  }
+  const group=(name:string,...children:NativeNode[])=>node(name,0,undefined,children);
+  const number=(name:string,v:number)=>node(name,5,v);
+  const text=(name:string,v:string)=>node(name,6,v);
+  const coords=(p:Vec3,prefix='')=>p.map((v,i)=>number(prefix+'XYZ'[i],v));
+  const frame=(p:Vec3,ry=0,rw=1)=>group('Trans',...coords(p),number('Rx',0),number('Ry',ry),number('Rz',0),number('Rw',rw));
+  const common=(type:number,id:number)=>[node('Type',4,type),text('Name','Элемент'),node('ID',4,id)];
+  const contour=Buffer.alloc(136);
+  contour.writeUInt32LE(4);
+  const corners=[[0,0],[100,0],[100,60],[0,60]];
+  corners.forEach((start,i)=>{
+    const at=4+33*i;
+    contour[at]=16;
+    [...start,...corners[(i+1)%4]].forEach((v,k)=>contour.writeDoubleLE(v,at+1+8*k));
+  });
+  const board=(id:number,p:Vec3)=>group('Obj',...common(4002,id),frame(p),
+    group('Params',group('User',group('Var',text('Name','PERO_PANEL_ID'),text('Value','leaf'+id)))),
+    number('Thick',18),node('Contour',7,contour));
+  const owner=group('Obj',...common(3001,11),frame([0,0,0]),group('Params'),node('FastID',4,27),node('SalonType',3,0));
+  const bore=(p:Vec3,d:Vec3,r:number,depth:number)=>group('Hole',...coords(p),...coords(d,'Dir'),
+    number('Radius',r),number('Depth',depth),node('DrillMode',3,2));
+  const catalog=group('F27',node('FastID',4,27),text('Name','Элемент'),node('ParamType',3,opts.type??2),
+    number('ParamOffset',16),...['Min','Max'].flatMap((key,i)=>Array.from('XYZ',c=>number(key+c,i?1000:-1000))),
+    group('Holes',bore([0,30,9],[1,0,0],3,30),bore([30,30,0],opts.tilt?[.6,0,.8]:[0,0,1],7.5,12),
+      bore([100,30,9],[-1,0,0],2,10)));
+  const parts=[board(13,[0,0,0]),owner];
+  if(opts.panel)parts.push(board(14,opts.panel));
+  if(opts.profile){
+    const tri=Buffer.alloc(253);
+    tri.writeUInt32LE(1);
+    tri.writeUInt32LE(1,137);
+    [0,0,0,10,0,0,0,10,0,...Array(4).fill([0,0,1]).flat()].forEach((v,i)=>tri.writeFloatLE(v,141+i*4));
+    parts.push(group('Obj',...common(10000,15),frame(opts.profile),group('Params'),text('Mat','Сталь'),node('TriData',7,tri)));
+  }
+  const assembly=group('Obj',...common(1005,5),frame([100,200,300],opts.oblique?Math.sin(Math.PI/8):opts.reverse?1:0,opts.oblique?Math.cos(Math.PI/8):opts.reverse?0:1),group('Objs',...parts));
+  return encodeTree({tags,header:group('Header',node('Version',3,13)),document:group('Document',
+    node('VersionMajor',3,10),node('VersionMinor',3,13),group('Model',assembly),group('FurnList',...opts.missing?[]:[catalog]))});
+}
+
+it('видимость на фасаде определяется мировой нормалью и препятствиями вдоль луча вперёд',()=>{
+  const front=reviewJointAccess(example());
+  expect(front).toMatchObject({coverage:'checked',examined:1,issues:[
+    {ownerId:11,panelId:13,obstacleId:13,sourceId:'leaf13',kind:'front',distanceMm:0,overlapMm:null}]});
+  expect(reviewJointAccess(example({reverse:true})).issues).toEqual([]);
+  expect(reviewJointAccess(example({oblique:true})).coverage).toBe('partial');
+  expect(reviewJointAccess(example({panel:[0,0,-80]})).issues).toEqual([]);
+});
+
+it('различает частичное перекрытие устья плитой и препятствие в глубине закрытой сборки',()=>{
+  const mouth=reviewJointAccess(example({reverse:true,panel:[35,0,-18]}));
+  expect(mouth).toMatchObject({coverage:'checked',examined:1,issues:[
+    {ownerId:11,panelId:13,obstacleId:14,kind:'panel',distanceMm:0,overlapMm:expect.closeTo(2.5,6)}]});
+  expect(reviewJointAccess(example({panel:[0,0,-48]})).issues).toMatchObject([{kind:'panel',distanceMm:30}]);
+  expect(reviewJointAccess(example({reverse:true,panel:[37.5,0,-18]})).issues).toEqual([]);
+});
+
+it('проверяет ось на треугольниках профиля, а не только по его габаритам',()=>{
+  const hit=reviewJointAccess(example({profile:[28,28,-5]}));
+  expect(hit).toMatchObject({coverage:'checked',examined:1,issues:[
+    {ownerId:11,panelId:13,obstacleId:15,kind:'profile',distanceMm:expect.closeTo(5,6),overlapMm:null}]});
+  expect(reviewJointAccess(example({profile:[21,21,-5]})).issues).toMatchObject([{kind:'front'}]);
+  expect(reviewJointAccess(example({profile:[28,28,-55]})).issues).toEqual([]);
+});
+
+it('не объявляет отсутствие доступа проверенным без подтверждённых осей и каталога',()=>{
+  for(const file of [Buffer.from('abc'),example({missing:true}),example({tilt:true}),example({type:3})]){
+    const result=reviewJointAccess(file);
+    expect(result.coverage).not.toBe('checked');
+    expect(result.examined).toBe(0);
+    expect(result.issues).toEqual([]);
+  }
+});

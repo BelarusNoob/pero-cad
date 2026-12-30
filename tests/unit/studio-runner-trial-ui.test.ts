@@ -28,6 +28,18 @@ it('показывает сводку крепежа и ссылку даже п
   expect(html).not.toContain('Замеры направляющих');
 });
 
+it('различает совпадение осей, затруднённый доступ, видимость чашек и дрейф старой двери',()=>{
+  const joints={connections:4,owners:11,axes:27,sha256:'1'.repeat(64)};
+  const access={coverage:'partial',examined:5,implicitRotation:true,issues:[
+    {kind:'front',panel:'Цоколь',panelId:4,ownerId:29},
+    {kind:'profile',panel:'Дно',panelId:8,ownerId:30},
+    {kind:'panel',panel:'Стенка',panelId:9,ownerId:31},
+  ]};
+  const html=renderToStaticMarkup(createElement(Measurements,{receipts:[],joints,access,itemId:'a',jobId:'b',number:3}));
+  for(const sample of ['Доступ к стяжкам','Проверка неполная','Цоколь','Дно','Стенка','видна спереди',
+    'фурнитура','соседняя панель','сдвиг двери','БАЗИСе 10'])expect(html).toContain(sample);
+});
+
 it('показывает один примерочный файл для редакции и всей выбранной группы одноимённых ящиков',()=>{
   const html=render({...trial,url:'https://example.test/other'},[{...row,article:'S/400'},...receipts]);
   expect(html).toContain('href="studio-api/items/a%2Fb/jobs/x%3Fy/runners/b3d"');

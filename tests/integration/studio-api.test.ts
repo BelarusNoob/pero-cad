@@ -456,6 +456,8 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const endpoint=origin+url(itemId)+'/jobs/'+jobId+'/runners';
     const receipt=await (await fetch(endpoint)).json();
     expect(receipt).toMatchObject({revisionId,joints:{...joints,sha256},boring:{matched:6,expected:6},receipts:[]});
+    expect(receipt.access).toMatchObject({examined:2,implicitRotation:false});
+    expect(receipt.access).not.toHaveProperty('notes');
     expect(JSON.stringify(receipt)).not.toContain(privateMarker);
     expect(Buffer.from(await (await fetch(endpoint+'/b3d')).arrayBuffer())).toEqual(b3d);
     expect(Buffer.from(await (await fetch(origin+url(itemId)+'/revisions/'+revisionId+'/b3d')).arrayBuffer())).toEqual(artifact.b3d);

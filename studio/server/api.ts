@@ -432,7 +432,16 @@ export function registerApi(app:FastifyInstance, service:Service) {
         try{
           const audit=await boringQueue.get(file,controller.signal);
           if(controller.signal.aborted)return;
-          return {...result,boring:boringReport(audit,expected,data.snapshot)};
+          const names=new Map(data.snapshot.result.scene.panels.map(p=>[p.id,p.name]));
+          const access={
+            coverage:audit.access?.coverage??'unavailable',examined:audit.access?.examined??0,
+            implicitRotation:audit.implicitRotation,
+            issues:(audit.access?.issues??[]).map(h=>({
+              ownerId:h.ownerId,panelId:h.panelId,panel:names.get(h.sourceId)??null,
+              kind:h.kind,obstacleId:h.obstacleId,distanceMm:h.distanceMm,overlapMm:h.overlapMm,
+            })),
+          };
+          return {...result,access,boring:boringReport(audit,expected,data.snapshot)};
         }finally{reply.raw.off('close',cancel);}
       }
       if(!expected||!file)return missing(reply);
