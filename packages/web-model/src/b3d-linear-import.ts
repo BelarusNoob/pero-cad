@@ -1,4 +1,5 @@
 import type { ApprovalImportTags } from './b3d-approval-import.js';
+import { readEdgeColors } from './b3d-edge-colors.js';
 import type { RunnerBranches } from './b3d-runner-import.js';
 import { mountMarker } from './b3d-mount-import.js';
 import { maxImportedMotions } from './imported-motion.js';
@@ -10,7 +11,7 @@ function check(valid: unknown): asserts valid {
 
 // Повторяем последовательность material_params экспортёра. Зависимые свойства
 // допустимы только вместе с основной записью товара, облицовки или текстуры.
-function checkPartProperties(props: ReadonlyMap<string, string>, panel: boolean) {
+function checkPartProperties(node: NativeNode, props: ReadonlyMap<string, string>, panel: boolean) {
   const expected = [panel ? 'PERO_PANEL_ID' : 'PERO_SOLID_ID', 'PERO_MATERIAL_ID', 'PERO_MATERIAL_COLOR'];
   function optional(key: string, ...required: string[]) {
     if (!props.has(key)) return false;
@@ -39,7 +40,23 @@ function checkPartProperties(props: ReadonlyMap<string, string>, panel: boolean)
         (key === 'PERO_TEXTURE_ROTATION_DEG' || Number(raw) > 0));
     }
   }
+  if (panel && optional('PERO_EDGE_COLORS')) check(nativeChild(node, 'Butts') && readEdgeColors(node, props));
   check(props.size === expected.length && [...props.keys()].every((key, index) => key === expected[index]));
+}
+
+// 10.13 сохраняет четверть оборота как одинарную точность внутри double.
+// Горизонталь и вертикаль заданы в локальной плоскости панели.
+export const horizontalTextureAngle = Math.fround(Math.PI / 2);
+
+export function studioGrainFields(node: NativeNode, tags: WeakMap<NativeNode, number>): string[] {
+  const dir = nativeChild(node, 'TexDir'), angle = nativeChild(node, 'TexAngle');
+  if (!dir && !angle) return [];
+  if (dir && tags.get(dir) === 3 && !dir.children.length && !nativeChild(node, 'Bent')) {
+    if (dir.value === 2 && !angle) return ['TexDir'];
+    if (dir.value === 1 && angle && tags.get(angle) === 5 && !angle.children.length &&
+        angle.value === horizontalTextureAngle) return ['TexDir', 'TexAngle'];
+  }
+  return badNative('не подтверждено направление рисунка панели.');
 }
 
 // Экспортёр 10.13 ставит тип 1005 всему модулю с выдвижением или поворотом.
@@ -120,12 +137,12 @@ export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags
       const id = props.get(panel ? 'PERO_PANEL_ID' : 'PERO_SOLID_ID');
       check(!root && id && !parts.has(id) && props.get('PERO_MATERIAL_ID') &&
         /^#[a-f0-9]{6}$/iu.test(props.get('PERO_MATERIAL_COLOR') ?? ''));
-      checkPartProperties(props, panel);
+      checkPartProperties(node, props, panel);
       parts.add(id);
       ids.set(uid, panel ? 'panel' : 'solid');
       position(node, false, false);
       const bend = !!nativeChild(node, 'Bent');
-      const shape = panel ? ['Thick', ...(bend ? ['Bent'] : []), 'Contour',
+      const shape = panel ? ['Thick', ...studioGrainFields(node, tags), ...(bend ? ['Bent'] : []), 'Contour',
         ...(bend ? ['BentContour', 'InterlayerThickness'] : []),
         ...['Butts', 'Cuts'].filter(key => nativeChild(node, key))]
         : type === 2001 ? ['Trajectory', 'Contour'] : ['Thickness', 'Contour', 'ClipPlanes'];
