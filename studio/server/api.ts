@@ -81,10 +81,20 @@ function invalid(reply: FastifyReply) {
 }
 
 // Зрителю доступны измерения сеток. Вспомогательные данные проверки остаются на сервере.
-const visibleReview=z.object({
+const measurement=z.object({
   coverage:z.enum(['checked','partial','unavailable']),
   examined:z.number().int().safe().nonnegative(),
   notes:z.array(z.string()),
+});
+const visibleContacts=measurement.extend({
+  pairs:z.array(z.object({
+    partIds:z.tuple([z.string(),z.string()]),axis:z.enum(['x','y','z']),
+    areaMm2:z.number().finite().positive(),gapMm:z.number().finite(),
+  })),
+  unconnected:z.array(z.string()),
+  islands:z.array(z.array(z.string()).min(2)).optional(),
+});
+const visibleReview=measurement.extend({
   findings:z.array(z.object({
     kind:z.enum(['overlap','duplicate']),partIds:z.tuple([z.string(),z.string()]),
     volumeMm3:z.number().finite().positive(),
@@ -93,7 +103,9 @@ const visibleReview=z.object({
 
 async function preview({artifact}:Snapshot,queue:GeometryQueue,signal:AbortSignal) {
   const {scene,issues,glb,hashes}=artifact;
-  const reviewed=visibleReview.safeParse(await queue.get(artifact,signal));
+  const report=await queue.get(artifact,signal);
+  const reviewed=visibleReview.safeParse(report);
+  const contacts=visibleContacts.safeParse(report.contacts);
   const materials = new Map(scene.materials.map(m=>[m.id,m]));
   const parts = [...scene.panels,...scene.solids??[]].map(p=>{
     const finish = materials.get(p.materialId);
@@ -102,11 +114,19 @@ async function preview({artifact}:Snapshot,queue:GeometryQueue,signal:AbortSigna
       materialId:p.materialId, color:finish.color, min:p.min, max:p.max };
   });
   const ids=new Set(parts.map(p=>p.sourceId));
-  const geometryReview=reviewed.success && ids.size===parts.length &&
-    reviewed.data.findings.every(f=>f.partIds[0]!==f.partIds[1] && f.partIds.every(id=>ids.has(id)))
+  const hasParts=(keys:string[])=>keys.every(key=>ids.has(key)) && new Set(keys).size===keys.length;
+  // Примыкания и пересечения проверяются отдельно. Ошибка чтения одного раздела не скрывает другой.
+  const connectionReport=contacts.success && ids.size===parts.length &&
+    contacts.data.pairs.every(p=>hasParts(p.partIds)) && hasParts(contacts.data.unconnected) &&
+    (!contacts.data.islands || contacts.data.islands.every(hasParts))
+    ? contacts.data : {
+      coverage:'unavailable',examined:0,notes:['Не удалось подтвердить примыкания деталей.'],pairs:[],unconnected:[],
+    };
+  const volumes=reviewed.success && ids.size===parts.length && reviewed.data.findings.every(f=>hasParts(f.partIds))
     ? reviewed.data : {
       coverage:'unavailable',examined:0,notes:['Не удалось подтвердить результат проверки по геометрии сетки.'],findings:[],
     };
+  const geometryReview={...volumes,contacts:connectionReport};
   const motions = (scene.motions??[]).map(({id,label,kind,base,tracks})=>({
     id,label,kind,base:base??0,
     tracks:tracks.map(t=>t.type==='slide'

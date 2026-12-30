@@ -87,6 +87,40 @@ describe('Рабочее состояние проектировщика',()=>{
     expect(kernel).toHaveBeenCalledOnce();
   });
 
+  it('запрашивает опору определённой детали, не подмешивая весь граф стыков в контекст',async()=>{
+    const {workspace,kernel}=setup();
+    const saved=await workspace.build({source});
+    saved.artifact.geometryReview={coverage:'checked',examined:0,notes:[],findings:[],
+      contacts:{coverage:'checked',examined:1,notes:[],unconnected:[],
+        pairs:[{partIds:['face','top'],axis:'y',areaMm2:1200,gapMm:0}]}};
+    const loaded=new Workspace(kernel,exporterPath,saved);
+    expect(loaded.inspect()).toMatchObject({geometryReview:{contacts:{total:1,coverage:'checked'}}});
+    expect(JSON.stringify(loaded.inspect())).not.toContain('areaMm2');
+    const contacts=loaded.contacts({ids:['top']});
+    expect(contacts.pairs).toEqual([{partIds:['face','top'],axis:'y',areaMm2:1200,gapMm:0}]);
+    expect(contacts.parts.map(p=>p.name)).toEqual(['Фасад','Крышка']);
+    expect(loaded.contacts({axis:'z'}).total).toBe(0);
+    expect(()=>loaded.contacts({ids:['missing']})).toThrow(/идентификатор/);
+    expect(kernel).toHaveBeenCalledOnce();
+  });
+
+  it('разбивает разрозненные детали и группы на страницы вместе с именами, не повторяя их в каждом стыке',async()=>{
+    const {workspace,kernel}=setup();
+    const saved=await workspace.build({source});
+    const report={coverage:'checked' as const,examined:0,notes:[],pairs:[],
+      unconnected:['face','top'],islands:[] as string[][]};
+    saved.artifact.geometryReview={coverage:'checked',examined:0,notes:[],findings:[],contacts:report};
+    const loaded=new Workspace(kernel,exporterPath,saved);
+    expect(loaded.contacts({limit:1})).toMatchObject({total:2,next:1,
+      detached:[{id:'face'}],parts:[{name:'Фасад'}]});
+    expect(loaded.contacts({offset:1,limit:1})).toMatchObject({detached:[{id:'top'}],parts:[{name:'Крышка'}]});
+    report.unconnected=[];
+    report.islands=[['face','top']];
+    const grouped=new Workspace(kernel,exporterPath,saved);
+    expect(grouped.contacts({offset:1,limit:1})).toMatchObject({total:2,detached:[{id:'top',group:1}]});
+    expect(grouped.contacts({ids:['face']})).toMatchObject({total:1,detached:[{id:'face',group:1}]});
+  });
+
   it('передаёт панели копии в программу, сохраняет источник и отбрасывает неполный перенос',async()=>{
     const {workspace,kernel}=setup();
     const planned={

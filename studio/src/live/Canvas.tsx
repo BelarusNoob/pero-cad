@@ -10,6 +10,7 @@ import type { CanvasProps, LiveArtifact, Revision } from './types';
 import { Changes } from './Changes';
 import { Measure } from './Measure';
 import { ReviewDetails, reviewNotice } from './GeometryReview';
+import { PartContacts } from './PartContacts';
 import './canvas.css';
 
 const View = lazy(() => import('../scene/ArtifactView').then(m => ({ default: m.ArtifactView })));
@@ -203,6 +204,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   const { motions } = artifact;
   const labels = motionLabels(motions);
   const part = artifact.parts.find(p => p.id === selected);
+  const contacts = artifact.geometryReview?.contacts;
   const moving = part && motions.find(m => m.tracks.some(t => t.partIds.includes(part.id)));
   const allOpen = motions.every(m => opened.has(m.id));
   const next = allOpen ? 'Закрыть' : 'Открыть';
@@ -281,7 +283,8 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
       </div>
       <Tool icon={X} label="Снять выбор" onClick={() => select(null)} />
       <div className="lc-measurement">
-        <Measure artifact={artifact} selected={selected} onChange={setMeasuredIds} />
+        <Measure artifact={artifact} selected={selected} onChange={setMeasuredIds} compact={!!contacts} />
+        {contacts && <PartContacts key={part.id} part={part} parts={artifact.parts} contacts={contacts} onSelect={select} />}
       </div>
     </div>}
     <div className="lc-bottom">

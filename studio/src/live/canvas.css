@@ -162,6 +162,7 @@
   max-height: min(100cqh - 185px, 520px);
 }
 .lc-review { margin: 12px 0; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.lc-contact-summary { margin-bottom: 12px; }
 .lc-review h3 { margin: 0; display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 600; }
 .lc-review svg { flex: none; }
 .lc-review h3 svg { color: var(--accent); }
@@ -264,6 +265,56 @@
   color: var(--text);
 }
 .lc-measurement { grid-column: 1 / -1; padding-right: 6px; min-width: 0; }
+.lc-measurement:has(.lc-contact-toggle) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.lc-measurement .live-measure, .live-measure + .lc-contact-toggle, .lc-contacts { grid-column: 1 / -1; }
+.lc-contact-toggle {
+  border-top: 1px solid var(--line);
+  padding: 9px 5px 3px;
+  color: var(--sub);
+  font-size: 13px;
+  line-height: 1.42;
+  gap: 5px;
+}
+.lc-contact-toggle:hover, .lc-contact-toggle[aria-expanded=true] { color: var(--accent); }
+.lc-contact-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+.lc-contacts {
+  display: grid;
+  min-width: 0;
+  max-height: clamp(135px, 24cqh, 240px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  margin-top: 6px;
+  border-radius: 9px;
+  padding: 4px 8px;
+  background: var(--soft);
+}
+.lc-contacts > * { min-width: 0; }
+.lc-contacts > p { grid-column: 1 / -1; }
+@container model (min-width: 790px) {
+  .lc-contacts { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
+  .lc-contacts > div:only-of-type { grid-column: 1 / -1; }
+}
+@container model (max-height: 430px) {
+  .lc-contacts { max-height: none; }
+}
+.lc-contacts p { color: var(--sub); margin: 4px; font-size: 12px; }
+.lc-contacts strong { display: block; margin: 5px 4px 0; font-weight: 600; }
+.lc-contacts button {
+  display: flex;
+  padding: 6px 4px;
+  flex-wrap: wrap;
+  width: 100%;
+  min-height: 32px;
+  text-align: left;
+  border-radius: 6px;
+  gap: 4px 8px;
+  justify-content: space-between;
+}
+.lc-contacts button:hover { background: var(--active); }
+.lc-contacts button span:first-child { display: flex; gap: 4px; min-width: 0; align-items: center; }
+.lc-contacts button span:last-child { color: var(--sub); margin-left: auto; font-variant-numeric: tabular-nums; }
 .lc-action {
   flex-shrink: 0;
   min-height: 34px;

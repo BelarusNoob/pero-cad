@@ -27,6 +27,14 @@ function source(x:number):KernelScene{
   };
 }
 
+it.skipIf(!hasB3dExporter)('передаёт в проверку B3D площадь вертикального стыка без ложного наложения',async()=>{
+  const artifact=await deliverArtifact(source(100),exporter);
+  expect(artifact.geometryReview).toMatchObject({findings:[],contacts:{
+    coverage:'checked',unconnected:[],
+    pairs:[{axis:'x',areaMm2:expect.closeTo(1440,1),gapMm:expect.closeTo(0,3)}],
+  }});
+});
+
 it.skipIf(!hasB3dExporter)('сохраняет эскиз с пересечением и адресует обе детали по идентификаторам программы',async()=>{
   const result=await deliverArtifact(source(80),exporter);
   expect(result.geometryReview).toMatchObject({
@@ -64,7 +72,7 @@ it('отличает дубликаты от стыков и размещени�
   const insert=panel('Вставка');
   insert.min=[40,40,0];insert.max=[60,60,18];
   const scene=assembly(frame,insert);
-  expect(reviewGeometry(scene,makeGlb(scene))).toEqual({coverage:'checked',examined:1,findings:[],notes:[]});
+  expect(reviewGeometry(scene,makeGlb(scene))).toMatchObject({coverage:'checked',examined:1,findings:[],notes:[]});
 });
 
 it('не записывает посадку крепежа в дефекты корпуса',()=>{

@@ -34,6 +34,7 @@ function fixture(sequence:(Call|string)[]) {
   const workspace={
     build,inspect:()=>({id:'rev'+width}),measure:(ids:string[])=>({ids,width}),
     review:({offset}:{offset:number})=>({coverage:'partial',offset,total:12,findings:[{partIds:['rib','wall'],volumeMm3:142}]}),
+    contacts:({axis,ids}:{axis:string;ids:string[]})=>({coverage:'checked',pairs:[{axis,partIds:ids,areaMm2:1280}]}),
     get current(){return width?{id:'rev'+width,program:{source:'private-code'},artifact:{glb:Buffer.from('glb')}}:undefined;},
   } as unknown as Workspace;
   const updates:Progress[]=[];
@@ -74,6 +75,13 @@ it('агент запрашивает следующие пары и перес�
   expect(JSON.stringify(contexts[2].messages.at(-1))).toContain('142');
   expect(build).toHaveBeenCalledTimes(2);
   expect(updates).toContainEqual(expect.objectContaining({type:'tool_end',tool:'review_geometry',ok:true}));
+});
+
+it('сверяет реальные опорные площади выбранной панели по отдельному запросу модели',async()=>{
+  const {api,contexts,updates}=fixture([['measure_contacts',{ids:['lid'],axis:'y'}],'Проверил.']);
+  await api.prompt('Проверь, как опирается верх');
+  expect(JSON.stringify(contexts[1].messages.at(-1))).toContain('1280');
+  expect(updates).toContainEqual(expect.objectContaining({type:'tool_end',tool:'measure_contacts',ok:true}));
 });
 
 it('обычное сообщение без команд остаётся целым, уточнение не запускает сборку',async()=>{

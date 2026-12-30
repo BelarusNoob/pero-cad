@@ -7,23 +7,17 @@ type Part = LiveArtifact['parts'][number];
 
 export function reviewNotice(review?:GeometryReview) {
   if(!review)return;
-  const count=review.findings.length;
+  const {contacts}=review;
+  const count=review.findings.length+(contacts?.unconnected.length??0)+(contacts?.islands?.length??0);
   if(count){
     const category=plural.select(count);
     return count+' '+(category==='one'?'замечание':category==='few'?'замечания':'замечаний');
   }
-  if(review.coverage==='partial')return 'Проверено частично';
-  if(review.coverage==='unavailable')return 'Проверка недоступна';
+  if(review.coverage==='unavailable' && (!contacts || contacts.coverage==='unavailable'))return 'Проверка недоступна';
+  if(review.coverage!=='checked' || (contacts && contacts.coverage!=='checked'))return 'Проверено частично';
 }
 
-export function ReviewDetails({parts,review,onSelect,onPin}:{
-  parts:Part[];review:GeometryReview;
-  onSelect:(part:Part)=>void;onPin?:(part:Part)=>void;
-}){
-  const {coverage,examined,findings,notes}=review;
-  const title=coverage==='unavailable'?'Проверка пересечений недоступна':
-    coverage==='partial'?'Проверка пересечений выполнена частично':
-    findings.length?'Проверка пересечений':examined?'Пересечений не найдено':'Нет пар для сравнения';
+export function partLookup(parts:Part[]){
   // Имя детали может повторяться, а идентификаторы сцены меняются после записи B3D.
   const bySource=new Map<string,Part|null>();
   const names=new Map<string,number>();
@@ -34,10 +28,26 @@ export function ReviewDetails({parts,review,onSelect,onPin}:{
     labels.set(part,part.name+' №'+count);
     bySource.set(part.sourceId,bySource.has(part.sourceId)?null:part);
   }
-  function target(id:string,index:number){
+  return (id:string)=>{
     const part=bySource.get(id);
-    if(!part)return <span key={index} className="lc-review-missing">Деталь недоступна</span>;
-    const label=names.get(part.name)===1?part.name:labels.get(part);
+    return part?{part,label:names.get(part.name)===1?part.name:labels.get(part)!}:undefined;
+  };
+}
+
+export function ReviewDetails({parts,review,onSelect,onPin}:{
+  parts:Part[];review:GeometryReview;
+  onSelect:(part:Part)=>void;onPin?:(part:Part)=>void;
+}){
+  const {coverage,examined,findings,notes,contacts}=review;
+  const title=coverage==='unavailable'?'Проверка пересечений недоступна':
+    coverage==='partial'?'Проверка пересечений выполнена частично':
+    findings.length?'Проверка пересечений':examined?'Пересечений не найдено':'Нет пар для сравнения';
+  const isolated=contacts?[...contacts.unconnected.map(id=>[id]),...contacts.islands??[]]:[];
+  const lookup=partLookup(parts);
+  function target(id:string,index:number){
+    const data=lookup(id);
+    if(!data)return <span key={index} className="lc-review-missing">Деталь недоступна</span>;
+    const {part,label}=data;
     return <div key={index} className="lc-review-part">
       <button onClick={()=>onSelect(part)} aria-label={'Выбрать деталь «'+label+'»'} title="Показать на модели">
         <ArrowUpRight size={15}/><span>{label}</span>
@@ -46,8 +56,23 @@ export function ReviewDetails({parts,review,onSelect,onPin}:{
         title="Добавить пометку"><ClipboardPenLine size={16}/></button>}
     </div>;
   }
-  return <section className="lc-review" aria-label="Проверка пересечений">
-    <h3>{reviewNotice(review)&&<TriangleAlert size={16}/>}{title}</h3>
+  return <section className="lc-review" aria-label="Геометрия модели">
+    {contacts && <div className="lc-contact-summary">
+      <h3>{(isolated.length>0 || contacts.coverage!=='checked')&&<TriangleAlert size={16}/>}
+        {contacts.coverage==='partial'?'Примыкания проверены частично':contacts.coverage==='unavailable'
+          ?'Примыкания недоступны':isolated.length?'Детали с зазором':'Примыкания'}
+      </h3>
+      {isolated.length>0 && <>
+        <p>Проверьте, как закреплены эти детали. Между ними и остальной моделью есть зазор.</p>
+        <ol>{isolated.map((group,i)=><li key={i}>
+          {group.length>1&&<div className="lc-review-heading"><strong>Отдельная группа</strong></div>}
+          {group.map(target)}
+        </li>)}</ol>
+      </>}
+      {contacts.notes.map((note,i)=><p key={i}>{note}</p>)}
+      {contacts.coverage!=='unavailable'&&<p>Площади контакта доступны в карточке выбранной детали.</p>}
+    </div>}
+    <h3>{(findings.length>0 || coverage!=='checked')&&<TriangleAlert size={16}/>}{title}</h3>
     {coverage!=='unavailable'&&<small>Пар в проверке — {examined.toLocaleString('ru-RU')}</small>}
     {coverage!=='unavailable'&&<p>Проверено в закрытом виде по сетке B3D. У изогнутых поверхностей возможны погрешности. Контакт деталей не подтверждает крепление.</p>}
     {notes.map((note,i)=><p key={i}>{note}</p>)}
