@@ -13,6 +13,7 @@ import {explicitRotation} from '../kernel/explicit-rotation.js';
 import {readHardware,type HardwareCatalog} from '../library/hardware-catalog.js';
 import type {Snapshot,Workspace} from './workspace.js';
 import type {MountMemory} from './mount-memory.js';
+import {trialAccess} from './joint-tools.js';
 import type {BaseTrial,HardwareTrial,MountItem} from './archive.js';
 
 const sides=['front','back','left','right','top','bottom','n+','n-'] as const;
@@ -150,7 +151,7 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
     omit:opt(arr(oneOf(['runners','joints'] as const),{description:'Явно отказаться от указанных частей прежней сборки.'}))});
   const attach:AgentTool<typeof params>={
     name:'mount_hardware',label:'Установка фурнитуры на панели',parameters:params,replay:'never',
-    description:'Установить компоненты на пласти в общей копии B3D. Прежние стяжки и направляющие на этой редакции восстанавливаются автоматически. От центра габаритов панели uMm вправо и vMm вверх при взгляде на выбранную сторону, для горизонтальной панели vMm в глубину корпуса. Поворот angleDeg против часовой стрелки. Ноль по умолчанию. Стороны n+/n- в осях нативной плиты. По умолчанию update сохраняет другие ключи и незаданные поля прежней установки. Чтобы заменить только артикул, достаточно key и id. У новой позиции укажи key,id,panel,side. Для снятия последней установки передай её ключ в remove, placements=[] и при необходимости omit. При pending заверши указанное действие. В replace список установок на пластях полностью заменяется. Прежние имитации удаляй из программы перед монтажом.',
+    description:'Установить компоненты на пласти в общей копии B3D. Сверь access с учётом новой фурнитуры. При помехах выбери другую схему через joint_catalog и join_panels, затем повтори монтаж. Прежние стяжки и направляющие на этой редакции восстанавливаются автоматически. От центра габаритов панели uMm вправо и vMm вверх при взгляде на выбранную сторону, для горизонтальной панели vMm в глубину корпуса. Поворот angleDeg против часовой стрелки. Ноль по умолчанию. Стороны n+/n- в осях нативной плиты. По умолчанию update сохраняет другие ключи и незаданные поля прежней установки. Чтобы заменить только артикул, достаточно key и id. У новой позиции укажи key,id,panel,side. Для снятия последней установки передай её ключ в remove, placements=[] и при необходимости omit. При pending заверши указанное действие. В replace список установок на пластях полностью заменяется. Прежние имитации удаляй из программы перед монтажом.',
     execute:async(callId,{placements,mode='update',remove=[],omit=[]},signal)=>{
       if(memory)memory.begin('hardware');
       else publish?.(undefined);
@@ -183,7 +184,8 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
         if(memory)memory.hardware(file,omit);
         else publish?.(file);
         previous=effective;
-        return result({created:true,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,
+        const diagnostics=memory?memory.access(current):{...trialAccess(file,current),accessState:'ready'};
+        return result({created:true,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...diagnostics,
           restored:base.restored??false,baseSha256:base.file?.sha256,
           placements:effective,baseCall:file.basis?.callId??null,count:file.hardware.items.length,axes:file.hardware.axes,
           note:'Скачать общий B3D с фурнитурой можно под этим ответом в «Сборка и присадка». Подтверждены только записанные установки и привязка осей. Сверь доступ, пересечения с другими деталями, монтажные условия и недостающие операции. Не для цеха.'});

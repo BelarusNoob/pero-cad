@@ -4,7 +4,7 @@ import type {BaseTrial,HardwareTrial,JointTrial,RunnerTrial,TrialFile} from './a
 import type {Library} from '../library/tools.js';
 import type {Snapshot} from './workspace.js';
 import {restoreRunner} from './runner-trial.js';
-import {makeJointTrial,storedLayout} from './joint-tools.js';
+import {makeJointTrial,storedLayout,trialAccess} from './joint-tools.js';
 import {makeHardwareTrial,storedPlacements} from './hardware-tools.js';
 
 export const layers=['runners','joints','hardware'] as const;
@@ -39,8 +39,23 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
   if(surface)wanted.add('hardware');
   const getJoints=()=>joined?storedLayout(joined,response(history,joined.callId,'join_panels')):[];
   const getHardware=()=>surface?storedPlacements(surface,response(history,surface.callId,'mount_hardware')):[];
-  // Каталоги и B3D проверяем только при реальной установке. Консультация и
-  // обычное построение эскиза не запускают повторный расчёт фурнитуры.
+  // Раскладку можно переносить на новую редакцию. Диагностика, напротив,
+  // относится только к считанным байтам конкретного файла этой редакции.
+  let selected=prior;
+  let accessState:'saved'|'pending'|'ready'='saved';
+  let measured:ReturnType<typeof trialAccess>|undefined;
+  function access(snapshot?:Snapshot){
+    const file=selected;
+    if(!snapshot||!file||!('hardware'in file||'joints'in file)||
+      file.revisionId!==snapshot.id||file.sourceSha!==snapshot.artifact.hashes.b3d||
+      hash(snapshot.artifact.b3d)!==file.sourceSha||hash(file.b3d)!==file.sha256)return;
+    if('hardware'in file&&file.basis&&
+       (file.basis.revisionId!==file.revisionId||file.basis.sourceSha!==file.sourceSha))return;
+    // У архива может не быть отчёта, а в переписке могут быть иные
+    // сборки той же редакции. Для чтения самого файла не пересобираем узлы.
+    measured??=trialAccess(file,snapshot);
+    return {...measured,accessState};
+  }
   let runner:RunnerTrial|undefined;
   let joint:JointTrial|undefined;
   const started=new Set<Layer>();
@@ -72,6 +87,8 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     for(const layer of layers)drop(layer);
   }
   function begin(layer:Layer){
+    selected=undefined;
+    measured=undefined;
     publish?.(undefined);
     if(!publish)throw Error('В текущем режиме сборка недоступна.');
     started.add(layer);
@@ -83,9 +100,12 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     for(const key of omit)drop(key);
     if(!wanted.has('runners'))runner=undefined;
     if(!wanted.has('joints'))joint=undefined;
-    if(layer==='runners'&&wanted.has('joints'))return redoJoints;
-    if(layer!=='hardware'&&wanted.has('hardware'))return redoSurface;
-    publish?.(trial);
+    const pending=layer==='runners'&&wanted.has('joints')?redoJoints:
+      layer!=='hardware'&&wanted.has('hardware')?redoSurface:undefined;
+    if(!pending)publish?.(trial);
+    selected=trial;
+    accessState=pending?'pending':'ready';
+    return pending;
   }
   async function restore(snapshot:Snapshot){
     if(!prior||prior.revisionId!==snapshot.id||prior.sourceSha!==snapshot.artifact.hashes.b3d||
@@ -151,12 +171,12 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     return {file,restored:true};
   }
   return {
-    begin,forJoints,forHardware,getJoints,getHardware,clearHardware,
+    begin,forJoints,forHardware,getJoints,getHardware,clearHardware,access,
     onDrop:(layer:Layer,handler:()=>void)=>{dropHandlers.set(layer,handler);},
     hasJoints:!!joined,hasHardware:!!surface,
     summary:()=>{
       const active=started.has('runners')?runner:wanted.has('runners')?stamp:undefined;
-      return {revisionId:prior?.revisionId,layers:[...wanted],article:active?.article,maker:active?.maker};
+      return {revisionId:selected?.revisionId??prior?.revisionId,layers:[...wanted],article:active?.article,maker:active?.maker};
     },
     runners:(file:RunnerTrial,omit:Layer[])=>{runner=file;return finish('runners',file,omit);},
     joints:(file:JointTrial,omit:Layer[])=>{joint=file;return finish('joints',file,omit);},

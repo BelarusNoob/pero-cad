@@ -9,6 +9,7 @@ import { userMessage } from '../agent/dialog.js';
 import { compare } from '../agent/compare.js';
 import { GeometryQueue, BoringQueue } from './geometry-queue.js';
 import {boringReport} from './boring-report.js';
+import {explainAccess} from '../kernel/access-details.js';
 import { sourceMotionIds } from '../kernel/motion-review.js';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -474,15 +475,16 @@ export function registerApi(app:FastifyInstance, service:Service) {
         try{
           const audit=await boringQueue.get(file,controller.signal);
           if(controller.signal.aborted)return;
-          const names=new Map(data.snapshot.result.scene.panels.map(p=>[p.id,p.name]));
-          const access={
-            coverage:audit.access?.coverage??'unavailable',examined:audit.access?.examined??0,
-            implicitRotation:audit.implicitRotation,
-            issues:(audit.access?.issues??[]).map(h=>({
-              ownerId:h.ownerId,panelId:h.panelId,panel:names.get(h.sourceId)??null,
-              kind:h.kind,obstacleId:h.obstacleId,distanceMm:h.distanceMm,overlapMm:h.overlapMm,
-            })),
-          };
+            const findings=audit.access?explainAccess(audit.access,data.snapshot):undefined;
+            const access={
+              coverage:findings?.coverage??'unavailable',examined:findings?.examined??0,
+              implicitRotation:audit.implicitRotation,
+              issues:(findings?.issues??[]).map(h=>({
+                ownerId:h.ownerId,panelId:h.panelId,panel:h.panel,matePanel:h.matePanel,
+                kind:h.kind,obstacleId:h.obstacleId,obstaclePanel:h.obstaclePanel,
+                distanceMm:h.distanceMm,overlapMm:h.overlapMm,cup:h.cup,
+              })),
+            };
           return {...result,access,boring:boringReport(audit,expected,data.snapshot)};
         }finally{reply.raw.off('close',cancel);}
       }

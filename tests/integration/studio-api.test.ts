@@ -440,10 +440,16 @@ describe.skipIf(!db)('Локальный API студии', () => {
           min:[364,0,0],max:[380,200,300],contours:[[
             {type:'line',start:[0,0],end:[200,0]},{type:'line',start:[200,0],end:[200,300]},
             {type:'line',start:[200,300],end:[0,300]},{type:'line',start:[0,300],end:[0,0]}]]},
+        // Диаметр чашки 8 мм, центр на Y=190 мм. Эта планка заходит на 2 мм
+        // под край обеих чашек и не участвует в соединении с крышкой.
+        {id:'obstacle',name:'Планка',plane:'yz',moduleId:'m',materialId:'plate',edges:[],holes:[],
+          min:[380,0,0],max:[396,188,300],contours:[[
+            {type:'line',start:[0,0],end:[188,0]},{type:'line',start:[188,0],end:[188,300]},
+            {type:'line',start:[188,300],end:[0,300]},{type:'line',start:[0,300],end:[0,0]}]]},
       ]};
     const artifact=await deliverArtifact(scene,exporter);
     const snapshot:Snapshot={id:revisionId,parentId:null,program:{source:privateMarker,params:{}},artifact,
-      result:{scene,status:'calculated',info:{partCount:2},proof:{
+      result:{scene,status:'calculated',info:{partCount:3},proof:{
         protocol:1,runtime:'vm',image:privateMarker,inputHash:'in',sceneHash:'out',elapsedMs:1}}};
     const {b3d,owners,axes}=installStudioJoints({base:artifact.b3d,kit:teachingKit(),placements:[joint]});
     const sha256=createHash('sha256').update(b3d).digest('hex');
@@ -461,6 +467,14 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const receipt=await (await fetch(endpoint)).json();
     expect(receipt).toMatchObject({revisionId,joints:{...joints,sha256},boring:{matched:6,expected:6},receipts:[]});
     expect(receipt.access).toMatchObject({examined:2,implicitRotation:false});
+    expect(receipt.access.issues).toHaveLength(2);
+    for(const entry of receipt.access.issues){
+      expect(entry).toMatchObject({panel:'Боковина',matePanel:'Крышка',obstaclePanel:'Планка',
+        kind:'panel',distanceMm:0,overlapMm:2,cup:{diameterMm:8,depthMm:10,axisBlocked:false}});
+      expect(entry.cup.entry[1]).toBeCloseTo(190);
+      expect(entry.cup.outward[0]).toBeCloseTo(-1);
+      expect(Object.keys(entry).some(k=>k.toLowerCase().includes('sourceid'))).toBe(false);
+    }
     expect(receipt.access).not.toHaveProperty('notes');
     expect(JSON.stringify(receipt)).not.toContain(privateMarker);
     expect(Buffer.from(await (await fetch(endpoint+'/b3d')).arrayBuffer())).toEqual(b3d);

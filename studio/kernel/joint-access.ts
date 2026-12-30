@@ -1,16 +1,18 @@
 import {Box3,Ray,Vector3} from 'three';
 import {projectedRange} from '../../packages/web-model/src/contours.js';
 import {framePoint,identity,multiplyRotation,unitQuaternion} from '../../packages/web-model/src/frames.js';
-import {nativeChild as child,nativeContour,nativeFrame,nativeValue as value,readNativePreviewModel,
+import {nativeChild as child,nativeContour,nativeFrame,nativeProperties,nativeValue as value,readNativePreviewModel,
   type NativeNode} from '../../packages/web-model/src/native-artifact.js';
 import {readB3dCatalogMeshGeometry,readB3dMeshGeometry,type B3dMeshGeometry} from '../../packages/web-model/src/b3d-triangle-mesh.js';
 import type {Frame,Vec3} from '../../packages/web-model/src/spec.js';
-import {auditBoring} from './boring-audit.js';
+import {auditBoring,type BoringHole} from './boring-audit.js';
 import {epsilon,inverse,minus,vector} from './joint-native-layout.js';
 
 export type JointAccessIssue={
   ownerId:number;panelId:number;sourceId:string;obstacleId:number;kind:'profile'|'panel'|'front';
   distanceMm:number;overlapMm:number|null;
+  mateSourceId:string|null;obstacleSourceId:string|null;
+  cup:{entry:Vec3;diameterMm:number;depthMm:number;outward:Vec3;axisBlocked:boolean|null};
 };
 export type JointAccessReport={
   coverage:'checked'|'partial'|'unavailable';examined:number;issues:JointAccessIssue[];notes:string[];
@@ -20,7 +22,7 @@ const unavailable=(note:string):JointAccessReport=>({coverage:'unavailable',exam
 // Длина проверочного отрезка задаёт охват диагностики в закрытой позе.
 // Это не длина конкретной отвёртки и не разрешение на сборку.
 const probeMm=40;
-type Plate={id:number;frame:Frame;min:Vec3;max:Vec3;rectangle:boolean};
+type Plate={id:number;sourceId:string|null;frame:Frame;min:Vec3;max:Vec3;rectangle:boolean};
 type Profile={id:number;frame:Frame;bounds:Box3;geometry:B3dMeshGeometry};
 const origin:Vec3=[0,0,0];
 const toLocal=(frame:Frame,p:Vec3)=>vector(inverse(frame.rotation),minus(p,frame.origin));
@@ -43,7 +45,9 @@ function readObstacles(model:NativeNode,furnitureList?:NativeNode){
       const rectangle=shape.length===4&&!child(n,'Bent')&&!child(n,'Cuts')?.children.length&&!child(n,'Holes')?.children.length&&
         shape.every(s=>s.type==='line'&&(Math.abs(s.start[0]-s.end[0])<epsilon||Math.abs(s.start[1]-s.end[1])<epsilon));
       if(child(n,'Bent'))unsupported=true;
-      plates.push({id,frame,min:[x0,y0,0],max:[x1,y1,Number(value(n,'Thick'))],rectangle});
+      const props=nativeProperties(n);
+      const sourceId=props.get('PERO_ORIGIN_PART_ID')??props.get('PERO_PANEL_ID')??null;
+      plates.push({id,sourceId,frame,min:[x0,y0,0],max:[x1,y1,Number(value(n,'Thick'))],rectangle});
     }else if(type===10000){
       const geometry=readB3dMeshGeometry(n,frame,budget);
       profiles.push({id,frame,geometry,bounds:new Box3(new Vector3(...geometry.boundsMm.min),new Vector3(...geometry.boundsMm.max))});
@@ -115,6 +119,15 @@ function profileDistance(profile:Profile,ray:Ray,work:{triangles:number}){
   return closest;
 }
 
+// Учитываем все три сверления конкретного экземпляра. У разных экземпляров
+// один и тот же FastID, а перекрывающая проход плита может быть третьей.
+function mateSource(holes:readonly BoringHole[],panelId:number,sourceId:string){
+  if(holes.length!==3||holes.some(h=>h.status!=='matched'))return null;
+  const other=holes.filter(h=>h.panelId!==panelId);
+  if(other.length!==1||!other[0].sourceId||other[0].sourceId===sourceId)return null;
+  return other[0].sourceId;
+}
+
 function review(bytes:Buffer):JointAccessReport{
   const audit=auditBoring(bytes);
   if(audit.coverage==='unavailable')return unavailable('Нельзя подтвердить адреса присадки.');
@@ -122,6 +135,13 @@ function review(bytes:Buffer):JointAccessReport{
   const cups=new Map<number,number>();
   for(const entry of furnitureList?.children??[]){
     if(value(entry,'ParamType')===2)cups.set(Number(value(entry,'FastID')),child(entry,'Holes')?.children.length??0);
+  }
+  const byOwner=new Map<number,BoringHole[]>();
+  for(const bore of audit.holes){
+    if(cups.get(bore.fastId)!==3)continue;
+    const holes=byOwner.get(bore.ownerId);
+    if(holes)holes.push(bore);
+    else byOwner.set(bore.ownerId,[bore]);
   }
   const {plates,profiles,unsupported}=readObstacles(model,furnitureList);
   const issues:JointAccessIssue[]=[];
@@ -135,8 +155,11 @@ function review(bytes:Buffer):JointAccessReport{
     work.pairs-=plates.length+profiles.length;
     if(work.pairs<0)throw Error();
     examined++;
-    const {entry,panelId,ownerId,sourceId}=bore,key={ownerId,panelId,sourceId};
+    const {entry,panelId,ownerId,sourceId}=bore;
+    const key={ownerId,panelId,sourceId,mateSourceId:mateSource(byOwner.get(ownerId)??[],panelId,sourceId)};
     const out=bore.direction.map(v=>-v) as Vec3;
+    const cup={entry:entry.map(mm) as Vec3,outward:out.map(mm) as Vec3,
+      diameterMm:mm(bore.diameterMm),depthMm:mm(bore.depthMm)};
     const ray=new Ray(new Vector3(...entry),new Vector3(...out));
     // В студии взгляд спереди направлен вдоль +Z. Для видимости центра
     // проверяем всю линию взгляда, а не только первые 40 мм до чашки.
@@ -151,15 +174,18 @@ function review(bytes:Buffer):JointAccessReport{
       if(hit==='unknown'){partial=true;visible=false;continue;}
       if(hit.gap<=epsilon)visible=false;
       if(hit.near<probeMm-epsilon)issues.push({...key,kind:'panel',obstacleId:plate.id,
+        obstacleSourceId:plate.sourceId,cup:{...cup,axisBlocked:hit.gap<=epsilon},
         distanceMm:mm(hit.near),overlapMm:mm(radius-hit.gap)});
     }
     for(const profile of profiles){
       const t=profileDistance(profile,ray,work);
       if(!Number.isFinite(t))continue;
       visible=false;
-      if(t<probeMm-epsilon)issues.push({...key,kind:'profile',obstacleId:profile.id,distanceMm:mm(t),overlapMm:null});
+      if(t<probeMm-epsilon)issues.push({...key,kind:'profile',obstacleId:profile.id,
+        obstacleSourceId:null,cup:{...cup,axisBlocked:true},distanceMm:mm(t),overlapMm:null});
     }
-    if(visible)issues.push({...key,kind:'front',obstacleId:panelId,distanceMm:0,overlapMm:null});
+    if(visible)issues.push({...key,kind:'front',obstacleId:panelId,
+      obstacleSourceId:null,cup:{...cup,axisBlocked:null},distanceMm:0,overlapMm:null});
   }
   if(!examined)return unavailable('Нет подтверждённых осей чашек эксцентриков.');
   const notes=['Закрытое положение. От чашки наружу проверены 40 мм. Для плит учитывается радиус чашки, для сеток только ось.',
