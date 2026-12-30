@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Snapshot } from '../agent/workspace.js';
 import { makeArtifact } from './artifact.js';
 import { proveNativeFrame } from './frame-proof.js';
+import { reviewGeometry } from './geometry-review.js';
 import { nativeFrame } from './native-frame.js';
 import type { KernelScene } from './runtime/result.js';
 
@@ -11,15 +12,23 @@ import type { KernelScene } from './runtime/result.js';
  * Обе проекции одной редакции проверяются независимо через запись и чтение B3D.
  * Для скачивания сохраняем только файл в системе БАЗИСа.
  */
-export async function deliverArtifact(scene:KernelScene,exporterPath:string,signal?:AbortSignal) {
+async function pairedArtifacts(scene:KernelScene,exporterPath:string,signal?:AbortSignal) {
   signal?.throwIfAborted();
   const source=structuredClone(scene);
   const web=await makeArtifact(source,exporterPath,signal);
   const native=await makeArtifact(nativeFrame(source),exporterPath,signal);
   signal?.throwIfAborted();
   proveNativeFrame(web,native);
+  return {web,native};
+}
+
+export async function deliverArtifact(scene:KernelScene,exporterPath:string,signal?:AbortSignal){
+  const {web,native}=await pairedArtifacts(scene,exporterPath,signal);
+  const geometryReview=reviewGeometry(native.scene,native.glb);
+  signal?.throwIfAborted();
   return {
     ...web,b3d:native.b3d,
+    geometryReview,
     issues:[...new Set([...web.issues,...native.issues])],
     hashes:{...web.hashes,b3d:native.hashes.b3d},
     nativeOrientation:'front-x-left-v1' as const,
@@ -39,8 +48,8 @@ export async function downloadFile(snapshot:Snapshot,exporterPath:string,signal?
     if(artifact.nativeOrientation!=='front-x-left-v1')throw new Error('Неизвестная версия координат.');
     return Buffer.from(artifact.b3d);
   }
-  const aligned=await deliverArtifact(snapshot.result.scene,exporterPath,signal);
+  const {web:aligned,native}=await pairedArtifacts(snapshot.result.scene,exporterPath,signal);
   if(aligned.hashes.scene!==artifact.hashes.scene || aligned.hashes.glb!==artifact.hashes.glb)
     throw new Error('При повторной проверке изменилась сохранённая модель. Скачивание отменено.');
-  return aligned.b3d;
+  return native.b3d;
 }
