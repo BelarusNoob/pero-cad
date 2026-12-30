@@ -1,13 +1,18 @@
 import type { EventRow, Input, Revision } from './types.js';
 
-type Envelope={content:string;body:string};
+type Envelope={id:string;content:string;body:string;baseJobId?:string};
+type Source={baseRevisionId:string;baseJobId:string};
 // После потери HTTP-ответа новый статус задания не должен менять повторяемую команду.
 export function prepareSend(request:{input:Input;mode:'now'|'queue';profile:string;resumeJobId?:string},
-  base:()=>string|undefined,previous?:Envelope):Envelope{
+  base:()=>string|Source|undefined,previous?:Envelope):Envelope{
   const {resumeJobId:_,...original}=request;
   const content=JSON.stringify(original);
   if(previous?.content===content)return previous;
-  return {content,body:JSON.stringify({id:crypto.randomUUID(),...request,baseRevisionId:base()})};
+  const source=base();
+  const link=typeof source==='string'?{baseRevisionId:source}:source;
+  const id=crypto.randomUUID();
+  return {id,content,baseJobId:typeof source==='object'?source.baseJobId:undefined,
+    body:JSON.stringify({id,...request,...link})};
 }
 
 export function mergeUpdates(previous:EventRow[],rows:EventRow[]){

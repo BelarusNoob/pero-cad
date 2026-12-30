@@ -11,6 +11,7 @@ export type Activity = {type:'turn'|'text'|'tool_start'|'tool_end'|'error';id?:s
 export type EventRow = {seq:number;at:string;kind:'input'|'start'|'stop'|'end'|'progress'|'checkpoint';
   id?:string;mode?:'now'|'queue';jobId?:string;revisionId?:string;status?:'questions'|'completed'|'failed'|'unknown'|'cancelled';
   discardPending?:boolean; join?:string|null;
+  hasAssembly?:boolean;baseJobId?:string;assemblyJobId?:string;assemblyCleared?:boolean;
   input?:Omit<Input,'images'> & {images?:{index:number;mimeType:string}[]};activity?:Activity;
   questions?:Question[];answer?:string;profile?:string;parentId?:string|null;baseRevisionId?:string};
 export type ItemSummary = {id:string;title:string;updatedAt:string;revisionId?:string;access:'owner'|'editor'|'viewer'|'admin'};
@@ -42,7 +43,10 @@ export type LiveArtifact = Omit<Artifact,'b3d'|'parts'> & {
   b3d:string;parts:(Artifact['parts'][number]&{sourceId:string})[];
   geometryReview?:GeometryReview;
 };
+export type AssemblyRef={revisionId:string;jobId:string;sha256?:string};
 export type ChatProps={
+  onPreview?:(ref:AssemblyRef)=>void;
+  assemblyJobId?:string;otherAssembly?:boolean;
   itemId:string;
   events:EventRow[]; active:boolean; sending:boolean; pins:Pin[]; paused?:boolean;
   profiles:AgentProfile[]; profile:string; onProfile:(id:string)=>void;
@@ -56,6 +60,8 @@ export type ChatProps={
   partLabel?:(id:string,revisionId:string)=>string;
 };
 export type CanvasProps={
+  assembly?:{ref:AssemblyRef;label:string;showing:boolean;loading:boolean;change:(show:boolean)=>void};
+  canPin?:(part:LiveArtifact['parts'][number])=>boolean;
   itemId:string;
   viewer?:boolean;
   openFile?:()=>void;

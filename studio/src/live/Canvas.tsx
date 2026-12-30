@@ -55,15 +55,15 @@ function Versions({ revisions, revisionId, onRevision, active, toggle, compare }
 }
 
 type Part = LiveArtifact['parts'][number];
-function Details({ artifact, onSelect, onPin }: {
-  artifact: LiveArtifact; onSelect: (part: Part) => void; onPin?: (part: Part) => void;
+function Details({ artifact, onSelect, onPin, assembly }: {
+  artifact: LiveArtifact; onSelect: (part: Part) => void; onPin?: (part: Part) => void; assembly?: boolean;
 }) {
   return (
     <div className="lc-menu lc-details" data-menu="">
-      <h2>{artifact.sourceFormat?'Сведения о файле':'Эскиз для согласования'}</h2>
+      <h2>{assembly?'Сборка для примерки':artifact.sourceFormat?'Сведения о файле':'Эскиз для согласования'}</h2>
       {artifact.geometryReview && <ReviewDetails review={artifact.geometryReview} parts={artifact.parts}
         motions={artifact.motions} onSelect={onSelect} onPin={onPin} />}
-      <p>{artifact.sourceFormat?'Файл открыт для просмотра. Исходная модель сохранена без изменений.':
+      <p>{assembly?'Показан файл B3D из выбранного ответа. До изготовления проверьте монтаж, присадку и комплектность.':artifact.sourceFormat?'Файл открыт для просмотра. Исходная модель сохранена без изменений.':
         'Показаны габариты с выступающими деталями. Для изготовления ещё нужно проверить конструкцию, фурнитуру и присадку.'}</p>
       <p>Деталей в модели — {artifact.parts.length}. Подвижных групп — {artifact.motions.length}.</p>
       {artifact.issues.length > 0 && <ul>
@@ -149,10 +149,10 @@ function Waiting({ active, loading, missing, viewer }: {
   );
 }
 
-function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, viewer,
+function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, canPin, viewer,
   chatHidden, onToggleChat, requestedView, menu, toggle, dismiss }: {
   artifact: LiveArtifact; itemId: string; revisions: Revision[]; selected: string | null; pick: (sourceId: string | null) => void;
-  dark: boolean; revisionId: string; onPin: CanvasProps['onPin']; viewer?: boolean;
+  dark: boolean; revisionId: string; onPin: CanvasProps['onPin']; viewer?: boolean; canPin?: CanvasProps['canPin'];
   chatHidden: boolean; onToggleChat: () => void; requestedView?: CanvasProps['requestedView'];
   menu: Menu | null; toggle: (menu: Menu) => void; dismiss: () => void;
 }) {
@@ -260,7 +260,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
         {moving && <button className="lc-action" onClick={() => toggleMotion(moving.id)}>
           {opened.has(moving.id) ? 'Закрыть' : 'Открыть'}
         </button>}
-        {!viewer && <button className="lc-action lc-pin" title="Добавить пометку" aria-label="Добавить пометку"
+        {!viewer && (!canPin||canPin(part)) && <button className="lc-action lc-pin" title="Добавить пометку" aria-label="Добавить пометку"
           onClick={() => onPin({revisionId, partId: part.sourceId, name: part.name})}>
           <ClipboardPenLine size={17} /><span>Пометка</span>
         </button>}
@@ -305,11 +305,11 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
 }
 
 export function Canvas(props: CanvasProps) {
-  return <ItemCanvas key={props.itemId} {...props} />;
+  return <ItemCanvas key={props.itemId+(props.assembly?.showing?'/'+props.assembly.ref.jobId:'')} {...props} />;
 }
 
 function ItemCanvas(props: CanvasProps) {
-  const { artifact, loading, active, revisions, revisionId, onRevision, chatHidden, onToggleChat, downloadUrl, viewer } = props;
+  const { artifact, loading, active, revisions, revisionId, onRevision, chatHidden, onToggleChat, downloadUrl, viewer, assembly } = props;
   const [menu, setMenu] = useState<Menu | null>(null);
   const dismiss = useCallback(() => setMenu(null), []);
   const toggle = (id: Menu) => setMenu(previous => previous === id ? null : id);
@@ -352,14 +352,24 @@ function ItemCanvas(props: CanvasProps) {
               onClick={() => toggle('details')}>
               {active && <LoaderCircle className="lc-spin" size={14} />}
               {notice ? <TriangleAlert size={14} /> : !active && <Info size={14} />}
-              <span>{notice ?? (active ? 'Агент работает' : artifact.sourceFormat?.toUpperCase()??'Эскиз')}</span>
+              <span>{notice ?? (active ? 'Агент работает' : assembly?.showing?'Примерка':artifact.sourceFormat?.toUpperCase()??'Эскиз')}</span>
             </button>
           </div>
-          {menu === 'details' && <Details artifact={artifact} onSelect={show}
-            onPin={viewer ? undefined : part => {
+          {menu === 'details' && <Details artifact={artifact} assembly={assembly?.showing} onSelect={show}
+            onPin={viewer||assembly?.showing ? undefined : part => {
               show(part);
               props.onPin({revisionId,partId:part.sourceId,name:part.name});
             }} />}
+        </div>}
+        {!viewer&&assembly&&<div className="lc-assembly-switch" role="group" aria-label="Вид редакции">
+          <button type="button" aria-pressed={!assembly.showing&&!assembly.loading} onClick={()=>assembly.change(false)}>
+            Эскиз
+          </button>
+          <button type="button" aria-pressed={assembly.showing||assembly.loading} aria-busy={assembly.loading}
+            onClick={()=>assembly.change(true)} title="Показать монтажную копию">
+            {assembly.loading&&<LoaderCircle className="lc-spin" size={13} aria-hidden="true"/>}
+            Сборка {assembly.label}
+          </button>
         </div>}
         {props.openFile && <div className="lc-file-choice">
           <button type="button" className="lc-save" onClick={props.openFile} disabled={props.importing}
@@ -374,7 +384,7 @@ function ItemCanvas(props: CanvasProps) {
             toggle={() => toggle('versions')}
             compare={visible && revisions.length > 1 ? () => toggle('changes') : undefined} />
           {visible && downloadUrl && <a className="lc-save" href={downloadUrl} download
-            aria-label="Скачать B3D" title="Скачать B3D">
+            aria-label="Скачать B3D" title={assembly?.showing?'Скачать B3D выбранной сборки':'Скачать B3D эскиза'}>
             <Download size={16} /><span>Скачать B3D</span>
           </a>}
         </div>}

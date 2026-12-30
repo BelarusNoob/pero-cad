@@ -129,7 +129,7 @@
 .lc-runner-toggle svg:last-child {margin-left:auto}
 .lc-runner-toggle[aria-expanded=true] svg:last-child {transform:rotate(180deg)}
 .lc-runner > div {padding:0 12px 12px}
-.lc-runner-head {color:var(--sub);margin-bottom:8px}
+.lc-runner-head {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;color:var(--sub);margin-bottom:8px}
 .lc-runner-head button, .lc-runner p button {text-decoration:underline;text-underline-offset:3px}
 .lc-runner-head button:hover, .lc-runner p button:hover {color:var(--accent)}
 .lc-runner-selects {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
@@ -149,6 +149,11 @@
 }
 .lc-runner-trial a:hover {text-decoration:underline}
 .lc-runner-trial a svg {flex:none}
+.lc-assembly-actions {display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;margin:7px 0}
+.lc-assembly-actions button {display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:4px 10px;
+  border-radius:9px;border:1px solid var(--line);font-size:13px;font-weight:600;background:var(--page)}
+.lc-assembly-actions button:hover,.lc-assembly-actions button[aria-pressed=true] {color:var(--accent);border-color:currentColor}
+.lc-assembly-actions a {font-size:12px}
 .lc-hardware {list-style:none;padding:0;margin:6px 0;max-height:min(260px,35dvh);overflow:auto;overflow-wrap:anywhere}
 .lc-hardware li {display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:end;padding:6px 0}
 .lc-hardware li+li {border-top:1px solid var(--line)}
