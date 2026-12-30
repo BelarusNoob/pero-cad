@@ -23,9 +23,9 @@ const valid=(value:unknown)=>value===null||Number.isFinite(value);
 
 
 const articleKey=(item:{maker:string;article:string})=>JSON.stringify([item.maker,item.article]);
-const drawerForms=new Intl.PluralRules('ru');
+const plural=new Intl.PluralRules('ru');
 function drawerCount(n:number){
-  const form=drawerForms.select(n);
+  const form=plural.select(n);
   return n+' '+(form==='one'?'ящик':form==='few'?'ящика':'ящиков');
 }
 
@@ -112,31 +112,87 @@ function BoringDetails({report,retry}:{report:unknown;retry?:()=>void}){
   </details>;
 }
 
-type AccessIssue={ownerId:number;panelId:number;panel:string|null;kind:'profile'|'panel'|'front';distanceMm:number};
+type AccessIssue={
+  ownerId:number;panelId:number;panel:string|null;kind:'profile'|'panel'|'front';
+  distanceMm?:number;overlapMm?:number|null;matePanel?:string|null;obstaclePanel?:string|null;
+  cup?:{diameterMm:number;depthMm:number;axisBlocked:boolean|null};
+};
 type Access={coverage:'checked'|'partial'|'unavailable';examined:number;implicitRotation?:boolean;issues:AccessIssue[]};
+
+const measured=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>0;
+const panelName=(name:unknown)=>typeof name==='string'&&name.trim()?'«'+displayText(name.trim())+'»':'';
+const compactMm=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
+const distance=(n:number)=>(n<0.01?size(n):compactMm.format(n))+' мм';
+
+function obstruction(row:AccessIssue){
+  const {kind,distanceMm,overlapMm,cup}=row;
+  if(kind==='front')return 'Чашка может быть видна спереди.';
+  const far=measured(distanceMm)?' в '+distance(distanceMm)+' от входа в чашку':'';
+  if(kind==='profile')return 'На оси подхода фурнитура'+far+'.';
+  const obstacle=panelName(row.obstaclePanel);
+  const title=obstacle?'Панель '+obstacle:'Соседняя панель';
+  const axis=cup?.axisBlocked;
+  // Имеется в виду только это препятствие. На одной оси могут встречаться и другие.
+  if(distanceMm===0){
+    if(!measured(overlapMm))return obstacle?title+' закрывает вход в чашку.':'Вход частично закрывает соседняя панель.';
+    const area=axis===false?'край чашки':'вход в чашку';
+    const note=axis===false?' Ось затяжки проходит мимо этой панели.':axis===true?' Перекрыта и ось затяжки.':'';
+    return title+' перекрывает '+area+' на '+distance(overlapMm)+'.'+note;
+  }
+  if(!far)return obstacle?title+' на пути инструмента.':'На пути инструмента соседняя панель.';
+  return title+' находится'+far+'.'+(axis===true?' Панель пересекает ось затяжки.':
+    axis===false?' Ось затяжки проходит мимо этой панели.':'');
+}
+
+function AccessList({issues}:{issues:AccessIssue[]}){
+  const byCup=new Map<number,AccessIssue[]>();
+  for(const row of issues){
+    if(!byCup.has(row.ownerId))byCup.set(row.ownerId,[]);
+    byCup.get(row.ownerId)!.push(row);
+  }
+  // Замечания у самого входа видны в начале списка даже на узком экране.
+  const opening=(rows:AccessIssue[])=>Number(rows.some(r=>r.kind==='panel'&&r.distanceMm===0));
+  const groups=Array.from(byCup.values()).sort((a,b)=>opening(b)-opening(a));
+  return <ul tabIndex={0} aria-label="Замечания по доступу к чашкам">
+    {groups.map(rows=>{
+      const {panel,panelId,matePanel,cup,ownerId}=rows[0];
+      const mate=panelName(matePanel);
+      const dimensions=measured(cup?.diameterMm)&&measured(cup.depthMm);
+      return <li key={ownerId}>
+        <strong>Чашка в панели {panelName(panel)||'№'+panelId}</strong>
+        {(mate||dimensions)&&<span className="lc-cup">
+          {mate&&'Стык с панелью '+mate+'. '}
+          {dimensions&&'Ø'+size(cup.diameterMm)+' мм, глубина '+size(cup.depthMm)+' мм.'}
+        </span>}
+        {rows.map((r,i)=><span key={i}>{obstruction(r)}</span>)}
+      </li>;
+    })}
+  </ul>;
+}
 
 function AccessReview({value,hasJoints=false}:{value:unknown;hasJoints?:boolean}){
   if(!value||typeof value!=='object')return null;
   const {coverage,issues,examined,implicitRotation}=value as Access;
-  if(!['checked','partial','unavailable'].includes(coverage)||!Array.isArray(issues)||!Number.isSafeInteger(examined))return null;
-  const opening=issues.filter(x=>x.kind==='panel'&&x.distanceMm===0);
-  const count=(kind:string)=>new Set(issues.filter(i=>i.kind===kind).map(i=>i.ownerId)).size;
+  if(!['checked','partial','unavailable'].includes(coverage)||!Array.isArray(issues)||!Number.isSafeInteger(examined)||
+    !issues.every(r=>r&&Number.isSafeInteger(r.ownerId)&&Number.isSafeInteger(r.panelId)&&
+      ['front','profile','panel'].includes(r.kind)))return null;
+  const count=(test:(issue:AccessIssue)=>boolean)=>new Set(issues.filter(test).map(i=>i.ownerId)).size;
+  const opening=count(i=>i.kind==='panel'&&i.distanceMm===0);
+  const approach=count(i=>i.kind==='panel'&&measured(i.distanceMm));
+  const front=count(i=>i.kind==='front');
+  const profile=count(i=>i.kind==='profile');
   return <div className="lc-access">
     {implicitRotation===true&&<p>В этом файле возможен дополнительный сдвиг двери в БАЗИСе 10. Для точного поворота запросите новую сборку.</p>}
     {hasJoints&&<>
-      {count('front')>0&&<p>Чашка может быть видна спереди. Проверьте крепления ({count('front')}).</p>}
-      {opening.length>0&&<p>Вход в чашку перекрывает соседняя панель ({opening.length}). Проверьте монтаж.</p>}
-      {count('profile')>0&&<p>Доступ к стяжкам перекрывает фурнитура ({count('profile')}). Затяните стяжки до её установки.</p>}
+      {front>0&&<p>Чашка может быть видна спереди. Проверьте крепления ({front}).</p>}
+      {opening>0&&<p>Вход в чашку перекрывает соседняя панель ({opening}). Проверьте монтаж.</p>}
+      {approach>0&&<p>В закрытом положении панели могут мешать доступу к {approach} {plural.select(approach)==='one'?'чашке':'чашкам'}.</p>}
+      {profile>0&&<p>Доступ к стяжкам перекрывает фурнитура ({profile}). Затяните стяжки до её установки.</p>}
       <details>
-        <summary>Доступ к стяжкам</summary>
-        <p>{coverage==='checked'?'Проверено чашек '+examined+'.':coverage==='partial'?'Проверка неполная.':'Проверка недоступна.'}
-          {' '}Учтена закрытая модель. Ось подхода проверяется на 40 мм, без учёта габаритов инструмента.</p>
-        {issues.length>0&&<ul>{issues.map((row,i)=><li key={i}>
-          {displayText(row.panel||'Панель')} №{row.panelId}, крепление №{row.ownerId}.{' '}
-          {row.kind==='front'?'Чашка может быть видна спереди.':
-            row.kind==='profile'?'На оси подхода фурнитура.':row.distanceMm===0?
-            'Вход частично закрывает соседняя панель.':'На пути инструмента соседняя панель.'}
-        </li>)}</ul>}
+        <summary>Доступ к стяжкам{coverage==='partial'&&<small><br/>Проверка неполная</small>}</summary>
+        <p>{coverage==='checked'?'Проверено чашек '+examined+'. ':coverage==='unavailable'?'Проверка недоступна. ':''}
+          Учтена закрытая модель. Ось подхода проверяется на 40 мм, без учёта габаритов инструмента.</p>
+        {issues.length>0&&<AccessList issues={issues}/>}
       </details>
     </>}
   </div>;
