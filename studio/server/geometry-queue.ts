@@ -56,14 +56,20 @@ export class GeometryQueue {
   }
 
   async get({geometryReview,hashes,b3d}:Artifact,signal?:AbortSignal):Promise<GeometryReview>{
-    if(geometryReview?.contacts)return geometryReview;
+    if(geometryReview?.contacts && geometryReview.motion)return geometryReview;
     const review=await this.calculate(b3d,hashes.b3d,signal);
     // В кэше хранится только результат вычислителя. Сохранённые замечания относятся к своей редакции.
     if(!geometryReview)return review;
-    return {...geometryReview,contacts:review.contacts??{
-      coverage:'unavailable',examined:0,pairs:[],unconnected:[],
-      notes:['Не удалось измерить примыкания архивной редакции.'],
-    }};
+    return {...geometryReview,
+      contacts:geometryReview.contacts??review.contacts??{
+        coverage:'unavailable',examined:0,pairs:[],unconnected:[],
+        notes:['Не удалось измерить примыкания архивной редакции.'],
+      },
+      motion:geometryReview.motion??review.motion??{
+        coverage:'unavailable',examined:0,motions:[],findings:[],
+        notes:['Не удалось проверить траектории архивной редакции.'],
+      },
+    };
   }
 
   private async calculate(b3d:Buffer,key:string,signal?:AbortSignal):Promise<GeometryReview>{

@@ -39,6 +39,7 @@ const instructions = `Ты проектируешь мебель PERO. Обща�
 После построения измерь результат, проверь вид и состав по задаче, исправляй расхождения. Выборки и движения сверяй с данными, а не только с видом.
 В geometryReview видны возможные пересечения деталей в закрытом виде. Для остальных пар и их размеров используй review_geometry. Разбери причину, при необходимости исправь конструкцию и повтори проверку. Сверяй малые наложения на кривых с программой, сетка приближённая. Для partial и unavailable объясняй, что не проверено. Это не проверка прочности или полного хода.
 Проверь, как опираются и к чему крепятся элементы. В geometryReview.contacts перечислены детали и узлы с зазором до остальной сборки. Запрашивай measure_contacts для площадей плоских стыков. У пары по Y первая деталь снизу. Отдельно оцени подвижные группы и подвесы. Соприкосновение не доказывает прочность, а отсутствие плоского контакта не исключает крепёж, паз или гнутую поверхность.
+Проверка движения geometryReview.motion отделена от проверки закрытой модели. Уточни возможные столкновения через review_motion. По ящику можно вызвать inspect_drawer и указать, какие детали играют роль бортов, короба и фасада. Указывай только роли, которые действительно есть. Выбирай сами детали по программе и измерениям. Сверяй зазоры с конкретной фурнитурой. Если нужны промежуточные положения, не обещай больше, чем измерил инструмент.
 Различай внешний вид, движение, имитацию механизма панелями и реальную фурнитуру. Не заявляй о наличии направляющих, отверстий или крепежа без подтверждения в сборке. Перед заменой уже выбранного размера из-за конфликта требований согласуй компромисс с пользователем.
 Укажи, что принято условно и что ещё не проверено. Это рабочий B3D для согласования. Передача в производство требует отдельной проверки.
 Если инструмент сообщил об ошибке, используй замечание для исправления. При невозможности завершить работу объясни, что осталось, не выдавай старое изделие за новое.`;
@@ -100,6 +101,28 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
     parameters:areas,replay:'safe',
     execute:async(_id,query)=>textResult(space.contacts(query)),
   };
+  const travel:AgentTool<typeof review>={
+    name:'review_motion',label:'Проверка открывания',
+    description:'Возможные столкновения по сеткам B3D в пути. Доля 0 соответствует закрытому положению, 1 полному открыванию. Измеряется объём в мм³. Учитывай неполное покрытие и отдельные проверенные позы.',
+    parameters:review,replay:'safe',
+    execute:async(_id,query)=>textResult(space.motion(query)),
+  };
+  const roles=obj({
+    leftSide:str({description:'ID левой стенки подвижного короба.'}),
+    rightSide:str({description:'ID правой стенки подвижного короба.'}),
+    bottom:opt(str({description:'Дно короба.'})),
+    rear:opt(str({description:'Задняя стенка короба.'})),
+    front:opt(str({description:'Внутренняя передняя стенка при наличии отдельного фасада.'})),
+    facade:opt(str({description:'Фасад.'})),
+    leftSupport:opt(str({description:'Неподвижная стенка проёма слева.'})),
+    rightSupport:opt(str({description:'Неподвижная стенка проёма справа.'})),
+    backSupport:opt(str({description:'Задняя стенка корпуса.'})),
+  });
+  const drawer:AgentTool<typeof roles>={
+    name:'inspect_drawer',label:'Проверка ящика',
+    description:'Проверить осевой выдвижной ящик по идентификаторам программы. Измерить ширину короба, место в проёме, примыкания и ход в мм. Указывай стороны слева направо при взгляде на фасад.',
+    parameters:roles,replay:'safe',execute:async(_id,input)=>textResult(space.drawer(input)),
+  };
   const measure=obj({ids:opt(arr(str()))});
   const check:AgentTool<typeof measure> = {
     name:'measure',label:'Измерение деталей',
@@ -119,7 +142,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
       return {content:[{type:'image',data:data.toString('base64'),mimeType:'image/png'}],details:undefined};
     },
   };
-  return [helpTool,read,create,check,conflicts,contacts,...(images?[show]:[])];
+  return [helpTool,read,create,check,conflicts,contacts,travel,drawer,...(images?[show]:[])];
 }
 
 /** Сессия на рабочую редакцию. Публикацией и выбором получившейся версии управляет вызывающая сторона. */

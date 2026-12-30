@@ -23,8 +23,16 @@ export type ContactReport = {
   unconnected:string[];
   islands?:string[][];
 };
+export type MotionReport = {
+  coverage:'checked'|'partial'|'unavailable';
+  examined:number;
+  notes:string[];
+  motions:{id:string;label:string;kind:string;tested:number}[];
+  findings:{motionId:string;partIds:[string,string];fraction:number;volumeMm3:number}[];
+};
 export type GeometryReview = {
   contacts?:ContactReport;
+  motion?:MotionReport;
   coverage:'checked'|'partial'|'unavailable';
   examined:number;
   notes:string[];

@@ -1,5 +1,6 @@
 import {checkProductionOverlaps} from '../../packages/web-model/src/production-overlap.js';
 import {measureContacts,type ContactReport} from './contacts.js';
+import {reviewMotion,type MotionReview} from './motion-review.js';
 import type {Scene} from '../../packages/web-model/src/spec.js';
 
 export type GeometryReview={
@@ -8,6 +9,7 @@ export type GeometryReview={
   notes:string[];
   findings:{kind:'overlap'|'duplicate';partIds:[string,string];volumeMm3:number}[];
   contacts?:ContactReport;
+  motion?:MotionReview;
 };
 
 /** Проверяем прочитанный файл. Номера объектов БАЗИСа действуют только внутри одной выгрузки. */
@@ -18,6 +20,12 @@ export function reviewGeometry(scene:Scene,glb:Buffer):GeometryReview{
   }catch{
     report.contacts={coverage:'unavailable',examined:0,pairs:[],unconnected:[],
       notes:['Не удалось измерить примыкания по сетке B3D.']};
+  }
+  try{
+    report.motion=reviewMotion(scene,glb);
+  }catch{
+    report.motion={coverage:'unavailable',examined:0,motions:[],findings:[],
+      notes:['Не удалось проверить траектории в B3D.']};
   }
   return report;
 }

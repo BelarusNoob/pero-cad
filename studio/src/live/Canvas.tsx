@@ -3,13 +3,14 @@ import {
   Blend, Box, Check, ChevronDown, ClipboardPenLine, Columns2, Download, Eye, EyeOff, Grid2X2, History, RotateCcw, TriangleAlert,
   Info, Layers, LoaderCircle, MessageSquare, Minus, PanelLeft, PanelLeftClose, Plus, Ruler, Scan, Search, X,
 } from 'lucide-react';
-import type { Motion, Point3 } from '../artifacts';
+import type { Point3 } from '../artifacts';
 import type { CameraAction } from '../types';
 import { Tool, useDismiss } from '../controls';
 import type { CanvasProps, LiveArtifact, Revision } from './types';
 import { Changes } from './Changes';
 import { Measure } from './Measure';
 import { ReviewDetails, reviewNotice } from './GeometryReview';
+import { motionLabels, motionSummary } from './MotionChecks';
 import { PartContacts } from './PartContacts';
 import './canvas.css';
 
@@ -19,23 +20,6 @@ const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
 
 function dimensions({ min, max }: { min: Point3; max: Point3 }) {
   return [0, 2, 1].map(i => format.format(max[i] - min[i])).join(' × ') + ' мм';
-}
-
-function summary(motion: Motion) {
-  return motion.tracks.map(t => t.type === 'hinge'
-    ? format.format(Math.abs(t.angleDegrees)) + '°'
-    : format.format(Math.hypot(...t.offset)) + ' мм').join(', ');
-}
-
-function motionLabels(motions: Motion[]) {
-  const count = new Map<string, number>();
-  for (const { label } of motions) count.set(label, 1 + (count.get(label) ?? 0));
-  const seen = new Map<string, number>();
-  return motions.map(({ label }) => {
-    const n = (seen.get(label) ?? 0) + 1;
-    seen.set(label, n);
-    return count.get(label) === 1 ? label : label + ' №' + n;
-  });
 }
 
 function Versions({ revisions, revisionId, onRevision, active, toggle, compare }: {
@@ -78,7 +62,7 @@ function Details({ artifact, onSelect, onPin }: {
     <div className="lc-menu lc-details" data-menu="">
       <h2>{artifact.sourceFormat?'Сведения о файле':'Эскиз для согласования'}</h2>
       {artifact.geometryReview && <ReviewDetails review={artifact.geometryReview} parts={artifact.parts}
-        onSelect={onSelect} onPin={onPin} />}
+        motions={artifact.motions} onSelect={onSelect} onPin={onPin} />}
       <p>{artifact.sourceFormat?'Файл открыт для просмотра. Исходная модель сохранена без изменений.':
         'Показаны габариты с выступающими деталями. Для изготовления ещё нужно проверить конструкцию, фурнитуру и присадку.'}</p>
       <p>Деталей в модели — {artifact.parts.length}. Подвижных групп — {artifact.motions.length}.</p>
@@ -310,7 +294,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
         {menu === 'motions' && <div className="lc-menu lc-motion" role="group" aria-label="Открывание">
           {motions.map((m,i) => <button key={m.id} aria-label={labels[i]} aria-pressed={opened.has(m.id)}
             onClick={() => toggleMotion(m.id)}>
-            <span>{labels[i]}<small>{summary(m)}</small></span>
+            <span>{labels[i]}<small>{motionSummary(m)}</small></span>
             <span>{opened.has(m.id) ? 'Закрыть' : 'Открыть'}</span>
           </button>)}
         </div>}
@@ -337,7 +321,7 @@ function ItemCanvas(props: CanvasProps) {
   const visible = artifact && revisionId && !loading;
   const matches = visible && sourceId ? artifact.parts.filter(p => p.sourceId === sourceId) : [];
   const selected = matches.length === 1 ? matches[0].id : null;
-  const notice = reviewNotice(artifact?.geometryReview);
+  const notice = reviewNotice(artifact?.geometryReview, artifact?.motions.length);
   function show(part: Part) {
     pick(part.sourceId);
     dismiss();

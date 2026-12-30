@@ -8,7 +8,7 @@ import type {Snapshot} from './workspace.js';
 const previous=new Map<string,GeometryReview>();
 
 export function geometryFor({geometryReview,b3d,hashes}:Snapshot['artifact']):GeometryReview{
-  if(geometryReview?.contacts)return geometryReview;
+  if(geometryReview?.contacts && geometryReview.motion)return geometryReview;
   const key=hashes.b3d;
   let review=previous.get(key);
   if(!review){
@@ -18,7 +18,8 @@ export function geometryFor({geometryReview,b3d,hashes}:Snapshot['artifact']):Ge
       previous.set(key,review);
     }
   }
-  return structuredClone(geometryReview?{...geometryReview,contacts:review.contacts}:review);
+  return structuredClone(geometryReview?{...geometryReview,contacts:geometryReview.contacts??review.contacts,
+    motion:geometryReview.motion??review.motion}:review);
 }
 
 export function reviewFile(b3d:Buffer):GeometryReview{
@@ -31,8 +32,10 @@ export function reviewFile(b3d:Buffer):GeometryReview{
 }
 
 export function reviewSummary(artifact:Snapshot['artifact']){
-  const {findings,contacts,...scope}=geometryFor(artifact);
+  const {findings,contacts,motion,...scope}=geometryFor(artifact);
   return {...scope,total:findings.length,findings:findings.slice(0,6),
+    motion:motion&&{coverage:motion.coverage,examined:motion.examined,total:motion.findings.length,
+      findings:motion.findings.slice(0,6),notes:motion.notes},
     contacts:contacts&&{coverage:contacts.coverage,total:contacts.pairs.length,
       unconnectedCount:contacts.unconnected.length,unconnected:contacts.unconnected.slice(0,12),
       islandCount:contacts.islands?.length??0,notes:contacts.notes}};

@@ -35,6 +35,8 @@ function fixture(sequence:(Call|string)[]) {
     build,inspect:()=>({id:'rev'+width}),measure:(ids:string[])=>({ids,width}),
     review:({offset}:{offset:number})=>({coverage:'partial',offset,total:12,findings:[{partIds:['rib','wall'],volumeMm3:142}]}),
     contacts:({axis,ids}:{axis:string;ids:string[]})=>({coverage:'checked',pairs:[{axis,partIds:ids,areaMm2:1280}]}),
+    motion:({ids}:{ids:string[]})=>({coverage:'partial',findings:[{partIds:ids,fraction:.421,volumeMm3:340}]}),
+    drawer:(selection:Record<string,string>)=>({selection,opening:{leftGapMm:11.5,rightGapMm:12.5}}),
     get current(){return width?{id:'rev'+width,program:{source:'private-code'},artifact:{glb:Buffer.from('glb')}}:undefined;},
   } as unknown as Workspace;
   const updates:Progress[]=[];
@@ -82,6 +84,22 @@ it('сверяет реальные опорные площади выбранн
   await api.prompt('Проверь, как опирается верх');
   expect(JSON.stringify(contexts[1].messages.at(-1))).toContain('1280');
   expect(updates).toContainEqual(expect.objectContaining({type:'tool_end',tool:'measure_contacts',ok:true}));
+});
+
+it('агент запрашивает промежуточную позу и находит место столкновения',async()=>{
+  const {api,contexts,updates}=fixture([['review_motion',{ids:['lid','face']}],'Проверил.']);
+  await api.prompt('Дверца мешает ящику?');
+  expect(JSON.stringify(contexts[1].messages.at(-1))).toContain('0.421');
+  expect(updates).toContainEqual(expect.objectContaining({type:'tool_end',tool:'review_motion',ok:true}));
+});
+
+it('передаёт в проверку ящика выбранные агентом роли без разбора слов сотрудника',async()=>{
+  const {api,contexts,updates}=fixture([['inspect_drawer',{leftSide:'a',rightSide:'b',rear:'k',leftSupport:'p'}],'Измерил.']);
+  await api.prompt('Тут поместится механизм?');
+  const result=JSON.stringify(contexts[1].messages.at(-1));
+  expect(result).toContain('11.5');
+  expect(result).toContain('leftSupport');
+  expect(updates).toContainEqual(expect.objectContaining({type:'tool_end',tool:'inspect_drawer',ok:true}));
 });
 
 it('обычное сообщение без команд остаётся целым, уточнение не запускает сборку',async()=>{

@@ -5,6 +5,7 @@ import type {GeometryReview} from '../../studio/kernel/geometry-review.js';
 import {GeometryQueue} from '../../studio/server/geometry-queue.js';
 
 const checked:GeometryReview={coverage:'checked',examined:1,notes:[],findings:[],
+  motion:{coverage:'checked',examined:1,notes:[],findings:[],motions:[{id:'door',label:'Дверца',kind:'door',tested:30}]},
   contacts:{coverage:'checked',examined:3,notes:[],unconnected:[],pairs:[
     {partIds:['side','lid'],axis:'y',areaMm2:2650,gapMm:0},
   ]}};
@@ -22,12 +23,23 @@ it('готовая проверка не обращается к исполни�
   expect(run).not.toHaveBeenCalled();
 });
 
+it('дополняет старую проверку движением один раз и сохраняет измеренные стыки',async()=>{
+  const run=vi.fn(async()=>checked);
+  const queue=new GeometryQueue(run);
+  const old={...previous,contacts:{...checked.contacts!,examined:10}};
+  const input={...stored('old-contacts'),geometryReview:old};
+  const merged=await queue.get(input);
+  expect(merged).toEqual({...old,motion:checked.motion});
+  expect(await queue.get(input)).toEqual(merged);
+  expect(run).toHaveBeenCalledOnce();
+});
+
 it('добавляет контакты к архивной проверке, не меняет ни исходник, ни результат для той же сборки без отчёта',async()=>{
   const run=vi.fn(async()=>checked);
   const queue=new GeometryQueue(run);
   const bare=stored('mixed'),artifact={...bare,geometryReview:previous};
   const [before,without]=await Promise.all([queue.get(artifact),queue.get(bare)]);
-  expect(before).toEqual({...previous,contacts:checked.contacts});
+  expect(before).toEqual({...previous,contacts:checked.contacts,motion:checked.motion});
   expect(without).toEqual(checked);
   expect(await queue.get(artifact)).toEqual(before);
   expect(artifact.geometryReview.contacts).toBeUndefined();
@@ -62,7 +74,7 @@ it('при сбое расчёта контактов оставляет пре�
   const failed=await queue.get(old);
   expect(failed).toMatchObject({...previous,contacts:{coverage:'unavailable',pairs:[],unconnected:[]}});
   expect(JSON.stringify(failed)).not.toContain('secret');
-  expect(await queue.get(old)).toEqual({...previous,contacts:checked.contacts});
+  expect(await queue.get(old)).toEqual({...previous,contacts:checked.contacts,motion:checked.motion});
   expect(run).toHaveBeenCalledTimes(2);
 });
 

@@ -4,6 +4,7 @@ import { ImportPartError, type makeArtifact } from '../kernel/artifact.js';
 import { deliverArtifact } from '../kernel/delivery.js';
 import type {GeometryReview} from '../kernel/geometry-review.js';
 import {geometryFor,reviewSummary} from './geometry.js';
+import {inspectDrawer,type DrawerSelection} from './drawer.js';
 import type { createKernel, Program } from '../kernel/runtime/program.js';
 import { KernelBuildError } from '../kernel/runtime/result.js';
 
@@ -129,6 +130,24 @@ export class Workspace {
       }));
     }
     return {id,review:geometryFor(artifact),include,describe};
+  }
+
+  drawer(selection:DrawerSelection){
+    if(!this.#head)throw new WorkspaceError('missing','Сначала постройте модель.');
+    return inspectDrawer(this.#head,selection);
+  }
+
+  motion({ids,offset=0,limit=12}:{ids?:string[];offset?:number;limit?:number}={}){
+    const {id,review,include,describe}=this.selection(ids);
+    const report=review.motion;
+    if(!report)throw new WorkspaceError('missing','Для этой редакции нет данных проверки движения.');
+    const matches=report.findings.filter(row=>include(row.partIds));
+    const findings=matches.slice(offset,offset+limit);
+    const relevant=new Set(findings.map(f=>f.motionId));
+    const parts=describe(new Set(findings.flatMap(f=>f.partIds)));
+    const motions=report.motions.filter(m=>relevant.has(m.id));
+    return structuredClone({id,coverage:report.coverage,notes:report.notes,examined:report.examined,
+      total:matches.length,findings,motions,parts,next:offset+limit<matches.length?offset+limit:undefined});
   }
 
   contacts({ids,axis,offset=0,limit=12}:{ids?:string[];axis?:'x'|'y'|'z';offset?:number;limit?:number}={}){

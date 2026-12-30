@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { userMessage } from '../agent/dialog.js';
 import { compare } from '../agent/compare.js';
 import { GeometryQueue } from './geometry-queue.js';
+import { sourceMotionIds } from '../kernel/motion-review.js';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { registerViewer } from './viewer.js';
@@ -94,6 +95,11 @@ const visibleContacts=measurement.extend({
   unconnected:z.array(z.string()),
   islands:z.array(z.array(z.string()).min(2)).optional(),
 });
+const visibleMotion=measurement.extend({
+  motions:z.array(z.object({id:z.string(),label:z.string(),kind:z.string(),tested:z.number().int().safe().nonnegative()})),
+  findings:z.array(z.object({motionId:z.string(),partIds:z.tuple([z.string(),z.string()]),
+    fraction:z.number().min(0).max(1),volumeMm3:z.number().finite().positive()})),
+});
 const visibleReview=measurement.extend({
   findings:z.array(z.object({
     kind:z.enum(['overlap','duplicate']),partIds:z.tuple([z.string(),z.string()]),
@@ -126,7 +132,19 @@ async function preview({artifact}:Snapshot,queue:GeometryQueue,signal:AbortSigna
     ? reviewed.data : {
       coverage:'unavailable',examined:0,notes:['Не удалось подтвердить результат проверки по геометрии сетки.'],findings:[],
     };
-  const geometryReview={...volumes,contacts:connectionReport};
+  // У нативного и экранного файлов разные ID групп. Связываем их через одну группу программы.
+  const sourceIds=sourceMotionIds(scene);
+  const bySource=new Map([...sourceIds].map(([web,key])=>[key,web]));
+  const travel=visibleMotion.safeParse(report.motion);
+  const motion=travel.success && sourceIds.size===bySource.size && ids.size===parts.length &&
+    travel.data.motions.length===bySource.size && travel.data.motions.every(m=>bySource.has(m.id)) &&
+    new Set(travel.data.motions.map(m=>m.id)).size===bySource.size &&
+    travel.data.findings.every(f=>bySource.has(f.motionId)&&hasParts(f.partIds))
+    ? {...travel.data,
+      motions:travel.data.motions.map(m=>({...m,id:bySource.get(m.id)!})),
+      findings:travel.data.findings.map(f=>({...f,motionId:bySource.get(f.motionId)!}))}
+    : {coverage:'unavailable',examined:0,notes:['Не удалось подтвердить траектории этой редакции.'],motions:[],findings:[]};
+  const geometryReview={...volumes,contacts:connectionReport,motion};
   const motions = (scene.motions??[]).map(({id,label,kind,base,tracks})=>({
     id,label,kind,base:base??0,
     tracks:tracks.map(t=>t.type==='slide'
