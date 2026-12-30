@@ -4,7 +4,8 @@ import {framePoint,identity,multiplyRotation,unitQuaternion} from '../../package
 import {nativeChild as child,nativeContour,nativeFrame,nativeProperties,nativeValue as value,readNativePreviewModel,
   type NativeNode} from '../../packages/web-model/src/native-artifact.js';
 import {readB3dCatalogMeshGeometry,readB3dMeshGeometry,type B3dMeshGeometry} from '../../packages/web-model/src/b3d-triangle-mesh.js';
-import type {Frame,Vec3} from '../../packages/web-model/src/spec.js';
+import type {Frame,Segment,Vec3} from '../../packages/web-model/src/spec.js';
+import {closedOutline,signedClearance} from './contour-clearance.js';
 import {auditBoring,type BoringHole} from './boring-audit.js';
 import {epsilon,inverse,minus,vector} from './joint-native-layout.js';
 
@@ -22,7 +23,7 @@ const unavailable=(note:string):JointAccessReport=>({coverage:'unavailable',exam
 // Длина проверочного отрезка задаёт охват диагностики в закрытой позе.
 // Это не длина конкретной отвёртки и не разрешение на сборку.
 const probeMm=40;
-type Plate={id:number;sourceId:string|null;frame:Frame;min:Vec3;max:Vec3;rectangle:boolean};
+type Plate={id:number;sourceId:string|null;frame:Frame;min:Vec3;max:Vec3;rectangle:boolean;outline?:Segment[]};
 type Profile={id:number;frame:Frame;bounds:Box3;geometry:B3dMeshGeometry};
 const origin:Vec3=[0,0,0];
 const toLocal=(frame:Frame,p:Vec3)=>vector(inverse(frame.rotation),minus(p,frame.origin));
@@ -42,12 +43,14 @@ function readObstacles(model:NativeNode,furnitureList?:NativeNode){
     if(type===4002){
       const shape=nativeContour(n,'Contour',1024);
       const [x0,x1]=projectedRange(shape,[1,0]),[y0,y1]=projectedRange(shape,[0,1]);
-      const rectangle=shape.length===4&&!child(n,'Bent')&&!child(n,'Cuts')?.children.length&&!child(n,'Holes')?.children.length&&
+      const plain=!child(n,'Bent')&&!['Cuts','Holes'].some(k=>child(n,k)?.children.length||child(n,k)?.value!==undefined);
+      const rectangle=plain&&shape.length===4&&
         shape.every(s=>s.type==='line'&&(Math.abs(s.start[0]-s.end[0])<epsilon||Math.abs(s.start[1]-s.end[1])<epsilon));
+      const outline=plain&&!rectangle&&closedOutline(shape)?shape:undefined;
       if(child(n,'Bent'))unsupported=true;
       const props=nativeProperties(n);
       const sourceId=props.get('PERO_ORIGIN_PART_ID')??props.get('PERO_PANEL_ID')??null;
-      plates.push({id,sourceId,frame,min:[x0,y0,0],max:[x1,y1,Number(value(n,'Thick'))],rectangle});
+      plates.push({id,sourceId,frame,min:[x0,y0,0],max:[x1,y1,Number(value(n,'Thick'))],rectangle,outline});
     }else if(type===10000){
       const geometry=readB3dMeshGeometry(n,frame,budget);
       profiles.push({id,frame,geometry,bounds:new Box3(new Vector3(...geometry.boundsMm.min),new Vector3(...geometry.boundsMm.max))});
@@ -76,11 +79,12 @@ function readObstacles(model:NativeNode,furnitureList?:NativeNode){
 // У прямоугольной плиты с осью по нормали к одной из граней достаточно
 // пересечения двух интервалов вдоль оси и расстояния до прямоугольника
 // поперёк неё. Касание границы без захода в материал не считаем перекрытием.
-function plateHit(plate:Plate,entry:Vec3,out:Vec3,radius:number,front:boolean){
+function plateHit(plate:Plate,entry:Vec3,out:Vec3,radius:number,front:boolean,work:{segments:number}){
   const {min,max,frame}=plate;
   const p=toLocal(frame,entry),d=vector(inverse(frame.rotation),out);
   const k=d.findIndex(v=>Math.abs(v)>1e-8);
-  if(!plate.rectangle||k<0||d.some((v,i)=>i!==k&&Math.abs(v)>1e-8)){
+  const faceOutline=k===2?plate.outline:undefined;
+  if((!plate.rectangle&&!faceOutline)||k<0||d.some((v,i)=>i!==k&&Math.abs(v)>1e-8)){
     const bounds=new Box3(new Vector3(...min),new Vector3(...max));
     const ray=new Ray(new Vector3(...p),new Vector3(...d));
     const tip=ray.at(probeMm,new Vector3());
@@ -95,6 +99,17 @@ function plateHit(plate:Plate,entry:Vec3,out:Vec3,radius:number,front:boolean){
   const near=Math.max(0,sign*((sign>0?min:max)[k]-p[k]));
   const gap=Math.hypot(...p.map((v,i)=>i===k?0:Math.max(min[i]-v,0,v-max[i])));
   if(gap>=radius-epsilon)return;
+  if(faceOutline){
+    // Габарит — только быстрый отсев. Для нормали к пласти проекция круга
+    // неизменна на всей толщине, включая сквозные окна в контуре.
+    if(!front&&near>=probeMm-epsilon)return;
+    work.segments-=faceOutline.length;
+    if(work.segments<0)return 'unknown';
+    const margin=signedClearance([p[0],p[1]],faceOutline);
+    if(Math.abs(margin)<=epsilon)return 'unknown';
+    if(margin<=-radius+epsilon)return;
+    return {near,gap:Math.max(0,-margin)};
+  }
   return {near,gap};
 }
 
@@ -146,7 +161,7 @@ function review(bytes:Buffer):JointAccessReport{
   const {plates,profiles,unsupported}=readObstacles(model,furnitureList);
   const issues:JointAccessIssue[]=[];
   let examined=0,partial=unsupported||audit.coverage!=='checked';
-  const work={triangles:8000000,pairs:2000000};
+  const work={triangles:8000000,pairs:2000000,segments:8000000};
   for(const bore of audit.holes){
     if(!cups.has(bore.fastId))continue;
     if(cups.get(bore.fastId)!==3){partial=true;continue;}
@@ -169,7 +184,7 @@ function review(bytes:Buffer):JointAccessReport{
     const radius=bore.diameterMm/2;
     for(const plate of plates){
       if(plate.id===panelId)continue;
-      const hit=plateHit(plate,entry,out,radius,visible);
+      const hit=plateHit(plate,entry,out,radius,visible,work);
       if(!hit)continue;
       if(hit==='unknown'){partial=true;visible=false;continue;}
       if(hit.gap<=epsilon)visible=false;

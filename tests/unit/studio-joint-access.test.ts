@@ -4,10 +4,32 @@ import type {NativeNode} from '../../packages/web-model/src/native-artifact.js';
 import type {Vec3} from '../../packages/web-model/src/spec.js';
 import {reviewJointAccess} from '../../studio/kernel/joint-access.js';
 
+// Полукруглый вырез с верхнего края либо два отдельных отверстия внутри контура.
+function outline(form:'notch'|'windows'){
+  const corners=form==='notch'?[[0,0],[100,0],[100,60],[70,60],[30,60],[0,60]]:[[0,0],[100,0],[100,60],[0,60]];
+  const bytes=Buffer.alloc(4+33*corners.length+(form==='notch'?17:50));
+  bytes.writeUInt32LE(corners.length+(form==='windows'?2:0));
+  let pos=4;
+  function segment(tag:number,values:number[]){
+    bytes[pos++]=tag;
+    for(const v of values)pos=bytes.writeDoubleLE(v,pos);
+  }
+  corners.forEach((start,i)=>{
+    const end=corners[(i+1)%corners.length];
+    if(form==='notch'&&i===3){
+      segment(0x12,[50,60,...start,...end]);
+      bytes[pos++]=0;
+    }else segment(0x10,[...start,...end]);
+  });
+  if(form==='windows')for(const x of [25,75])segment(0x11,[x,30,12.5]);
+  return bytes;
+}
+
 // У всех деталей одно и то же имя. Подсказки о назначении крепежа в тексте нет.
 function example(opts:{
   catalogMesh?:boolean;oblique?:boolean;reverse?:boolean;type?:number;panel?:Vec3;profile?:Vec3;tilt?:boolean;missing?:boolean;
   mate?:'matched'|'unmarked'|'ambiguous';obstacleUnmarked?:boolean;
+  outline?:'notch'|'windows';unknownCut?:boolean;
 }={}){
   const tags:Tags=new WeakMap();
   function node(name:string,tag:number,value?:NativeNode['value'],children:NativeNode[]=[]){
@@ -34,7 +56,8 @@ function example(opts:{
     group('Params',group('User',...unmarked?[]:[
       group('Var',text('Name','PERO_PANEL_ID'),text('Value','leaf'+id)),
       ...id===14?[group('Var',text('Name','PERO_ORIGIN_PART_ID'),text('Value','base14'))]:[],
-    ])),number('Thick',18),node('Contour',7,contour));
+    ])),number('Thick',18),node('Contour',7,id===14&&opts.outline?outline(opts.outline):contour),
+    ...id===14&&opts.unknownCut?[group('Cuts',group('Cut'))]:[]);
   const owner=group('Obj',...common(3001,11),frame([0,0,0]),group('Params'),node('FastID',4,27),node('SalonType',3,0));
   const bore=(p:Vec3,d:Vec3,r:number,depth:number)=>group('Hole',...coords(p),...coords(d,'Dir'),
     number('Radius',r),number('Depth',depth),node('DrillMode',3,2));
@@ -122,6 +145,22 @@ it('различает пересечение оси плитой и сетко�
     expect(report.issues).toMatchObject([{kind:'panel',obstacleSourceId:null,mateSourceId:null,cup:{axisBlocked:true}}]);
     if(mate==='ambiguous')expect(report.coverage).toBe('partial');
   }
+});
+
+it('проверяет тело фигурной панели в 30 мм от чашки и расстояние до дуги выреза',()=>{
+  const at=(y:number)=>reviewJointAccess(example({reverse:true,panel:[-20,30-y,-48],outline:'notch'}));
+  expect(at(25)).toMatchObject({coverage:'checked',issues:[{kind:'panel',distanceMm:30,overlapMm:7.5,cup:{axisBlocked:true}}]});
+  expect(at(45)).toMatchObject({coverage:'checked',issues:[{kind:'panel',distanceMm:30,overlapMm:2.5,cup:{axisBlocked:false}}]});
+  for(const y of [47.5,50])expect(at(y)).toMatchObject({coverage:'checked',issues:[]});
+});
+
+it('различает несколько сквозных контуров, касание и материал между проёмами',()=>{
+  const at=(x:number)=>reviewJointAccess(example({reverse:true,panel:[30-x,0,-18],outline:'windows'}));
+  for(const x of [25,70,75])expect(at(x)).toMatchObject({coverage:'checked',issues:[]});
+  expect(at(68)).toMatchObject({coverage:'checked',issues:[{kind:'panel',distanceMm:0,overlapMm:2,cup:{axisBlocked:false}}]});
+  expect(at(50)).toMatchObject({coverage:'checked',issues:[{kind:'panel',overlapMm:7.5,cup:{axisBlocked:true}}]});
+  const unknown=reviewJointAccess(example({reverse:true,panel:[-20,0,-48],outline:'windows',unknownCut:true}));
+  expect(unknown).toMatchObject({coverage:'partial',examined:1,issues:[]});
 });
 
 it('не объявляет отсутствие доступа проверенным без подтверждённых осей и каталога',()=>{
