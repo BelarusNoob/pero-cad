@@ -11,6 +11,9 @@ import type { Scene } from '../../packages/web-model/src/spec.js';
 import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.js';
 import { readbackB3d } from './readback.js';
 import {explicitRotation} from './explicit-rotation.js';
+import {setNativeGrain} from './native-grain.js';
+import {storeEdgeColors} from './native-edge-colors.js';
+import {resolveDecor,type ResolvedDecor} from '../library/finishes.js';
 import { parseKernelResult, type KernelScene } from './runtime/result.js';
 
 const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
@@ -46,6 +49,7 @@ function checkImport(bytes: Buffer, source: KernelScene, scene: Scene, readback:
   const bySource = new Map(parts.map(p => [p.sourcePartId, p]));
   const groups = new Map(scene.groups?.map(g => [g.id, g]));
   const materials = new Map(scene.materials.map(m => [m.id, m]));
+  const requested = new Map(source.materials.map(m => [m.id, m]));
   for (const original of [...source.panels, ...(source.solids ?? [])]) {
     const part = bySource.get(original.id), record = native.get(original.id);
     if (!part || !record || part.id !== 'b3d-' + nativeValue(record.node, 'ID'))
@@ -60,7 +64,13 @@ function checkImport(bytes: Buffer, source: KernelScene, scene: Scene, readback:
     if (module?.properties?.PERO_MODULE_ID !== original.moduleId ||
         owner?.properties?.PERO_ORIGIN_GROUP_ID !== original.groupId)
       throw new ImportPartError(original.id, 'group');
-    if (materials.get(part.materialId)?.sourceMaterialId !== original.materialId)
+    const actual=materials.get(part.materialId);
+    if (!actual||actual.sourceMaterialId !== original.materialId)
+      throw new ImportPartError(original.id, 'material');
+    const decor=requested.get(original.materialId)?.decor;
+    if(decor&&(!actual.texture||actual.texture.image!==decor.id||
+      actual.texture.rotationDeg!==decor.rotationDeg||actual.texture.scaleMm!==decor.scaleMm||
+      actual.texture.scaleMmY!==decor.scaleMmY))
       throw new ImportPartError(original.id, 'material');
   }
   if (parts.length !== native.size || bySource.size !== parts.length || scene.previewParts?.length)
@@ -99,6 +109,22 @@ function checkImport(bytes: Buffer, source: KernelScene, scene: Scene, readback:
   }
 }
 
+// Виртуальная машина передаёт только ID карточки и проекцию. Поля товара
+// берутся из каталога сервера. Параметры SDK не включаются в пакет Rust.
+function exportScene(source:KernelScene){
+  const cards=new Map<string,ResolvedDecor>();
+  const materials=source.materials.map(({decor,...m})=>{
+    if(!decor)return m;
+    const key=JSON.stringify(decor);
+    const resolved=cards.get(key)??resolveDecor(decor);
+    cards.set(key,resolved);
+    if(resolved.name!==m.name||resolved.color!==m.color)throw new ImportPartError(m.id,'material');
+    return {...m,...resolved};
+  });
+  const panels=source.panels.map(({grain:_,...p})=>p);
+  return {...source,materials,panels};
+}
+
 async function writeB3d(source: KernelScene, exporterPath: string, signal?: AbortSignal) {
   const dir = await mkdtemp(join(tmpdir(), 'pero-kernel-'));
   const file = join(dir, 'model.b3d');
@@ -134,12 +160,15 @@ export async function makeArtifact(scene: KernelScene, exporterPath: string, sig
   signal?.throwIfAborted();
   if (!isAbsolute(exporterPath)) throw new Error('Не задан абсолютный путь к экспортёру B3D.');
   const source = parseKernelResult(Buffer.from(JSON.stringify({ ok: true, scene }))).scene;
-  const raw = await writeB3d(source, exporterPath, signal);
-  const b3d = source.groups?.some(group=>group.rotationMotion) ? explicitRotation(raw) : raw;
+  const packet=exportScene(source);
+  const raw=await writeB3d(packet,exporterPath,signal);
+  const oriented=source.groups?.some(group=>group.rotationMotion)?explicitRotation(raw):raw;
+  const grain=new Map(source.panels.flatMap(p=>p.grain?[[p.id,p.grain] as const]:[]));
+  const b3d=storeEdgeColors(setNativeGrain(oriented,grain),source);
   signal?.throwIfAborted();
   // Сверка использует проверенные поля геометрии, материалов и групп. У задания нет
   // веб-ролей и единиц сметы. Полную Scene для 3D получаем только из записанных байтов.
-  const readback = readbackB3d(b3d, source as KernelScene & Scene);
+  const readback = readbackB3d(b3d, packet as KernelScene & Scene);
   const { scene: imported, nativeMeshes } = importB3dWithNativeMeshes(b3d, source.name);
   checkImport(b3d, source, imported, readback);
   const issues = new Set(readback.limitations);
@@ -147,8 +176,8 @@ export async function makeArtifact(scene: KernelScene, exporterPath: string, sig
     if (part.edges.some(edge => edge.width === null))
       issues.add(`Для детали «${part.id}» ширина кромки в 3D принята равной толщине панели.`);
   }
-  // В профиле 10.13 кромка имеет имя без RGB. Используем только однозначную
-  // привязку к материалу кромки этой редакции. Источник цвета остаётся видимым.
+  // В старом профиле у самой ленты есть только имя. Сохранённый оттенок PERO
+  // относится к отображению, реальный материал в БАЗИСе зависит от его базы.
   const bandIds = new Set(source.panels.flatMap(p => p.edges.map(edge => edge.materialId)));
   const colors = new Map<string, Set<string>>();
   for (const material of source.materials) {
@@ -158,7 +187,17 @@ export async function makeArtifact(scene: KernelScene, exporterPath: string, sig
     colors.set(material.name, values);
   }
   for (const material of imported.materials) {
-    if (!material.appearanceEstimate) continue;
+    if (!material.appearanceEstimate) {
+      if(material.kind==='edge'){
+        const expected=colors.get(material.name);
+        if(!expected||expected.size!==1||Array.from(expected)[0].toLowerCase()!==material.color.toLowerCase())
+          badNative('При обратном чтении изменился оттенок кромки.');
+        // Встроенное значение в профиле PERO не означает наличие ленты
+        // в справочнике БАЗИСа на другом компьютере.
+        issues.add(`В 3D цвет кромки «${material.name}» взят из задания и записан в свойства PERO.`);
+      }
+      continue;
+    }
     const values = colors.get(material.name);
     if (material.kind === 'edge' && values?.size === 1) {
       material.color = Array.from(values)[0];

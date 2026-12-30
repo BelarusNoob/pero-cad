@@ -158,3 +158,45 @@ it('не теряет сведения о панели при прежнем ф�
   }
   expect(details({...sheet,panels:[{...panel,bands:[{...band,allowanceMm:0}]}]})).toContain('Припуск 0 мм');
 });
+
+const projection={id:'facade-ash-1',rotationDeg:270,scaleMm:560.5,scaleMmY:930};
+const decor={...projection,fallbackColor:'#A86B24',product:{manufacturer:'Фабрика',article:'А-24.07',decor:'Ясень светлый'}};
+
+it('отличает проекцию PERO от назначения БАЗИСа и не обещает переноса локальной фактуры',()=>{
+  const value={...sheet,panels:[{...panel,grain:'u',textureDirection:1,decor},plain]};
+  const chosen=renderToStaticMarkup(createElement(PanelMaterials,{value,part:selected,assembly:true}));
+  for(const html of [details(value),chosen]){
+    for(const text of ['Фабрика','А-24.07','Ясень светлый','Проекция PERO 270°','Повтор 560,5 × 930 мм',
+      'Рисунок БАЗИСа вдоль U','Резервный цвет студии #A86B24','локальной библиотеки'])
+      expect(html).toContain(text);
+    expect(html).not.toMatch(/<img|facade-ash-1|PERO_TEXTURE|встроена в B3D|вдоль V/);
+  }
+  const other=renderToStaticMarkup(createElement(PanelMaterials,{value,part:{id:'b3d-72',sourceId:'second'},assembly:true}));
+  expect(other).not.toMatch(/А-24.07|Проекция PERO|Рисунок БАЗИСа|Резервный цвет/);
+});
+
+it('распознаёт направление только с подтверждённой парой, без карточки товара не угадывает производителя',()=>{
+  const v=details({...sheet,panels:[{...plain,textureDirection:2,grain:'v'}]});
+  expect(v).toContain('Рисунок БАЗИСа вдоль V');
+  expect(v).not.toMatch(/Проекция PERO|локальной библиотеки/);
+  const unfamiliar=details({...sheet,panels:[{...panel,grain:'u',decor:projection}]});
+  expect(unfamiliar).toContain('Проекция PERO 270°');
+  expect(unfamiliar).toContain('Код направления текстуры 3');
+  expect(unfamiliar).not.toMatch(/Рисунок БАЗИСа вдоль|артикул|А-24.07/i);
+  const unset=details({...sheet,panels:[{...plain,decor:projection}]});
+  expect(unset).toContain('Проекция PERO 270°');
+  expect(unset).not.toMatch(/Рисунок БАЗИСа вдоль|Код направления/);
+});
+
+it('не раскрывает пути и произвольные поля повреждённой карточки и сохраняет остальную ведомость',()=>{
+  for(const bad of [{id:'../secret.png'},{id:'https://test.invalid/'},{scaleMmY:null},{scaleMm:0},{rotationDeg:NaN}]){
+    const value={...sheet,panels:[{...panel,decor:{...decor,...bad}}]};
+    const html=details(value);
+    expect(html).toContain('Лента дуб');
+    expect(html).not.toMatch(/Проекция PERO|А-24.07|secret|test.invalid|NaN/);
+  }
+  const product={...decor.product,article:'C:\\private\\image.png'};
+  const html=details({...sheet,panels:[{...panel,decor:{...decor,product,fallbackColor:'url(private)',file:'PRIVATE'}}]});
+  expect(html).toContain('Проекция PERO 270°');
+  expect(html).not.toMatch(/private|Фабрика|Резервный цвет/i);
+});

@@ -3,7 +3,7 @@ import {nativeChild as child,nativeContour,nativeProperties,nativeValue as value
   type B3dImportProfile,type NativeNode} from '../../packages/web-model/src/native-artifact.js';
 import {auditBoring,type BoringAudit} from './boring-audit.js';
 import {panelSizes} from './panel-blank.js';
-import type {PanelBand,PanelCard,PanelSheet} from './panel-sheet-types.js';
+import {grainAxis,panelDecor,type PanelBand,type PanelCard,type PanelSheet} from './panel-sheet-types.js';
 
 export type {PanelBand,PanelCard,PanelSheet,PanelSizes} from './panel-sheet-types.js';
 
@@ -27,6 +27,22 @@ function optional(node:NativeNode,field:string){
   return x;
 }
 
+function readDecor(props:ReadonlyMap<string,string>){
+  if(!props.has('PERO_TEXTURE_IMAGE'))return;
+  function number(key:string){
+    const raw=props.get(key);
+    return raw&&/^-?\d+(?:\.\d+)?$/u.test(raw)?Number(raw):NaN;
+  }
+  const angle=number('PERO_TEXTURE_ROTATION_DEG')%360;
+  return panelDecor({
+    id:props.get('PERO_TEXTURE_IMAGE'),rotationDeg:angle<0?(angle+360)%360:angle,
+    scaleMm:number('PERO_TEXTURE_SCALE_MM'),scaleMmY:number('PERO_TEXTURE_SCALE_MM_Y'),
+    fallbackColor:props.get('PERO_MATERIAL_COLOR'),
+    product:{manufacturer:props.get('PERO_MATERIAL_MANUFACTURER'),article:props.get('PERO_MATERIAL_ARTICLE'),
+      decor:props.get('PERO_MATERIAL_DECOR')},
+  });
+}
+
 function readPanel(node:NativeNode,panelId:number,profile:B3dImportProfile):PanelCard{
   const props=nativeProperties(node);
   const sourceId=props.get('PERO_ORIGIN_PART_ID')??props.get('PERO_PANEL_ID')??null;
@@ -34,6 +50,9 @@ function readPanel(node:NativeNode,panelId:number,profile:B3dImportProfile):Pane
   valid(measured(thicknessMm)&&thicknessMm>0);
   const textureDirection=optional(node,'TexDir');
   valid(textureDirection===null||Number.isSafeInteger(textureDirection)&&textureDirection>=0);
+  const textureAngleRad=optional(node,'TexAngle');
+  const grain=profile==='10.13'?grainAxis(textureDirection,textureAngleRad):undefined;
+  const decor=readDecor(props);
   const contour=nativeContour(node,'Contour',1024);
   const list=child(node,'Butts');
   valid(list?.value===undefined);
@@ -58,7 +77,7 @@ function readPanel(node:NativeNode,panelId:number,profile:B3dImportProfile):Pane
       overhungMm:optional(band,'Overhung'),lengthMm,holes:null});
   }
   return {panelId,sourceId,name:title(value(node,'Name'))??'',material:title(value(node,'Mat')),
-    thicknessMm,textureDirection,textureAngleRad:optional(node,'TexAngle'),
+    thicknessMm,textureDirection,textureAngleRad,...(grain&&{grain}),...(decor&&{decor}),
     segmentCount:contour.length,bands,catalogHoles:null,edgeHoles:null,sizes:panelSizes(node,profile,contour,bands)};
 }
 

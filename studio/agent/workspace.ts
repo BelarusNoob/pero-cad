@@ -188,10 +188,12 @@ export class Workspace {
     const selected=new Set(ids);
     if(ids?.some(id=>!source.has(id))) throw new WorkspaceError('missing','Проверьте идентификаторы деталей текущей редакции.');
     const parts=artifact.readback.parts.filter(p=>!selected.size || selected.has(p.id)).map(p=>{
-      const {name,moduleId,materialId,groupId}=source.get(p.id)!;
+      const item=source.get(p.id)!;
+      const {name,moduleId,materialId,groupId}=item;
       return {
         id:p.id,name,moduleId,groupId,materialId,bounds:p.bounds,dimensionsMm:dimensions(p.bounds),
         thickness:p.thickness,cuts:p.cuts,edges:p.edges,
+        grain:'plane'in item?item.grain:undefined,
         bend:p.bend && {center:p.bend.center,outerRadius:p.bend.outerRadius,arcDegrees:p.bend.arcDegrees},
         turned:p.turned && {axis:p.turned.axis,origin:p.turned.origin,outerRadius:p.turned.outerRadius},
       };

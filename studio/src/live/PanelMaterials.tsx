@@ -1,6 +1,6 @@
 import {useMemo,useState} from 'react';
 import {ChevronDown,ChevronLeft,ChevronRight} from 'lucide-react';
-import type {PanelBand,PanelCard,PanelSheet} from '../../kernel/panel-sheet-types.js';
+import {grainAxis,panelDecor,type PanelBand,type PanelCard,type PanelSheet} from '../../kernel/panel-sheet-types.js';
 import {displayText} from './ChatText';
 
 type Props={value?:unknown;part?:{id:string;sourceId:string};assembly?:boolean;viewer?:boolean};
@@ -98,13 +98,31 @@ function PanelSizes({value}:{value:PanelCard['sizes']}){
   </section>;
 }
 
+function PanelFinish({panel:p}:{panel:PanelCard}){
+  const decor=panelDecor(p.decor);
+  const {textureAngleRad,textureDirection}=p;
+  if(!decor&&textureAngleRad===null&&textureDirection===null)return null;
+  const product=decor?.product;
+  const grain=p.grain&&p.grain===grainAxis(textureDirection,textureAngleRad)?p.grain:undefined;
+  const native=[textureAngleRad!==null?'Угол текстуры '+format.format(textureAngleRad*180/Math.PI)+'°.':'',
+    textureDirection!==null?'Код направления текстуры '+textureDirection+'.':''].filter(Boolean).join(' ');
+  return <div className="lc-sheet-finish">
+    {product&&<span>{displayText(product.manufacturer)}, арт. {displayText(product.article)}.
+      {product.decor!==p.material&&' '+displayText(product.decor)}</span>}
+    {decor&&<span>Проекция PERO {format.format(decor.rotationDeg)}°. Повтор {format.format(decor.scaleMm)} × {size(decor.scaleMmY)}.</span>}
+    {decor?.fallbackColor&&<span className="lc-sheet-caption">
+      <i aria-hidden="true" style={{backgroundColor:decor.fallbackColor}}/>Резервный цвет студии {decor.fallbackColor}
+    </span>}
+    {grain?<span title={native}>Рисунок БАЗИСа вдоль {grain.toUpperCase()}.</span>:
+      <span className="lc-sheet-caption">{native?'БАЗИС. '+native:'Направление рисунка БАЗИСа не задано.'}</span>}
+    {decor&&<span className="lc-sheet-caption">Вид материала в БАЗИСе зависит от локальной библиотеки.</span>}
+  </div>;
+}
+
 function PanelInfo({panel:p}:{panel:PanelCard}){
   return <div className="lc-sheet-info">
     <strong>{text(p.material)}. Толщина {size(p.thicknessMm)}.</strong>
-    {(p.textureAngleRad!==null||p.textureDirection!==null)&&<span className="lc-sheet-caption">
-      {p.textureAngleRad!==null&&'Угол текстуры '+format.format(p.textureAngleRad*180/Math.PI)+'°. '}
-      {p.textureDirection!==null&&'Код направления текстуры '+p.textureDirection+'.'}
-    </span>}
+    <PanelFinish panel={p}/>
     {p.catalogHoles===null?<span>Каталожные отверстия не проверены.</span>:
       p.catalogHoles===0?<span>Без отверстий под крепёж по каталогу.</span>:
         <span>Отверстий по каталогу {p.catalogHoles}. {p.edgeHoles===null?'Торцы не проверены.':'В торец '+p.edgeHoles+'.'}</span>}

@@ -76,6 +76,17 @@ it('различает новый ID, удаление и правку неск�
     changed:[{id:'face',fields:['name','material','binding','motion']}]});
 });
 
+it('различает смену направления волокон и поворот проекции при неизменной форме',()=>{
+  const a=sample(),b=structuredClone(a);
+  a.result.scene.panels[0].grain='u';
+  b.result.scene.panels[0].grain='v';
+  expect(compare(a,b).changed).toEqual([{id:'face',fields:['material']}]);
+  b.result.scene.panels[0].grain='u';
+  for(const copy of [a,b])copy.result.scene.materials[0].decor={id:'oak-veneer',rotationDeg:0};
+  b.result.scene.materials[0].decor!.rotationDeg=90;
+  expect(compare(a,b).changed).toEqual(['curve','face','handle'].map(id=>({id,fields:['material']})));
+});
+
 it('связывает цвет материала и кромки со всеми зависимыми деталями',()=>{
   const a=sample(),b=structuredClone(a);
   b.result.scene.materials[0].color='#BD4521';
