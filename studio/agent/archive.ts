@@ -50,7 +50,7 @@ function checkArtifact({b3d,glb,scene,hashes}:Snapshot['artifact']) {
     && hashes.glb===sha(glb) && hashes.scene===sha(JSON.stringify(scene)));
 }
 
-function verifyTrial(trial:TrialFile,snapshot:Snapshot|undefined) {
+export function verifyTrial(trial:TrialFile,snapshot:Snapshot|undefined) {
   check(snapshot && trial.revisionId===snapshot.id && trial.sourceSha===snapshot.artifact.hashes.b3d);
   check(Buffer.isBuffer(trial.b3d) && trial.b3d.length>4 && trial.b3d.length<=32*1024*1024 &&
     sha(trial.b3d)===trial.sha256 && trial.sha256!==trial.sourceSha);

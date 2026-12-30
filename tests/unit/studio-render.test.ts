@@ -1,6 +1,7 @@
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
+import { Matrix4 } from 'three';
 import { makeGlb } from '../../packages/web-model/src/glb.js';
 import type { Scene } from '../../packages/web-model/src/spec.js';
 import { renderView } from '../../studio/agent/render.js';
@@ -60,6 +61,48 @@ it('сохраняет направление глубины на виде св�
   assert.deepEqual(visible,new Set([-1,0,1,2]));
 });
 
+it('показывает левую и правую детали монтажного B3D с тех же сторон, что и в студии', async () => {
+  const glb = makeGlb(sample());
+  const options = { nativeX: true };
+  const { width:w, height:h, colorAt:front } = await inspect(await renderView(glb,'front',undefined,options));
+  assert.equal(front(w/4,h/2),1);
+  assert.equal(front(3*w/4,h/2),0);
+  const { colorAt:top } = await inspect(await renderView(glb,'top',undefined,options));
+  assert.equal(top(w/4,h/2+40),1);
+  assert.equal(top(3*w/4,h/2+40),0);
+  const { colorAt:side } = await inspect(await renderView(glb,'side',undefined,options));
+  assert.equal(side(w/2-60,h/2),0);
+  assert.equal(side(w/2+60,h/2),2);
+});
+
+it('учитывает ход в миллиметрах до отражения и вписывает весь результат в кадр', async () => {
+  const glb = makeGlb(sample());
+  const step = new Matrix4().makeTranslation(1000,0,0);
+  const motion = new Map([['p1',step]]);
+  const { width:w, height:h, colorAt:normal } = await inspect(await renderView(glb,'front',undefined,{motion}));
+  const { colorAt:native } = await inspect(await renderView(glb,'front',undefined,{motion,nativeX:true}));
+  // Красная деталь заняла X 1000–1400. Видны спинка, зелёная деталь и промежуток между половинами.
+  const fractions = [.15,.44,.62,.8];
+  assert.deepEqual(fractions.map(t=>normal(t*w,h/2)),[2,1,-1,0]);
+  assert.deepEqual(fractions.map(t=>native((1-t)*w,h/2)),[2,1,-1,0]);
+  assert.deepEqual(step,new Matrix4().makeTranslation(1000,0,0));
+});
+
+it('вид снизу открывает дно и оставляет верхнюю панель выше нижней', async () => {
+  const scene = sample();
+  scene.panels = scene.panels.slice(1).map((p,i)=>({...p,plane:'xz',
+    min:[0,i*100,0],max:[800,(i+1)*100,800]}));
+  scene.bounds.max=[800,200,800];
+  const glb=makeGlb(scene);
+  const { width:w, height:h, colorAt:upper } = await inspect(await renderView(glb,'corner'));
+  const { colorAt:lower } = await inspect(await renderView(glb,'below'));
+  assert.equal(upper(w/2,h/2),1);
+  assert.equal(lower(w/2,h/2),0);
+  const column=Array.from({length:h},(_,y)=>lower(w/2,y)).filter(c=>c!==-1);
+  assert.equal(column[0],1);
+  assert.equal(column.at(-1),0);
+});
+
 it('читает цвет и рисунок встроенной текстуры из бинарного блока', async () => {
   const scene = sample();
   scene.panels = [scene.panels[0]];
@@ -70,6 +113,8 @@ it('читает цвет и рисунок встроенной текстур�
   const colors = new Set<number>();
   for (let x=width/4;x<3*width/4;x+=5) colors.add(colorAt(x,height/2));
   assert.ok(colors.has(0) && colors.has(1) && !colors.has(2));
+  const {colorAt:mirrored} = await inspect(await renderView(glb,'front',undefined,{nativeX:true}));
+  for (let x=width/4;x<3*width/4;x+=17) assert.equal(mirrored(width-1-x,height/2),colorAt(x,height/2));
 });
 
 it('отклоняет пустые и повреждённые данные, поддерживает отмену до начала и во время расчёта', async () => {

@@ -4,9 +4,75 @@ import {hasB3dExporter} from '../../packages/web-model/tests/b3d-test-helper.js'
 import {auditBoring} from '../../studio/kernel/boring-audit.js';
 import {deliverArtifact} from '../../studio/kernel/delivery.js';
 import type {HardwareTrial} from '../../studio/agent/archive.js';
+import {mountMemory} from '../../studio/agent/mount-memory.js';
 import {exporter,pulls,runner,joints,setup,turn} from './studio-mount-fixture.js';
 
 const test=it.skipIf(!hasB3dExporter);
+
+test('preview возвращает изолированную копию только выбранной выдачи и не публикует её повторно',async()=>{
+  const {snapshot,history,library,prior}=await setup();
+  const memory=mountMemory(library,()=>{throw Error('Не публиковать при просмотре');},history,prior);
+  const saved=memory.preview(snapshot);
+  expect(saved).toMatchObject({state:'saved',file:{revisionId:snapshot.id,sha256:prior.sha256}});
+  if(!saved||!('hardware'in saved.file))throw Error('Нет сборки');
+  expect(Buffer.isBuffer(saved.file.b3d)).toBe(true);
+  expect(saved.file.b3d.equals(prior.b3d)).toBe(true);
+  saved.file.b3d[0]^=1;
+  saved.file.hardware.items[0].key='other';
+  const again=memory.preview(snapshot);
+  expect(again?.file).toEqual(prior);
+  expect(prior.hardware.items[0].key).toBe('A');
+  expect(memory.preview({...snapshot,id:'other'})).toBeUndefined();
+  expect(mountMemory(library,undefined,history).preview(snapshot)).toBeUndefined();
+});
+
+test('preview переключается между направляющими, стяжками и полной сборкой без возврата к старому вложению',async()=>{
+  const {snapshot,history,library,prior}=await setup();
+  const source=turn(snapshot,library);
+  await source.run('assess_runner','runner',runner);
+  const rail=source.file;
+  await source.run('join_panels','joints',joints);
+  const joined=source.file;
+  if(!rail||!('runnerAxes'in rail)||!joined||!('joints'in joined))throw Error('Не хватает слоёв');
+  const memory=mountMemory(library,()=>{},history,prior);
+  memory.begin('runners');
+  expect(memory.preview(snapshot)).toBeUndefined();
+  memory.runners(rail,[]);
+  expect(memory.preview(snapshot)).toMatchObject({state:'pending',file:{sha256:rail.sha256}});
+  memory.begin('joints');
+  expect(memory.preview(snapshot)).toBeUndefined();
+  memory.joints(joined,[]);
+  expect(memory.preview(snapshot)).toMatchObject({state:'pending',file:{sha256:joined.sha256}});
+  memory.begin('hardware');
+  memory.hardware(prior,[]);
+  expect(memory.preview(snapshot)).toMatchObject({state:'ready',file:{sha256:prior.sha256}});
+  memory.begin('hardware');
+  expect(memory.preview(snapshot)).toBeUndefined();
+  memory.adopt(joined,source.history);
+  expect(memory.preview(snapshot)).toMatchObject({state:'ready',file:{sha256:joined.sha256}});
+});
+
+test('preview заново проверяет байты эскиза и сборки, принадлежность основы и данные монтажных слоёв',async()=>{
+  const {snapshot,history,library,prior}=await setup();
+  const altered={...prior,b3d:Buffer.from(prior.b3d)};
+  const memory=mountMemory(library,undefined,history,altered);
+  expect(memory.preview(snapshot)?.state).toBe('saved');
+  altered.b3d[0]^=1;
+  expect(()=>memory.preview(snapshot)).toThrow(/сборк/i);
+  altered.b3d[0]^=1;
+  const sketch={...snapshot,artifact:{...snapshot.artifact,b3d:Buffer.from(snapshot.artifact.b3d)}};
+  sketch.artifact.b3d[0]^=1;
+  expect(()=>memory.preview(sketch)).toThrow(/сборк/i);
+  for(const file of [{...prior,sourceSha:'b'.repeat(64)},
+    {...prior,basis:{...prior.basis!,sourceSha:'1'.repeat(64)}},
+    {...prior,basis:{...prior.basis!,revisionId:'foreign'}},
+    {...prior,basis:{...prior.basis!,sha256:prior.sha256}},
+    {...prior,hardware:{...prior.hardware,axes:900}}]){
+    const invalid=mountMemory(library,undefined,history,file);
+    expect(()=>invalid.preview(snapshot)).toThrow(/сборк/i);
+  }
+});
+
 test('inspect_panels читает выбранный файл и его страницы, отделяет промежуточную сборку и новый эскиз',async()=>{
   const {library,snapshot,prior,history}=await setup();
   const edit=turn(snapshot,library,history,prior);
