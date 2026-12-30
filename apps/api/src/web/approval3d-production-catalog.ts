@@ -1,10 +1,8 @@
-import { createHash } from 'node:crypto';
-import { constants, type BigIntStats } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { parseJointEnvelope } from '../../../../packages/web-model/src/approval-b3d-assembly-envelope.js';
-import { resolvedPath } from './cad-objects.js';
+import { checkDirectory, separate, verifiedFile } from './catalog-files.js';
+export { checkDirectory, separate, unchanged, verifiedFile } from './catalog-files.js';
 
 const sha256 = /^[a-f0-9]{64}$/u;
 const mm = z.number().finite().positive().max(1_000_000);
@@ -53,54 +51,6 @@ function parseIndex(bytes: Buffer) {
   ensure(new Set(result.items.map(row => row.thicknessMm)).size === result.items.length &&
     new Set(result.items.map(row => row.id)).size === result.items.length);
   return result.items;
-}
-
-function inside(parent: string, child: string) {
-  const name = relative(parent, child);
-  return !isAbsolute(name) && name !== '..' && !name.startsWith('..' + sep);
-}
-
-export function separate(dir: string, excluded: string[]) {
-  ensure(excluded.every(other => !inside(dir, other) && !inside(other, dir)));
-}
-
-export async function checkDirectory(dir: string, excluded: string[]) {
-  // Проверяем всю цепочку от корня до обращения к файлам, в том числе
-  // точки соединения Windows и ссылки на каталог из статики сайта.
-  const paths = [];
-  for (let path = dir; dirname(path) !== path; path = dirname(path)) paths.push(path);
-  for (const path of paths.reverse()) ensure((await lstat(path)).isDirectory());
-  ensure(relative(dir, await realpath(dir)) === '');
-  separate(dir, await Promise.all(excluded.map(resolvedPath)));
-}
-
-export function unchanged(initial: BigIntStats, current: BigIntStats) {
-  ensure(current.isFile() && current.nlink === 1n && initial.dev === current.dev && initial.ino === current.ino &&
-    initial.size === current.size && initial.ctimeNs === current.ctimeNs && initial.mtimeNs === current.mtimeNs);
-}
-
-export async function verifiedFile(path: string, expected: string, limit: number) {
-  const before = await lstat(path, { bigint: true });
-  ensure(before.isFile() && before.nlink === 1n && before.size > 0 && before.size <= limit);
-  ensure(relative(path, await realpath(path)) === '');
-  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  try {
-    unchanged(before, await file.stat({ bigint: true }));
-    // Не читаем сверх проверенного размера даже при росте открытого файла.
-    const bytes = Buffer.alloc(Number(before.size));
-    for (let offset = 0; offset < bytes.length;) {
-      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
-      ensure(bytesRead > 0);
-      offset += bytesRead;
-    }
-    unchanged(before, await file.stat({ bigint: true }));
-    const recheck = async () => unchanged(before, await lstat(path, { bigint: true }));
-    await recheck();
-    ensure(createHash('sha256').update(bytes).digest('hex') === expected);
-    return { bytes, recheck };
-  } finally {
-    await file.close();
-  }
 }
 
 export function productionKitConfig(

@@ -5,6 +5,7 @@ import {runStudioWorker} from '../../studio/server/worker.js';
 
 const call=vi.hoisted(()=>({
   read:vi.fn(),access:vi.fn(),stat:vi.fn(),loaded:vi.fn(),connect:vi.fn(),
+  runners:vi.fn(),
   query:vi.fn(),close:vi.fn(),run:vi.fn(),ready:vi.fn(),
 }));
 vi.mock('node:fs/promises',async importOriginal=>({
@@ -13,6 +14,7 @@ vi.mock('node:fs/promises',async importOriginal=>({
 }));
 vi.mock('pg',()=>({default:{Pool:class{query=call.query;end=call.close;on=vi.fn();}}}));
 vi.mock('../../studio/library/files.js',()=>({loadSnapshot:call.loaded}));
+vi.mock('../../studio/library/runner-catalog.js',()=>({loadRunnerCatalog:call.runners}));
 vi.mock('../../studio/library/compact.js',()=>({compactLibrary:(snapshot:unknown)=>({snapshot,visual:true})}));
 vi.mock('../../studio/provider/go.js',()=>({goBackend:call.connect}));
 vi.mock('../../studio/server/worker.js',()=>({runStudioWorker:call.run}));
@@ -32,7 +34,10 @@ const start=(edits:Partial<typeof env>={},signal=new AbortController().signal)=>
 beforeEach(()=>{
   vi.resetAllMocks();
   call.query.mockResolvedValue({rowCount:1});
-  call.read.mockImplementation(async(path:string)=>path.endsWith('snapshot-id')?snapshotId+'\n':JSON.stringify([reference]));
+  call.read.mockImplementation(async(path:string)=>{
+    if(path.endsWith('runner-sha256'))throw Object.assign(Error(),{code:'ENOENT'});
+    return path.endsWith('snapshot-id')?snapshotId+'\n':JSON.stringify([reference]);
+  });
   call.stat.mockResolvedValue({isSocket:()=>true,isDirectory:()=>true,mode:0o700});
   call.loaded.mockResolvedValue({data:{id:snapshotId}});
   call.connect.mockResolvedValue({resolveProfile:vi.fn(),resolver:vi.fn(),tariffAtCall:vi.fn()});
@@ -99,6 +104,30 @@ it('запускает только командную очередь со сн�
   stop.abort();
   await worker;
   expect(call.close).toHaveBeenCalledOnce();
+});
+
+it('открывает рабочему процессу только подтверждённую библиотеку направляющих',async()=>{
+  const digest='9'.repeat(64),runners={templates:[],recheck:vi.fn()};
+  call.read.mockImplementation(async(path:string)=>path.endsWith('runner-sha256')?digest+'\n':
+    path.endsWith('snapshot-id')?snapshotId:JSON.stringify([reference]));
+  call.runners.mockResolvedValue(runners);
+  await start();
+  expect(call.runners).toHaveBeenCalledWith('/run/pero-designs/runner-kit',digest);
+  expect(vi.mocked(runStudioWorker).mock.calls[0][0].backend.library?.runners).toBe(runners);
+});
+
+it('недоступная примерка не останавливает создание эскизов и не раскрывает причины доступа',async()=>{
+  const message=vi.spyOn(console,'error').mockImplementation(()=>{});
+  try{
+    call.read.mockImplementation(async(path:string)=>path.endsWith('runner-sha256')?'1'.repeat(64):
+      path.endsWith('snapshot-id')?snapshotId:JSON.stringify([reference]));
+    call.runners.mockRejectedValue(Error('private file location'));
+    await start();
+    expect(call.runners).toHaveBeenCalledOnce();
+    expect(vi.mocked(runStudioWorker).mock.calls[0][0].backend.library?.runners).toBeUndefined();
+    expect(message).toHaveBeenCalled();
+    expect(JSON.stringify(message.mock.calls)).not.toContain('private file location');
+  }finally{message.mockRestore();}
 });
 
 it('до старта не обращается к провайдеру при завершении процесса',async()=>{
