@@ -39,7 +39,7 @@ function fixture(sequence:(Call|string)[],library?:Library,onTrial?:()=>void) {
     contacts:({axis,ids}:{axis:string;ids:string[]})=>({coverage:'checked',pairs:[{axis,partIds:ids,areaMm2:1280}]}),
     motion:({ids}:{ids:string[]})=>({coverage:'partial',findings:[{partIds:ids,fraction:.421,volumeMm3:340}]}),
     drawer:(selection:Record<string,string>)=>({selection,opening:{leftGapMm:11.5,rightGapMm:12.5}}),
-    get current(){return width?{id:'rev'+width,program:{source:'private-code'},artifact:{glb:Buffer.from('glb')}}:undefined;},
+    get current(){return width?{id:'rev'+width,program:{source:'private-code'},artifact:{glb:Buffer.from('glb'),hashes:{b3d:'a'.repeat(64)},scene:{panels:[],materials:[]}}}:undefined;},
   } as unknown as Workspace;
   const updates:Progress[]=[];
   const render=vi.fn(async()=>Buffer.from('png'));

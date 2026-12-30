@@ -8,6 +8,7 @@ import type { createProvider } from '../provider/agent.js';
 import { handbook } from './handbook.js';
 import { askTool } from './dialog.js';
 import { renderView } from './render.js';
+import {viewTool} from './view-tool.js';
 import type { Workspace } from './workspace.js';
 import {assessRunner} from './runner-fit.js';
 import {assembleTrial} from './runner-trial.js';
@@ -51,6 +52,7 @@ const instructions = `Ты проектируешь мебель PERO. Обща�
 При правке изучи действующую модель. Сохрани незатронутые детали, их обозначения, отделку и привязки. Применяй все изменения из сообщения.
 Для изменения только отделки используй finish_panels, если задание выполнимо этим способом. Нужные ID и текущее покрытие доступны в inspect_panels, получать всю программу для этого необязательно. Успешная правка переносит и сверяет прежнюю сборку автоматически. В read_program поле finishes хранит назначения поверх программы. При изменении конструкции учитывай их, они сохраняются у неизменённых деталей.
 После построения измерь результат, проверь вид и состав по задаче, исправляй расхождения. Выборки и движения сверяй с данными, а не только с видом.
+При проверке изображения через render_view учитывай источник и позу. У монтажной сборки видны сетки установленной фурнитуры с её ходом. Элементы без сетки перечислены в unresolvedFasteners, по картинке нельзя судить об их отсутствии. Проверяй отверстия и комплект по данным инструментов. При estimatedMaterials цвет показан приблизительно.
 В geometryReview видны возможные пересечения деталей в закрытом виде. Для остальных пар и их размеров используй review_geometry. Разбери причину, при необходимости исправь конструкцию и повтори проверку. Сверяй малые наложения на кривых с программой, сетка приближённая. Для partial и unavailable объясняй, что не проверено. Это не проверка прочности или полного хода.
 Проверь, как опираются и к чему крепятся элементы. В geometryReview.contacts перечислены детали и узлы с зазором до остальной сборки. Запрашивай measure_contacts для площадей плоских стыков. У пары по Y первая деталь снизу. Отдельно оцени подвижные группы и подвесы. Соприкосновение не доказывает прочность, а отсутствие плоского контакта не исключает крепёж, паз или гнутую поверхность.
 Проверка движения geometryReview.motion отделена от проверки закрытой модели. Уточни возможные столкновения через review_motion. По ящику можно вызвать inspect_drawer и указать, какие детали играют роль бортов, короба и фасада. Указывай только роли, которые действительно есть. Выбирай сами детали по программе и измерениям. Сверяй зазоры с конкретной фурнитурой. Если нужны промежуточные положения, не обещай больше, чем измерил инструмент.
@@ -225,19 +227,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
     description:'Проверить размеры и положение деталей по B3D в мм. Укажи id из сборки. Без списка получишь все детали.',
     parameters:measure,replay:'safe',execute:async(_id,{ids})=>textResult(space.measure(ids)),
   };
-  const view=obj({view:oneOf(['front','top','corner','side'])});
-  const show:AgentTool<typeof view> = {
-    name:'render_view',label:'Просмотр модели',
-    description:'Посмотреть изображение текущей сборки спереди, сверху, в три четверти или сбоку.',
-    parameters:view,replay:'safe',execute:async(_id,{view},signal)=>{
-      const current=space.current;
-      if(!current) throw new Error('Сначала постройте модель.');
-      let data:Buffer;
-      try { data=await render(current.artifact.glb,view,signal); }
-      catch { throw new Error('Не удалось получить изображение сборки.'); }
-      return {content:[{type:'image',data:data.toString('base64'),mimeType:'image/png'}],details:undefined};
-    },
-  };
+  const show=viewTool(space,memory,render);
   return [helpTool,read,create,check,conflicts,contacts,travel,drawer,panelTool(space,memory),finishCatalog(images),
     refinishTool(space,memory,library,messages,progress),...(runners?[offer,fit]:[]),
     ...(library?.joints?jointTools(space,library.joints,()=>undefined,undefined,history,memory):[]),
