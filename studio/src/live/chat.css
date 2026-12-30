@@ -114,6 +114,48 @@
   font-weight: 500;
 }
 .lc-version:hover, .lc-option:hover, .lc-stop:hover { background:var(--soft); }
+.lc-runner {
+  container-type:inline-size;
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:12px;
+  margin:10px 0;
+  font-size:13px;
+}
+.lc-runner-toggle {
+  width:100%;padding:10px 12px;border-radius:11px;font-weight:600;justify-content:flex-start;text-align:left;
+}
+.lc-runner-toggle:hover {background:var(--soft)}
+.lc-runner-toggle svg:last-child {margin-left:auto}
+.lc-runner-toggle[aria-expanded=true] svg:last-child {transform:rotate(180deg)}
+.lc-runner > div {padding:0 12px 12px}
+.lc-runner-head {color:var(--sub);margin-bottom:8px}
+.lc-runner-head button, .lc-runner p button {text-decoration:underline;text-underline-offset:3px}
+.lc-runner-head button:hover, .lc-runner p button:hover {color:var(--accent)}
+.lc-runner-selects {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.lc-runner-selects label {font-size:12px;color:var(--sub);min-width:0}
+.lc-runner-selects select {
+  display:block;width:100%;text-overflow:ellipsis;font-size:13px;color:var(--text);background:var(--surface);
+  border-radius:8px;border:1px solid var(--line);margin-top:3px;padding:6px 3px;cursor:pointer;
+}
+.lc-runner-result {display:block;margin:10px 0 6px;font-weight:600}
+.lc-runner-result.blocked, .lc-runner-result.change {color:var(--accent)}
+.lc-runner table {
+  width:100%;table-layout:fixed;border-collapse:collapse;line-height:1.35;
+  font-variant-numeric:tabular-nums;
+}
+.lc-runner td, .lc-runner th {text-align:right;padding:4px 0 4px 4px;vertical-align:top;border-bottom:1px solid var(--line)}
+.lc-runner th {font-weight:400;text-align:left}
+.lc-runner thead th {font-size:12px;font-weight:500;color:var(--sub);text-align:right}
+.lc-runner tr th:first-child {text-align:left;width:44%;padding-left:0}
+.lc-runner p {font-size:12px;color:var(--sub);margin:5px 0 6px}
+.lc-messages:has(.lc-runner-toggle[aria-expanded=true]) + .lc-latest {margin:2px auto 0}
+@container(max-width:325px){
+  .lc-runner-selects {grid-template-columns:minmax(0,1fr)}
+  .lc-runner table {font-size:12px}
+  .lc-runner > div {padding:0 9px 10px}
+  .lc-runner tr th:first-child {width:40%}
+}
 .lc-ask { padding: 15px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
 .lc-ask h3 { font: 22px/1.2 Georgia, serif; margin: 0 0 14px; }
 .lc-ask fieldset { padding: 0; margin: 0 0 12px; border: none; }

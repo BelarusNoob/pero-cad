@@ -20,6 +20,17 @@ const ask=(jobId:string,revisionId?:string)=>({
 const history=[input('first',undefined,true),start('first'),end('first','A'),
   input('second',undefined,true),start('second'),end('second','B')];
 
+it('замеры связаны только с завершённым ходом с успешной сверкой образца',()=>{
+  const tool=(jobId:string,ok:boolean,tool:string)=>({kind:'progress' as const,jobId,activity:{type:'tool_end' as const,tool,ok}});
+  const {messages}=journal(
+    start('a'),tool('a',true,'assess_runner'),tool('a',false,'assess_runner'),end('a','A'),
+    start('b'),tool('b',false,'assess_runner'),end('b','A'),
+    start('c'),tool('c',true,'runner_catalog'),{...end('c','A'),answer:'assess_runner'},
+    start('d'),tool('d',true,'assess_runner'),ask('d','A'),
+    start('e'),tool('e',true,'assess_runner'));
+  expect(messages.filter(m=>m.kind==='reply'&&m.runnerMeasurements).map(m=>m.seq)).toEqual([1]);
+});
+
 describe('Изображения в истории обсуждения',()=>{
   it('после отмены паузы сохраняет переписку и показывает прежние заявки без метки ожидания',()=>{
     const result=journal(...history,input('redo',undefined,true),start('redo'),input('next',undefined,true,'queue'),

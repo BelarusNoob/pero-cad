@@ -43,6 +43,7 @@ export type LiveArtifact = Omit<Artifact,'b3d'|'parts'> & {
   geometryReview?:GeometryReview;
 };
 export type ChatProps={
+  itemId:string;
   events:EventRow[]; active:boolean; sending:boolean; pins:Pin[]; paused?:boolean;
   profiles:AgentProfile[]; profile:string; onProfile:(id:string)=>void;
   onRemovePin:(pin:Pin)=>void;
