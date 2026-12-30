@@ -70,13 +70,15 @@ function motionBranches(objects: readonly B3dMotionSource[]) {
 }
 
 function compensatedParts(scene: Scene, branch: MotionBranch, stroke: Vec3) {
-  const stationary = new Set<string>();
-  let offset: Vec3 = [0, 0, 0];
+  const assigned = new Set<string>();
+  const stages = new Map<string, { offset: Vec3; ids: Set<string> }>();
+  const intermediate = branch.children.every(c => c.intermediate);
   for (const child of branch.children) {
     const compensation = child.motion;
     if (child.children.length || compensation.kind !== 'drawer') return;
     const remainingTravel = Math.hypot(...compensation.offset.map((coordinate, axis) => coordinate + stroke[axis]));
-    if (child.intermediate && branch.children.length === 1) {
+    let offset: Vec3 = [0, 0, 0];
+    if (intermediate) {
       // Для промежуточного звена компенсация частичная. Перемещения в
       // мировых осях получены из двух Anim, длина не выводится из габаритов.
       offset = stroke.map((v, i) => v + compensation.offset[i]) as Vec3;
@@ -84,18 +86,24 @@ function compensatedParts(scene: Scene, branch: MotionBranch, stroke: Vec3) {
       if (!(ratio > 0 && ratio < 1) || offset.some((v, i) => Math.abs(v - ratio * stroke[i]) > compensationToleranceMm)) return;
     } else if (!(remainingTravel <= compensationToleranceMm)) return;
     const target = importedMotionTarget(scene, child.targetId);
-    if (!target?.partIds.length || target.partIds.some(id => stationary.has(id))) return;
-    target.partIds.forEach(id => stationary.add(id));
+    if (!target?.partIds.length || target.partIds.some(id => assigned.has(id))) return;
+    // У парных профилей одинаковый ход может быть записан в отдельных группах.
+    const key = JSON.stringify(offset);
+    const stage = stages.get(key) ?? { offset, ids: new Set<string>() };
+    for (const id of target.partIds) {
+      assigned.add(id);
+      stage.ids.add(id);
+    }
+    stages.set(key, stage);
   }
-  return {ids: stationary, offset};
+  return { assigned, stages: [...stages.values()] };
 }
 
 function materializeMotion(scene: Scene, branch: MotionBranch): Motion | undefined {
   const { motion, targetId } = branch;
   if (motion.kind === 'unsupported' || (motion.kind === 'door' && branch.children.length)) return;
-  const compensation = motion.kind === 'drawer' ? compensatedParts(scene, branch, motion.offset) : {ids:new Set<string>(),offset:[0,0,0] as Vec3};
-  if (!compensation) return;
-  const stationary = compensation.ids;
+  const compensation = motion.kind === 'drawer' ? compensatedParts(scene, branch, motion.offset) : undefined;
+  if (motion.kind === 'drawer' && !compensation) return;
 
   let candidate: Motion | undefined;
   try {
@@ -106,15 +114,15 @@ function materializeMotion(scene: Scene, branch: MotionBranch): Motion | undefin
     throw error;
   }
   if (!candidate) return;
-  if (stationary.size) {
+  if (compensation?.assigned.size) {
     const main = candidate.tracks[0];
     if (main?.type !== 'slide') return;
     const partIds = candidate.tracks.flatMap(track => track.partIds);
-    const fixed = partIds.filter(id => stationary.has(id));
-    if (fixed.length !== stationary.size) return;
+    const primary = partIds.filter(id => !compensation.assigned.has(id));
+    if (partIds.length - primary.length !== compensation.assigned.size) return;
     candidate = { ...candidate, tracks: splitImportedMotionTracks([
-      { ...main, partIds: partIds.filter(id => !stationary.has(id)) },
-      { type: 'slide', partIds: fixed, offset: compensation.offset },
+      { ...main, partIds: primary },
+      ...compensation.stages.map(({ offset, ids }) => ({ ...main, offset, partIds: partIds.filter(id => ids.has(id)) })),
     ]) };
   }
   const verified = motionSchema.safeParse(candidate);

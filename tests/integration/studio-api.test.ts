@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { migrate } from '@bazis/storage';
 import { hasB3dExporter } from '../../packages/web-model/tests/b3d-test-helper.js';
 import { sampleFixture } from '../../packages/web-model/tests/studio-runner-native-fixture.js';
-import { installStudioRunners } from '../../studio/kernel/runner-native.js';
+import { installStudioRunners } from '../unit/studio-legacy-runner-native.js';
 import { SessionArchive } from '../../studio/agent/archive.js';
 import { SessionJournal } from '../../studio/agent/journal.js';
 import type { StudioBackend } from '../../studio/agent/service.js';
@@ -18,6 +18,10 @@ import type { Snapshot } from '../../studio/agent/workspace.js';
 import { deliverArtifact } from '../../studio/kernel/delivery.js';
 import type { KernelScene } from '../../studio/kernel/runtime/result.js';
 import { registerApi } from '../../studio/server/api.js';
+import {loadHardwareCatalog,type HardwareDefinition} from '../../studio/library/hardware-catalog.js';
+import {makeHardwareTrial} from '../../studio/agent/hardware-tools.js';
+import {importB3dWithNativeMeshes} from '../../packages/web-model/src/b3d-import.js';
+import {auditBoring} from '../../studio/kernel/boring-audit.js';
 import { teamMayRun } from '../../studio/server/access.js';
 import {installStudioJoints} from '../../studio/kernel/joint-native.js';
 import {joint,teachingKit} from '../unit/studio-joint-native-fixture.js';
@@ -461,6 +465,94 @@ describe.skipIf(!db)('Локальный API студии', () => {
     expect(JSON.stringify(receipt)).not.toContain(privateMarker);
     expect(Buffer.from(await (await fetch(endpoint+'/b3d')).arrayBuffer())).toEqual(b3d);
     expect(Buffer.from(await (await fetch(origin+url(itemId)+'/revisions/'+revisionId+'/b3d')).arrayBuffer())).toEqual(artifact.b3d);
+  });
+
+  it.skipIf(!hasB3dExporter)('выдаёт отдельную установку кнопки по реальным байтам B3D и закрывает доступ зрителю',async()=>{
+    const itemId=randomUUID(),revisionId=randomUUID(),scope={workspaceId:'surface-mount',itemId};
+    const scene:KernelScene={
+      name:'Фасад',units:'mm',modules:[{id:'m',name:'Секция'}],materials:[{id:'oak',name:'Дуб',color:'#AB8060'}],
+      explicitGroupFrames:true,groups:[{id:'door',moduleId:'m',name:'Дверца',
+        rotationMotion:{origin:[0,0,0],axis:[0,1,0],angleDegrees:90}}],
+      panels:[{id:'leaf',moduleId:'m',name:'Фасад левый',materialId:'oak',plane:'xy',groupId:'door',
+        min:[0,0,0],max:[300,450,18],edges:[],holes:[],
+        contours:[[{type:'line',start:[0,0],end:[300,0]},{type:'line',start:[300,0],end:[300,450]},
+          {type:'line',start:[300,450],end:[0,450]},{type:'line',start:[0,450],end:[0,0]}]]}],
+    };
+    const artifact=await deliverArtifact(scene,exporter);
+    const snapshot:Snapshot={id:revisionId,parentId:null,program:{source:privateMarker,params:{}},artifact,
+      result:{scene,status:'calculated',info:{partCount:1},proof:{
+        protocol:1,runtime:'vm',image:privateMarker,inputHash:'in',sceneHash:'out',elapsedMs:1}}};
+    // Учебный треугольник вместо закрытого фрагмента из каталога предприятия.
+    const tri=Buffer.alloc(253);
+    tri.writeUInt32LE(1);
+    tri.writeUInt32LE(1,137);
+    [-4,-4,0,4,-4,0,0,4,3,...Array(4).fill([0,0,1]).flat()].forEach((v,i)=>tri.writeFloatLE(v,141+i*4));
+    const kit=await mkdtemp(join(directory,'test-kit-'));
+    const id='knob-test',article='K/44',maker='Фабрика',title='Кнопка';
+    const definition:HardwareDefinition={id,maker,article,title,notes:[privateMarker],fit:{thicknessMm:18},
+      parts:[{type:3001,anchor:'surface',bind:'host',targets:['host'],name:'Кнопка',origin:[0,0,0],rotation:[0,0,0,1],
+        record:{Name:'Кнопка',DatumMode:1,ParamOffset:0,MinX:-4,MinY:-4,MinZ:-18,MaxX:4,MaxY:4,MaxZ:3,
+          TriData:tri.toString('base64'),Edges:Buffer.alloc(4).toString('base64'),RotTriIndex:1,RotHoleIndex:1,RotEdgeIndex:0,
+          Holes:[{X:0,Y:0,Z:0,DirX:0,DirY:0,DirZ:-1,Radius:2,Depth:18,DrillMode:1}]}}]};
+    const hash=(v:string|Buffer)=>createHash('sha256').update(v).digest('hex');
+    const json=JSON.stringify(definition),file=id+'.json';
+    const index=JSON.stringify({kind:'pero-hardware',version:1,releaseAllowed:false,
+      items:[{id,file,bytes:Buffer.byteLength(json),sha256:hash(json)}]});
+    await writeFile(join(kit,file),json,{mode:0o600});
+    await writeFile(join(kit,'index.json'),index,{mode:0o600});
+    const catalog=await loadHardwareCatalog(kit,hash(index));
+    const callId='install',jobId=randomUUID(),failedId=randomUUID();
+    const trial=await makeHardwareTrial(snapshot,catalog,[{id,key:'pull',panel:'leaf',side:'front',uMm:80,vMm:10}],callId);
+    const text=JSON.stringify({created:true,releaseAllowed:false,revisionId,sha256:trial.sha256,baseCall:null,count:1,axes:1});
+    const ref=await new SessionArchive(directory).save(scope,{snapshot,trial,
+      history:[{role:'toolResult',toolName:'mount_hardware',toolCallId:callId,isError:false,timestamp:1,content:[{type:'text',text}]}]});
+    await journal.append(scope,0,'input',{kind:'input',id:'seed',userId:'employee:designer',input:{text:privateMarker}});
+    let seq=1;
+    for(const job of [jobId,failedId]){
+      await journal.append(scope,seq++,'start/'+job,{kind:'start',id:'seed',jobId:job});
+      await journal.append(scope,seq++,'progress/'+job,{kind:'progress',jobId:job,activity:{
+        type:'tool_end',tool:'mount_hardware',id:callId,ok:job===jobId}});
+      await journal.append(scope,seq++,'end/'+job,{kind:'end',jobId:job,revisionId,ref,status:'completed',parentId:null});
+    }
+    const server=Fastify();
+    registerApi(server,{workspaceId:scope.workspaceId,execution:'external',profiles:[profile],
+      backend:{pool,privateArchive:directory,exporter},
+      team:{invites:new Map(['designer','guest'].map(name=>['employee:'+name,'invite-'+name])),
+        currentSession:async req=>({kind:'invite',owner_key:'employee:'+req.headers.cookie,invite_hash:'invite-'+req.headers.cookie})}});
+    try{
+      const address=await server.listen({port:0,host:'127.0.0.1'})+url(itemId);
+      const get=(path:string,cookie='designer')=>fetch(address+path,{headers:{cookie}});
+      const path='/jobs/'+jobId+'/runners';
+      const measured=await get(path);
+      expect(measured.status).toBe(200);
+      const receipt=await measured.json();
+      expect(receipt).toMatchObject({revisionId,receipts:[],hardware:{sha256:trial.sha256,axes:1,
+        items:[{id,key:'pull',maker,article,title,panel:'Фасад левый',axes:1}]},
+        boring:{coverage:'checked',expected:1,matched:1,through:1,
+          rows:[{panel:'Фасад левый',side:'face',diameterMm:4,depthMm:18,through:true}]}});
+      expect(receipt).not.toHaveProperty('joints');
+      expect(receipt).not.toHaveProperty('trial');
+      expect(JSON.stringify(receipt)).not.toContain(privateMarker);
+      expect(JSON.stringify(receipt)).not.toContain('TriData');
+      const download=await get(path+'/b3d');
+      expect(download.status).toBe(200);
+      expect(download.headers.get('cache-control')).toContain('no-store');
+      expect(download.headers.get('content-disposition')).toMatch(/^attachment;.*\.b3d"/);
+      const bytes=Buffer.from(await download.arrayBuffer());
+      expect(hash(bytes)).toBe(receipt.hardware.sha256);
+      const read=auditBoring(bytes);
+      expect(read.holes).toHaveLength(1);
+      expect(read.holes[0]).toMatchObject({sourceId:'leaf',entry:[70,235,0],direction:[0,0,1]});
+      const {nativeMeshes,scene:opened}=importB3dWithNativeMeshes(bytes,'Фасад');
+      expect(nativeMeshes).toHaveLength(1);
+      expect(opened.motions?.[0].tracks.flatMap(t=>t.partIds)).toContain(nativeMeshes[0].id);
+      expect(Buffer.from(await (await get('/revisions/'+revisionId+'/b3d')).arrayBuffer())).toEqual(artifact.b3d);
+      expect((await get('/jobs/'+failedId+'/runners/b3d')).status).toBe(404);
+      expect((await fetch(address+'/access',{method:'POST',headers:{cookie:'designer','Content-Type':'application/json'},
+        body:JSON.stringify({userId:'employee:guest',role:'viewer'})})).status).toBe(200);
+      expect((await get('/revisions/'+revisionId,'guest')).status).toBe(200);
+      for(const suffix of ['','/b3d'])expect((await get(path+suffix,'guest')).status).toBe(403);
+    }finally{await server.close();}
   });
 
   it.skipIf(!hasB3dExporter)('выдаёт B3D с направляющими только участнику успешной сверки, сохраняя исходник',async()=>{

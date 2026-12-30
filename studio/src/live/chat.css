@@ -149,6 +149,12 @@
 }
 .lc-runner-trial a:hover {text-decoration:underline}
 .lc-runner-trial a svg {flex:none}
+.lc-hardware {list-style:none;padding:0;margin:6px 0;max-height:min(260px,35dvh);overflow:auto;overflow-wrap:anywhere}
+.lc-hardware li {display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:end;padding:6px 0}
+.lc-hardware li+li {border-top:1px solid var(--line)}
+.lc-hardware li>strong, .lc-hardware li>span:first-of-type {grid-column:1/-1}
+.lc-hardware li>span {font-size:12px;color:var(--sub)}
+.lc-hardware li>span:last-child {white-space:nowrap;font-variant-numeric:tabular-nums}
 .lc-access>p {border-left:2px solid var(--accent);padding-left:8px}
 .lc-access summary {cursor:pointer;font-weight:600;padding:5px 0}
 .lc-access ul {margin:6px 0;padding-left:17px;max-height:200px;overflow:auto;overflow-wrap:anywhere}

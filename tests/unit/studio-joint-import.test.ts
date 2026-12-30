@@ -4,7 +4,7 @@ import {field} from '../../packages/web-model/src/approval-b3d-assembly-layout.j
 import {importB3dWithNativeMeshes} from '../../packages/web-model/src/b3d-import.js';
 import {nativeChild, nativeValue, type NativeNode} from '../../packages/web-model/src/native-artifact.js';
 import {exportB3dBytesForTest, hasB3dExporter} from '../../packages/web-model/tests/b3d-test-helper.js';
-import {installStudioRunners} from '../../studio/kernel/runner-native.js';
+import {installStudioRunners} from './studio-legacy-runner-native.js';
 import {studioRunnerFixture} from './studio-runner-native-fixture.js';
 
 function stationary() {

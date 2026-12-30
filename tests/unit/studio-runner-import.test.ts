@@ -3,7 +3,7 @@ import {hasB3dExporter} from '../../packages/web-model/tests/b3d-test-helper.js'
 import {readTree,encodeTree} from '../../packages/web-model/src/approval-b3d-assembly-codec.js';
 import {nativeChild,nativeValue,nativeProperties,type NativeNode} from '../../packages/web-model/src/native-artifact.js';
 import {importB3dWithNativeMeshes} from '../../packages/web-model/src/b3d-import.js';
-import {installStudioRunners} from '../../studio/kernel/runner-native.js';
+import {installStudioRunners} from './studio-legacy-runner-native.js';
 import {studioRunnerFixture} from './studio-runner-native-fixture.js';
 
 const test=it.skipIf(!hasB3dExporter);

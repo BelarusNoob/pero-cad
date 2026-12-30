@@ -3,7 +3,7 @@ import {projectedRange} from '../../packages/web-model/src/contours.js';
 import {framePoint,identity,multiplyRotation,unitQuaternion} from '../../packages/web-model/src/frames.js';
 import {nativeChild as child,nativeContour,nativeFrame,nativeValue as value,readNativePreviewModel,
   type NativeNode} from '../../packages/web-model/src/native-artifact.js';
-import {readB3dMeshGeometry,type B3dMeshGeometry} from '../../packages/web-model/src/b3d-triangle-mesh.js';
+import {readB3dCatalogMeshGeometry,readB3dMeshGeometry,type B3dMeshGeometry} from '../../packages/web-model/src/b3d-triangle-mesh.js';
 import type {Frame,Vec3} from '../../packages/web-model/src/spec.js';
 import {auditBoring} from './boring-audit.js';
 import {epsilon,inverse,minus,vector} from './joint-native-layout.js';
@@ -26,7 +26,9 @@ const origin:Vec3=[0,0,0];
 const toLocal=(frame:Frame,p:Vec3)=>vector(inverse(frame.rotation),minus(p,frame.origin));
 const mm=(v:number)=>Math.round(v*1e6)/1e6||0;
 
-function readObstacles(model:NativeNode){
+function readObstacles(model:NativeNode,furnitureList?:NativeNode){
+  const entries=new Map(furnitureList?.children.map(n=>[value(n,'FastID'),n]));
+  const meshes=new Map<NativeNode,B3dMeshGeometry>();
   const plates:Plate[]=[],profiles:Profile[]=[];
   const budget={triangles:800000,edgeSegments:120000,bytes:88*1024*1024};
   let unsupported=false;
@@ -45,7 +47,20 @@ function readObstacles(model:NativeNode){
     }else if(type===10000){
       const geometry=readB3dMeshGeometry(n,frame,budget);
       profiles.push({id,frame,geometry,bounds:new Box3(new Vector3(...geometry.boundsMm.min),new Vector3(...geometry.boundsMm.max))});
-    }else if(type!==1005&&type!==4001&&type!==3001&&type!==8100){
+    }else if(type===3001){
+      const entry=entries.get(value(n,'FastID'));
+      if(entry&&child(entry,'TriData')){
+        // Геометрия записи общая, у каждого экземпляра своё положение.
+        // Для лучей нужны только треугольники, вспомогательные рёбра не участвуют.
+        const geometry=meshes.get(entry)??readB3dCatalogMeshGeometry(
+          {...entry,children:entry.children.filter(c=>c.name!=='Edges')},budget,'10.13');
+        meshes.set(entry,geometry);
+        const box=new Box3(),{min,max}=geometry.boundsMm;
+        for(const x of [min[0],max[0]])for(const y of [min[1],max[1]])for(const z of [min[2],max[2]])
+          box.expandByPoint(new Vector3(...framePoint(frame,[x,y,z])));
+        profiles.push({id,frame,geometry,bounds:box});
+      }
+    }else if(type!==1005&&type!==4001&&type!==8100){
       unsupported=true;
     }
     for(const nested of child(n,'Objs')?.children??[])visit(nested,frame);
@@ -108,7 +123,7 @@ function review(bytes:Buffer):JointAccessReport{
   for(const entry of furnitureList?.children??[]){
     if(value(entry,'ParamType')===2)cups.set(Number(value(entry,'FastID')),child(entry,'Holes')?.children.length??0);
   }
-  const {plates,profiles,unsupported}=readObstacles(model);
+  const {plates,profiles,unsupported}=readObstacles(model,furnitureList);
   const issues:JointAccessIssue[]=[];
   let examined=0,partial=unsupported||audit.coverage!=='checked';
   const work={triangles:8000000,pairs:2000000};

@@ -5,7 +5,7 @@ import {nativeChild,nativeProperties,nativeValue} from '../../packages/web-model
 import type {Scene,ScenePanel,Vec3} from '../../packages/web-model/src/spec.js';
 import {exportB3dBytesForTest,hasB3dExporter} from '../../packages/web-model/tests/b3d-test-helper.js';
 import {sampleFixture} from '../../packages/web-model/tests/studio-runner-native-fixture.js';
-import {installStudioRunners} from '../../studio/kernel/runner-native.js';
+import {installStudioRunners} from './studio-legacy-runner-native.js';
 import {explicitRotation} from '../../studio/kernel/explicit-rotation.js';
 
 function scene():Scene{

@@ -62,7 +62,7 @@ export function conversation(events: EventRow[]) {
     switch(event.kind){
       case 'progress':
         if(event.activity?.type==='tool_end' && event.activity.tool==='assess_runner' && event.activity.ok)assessed.add(jobId);
-        if(event.activity?.type==='tool_end' && event.activity.tool==='join_panels' && event.activity.ok)joined.add(jobId);
+        if(event.activity?.type==='tool_end' && (event.activity.tool==='join_panels'||event.activity.tool==='mount_hardware') && event.activity.ok)joined.add(jobId);
         record(reply,event.activity);
         break;
       case 'stop':

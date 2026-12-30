@@ -7,6 +7,7 @@ import { checkImportBounds, isUnconfirmedArcSweep, readPanelGeometry, readSolidG
 import { inferB3dDrawerMotions } from './b3d-import-motion.js';
 import { readLinearAnimations } from './b3d-linear-import.js';
 import { RunnerBranches } from './b3d-runner-import.js';
+import { mountedCatalogMesh } from './b3d-mount-edges.js';
 import { readNativeB3dMotions } from './b3d-native-motion.js';
 import { readB3dReferenceCurves } from './b3d-reference-objects.js';
 import { readB3dCatalogMeshGeometry, readB3dMeshGeometry, type B3dMeshBudget } from './b3d-triangle-mesh.js';
@@ -474,9 +475,10 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, tags: Appr
       if (visited++ === objectLimit) badNative('в модели слишком много объектов.');
       const sourceType = nativeValue(node, 'Type');
       if (runners.joints.has(node)) { unresolvedB3dFasteners++; continue; }
-      const hardware = runners.leaves.has(node);
+      const hardware = runners.leaves.has(node) || runners.mounts.leaves.has(node);
+      let catalogEntry = runners.mounts.meshes.get(node);
       // Оси и контуры профиля уже сверены, в 3D выводятся его физические детали.
-      if (hardware && sourceType !== 10000) continue;
+      if (hardware && sourceType !== 10000 && !catalogEntry) continue;
       if (profile === '25.17' && sourceType === 3001) {
         if (parent) badNative('каталогизированная фурнитура объекта 3001 внутри группы профиля 25.17 пока не поддерживается.');
         const fastId = readFastenerReference(node, parent === undefined);
@@ -491,7 +493,6 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, tags: Appr
       if (placementOnly || referenceContour) validateReferenceObject(node, sourceType, parentType);
       if (placementOnly) continue;
       const catalogReference = sourceType === 3001 && (profile === '23.15' || (profile === '10.13' && !parent));
-      let catalogEntry: B3dCatalogEntry | undefined;
       if (catalogReference) {
         const fastId = readFastenerCatalogReference(node, parentType);
         catalog ??= createFastenerCatalog(furnitureList);
@@ -646,7 +647,8 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
   function catalogMesh(entry: B3dCatalogEntry) {
     const saved = catalogMeshes.get(entry.fastId);
     if (saved) return saved;
-    const { primitives, edges } = readB3dCatalogMeshGeometry(entry.node, budget, profile);
+    const node = runners.mounts.fasteners.has(entry.fastId) ? mountedCatalogMesh(entry.node) : entry.node;
+    const { primitives, edges } = readB3dCatalogMeshGeometry(node, budget, profile);
     const materialId = materialFor(entry.node, 'component', 0, undefined, label(entry.name, 'Каталожный крепёж')).id;
     const decoded = { primitives: primitives.map(primitive => ({ ...primitive, materialId })), edges, materialId,
       triangles: primitives.reduce((sum, primitive) => sum + primitive.positions.length / 9, 0) };
@@ -753,7 +755,7 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
     ...(unresolvedB3dFasteners && { unresolvedB3dFasteners }) };
   const motionSources = objects.map(object => ({ id: objectId(object), parentId: object.parent && objectId(object.parent),
     approvalDelta: approval && approvalSlide(object.node, approval.animations),
-    intermediate: runners.middle.has(object.node),
+    intermediate: runners.middle.has(object.node) || runners.mounts.intermediate.has(object.node),
     properties: object.properties, node: object.node, frame: object.frame }));
   const nativeMotions = profile === '23.15' || approval || linearAnimations ? readNativeB3dMotions(scene, motionSources) : [];
   if (approval && nativeMotions.length !== approval.animations.size)

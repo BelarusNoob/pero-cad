@@ -146,6 +146,22 @@ it('сохраняет остальные стыки, последователь
   expect(()=>updateJointLayout([b],[b,b])).toThrow();
 });
 
+it('открывает библиотеку разных видов, не раскрывает файлы и разрешает точную идентификацию по производителю',async()=>{
+  const recheck=vi.fn(async()=>{});
+  const profile={maker:'Фабрика',hardwareId:'demo-1',article:'S/400',notes:['Специальное основание'],box:{depthMm:389}};
+  const lib={snapshot:{data:{}},runners:{templates:[profile,{...profile,maker:'Вторая',hardwareId:'demo-2'}],recheck},
+    hardware:{templates:[{id:'other',title:'Другая деталь',fit:{thicknessMm:17},article:'55',maker:'А',notes:[]}],recheck,private:'SECRET_FILE'}} as unknown as Library;
+  const {api,contexts}=fixture([['hardware_catalog',{}],['runner_catalog',{}],
+    ['assess_runner',{article:'S/400',maker:'Вторая',drawers:[]}],'Проверю образец.'],lib);
+  await api.prompt('Какой есть вариант?');
+  expect(api.state.tools?.some(t=>t.name==='mount_hardware')).toBe(true);
+  expect(JSON.stringify(contexts[1].messages.at(-1))).toContain('Другая деталь');
+  expect(JSON.stringify(contexts[1])).not.toContain('SECRET_FILE');
+  expect(JSON.stringify(contexts[2].messages.at(-1))).toContain('Специальное основание');
+  expect(JSON.stringify(contexts[3].messages.at(-1))).toContain('хотя бы одного короба');
+  expect(JSON.stringify(contexts[2].messages.at(-1))).not.toContain('Смещение клипс');
+});
+
 it('даёт агенту подобрать соединитель по карточкам, оставляет комплект и исходные артикулы в разных полях',async()=>{
   const recheck=vi.fn(async()=>{});
   const lib={snapshot:{data:{}},joints:{templates:[{

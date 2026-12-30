@@ -40,6 +40,56 @@ it('различает совпадение осей, затруднённый �
     'фурнитура','соседняя панель','сдвиг двери','БАЗИСе 10'])expect(html).toContain(sample);
 });
 
+it('показывает артикул, панель и присадку общего файла для разной фурнитуры',()=>{
+  const item={maker:'Мастерская',article:'S-1',title:'Скоба',panel:'Дверца справа',key:'slot',axes:2};
+  const hardware={items:[item],axes:2,sha256:'2'.repeat(64),joints:{connections:4,owners:8,axes:16},
+    runner:{maker:'Лаборатория',article:'M-16',drawers:1}};
+  const html=renderToStaticMarkup(createElement(Measurements,{receipts:[],hardware,itemId:'a',jobId:'b',number:3}));
+  for(const label of ['Скоба','S-1','Дверца справа','M-16','Скачать B3D с фурнитурой','/jobs/b/runners/b3d',
+    'Передавать в производство пока нельзя'])expect(html).toContain(label);
+  expect(html).not.toContain('слот');
+  expect(html.match(/download=/g)).toHaveLength(1);
+});
+
+it('объединяет установки на одной панели, оставляет замеры и показывает ограничения конкретного механизма',()=>{
+  const base={maker:'Фабрика',article:'Y-19',title:'Штифт',panel:'Перегородка',id:'pin',axes:1};
+  const items=[{...base,key:'s1'},{...base,key:'s2'},{...base,panel:'Боковина',key:'s3'}];
+  const hardware={items,axes:3,sha256:'f'.repeat(64),joints:{connections:1,owners:2,axes:4},
+    runner:{maker:'Механика',article:'Y-300',drawers:2,notes:['Проверить упоры.']}};
+  const access={coverage:'checked',examined:1,issues:[]};
+  const html=renderToStaticMarkup(createElement(Measurements,{receipts,hardware,access,boring:audit,itemId:'a/b',jobId:'x?y',number:7}));
+  expect(html.match(/download=/g)).toHaveLength(1);
+  expect(html).toContain('href="studio-api/items/a%2Fb/jobs/x%3Fy/runners/b3d"');
+  for(const name of ['Перегородка','Боковина','Фабрика','Y-19','Y-300','2 шт.','Присадка в B3D',
+    'Доступ к стяжкам','Проверить упоры.','Свободная глубина'])expect(html).toContain(name);
+  expect(html).not.toMatch(/клипс|зацеп|s1|s2|s3/i);
+  expect(html).not.toContain(hardware.sha256);
+});
+
+it('не создаёт ссылку по повреждённой ведомости фурнитуры, сохраняет остальные замеры',()=>{
+  const item={maker:'Завод',article:'987',title:'Кнопка',id:'button',panel:'Ящик',key:'one',axes:1};
+  const good={items:[item],axes:1,sha256:'e'.repeat(64)};
+  for(const bad of [{items:[]},{items:[null]},{items:[item,item],axes:2},{axes:7},{sha256:'bad'},
+    {items:[{...item,panel:7}]},{runner:{drawers:1}},{joints:{owners:1}}]){
+    const html=renderToStaticMarkup(createElement(Measurements,{receipts,hardware:{...good,...bad},itemId:'a',jobId:'b',number:7}));
+    expect(html).not.toContain('/runners/b3d');
+    expect(html).toContain('Свободная глубина');
+  }
+});
+
+it('оставляет прежние предупреждения в архиве и показывает новые примечания у направляющих',()=>{
+  const html=render({...trial,notes:['Проверить загрузку.']});
+  expect(html).toContain('Проверить загрузку.');
+  expect(html).not.toMatch(/клипс|зацеп/i);
+  expect(render(trial)).toContain('Клипсы');
+});
+
+it('отличает явное отсутствие присадки или сеток в новом паспорте от повреждённой выдачи',()=>{
+  expect(render({...trial,runnerAxes:0,notes:['Только геометрия']})).toContain('Скачать B3D');
+  expect(render({...trial,meshes:0,notes:['Только отверстия']})).toContain('Скачать B3D');
+  expect(render({...trial,meshes:0,runnerAxes:0,notes:[]})).not.toContain('Скачать B3D');
+});
+
 it('показывает один примерочный файл для редакции и всей выбранной группы одноимённых ящиков',()=>{
   const html=render({...trial,url:'https://example.test/other'},[{...row,article:'S/400'},...receipts]);
   expect(html).toContain('href="studio-api/items/a%2Fb/jobs/x%3Fy/runners/b3d"');

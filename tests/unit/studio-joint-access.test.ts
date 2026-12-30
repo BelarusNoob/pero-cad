@@ -5,7 +5,7 @@ import type {Vec3} from '../../packages/web-model/src/spec.js';
 import {reviewJointAccess} from '../../studio/kernel/joint-access.js';
 
 // У всех деталей одно и то же имя. Подсказки о назначении крепежа в тексте нет.
-function example(opts:{oblique?:boolean;reverse?:boolean;type?:number;panel?:Vec3;profile?:Vec3;tilt?:boolean;missing?:boolean}={}){
+function example(opts:{catalogMesh?:boolean;oblique?:boolean;reverse?:boolean;type?:number;panel?:Vec3;profile?:Vec3;tilt?:boolean;missing?:boolean}={}){
   const tags:Tags=new WeakMap();
   function node(name:string,tag:number,value?:NativeNode['value'],children:NativeNode[]=[]){
     const n={name,value,children};
@@ -37,17 +37,23 @@ function example(opts:{oblique?:boolean;reverse?:boolean;type?:number;panel?:Vec
     group('Holes',bore([0,30,9],[1,0,0],3,30),bore([30,30,0],opts.tilt?[.6,0,.8]:[0,0,1],7.5,12),
       bore([100,30,9],[-1,0,0],2,10)));
   const parts=[board(13,[0,0,0]),owner];
+  const extra:NativeNode[]=[];
   if(opts.panel)parts.push(board(14,opts.panel));
   if(opts.profile){
     const tri=Buffer.alloc(253);
     tri.writeUInt32LE(1);
     tri.writeUInt32LE(1,137);
     [0,0,0,10,0,0,0,10,0,...Array(4).fill([0,0,1]).flat()].forEach((v,i)=>tri.writeFloatLE(v,141+i*4));
-    parts.push(group('Obj',...common(10000,15),frame(opts.profile),group('Params'),text('Mat','Сталь'),node('TriData',7,tri)));
+    if(opts.catalogMesh){
+      parts.push(group('Obj',...common(3001,15),frame(opts.profile),group('Params'),node('FastID',4,28),node('SalonType',3,0)));
+      extra.push(group('F28',node('FastID',4,28),text('Name','Элемент'),number('ParamOffset',0),
+        ...['Min','Max'].flatMap((key,i)=>Array.from('XYZ',c=>number(key+c,i?1000:-1000))),
+        group('Holes',bore([20,0,5],[0,0,1],1,8)),node('TriData',7,tri)));
+    }else parts.push(group('Obj',...common(10000,15),frame(opts.profile),group('Params'),text('Mat','Сталь'),node('TriData',7,tri)));
   }
   const assembly=group('Obj',...common(1005,5),frame([100,200,300],opts.oblique?Math.sin(Math.PI/8):opts.reverse?1:0,opts.oblique?Math.cos(Math.PI/8):opts.reverse?0:1),group('Objs',...parts));
   return encodeTree({tags,header:group('Header',node('Version',3,13)),document:group('Document',
-    node('VersionMajor',3,10),node('VersionMinor',3,13),group('Model',assembly),group('FurnList',...opts.missing?[]:[catalog]))});
+    node('VersionMajor',3,10),node('VersionMinor',3,13),group('Model',assembly),group('FurnList',...opts.missing?[]:[catalog,...extra]))});
 }
 
 it('видимость на фасаде определяется мировой нормалью и препятствиями вдоль луча вперёд',()=>{
@@ -73,6 +79,13 @@ it('проверяет ось на треугольниках профиля, а
     {ownerId:11,panelId:13,obstacleId:15,kind:'profile',distanceMm:expect.closeTo(5,6),overlapMm:null}]});
   expect(reviewJointAccess(example({profile:[21,21,-5]})).issues).toMatchObject([{kind:'front'}]);
   expect(reviewJointAccess(example({profile:[28,28,-55]})).issues).toEqual([]);
+});
+
+it('учитывает геометрию из каталога в системе координат владельца',()=>{
+  const report=reviewJointAccess(example({profile:[28,28,-5],catalogMesh:true}));
+  expect(report).toMatchObject({coverage:'checked',examined:1,issues:[
+    {kind:'profile',ownerId:11,obstacleId:15,distanceMm:expect.closeTo(5,6)}]});
+  expect(reviewJointAccess(example({profile:[21,21,-5],catalogMesh:true})).issues).toMatchObject([{kind:'front'}]);
 });
 
 it('не объявляет отсутствие доступа проверенным без подтверждённых осей и каталога',()=>{

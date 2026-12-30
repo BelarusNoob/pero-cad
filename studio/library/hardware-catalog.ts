@@ -1,0 +1,264 @@
+import {lstat,readdir} from 'node:fs/promises';
+import {dirname,isAbsolute,join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {z} from 'zod';
+import {checkDirectory,verifiedFile} from '../../apps/api/src/web/catalog-files.js';
+import {catalogEdges10} from '../../packages/web-model/src/b3d-mount-edges.js';
+import {readFastenerCatalogEntry} from '../../packages/web-model/src/b3d-fastener-catalog.js';
+import {readB3dCatalogMeshGeometry,readB3dMeshGeometry,type B3dMeshBudget} from '../../packages/web-model/src/b3d-triangle-mesh.js';
+import {nativeContour,type NativeNode} from '../../packages/web-model/src/native-artifact.js';
+import {framePoint,identity} from '../../packages/web-model/src/frames.js';
+import type {Frame,Vec3} from '../../packages/web-model/src/spec.js';
+
+const digest=z.string().regex(/^[a-f0-9]{64}$/u);
+const id=z.string().min(1).max(96).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u);
+const mm=z.number().finite().min(-1e6).max(1e6);
+const size=mm.positive();
+const byte=z.number().int().min(0).max(255);
+const vector=z.tuple([mm,mm,mm]);
+const rotation=z.tuple([mm,mm,mm,mm]).refine(q=>Math.abs(Math.hypot(...q)-1)<1e-8);
+const label=z.string().min(1).max(256).refine(s=>s.trim()===s&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(s));
+const payload=z.string().min(4);
+const hole=z.object({
+  X:mm,Y:mm,Z:mm,DirX:mm,DirY:mm,DirZ:mm,Radius:size,Depth:size,DrillMode:z.union([z.literal(1),z.literal(2)]),
+}).strict();
+const indexValue=z.number().int().min(-1).max(0x7fff_ffff);
+const record=z.object({
+  Name:z.string().min(1).max(256).refine(s=>s.split('\r').length<=2&&s.split('\r').every(v=>label.safeParse(v).success)),
+  DatumMode:byte,ParamType:byte.optional(),ParamOffset:mm,Color:z.number().int().min(0).max(0xffffff).optional(),
+  MinX:mm,MinY:mm,MinZ:mm,MaxX:mm,MaxY:mm,MaxZ:mm,Symmetrize:z.literal(false).optional(),
+  Holes:z.array(hole).min(1).max(1024),TriData:payload.optional(),Edges:payload.optional(),
+  RotTriIndex:indexValue.optional(),RotHoleIndex:indexValue,RotEdgeIndex:indexValue,
+}).strict();
+const base={name:label,anchor:z.enum(['surface','left','right']),bind:z.enum(['host','fixed','moving']),
+  origin:vector,rotation,travelMm:size.optional()};
+const role=z.enum(['host','leftSupport','rightSupport','backSupport','leftSide','rightSide','bottom','rear','front','facade']);
+const part=z.discriminatedUnion('type',[
+  z.object({...base,type:z.literal(3001),record,targets:z.array(role)}).strict(),
+  z.object({...base,type:z.literal(10000),material:label,triData:payload,edges:payload}).strict(),
+  z.object({...base,type:z.literal(8100),contour:payload}).strict(),
+]);
+const fit=z.union([
+  z.object({thicknessMm:size}).strict(),
+  z.object({nominalMm:size,physicalDepthMm:size,minWidthExclusiveMm:size,supportThicknessMm:z.array(size).min(1),
+    facadeThicknessMm:size,facadeOffsetZMm:mm,baseOffsetYMm:mm,meshMinY:mm,meshMaxY:mm,meshMinZ:mm,
+    reservedAboveWallMm:mm.nonnegative(),facadeInsetMm:mm.nonnegative(),
+    box:z.object({bottom:z.literal('insetRear'),depthMm:size,travelMm:size,wallMm:size,bottomMm:size,riseMm:mm.nonnegative(),
+      gapMm:mm.nonnegative()}).strict(),
+  }).strict(),
+]);
+const definition=z.object({
+  id,maker:label,article:label,title:label,notes:z.array(label).max(100),fit,parts:z.array(part).min(1).max(5000),
+}).strict();
+export type HardwareDefinition=z.infer<typeof definition>;
+export type HardwarePart=HardwareDefinition['parts'][number];
+export type HardwareRecord=z.infer<typeof record>;
+export type HardwareHole=z.infer<typeof hole>;
+export type HardwareCard=Omit<HardwareDefinition,'parts'>&{
+  meshes:number;axes:number;owners:number;travelStagesMm:number[];
+  coordinates?:{entry:Vec3;diameterMm:number;depthMm:number}[];
+  boundsMm?:{min:Vec3;max:Vec3};
+};
+export type HardwareCatalog={templates:readonly HardwareCard[];recheck:()=>Promise<void>};
+
+const maxBytes=32*1024*1024;
+const index=z.object({
+  version:z.literal(1),kind:z.literal('pero-hardware'),releaseAllowed:z.literal(false),
+  items:z.array(z.object({id,file:z.string(),bytes:z.number().int().positive().max(maxBytes),sha256:digest}).strict())
+    .min(1).max(4096),
+}).strict();
+const webRoots=['../dist','../../apps/web/dist'].map(dir=>fileURLToPath(new URL(dir,import.meta.url)));
+const definitions=new WeakMap<HardwareCatalog,Map<string,HardwareDefinition>>();
+const unavailable=()=>Error('Не удалось проверить закрытый каталог фурнитуры.');
+function ensure(ok:unknown):asserts ok {if(!ok)throw unavailable();}
+function freeze<T>(value:T):T{
+  if(value&&typeof value==='object'){
+    for(const entry of Object.values(value))freeze(entry);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+// Структурный разбор до проверки схемы не должен скрывать повторённое поле.
+// Подсчёт разделителей идёт за один проход даже в больших строках с сетками.
+function decode(bytes:Buffer):unknown{
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  let keys=0,quoted=false,depth=0;
+  for(let i=0;i<text.length;i++){
+    const c=text[i];
+    if(quoted&&c==='\\'){i++;continue;}
+    if(c==='"'){quoted=!quoted;continue;}
+    if(quoted)continue;
+    if(c===':')keys++;
+    if(c==='{'||c==='[')ensure(++depth<=32);
+    else if(c==='}'||c===']')depth--;
+  }
+  const data:unknown=JSON.parse(text,(_,v:unknown)=>{
+    if(v&&typeof v==='object'&&!Array.isArray(v))keys-=Object.keys(v).length;
+    return v;
+  });
+  ensure(!keys);
+  return data;
+}
+function binary(text:string){
+  const block=Buffer.from(text,'base64');
+  ensure(block.length>=4&&block.toString('base64')===text);
+  return block;
+}
+const scalar=(name:string,value:NativeNode['value']):NativeNode=>({name,value,children:[]});
+const node=(name:string,children:NativeNode[]):NativeNode=>({name,value:undefined,children});
+const origin:Frame={rotation:identity,origin:[0,0,0]};
+
+// Используем общий декодер B3D, чтобы не расходиться в трактовке ссылок,
+// нумерации отверстий, индексов поворота и рёбер разных версий каталога.
+function readRecord(source:HardwareRecord,budget:B3dMeshBudget){
+  const {Holes,TriData,Edges,...meta}=source;
+  ensure(Boolean(TriData)===Boolean(Edges));
+  const fields=(obj:Record<string,string|number|boolean>)=>Object.entries(obj).map(([k,v])=>scalar(k,v));
+  const record=node('F1',[
+    scalar('FastID',1),...fields(meta),node('Holes',Holes.map(h=>node('Hole',fields(h)))),
+    ...(TriData&&Edges?[scalar('TriData',binary(TriData)),scalar('Edges',catalogEdges10(binary(Edges)))]:[]),
+  ]);
+  const entry=readFastenerCatalogEntry(record,1);
+  if(!entry.hasMesh)return;
+  const mesh=readB3dCatalogMeshGeometry(record,budget,'10.13');
+  ensure(!mesh.edgesUnconfirmed);
+  return mesh;
+}
+function contours(blob:string){
+  const block=binary(blob);
+  const shapes=nativeContour(node('Obj',[scalar('Contour',block)]),'Contour',4096);
+  let size=4;
+  for(const s of shapes){
+    size+=s.type==='line'?33:s.type==='arc'?50:25;
+    if(s.type==='circle')ensure(s.radius>0);
+    else{
+      ensure(Math.hypot(s.start[0]-s.end[0],s.start[1]-s.end[1])>1e-8);
+      if(s.type==='arc')ensure(Math.abs(Math.hypot(s.start[0]-s.center[0],s.start[1]-s.center[1])-
+        Math.hypot(s.end[0]-s.center[0],s.end[1]-s.center[1]))<1e-5);
+    }
+  }
+  ensure(block.length===size);
+}
+function makeCard({parts,...item}:HardwareDefinition):HardwareCard{
+  const budget={triangles:800000,edgeSegments:120000,bytes:88*1024*1024};
+  const travel=new Set<number>();
+  const {fit}=item;
+  const coordinates:NonNullable<HardwareCard['coordinates']>=[];
+  const min:Vec3=[Infinity,Infinity,Infinity],max:Vec3=[-Infinity,-Infinity,-Infinity];
+  let meshes=0,owners=0,axes=0;
+  function geometry(p:HardwarePart,mesh:ReturnType<typeof readB3dMeshGeometry>){
+    meshes++;
+    for(const primitive of mesh.primitives){
+      if(primitive.name)ensure(primitive.name.split('\r').every(value=>label.safeParse(value).success));
+      // В геометрии просмотрщика координаты сетки заданы в метрах.
+      if('thicknessMm' in fit)for(let k=0;k<primitive.positions.length;k+=3){
+        const t=primitive.positions;
+        const xyz=framePoint(p,[t[k]*1000,t[k+1]*1000,t[k+2]*1000]);
+        for(let i=0;i<3;i++){min[i]=Math.min(min[i],xyz[i]);max[i]=Math.max(max[i],xyz[i]);}
+      }
+    }
+  }
+  if('box' in fit){
+    ensure(fit.meshMaxY>fit.meshMinY&&fit.meshMinZ<0&&fit.physicalDepthMm>=-fit.meshMinZ&&
+      new Set(fit.supportThicknessMm).size===fit.supportThicknessMm.length);
+  }
+  for(const p of parts){
+    if('thicknessMm' in fit)ensure(p.anchor==='surface'&&p.bind==='host'&&p.travelMm===undefined);
+    else{
+      ensure(p.anchor!=='surface'&&p.bind!=='host');
+      if(p.travelMm!==undefined){
+        ensure(p.bind==='moving'&&p.travelMm<fit.box.travelMm);
+        travel.add(p.travelMm);
+      }
+    }
+    if(p.type===8100){
+      contours(p.contour);
+    }else if(p.type===10000){
+      const shape=node('Obj',[scalar('Type',10000),scalar('TriData',binary(p.triData)),scalar('Edges',binary(p.edges))]);
+      geometry(p,readB3dMeshGeometry(shape,origin,budget));
+    }else{
+      const mesh=readRecord(p.record,budget);
+      if(mesh)geometry(p,mesh);
+      owners++;
+      axes+=p.targets.length;
+      ensure(p.targets.length===p.record.Holes.length);
+      for(const [k,h] of p.record.Holes.entries()){
+        const target=p.targets[k];
+        const entry=framePoint(p,[h.X,h.Y,h.Z]);
+        const dir=framePoint({origin:[0,0,0],rotation:p.rotation},[h.DirX,h.DirY,h.DirZ]);
+        if('thicknessMm' in fit){
+          ensure(target==='host'&&Math.abs(entry[2])<1e-6&&Math.hypot(dir[0],dir[1],dir[2]+1)<1e-7);
+          ensure(h.DrillMode===1?Math.abs(fit.thicknessMm-h.Depth)<1e-6:h.Depth<fit.thicknessMm);
+          coordinates.push({entry,diameterMm:h.Radius*2,depthMm:h.Depth});
+        }else{
+          ensure(target!=='host');
+          const fixed=target==='leftSupport'||target==='rightSupport'||target==='backSupport';
+          ensure(p.bind===(fixed?'fixed':'moving'));
+        }
+      }
+    }
+  }
+  ensure(owners||meshes);
+  return freeze({...item,meshes,owners,axes,travelStagesMm:[...travel].sort((a,b)=>a-b),
+    ...('thicknessMm'in fit?{coordinates,...(meshes&&{boundsMm:{min,max}})}:{})});
+}
+
+export async function loadHardwareCatalog(root:string,indexSha256:string):Promise<HardwareCatalog>{
+  try{
+    ensure(isAbsolute(root)&&root===root.trim()&&dirname(resolve(root))!==resolve(root)&&
+      !/^[\\/]{2}|[\x00-\x1f]|[\\/]\.{1,2}(?:[\\/]|$)/u.test(root));
+    if(process.platform==='win32')
+      ensure(/^[a-z]:[\\/]/iu.test(root)&&!/[:*?"<>|]|[ .](?:[\\/]|$)/u.test(root.slice(2)));
+    digest.parse(indexSha256);
+    const dir=resolve(root);
+    const files=new Map<string,Awaited<ReturnType<typeof verifiedFile>>>();
+    async function checkRoot(){
+      await checkDirectory(dir,webRoots);
+      if(process.platform!=='win32')ensure(((await lstat(dir)).mode&0o077)===0);
+    }
+    async function read(name:string,sha:string,limit:number){
+      const path=join(dir,name);
+      if(process.platform!=='win32')ensure(((await lstat(path)).mode&0o077)===0);
+      const file=await verifiedFile(path,sha,limit);
+      files.set(name,file);
+      return file.bytes;
+    }
+    await checkRoot();
+    const list=index.parse(decode(await read('index.json',indexSha256,1024*1024)));
+    const templates:HardwareCard[]=[];
+    const data=new Map<string,HardwareDefinition>();
+    for(const item of list.items){
+      ensure(item.file===item.id+'.json'&&item.id!=='index'&&!data.has(item.id));
+      const bytes=await read(item.file,item.sha256,item.bytes);
+      ensure(bytes.length===item.bytes);
+      const parsed=definition.parse(decode(bytes));
+      ensure(parsed.id===item.id);
+      templates.push(makeCard(parsed));
+      data.set(item.id,parsed);
+    }
+    async function recheck(){
+      try{
+        await checkRoot();
+        const names=await readdir(dir);
+        ensure(names.length===files.size&&names.every(n=>files.has(n)));
+        for(const [file,saved] of files){
+          const path=join(dir,file);
+          if(process.platform!=='win32')ensure(((await lstat(path)).mode&0o077)===0);
+          await saved.recheck();
+        }
+      }catch{throw unavailable();}
+    }
+    await recheck();
+    const catalog=Object.freeze({templates:Object.freeze(templates),recheck});
+    definitions.set(catalog,data);
+    return catalog;
+  }catch{throw unavailable();}
+}
+
+export async function readHardware(catalog:HardwareCatalog,id:string):Promise<HardwareDefinition>{
+  const data=definitions.get(catalog)?.get(id);
+  if(!data)throw unavailable();
+  await catalog.recheck();
+  return structuredClone(data);
+}

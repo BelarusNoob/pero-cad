@@ -1,5 +1,6 @@
 import type { ApprovalImportTags } from './b3d-approval-import.js';
 import type { RunnerBranches } from './b3d-runner-import.js';
+import { mountMarker } from './b3d-mount-import.js';
 import { maxImportedMotions } from './imported-motion.js';
 import { badNative, nativeChild, nativeProperties, nativeValue, type NativeNode } from './native-artifact.js';
 
@@ -49,8 +50,8 @@ export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags
   // У полностью статического изделия нет Anim. Вложенное соединение внутри
   // модуля 4001 требует такой же сверки с экспортёром, как подвижная сборка.
   if (!animated && !model.children.some(node => nativeValue(node, 'Type') === 4001 &&
-      nativeChild(node, 'Objs')?.children.some(c => nativeValue(c, 'Type') === 3001))) return 0;
-  check(tags.models === 1 && tags.animations <= maxImportedMotions && tags.get(model) === 0);
+      nativeChild(node, 'Objs')?.children.some(c => nativeValue(c, 'Type') === 3001 || mountMarker(c)))) return 0;
+  check(tags.models === 1 && tags.get(model) === 0);
   const modules = new Set<string>(), groups = new Set<string>(), parts = new Set<string>();
   const ids = new Map<number, 'panel' | 'solid' | 'group' | 'module'>();
   let animations = 0, panels = 0;
@@ -160,6 +161,7 @@ export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags
     check(tags.get(children) === 0 && children.children.length);
     for (const child of children.children) {
       if (assembly && runners.take(child, node, module)) continue;
+      if ((root || anim) && runners.mounts.take(child, node, tags)) continue;
       if ((root || anim) && runners.takeJoint(child, node, tags)) continue;
       visit(child, assembly, false, module);
     }
@@ -174,6 +176,7 @@ export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags
     const category = i < panels ? 'panel' : i < parts.size ? 'solid' : i < parts.size + groups.size ? 'group' : 'module';
     check(ids.get(101 + i) === category);
   }
-  check(animations + runners.verify(100 + ids.size) === tags.animations);
+  check(animations + runners.verify(100 + ids.size) === tags.animations &&
+    tags.animations - runners.mounts.animations <= maxImportedMotions);
   return animations;
 }

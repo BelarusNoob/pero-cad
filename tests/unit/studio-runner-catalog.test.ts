@@ -3,7 +3,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,expect,it,vi} from 'vitest';
 import * as mesh from '../../packages/web-model/src/approval-b3d-runner-sample.js';
-import {loadRunnerCatalog,readRunnerPair} from '../../studio/library/runner-catalog.js';
+import {loadRunnerCatalog,readRunnerPair} from './studio-legacy-runner-catalog.js';
 import {hash,items,manifest,samples} from './approval3d-runner-assembly-fixture.js';
 
 const folders:string[]=[];

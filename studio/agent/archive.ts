@@ -9,18 +9,24 @@ type Scope = {workspaceId: string; itemId: string};
 // Выдача принадлежит конкретной сверке. Она не попадает в историю модели или в следующую сборку.
 export type RunnerTrial={
   revisionId:string;sourceSha:string;callId:string;maker:string;article:string;
-  drawerKeys:string[];meshes:number;runnerAxes:number;sha256:string;b3d:Buffer;
+  drawerKeys:string[];meshes:number;runnerAxes:number;runnerOwners?:number;notes?:readonly string[];sha256:string;b3d:Buffer;
 };
-export type RunnerStamp=Pick<RunnerTrial,'callId'|'maker'|'article'|'drawerKeys'|'meshes'|'runnerAxes'>;
+export type RunnerStamp=Pick<RunnerTrial,'callId'|'maker'|'article'|'drawerKeys'|'meshes'|'runnerAxes'|'runnerOwners'|'notes'>;
 export type JointTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sha256'|'b3d'> & {
   joints:{connections:number;owners:number;axes:number};
   runner?:RunnerStamp;
 };
-export type TrialFile=RunnerTrial|JointTrial;
+export type BaseTrial=RunnerTrial|JointTrial;
+export type MountItem={key:string;id:string;panel:string;maker:string;article:string;title:string;axes:number};
+export type HardwareTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sha256'|'b3d'> & {
+  hardware:{items:MountItem[];axes:number};
+  basis?:Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>;
+};
+export type TrialFile=BaseTrial|HardwareTrial;
 type Data = {history: Message[]; snapshot?: Snapshot; trial?:TrialFile};
 type Meta = {
   version: 1;
-  trial?:(Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>) & {b3d:string};
+  trial?:(Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>|Omit<HardwareTrial,'b3d'>) & {b3d:string};
   history: Message[];
   snapshot?: Omit<Snapshot,'artifact'> & {
     artifact: Omit<Snapshot['artifact'],'b3d'|'glb'> & {b3d:number; glb:number};
@@ -49,6 +55,23 @@ function verifyTrial(trial:TrialFile,snapshot:Snapshot|undefined) {
   check(Buffer.isBuffer(trial.b3d) && trial.b3d.length>4 && trial.b3d.length<=32*1024*1024 &&
     sha(trial.b3d)===trial.sha256 && trial.sha256!==trial.sourceSha);
   check(trial.callId);
+  if('hardware' in trial){
+    const {items,axes}=trial.hardware;
+    check(items.length>0&&new Set(items.map(i=>i.key)).size===items.length&&
+      items.every(i=>i.key&&i.id&&i.panel&&i.maker&&i.article&&i.title&&Number.isSafeInteger(i.axes)&&i.axes>=0)&&
+      items.reduce((sum,i)=>sum+i.axes,0)===axes);
+    const parent=trial.basis;
+    if(parent){
+      check(parent.callId!==trial.callId&&parent.revisionId===trial.revisionId&&parent.sourceSha===trial.sourceSha&&
+        parent.sha256!==trial.sha256&&/^[0-9a-f]{64}$/.test(parent.sha256));
+      verifyBase(parent);
+    }
+    return;
+  }
+  verifyBase(trial);
+}
+function verifyBase(trial:NonNullable<HardwareTrial['basis']>){
+  check(trial.callId);
   if('joints' in trial){
     const {connections,owners,axes}=trial.joints;
     check([connections,owners,axes].every(n=>Number.isSafeInteger(n)&&n>0)&&axes>=owners&&owners>=connections);
@@ -58,9 +81,12 @@ function verifyTrial(trial:TrialFile,snapshot:Snapshot|undefined) {
   }else verifyStamp(trial);
 }
 function verifyStamp(trial:RunnerStamp){
+  check(trial.runnerOwners===undefined||Number.isSafeInteger(trial.runnerOwners)&&trial.runnerOwners>=0&&trial.runnerOwners<=trial.runnerAxes);
+  check(trial.notes===undefined||Array.isArray(trial.notes)&&trial.notes.every(n=>typeof n==='string'));
   check(trial.callId && trial.maker && trial.article && trial.drawerKeys?.length &&
     new Set(trial.drawerKeys).size===trial.drawerKeys.length &&
-    trial.meshes>0 && Number.isSafeInteger(trial.meshes) && trial.runnerAxes>0 && Number.isSafeInteger(trial.runnerAxes));
+    trial.meshes>=0 && Number.isSafeInteger(trial.meshes) && trial.runnerAxes>=0 && Number.isSafeInteger(trial.runnerAxes)&&
+    trial.meshes+trial.runnerAxes>0);
 }
 
 // Файлы редакции остаются в исходном формате. Старые читатели пропускают

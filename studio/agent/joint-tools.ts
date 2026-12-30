@@ -56,7 +56,7 @@ export async function makeJointTrial(snapshot:Snapshot,runner:RunnerTrial|undefi
   const {b3d,owners,axes,targets}=installStudioJoints({base,kit,placements});
   const audit=auditBoring(b3d);
   if(audit.coverage!=='checked'||audit.matched!==axes+(runner?.runnerAxes??0)||targets.size!==owners||
-      audit.owners!==owners+(runner?.runnerAxes??0))throw Error();
+      audit.owners!==owners+(runner?.runnerOwners??runner?.runnerAxes??0))throw Error();
   let measured=0;
   for(const h of audit.holes){
     const panels=targets.get(h.ownerId);
@@ -70,7 +70,7 @@ export async function makeJointTrial(snapshot:Snapshot,runner:RunnerTrial|undefi
     nativeMeshes.length!==(runner?.meshes??0)||(scene.motions?.length??0)!==artifact.readback.slides.length+artifact.readback.rotations.length||
     scene.panels.length+(scene.solids?.length??0)!==artifact.readback.parts.length)throw Error();
   const stamp=runner&&{callId:runner.callId,maker:runner.maker,article:runner.article,
-    drawerKeys:runner.drawerKeys,meshes:runner.meshes,runnerAxes:runner.runnerAxes};
+    drawerKeys:runner.drawerKeys,meshes:runner.meshes,runnerAxes:runner.runnerAxes,runnerOwners:runner.runnerOwners,notes:runner.notes};
   return {callId,revisionId:snapshot.id,sourceSha:artifact.hashes.b3d,runner:stamp,
     joints:{owners,axes,connections:placements.length},sha256:sha(b3d),b3d};
 }
