@@ -110,7 +110,8 @@ function describe(snapshot:Snapshot) {
     const measuredMaterial=panel?.edges.map(e=>({...e,material:finish(e.materialId)})).sort(edgeOrder);
     result.set(id,{
       name:p.name,
-      material:{requested:finish(p.materialId),actual:appearance.get(id)},
+      material:{requested:finish(p.materialId),decor:materials.get(p.materialId)?.decor,
+        grain:panel?.grain,actual:appearance.get(id)},
       geometry:{
         type:read.type,plane:panel?.plane,thickness:read.thickness,
         size:frame||bend?undefined:size(p),actualSize:frame||bend?undefined:size(read.bounds),

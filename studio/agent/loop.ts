@@ -16,6 +16,7 @@ import {jointTools} from './joint-tools.js';
 import {hardwareTools} from './hardware-tools.js';
 import {mountMemory} from './mount-memory.js';
 import {panelTool} from './panel-tools.js';
+import {finishCatalog} from './finish-catalog.js';
 
 export type Progress =
   | { type:'tool_start'; id:string; tool:string; label:string }
@@ -44,6 +45,7 @@ const instructions = `Ты проектируешь мебель PERO. Обща�
 Если решение зависит от выбора пользователя, задай понятные вопросы, предложи наглядные варианты и жди ответа. Если задание достаточно ясное, приступай к нему.
 Поддерживай диалог. Кратко сообщай о действиях и результатах. Не показывай код, служебные данные и внутренние рассуждения.
 У тебя есть программируемая геометрия. Решай самостоятельно, как построить изделие. Получай справку по мере надобности, начиная с geometry_help по теме build.
+Для поиска материала и образцов есть material_catalog. При назначении декора по точному ID обратись к geometry_help по теме material. Различай поворот картинки PERO и направление волокон в БАЗИСе. Сохраняй простой цвет, если декор не нужен.
 Пиши программу параметрически, давай деталям устойчивые id и ясные названия. Оси в мм, Y вверх, Z от наблюдателя вглубь. Для поворота используй Hinge, для выдвижения Slide. Смотри темы hinge и slide.
 При правке изучи действующую программу и модель. Сохрани незатронутые детали, их обозначения, отделку и привязки. Применяй все изменения из сообщения.
 После построения измерь результат, проверь вид и состав по задаче, исправляй расхождения. Выборки и движения сверяй с данными, а не только с видом.
@@ -63,7 +65,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
   const memory=mountMemory(library,publish,history??[],priorTrial,onClearAssembly);
   const help = obj({topic:opt(str({description:'Тема из оглавления. Для получения списка не передавай topic.'}))});
   const helpTool: AgentTool<typeof help> = {
-    name:'geometry_help',label:'Справочник геометрии',description:'Получить точные сигнатуры Python и правила применения. Темы build, panel, contour, machining, bend, oriented, turned, slide, hinge, check.',
+    name:'geometry_help',label:'Справочник геометрии',description:'Получить точные сигнатуры Python и правила применения. Темы build, material, panel, contour, machining, bend, oriented, turned, slide, hinge, check.',
     parameters:help, replay:'safe', execute:async(_id,{topic})=>textResult(handbook(topic)),
   };
   const nothing=obj({});
@@ -231,7 +233,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
       return {content:[{type:'image',data:data.toString('base64'),mimeType:'image/png'}],details:undefined};
     },
   };
-  return [helpTool,read,create,check,conflicts,contacts,travel,drawer,panelTool(space,memory),...(runners?[offer,fit]:[]),
+  return [helpTool,read,create,check,conflicts,contacts,travel,drawer,panelTool(space,memory),finishCatalog(images),...(runners?[offer,fit]:[]),
     ...(library?.joints?jointTools(space,library.joints,()=>undefined,undefined,history,memory):[]),
     ...(library?.hardware?hardwareTools(space,library.hardware,()=>undefined,undefined,history,memory):[]),...(images?[show]:[])];
 }

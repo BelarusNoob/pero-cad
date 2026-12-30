@@ -7,7 +7,8 @@ import {panelSheet} from '../../studio/kernel/panel-sheet.js';
 // Две одноимённые плиты, артикул отделён CR. У первой порядок точек
 // правого торца в файле обратный. Номер для кромки берётся до обхода контура.
 function fixture(opts:{owner?:boolean;broken?:boolean;duplicate?:boolean;badBand?:boolean;curve?:boolean;
-  noMaterial?:boolean;partial?:boolean;badThickness?:boolean;repeatedBand?:boolean;zeroBand?:boolean}={}){
+  noMaterial?:boolean;partial?:boolean;badThickness?:boolean;repeatedBand?:boolean;zeroBand?:boolean;
+  properties?:Record<string,string>;texture?:{direction?:number;angle?:number};modern?:boolean}={}){
   const tags:Tags=new WeakMap();
   function node(name:string,tag:number,value?:NativeNode['value'],children:NativeNode[]=[]){
     const n={name,value,children};
@@ -34,9 +35,12 @@ function fixture(opts:{owner?:boolean;broken?:boolean;duplicate?:boolean;badBand
   const props=group('Params',group('User',
     group('Var',text('Name','PERO_PANEL_ID'),text('Value','plate')),
     group('Var',text('Name','PERO_ORIGIN_PART_ID'),text('Value','origin')),
-    group('Var',text('Name','other'),text('Value','NOT_FOR_CARD'))));
+    group('Var',text('Name','other'),text('Value','NOT_FOR_CARD')),
+    ...Object.entries(opts.properties??{}).map(([k,v])=>group('Var',text('Name',k),text('Value',v)))));
+  const {direction,angle}=opts.texture??{direction:2,angle:Math.PI/2};
   const board=group('Obj',...common(4002,23),frame(0),props,num('Thick',opts.badThickness?0:18),
-    text('Mat','Дуб\rPRIVATE_SKU'),node('TexDir',3,2),num('TexAngle',Math.PI/2),node('Contour',7,shape),
+    text('Mat','Дуб\rPRIVATE_SKU'),...direction===undefined?[]:[node('TexDir',3,direction)],
+    ...angle===undefined?[]:[num('TexAngle',angle)],node('Contour',7,shape),
     group('Butts',
       group('Butt',node('Elem',4,opts.badBand?99:1),text('Mat','Лента\rPRIVATE_SKU'),num('Thick',1),
         num('Width',22),node('Clip',2,false),num('Allowance',2),num('Overhung',.4)),
@@ -52,8 +56,9 @@ function fixture(opts:{owner?:boolean;broken?:boolean;duplicate?:boolean;badBand
       drill([opts.partial?340:320,26,8],[-1,0,0])));
   const model=group('Model',group('Obj',...common(1005,2),frame(50),
     group('Objs',board,other,...opts.owner?[owner]:[])));
-  return encodeTree({tags,header:group('Header',node('Version',3,13)),document:group('Document',
-    node('VersionMajor',3,10),node('VersionMinor',3,13),model,group('FurnList',...opts.owner&&!opts.broken?[catalog]:[]))});
+  const minor=opts.modern?15:13;
+  return encodeTree({tags,header:group('Header',node('Version',3,minor)),document:group('Document',
+    node('VersionMajor',3,opts.modern?23:10),node('VersionMinor',3,minor),model,group('FurnList',...opts.owner&&!opts.broken?[catalog]:[]))});
 }
 
 it('показывает фактические поля двух панелей и нули каталожных отверстий в эскизе без крепежа',()=>{
@@ -132,4 +137,70 @@ it('показывает фактический ноль как неподтве
     {segment:2,material:null,thicknessMm:0,lengthMm:100,holes:null},
   ]);
   expect(result.panels.find(p=>p.panelId===9)).toMatchObject({material:'Ясень',catalogHoles:0,edgeHoles:0});
+});
+
+const projection={PERO_TEXTURE_IMAGE:'facade-ash-1',PERO_TEXTURE_ROTATION_DEG:'-90',
+  PERO_TEXTURE_SCALE_MM:'560.5',PERO_TEXTURE_SCALE_MM_Y:'930'};
+const product={PERO_MATERIAL_MANUFACTURER:'Фабрика',PERO_MATERIAL_ARTICLE:'А-24.07',PERO_MATERIAL_DECOR:'Ясень светлый'};
+const projected={id:'facade-ash-1',rotationDeg:270,scaleMm:560.5,scaleMmY:930};
+
+it('читает проекцию, резервный цвет и декор только из нативных полей конкретной панели',()=>{
+  const properties={...projection,...product,PERO_MATERIAL_COLOR:'#a85E10',PERO_MATERIAL_SOURCE:'C:\\private\\source',
+    PERO_TEXTURE_FILENAME:'/private/textures/ash.jpg',PERO_MATERIAL_COLLECTION:'PRIVATE_COLLECTION'};
+  const result=panelSheet(fixture({properties,owner:true}));
+  expect(result.coverage).toBe('checked');
+  expect(result.panels.find(p=>p.panelId===23)?.decor).toEqual({...projected,fallbackColor:'#a85E10',
+    product:{manufacturer:'Фабрика',article:'А-24.07',decor:'Ясень светлый'}});
+  expect(result.panels.find(p=>p.panelId===9)?.decor).toBeUndefined();
+  expect(JSON.stringify(result)).not.toMatch(/PRIVATE|textures|NOT_FOR_CARD|PERO_/i);
+});
+
+it('нормализует угол и не достраивает неполную или недопустимую проекцию из названия материала',()=>{
+  const read=(properties:Record<string,string>)=>panelSheet(fixture({properties})).panels.find(p=>p.panelId===23);
+  expect(read({...projection,PERO_TEXTURE_ROTATION_DEG:'450',PERO_TEXTURE_SCALE_MM:'0.001',
+    PERO_TEXTURE_SCALE_MM_Y:'1000000'})?.decor).toEqual({...projected,rotationDeg:90,scaleMm:.001,scaleMmY:1_000_000});
+  for(const angle of ['0','-360','720'])
+    expect(read({...projection,PERO_TEXTURE_IMAGE:'a'.repeat(64),PERO_TEXTURE_ROTATION_DEG:angle})?.decor?.rotationDeg).toBe(0);
+  for(const key of Object.keys(projection)){
+    const row:Record<string,string>={...projection,...product};
+    delete row[key];
+    expect(read(row)?.decor).toBeUndefined();
+  }
+  for(const value of ['','BAD','x_/1','a'.repeat(65),'-first','../file.png','C:\\private\\ash.jpg','https://invalid.test/a'])
+    expect(read({...projection,PERO_TEXTURE_IMAGE:value})?.decor).toBeUndefined();
+  for(const key of ['PERO_TEXTURE_SCALE_MM','PERO_TEXTURE_SCALE_MM_Y'])
+    for(const value of ['0','-1','0.0009','1000001','0x10','NaN','1.2m','Infinity','1e20'])
+      expect(read({...projection,[key]:value})?.decor).toBeUndefined();
+  for(const value of ['',' ','NaN','Infinity','45deg','0x1a'])
+    expect(read({...projection,PERO_TEXTURE_ROTATION_DEG:value})?.decor).toBeUndefined();
+  expect(read(product)?.decor).toBeUndefined();
+});
+
+it('отбрасывает пути и неполные подписи товара, сохраняет корректную геометрию и рисунок',()=>{
+  for(const properties of [{...projection,PERO_MATERIAL_ARTICLE:'А-24.07'},
+    {...projection,...product,PERO_MATERIAL_MANUFACTURER:'C:\\private\\model.png'},
+    {...projection,...product,PERO_MATERIAL_ARTICLE:'https://test.invalid/private'},
+    {...projection,...product,PERO_MATERIAL_DECOR:'/private/folder'},
+    {...projection,...product,PERO_MATERIAL_DECOR:'Декор\rPRIVATE'},
+    {...projection,...product,PERO_MATERIAL_DECOR:'Н'.repeat(1024)}]){
+    const result=panelSheet(fixture({properties:{...properties,PERO_MATERIAL_COLOR:'url(private)'},owner:true}));
+    expect(result.panels.find(p=>p.panelId===23)).toMatchObject({decor:projected,catalogHoles:3,textureDirection:2});
+    expect(result.panels.find(p=>p.panelId===23)?.decor).toEqual(projected);
+    expect(JSON.stringify(result)).not.toMatch(/private/i);
+  }
+});
+
+it('распознаёт только калиброванные локальные направления 10.13 и не выводит их из поворота PERO',()=>{
+  const read=(texture:{direction?:number;angle?:number},modern=false)=>
+    panelSheet(fixture({properties:projection,texture,modern})).panels.find(p=>p.panelId===23);
+  for(const angle of [Math.PI/2,1.5707963705062866]){
+    expect(read({direction:1,angle})).toMatchObject({grain:'u',textureAngleRad:angle,decor:projected});
+    expect(read({direction:1,angle},true)).toMatchObject({textureDirection:1,textureAngleRad:angle});
+    expect(read({direction:1,angle},true)?.grain).toBeUndefined();
+  }
+  expect(read({direction:2})).toMatchObject({grain:'v',textureAngleRad:null,decor:projected});
+  expect(read({direction:2},true)?.grain).toBeUndefined();
+  for(const texture of [{},{direction:1},{direction:2,angle:0},{direction:2,angle:Math.PI/2},
+    {direction:1,angle:Math.PI/2+.001},{direction:4,angle:Math.PI/2}])
+    expect(read(texture)?.grain).toBeUndefined();
 });

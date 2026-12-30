@@ -6,6 +6,7 @@ import { readB3dComplexExtrusion } from './b3d-extrusion-reference.js';
 import { checkImportBounds, isUnconfirmedArcSweep, readPanelGeometry, readSolidGeometry, type GeometryBudget } from './b3d-import-geometry.js';
 import { inferB3dDrawerMotions } from './b3d-import-motion.js';
 import { readLinearAnimations } from './b3d-linear-import.js';
+import { readEdgeColors } from './b3d-edge-colors.js';
 import { RunnerBranches } from './b3d-runner-import.js';
 import { mountedCatalogMesh } from './b3d-mount-edges.js';
 import { readNativeB3dMotions } from './b3d-native-motion.js';
@@ -720,8 +721,13 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
     }
     let part: ScenePanel | Solid;
     if (type === 4002) {
+      const bandColors=readEdgeColors(node,properties);
       const { shape, unsupportedCuts, unsupportedEdges } = readPanelGeometry(node, frame, budget,
-        (edge, thickness) => materialFor(edge, 'edge', thickness).id, profile);
+        (edge, thickness) => {
+          const color=bandColors?.get(Number(nativeValue(edge,'Elem')));
+          const finish=color?new Map([['PERO_MATERIAL_COLOR',color]]):undefined;
+          return materialFor(edge,'edge',thickness,finish).id;
+        }, profile);
       if (unsupportedCuts) importWarnings.push({ partId: id, code: 'UNSUPPORTED_B3D_MACHINING', count: unsupportedCuts });
       if (unsupportedEdges) importWarnings.push({ partId: id, code: 'UNSUPPORTED_B3D_EDGE_TREATMENTS', count: unsupportedEdges });
       const material = materialFor(node, 'board', shape.frame?.thickness ?? shape.bend!.thickness, properties);

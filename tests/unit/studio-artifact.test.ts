@@ -99,7 +99,7 @@ describe.skipIf(!hasB3dExporter)('Общая проверка B3D и 3D студ
     });
   });
 
-  it('двигает только сектор и точёную ручку, помечает оценочный цвет кромки', async () => {
+  it('двигает только сектор и точёную ручку, восстанавливает цвет кромки из B3D', async () => {
     const { scene, glb, readback, issues } = await makeArtifact(movingSample(), exporter);
     expect(readback.slides).toEqual([{
       id: 'slide', origin: [400, 5, 7], delta: [0, 0, -350], movingIds: ['face', 'pull'],
@@ -118,7 +118,7 @@ describe.skipIf(!hasB3dExporter)('Общая проверка B3D и 3D студ
     for (const part of [...scene.panels, ...scene.solids!]) {
       expect(open.get(part.id)! - closed.get(part.id)!).toBeCloseTo(part.sourcePartId === 'round' ? 0 : -350, 6);
     }
-    expect(scene.materials.find(m => m.kind === 'edge')).toMatchObject({ name: 'Шпон', color: '#97643F', appearanceEstimate: true });
+    expect(scene.materials.find(m => m.kind === 'edge')).toMatchObject({ name: 'Шпон', color: '#97643f', appearanceEstimate: false });
     expect(issues).toContainEqual(expect.stringMatching(/взят из задания/u));
     expect(issues).toContainEqual(expect.stringMatching(/кромки «Шпон»/u));
   });

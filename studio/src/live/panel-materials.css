@@ -45,6 +45,16 @@
 }
 .lc-sheet .lc-sheet-info { display:grid; min-width:0; gap:4px; }
 .lc-sheet-info strong { font-weight:600; }
+.lc-sheet-finish { display:grid; min-width:0; gap:2px; font-size:12px; }
+.lc-sheet-finish i {
+  display:inline-block;
+  width:11px;
+  height:11px;
+  margin-right:5px;
+  border:1px solid var(--line);
+  border-radius:3px;
+  vertical-align:-1px;
+}
 .lc-sheet-sizes { min-width:0; margin:2px 0; padding:6px 0; border-block:1px solid var(--line); font-size:12px; }
 .lc-sheet-sizes dl { margin:3px 0; }
 .lc-sheet-sizes dl > div { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 10px; }

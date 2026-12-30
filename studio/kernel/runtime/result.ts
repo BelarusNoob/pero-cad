@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import {resolveDecor,type ResolvedDecor} from '../../library/finishes.js';
 import { face, planeSchema } from '../../../packages/web-model/src/geometry-schema.js';
 
 // Те же диапазон и точность, что в pero_geometry/profile.py и b3d-export.
@@ -47,16 +48,21 @@ const panel = z.object({
   ...part, plane: planeSchema, contours: z.tuple([outline]).rest(opening).optional(),
   frame: frame.extend({ width: size, height: size, thickness: size }).optional(),
   bend: bend.optional(),
-  edges: z.array(edge), holes: z.array(pocket).max(1024),
+  edges: z.array(edge), holes: z.array(pocket).max(1024),grain:z.enum(['u','v']).optional(),
 }).strict().refine(p => p.bend
   ? p.plane === 'xy' && !p.frame && !p.contours && p.edges.length === 0
   : !!p.contours && (!p.frame || p.plane === 'xy'));
 const solid = z.object({
   ...part, frame, geometry: z.object({ kind: z.literal('turned'), profile: outline }).strict(),
 }).strict();
+const pitch=z.number().finite().min(.001).max(1_000_000);
+const decor=z.object({
+  id:z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u),
+  rotationDeg:z.number().finite().optional(),scaleMm:pitch.optional(),scaleMmY:pitch.optional(),
+}).strict();
 const sceneSchema = z.object({
   units: z.literal('mm'), name: label, modules: z.array(z.object(named).strict()).min(1),
-  materials: z.array(z.object({ ...named, color: z.string().regex(/^#[0-9A-Fa-f]{6}$/u) }).strict()).min(1),
+  materials: z.array(z.object({ ...named, color: z.string().regex(/^#[0-9A-Fa-f]{6}$/u),decor:decor.optional() }).strict()).min(1),
   panels: z.array(panel), solids: z.array(solid).min(1).optional(),
   groups: z.array(group).min(1).optional(), explicitGroupFrames: z.literal(true).optional(),
 }).strict();
@@ -83,7 +89,9 @@ const reasons = {
 
 // Программа может подменить текст исключения. Передаём только известные сообщения
 // SDK без подстановки переменных, команд, имён файлов и содержимого исходника.
+const missingDecor='Не удалось подтвердить декор по каталогу. Уточните ID через material_catalog';
 const diagnostics = new Set([
+  missingDecor,
   'В программе нужна функция build с именованными параметрами',
   'Функция build должна вернуть модель или описание сцены',
   'Пустая сцена', 'Повторный идентификатор детали', 'Неизвестный материал детали',
@@ -207,5 +215,25 @@ export function parseKernelResult(raw: Buffer): { scene: KernelScene; info: { pa
   const result = decode(raw);
   if (!result.ok) throw new KernelBuildError(result);
   const { scene } = result;
+  // Запрашиваем именно карточку, которую выбрала модель. Не доверяем
+  // переданным вместе с её ID названию, артикулу или резервному цвету.
+  const cards=new Map<string,ResolvedDecor>();
+  for(const material of scene.materials){
+    const choice=material.decor;
+    if(!choice)continue;
+    let card=cards.get(choice.id);
+    if(!card){
+      // Импортёр GLB обрабатывает до 64 разных изображений в одном файле.
+      if(cards.size>=64)invalid();
+      try{card=resolveDecor({id:choice.id});}
+      catch{throw new KernelBuildError({ok:false,code:'input',error:missingDecor});}
+      cards.set(choice.id,card);
+    }
+    const angle=choice.rotationDeg??card.texture.rotationDeg;
+    material.name=card.name;
+    material.color=card.color;
+    material.decor={id:choice.id,rotationDeg:((angle%360)+360)%360,
+      scaleMm:choice.scaleMm??card.texture.scaleMm,scaleMmY:choice.scaleMmY??card.texture.scaleMmY};
+  }
   return { scene, info: { partCount: checkReferences(scene) } };
 }
