@@ -100,6 +100,25 @@ it('сохраняет программу как данные вместе с B3
   await expect(archive.load(scope,ref)).rejects.toThrow();
 });
 
+it('связывает пробный файл с ходом и исходным B3D, не передаёт его в контекст или следующую редакцию',async()=>{
+  const snapshot=fixture();
+  const b3d=Buffer.from('BZ85-только для примерки');
+  const trial={revisionId:snapshot.id,sourceSha:snapshot.artifact.hashes.b3d,sha256:sha(b3d),callId:'measure-id',
+    article:'T/400',maker:'Образец',drawerKeys:['["left","right"]'],meshes:18,runnerAxes:6,b3d};
+  const ref=await archive.save(scope,{history,snapshot,trial});
+  const loaded=await new SessionArchive(root).load(scope,ref);
+  expect(loaded.trial).toEqual(trial);
+  expect(Buffer.isBuffer(loaded.trial?.b3d)).toBe(true);
+  expect(loaded.trial!.b3d.buffer.byteLength).toBe(b3d.length);
+  expect(loaded.snapshot).toEqual(snapshot);
+  expect(loaded.history).toEqual(history);
+  expect((await archive.load(scope,await archive.save(scope,{history,snapshot}))).trial).toBeUndefined();
+  for(const change of [{revisionId:'two'},{sha256:trial.sourceSha},{sourceSha:trial.sha256},{b3d:Buffer.from('чужой файл')}]){
+    await expect(archive.save(scope,{history,snapshot,trial:{...trial,...change}})).rejects.toThrow();
+  }
+  await expect(archive.save(scope,{history,trial})).rejects.toThrow();
+});
+
 it.each(['b3d','glb','scene'] as const)('отвергает подмену %s в исходной сборке до публикации файла',async key=>{
   const snapshot=fixture();
   if(key==='scene') snapshot.artifact.scene.name='Другая сцена';

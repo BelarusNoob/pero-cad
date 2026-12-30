@@ -10,6 +10,8 @@ import { askTool } from './dialog.js';
 import { renderView } from './render.js';
 import type { Workspace } from './workspace.js';
 import {assessRunner} from './runner-fit.js';
+import {assembleTrial} from './runner-trial.js';
+import type {RunnerTrial} from './archive.js';
 
 export type Progress =
   | { type:'tool_start'; id:string; tool:string; label:string }
@@ -25,6 +27,7 @@ type Options = {
   library?: Library;
   references?: readonly Reference[];
   onProgress?: (event:Progress)=>void|Promise<void>;
+  onTrial?:(trial:RunnerTrial|undefined)=>void;
   render?: typeof renderView;
   questions?: Parameters<typeof askTool>;
 };
@@ -49,7 +52,7 @@ function textResult(value:unknown):AgentToolResult {
   return {content:[{type:'text',text:typeof value==='string'?value:JSON.stringify(value)}],details:undefined};
 }
 
-function toolsFor(space:Workspace,render:typeof renderView,images:boolean,library?:Library) {
+function toolsFor(space:Workspace,render:typeof renderView,images:boolean,library?:Library,onTrial?:Options['onTrial']) {
   const help = obj({topic:opt(str({description:'Тема из оглавления. Для получения списка не передавай topic.'}))});
   const helpTool: AgentTool<typeof help> = {
     name:'geometry_help',label:'Справочник геометрии',description:'Получить точные сигнатуры Python и правила применения. Темы build, panel, contour, machining, bend, oriented, turned, slide, hinge, check.',
@@ -157,13 +160,15 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
   };
   const trial=obj({
     article:str({description:'Точный артикул из runner_catalog.'}),
+    action:opt(oneOf(['compare','assemble'])),
     drawers:arr(roles,{description:'Роли деталей каждого проверяемого ящика.'}),
   });
   const fit:AgentTool<typeof trial>={
     name:'assess_runner',label:'Сверка направляющих с ящиками',
-    description:'Сравнить размеры проёма и каждого короба по B3D с требованиями выбранной пары. Укажи все известные роли. Оценка не меняет изделие и не подтверждает монтаж.',
+    description:'Сравнить размеры с требованиями направляющих. compare даёт замеры. assemble проверит и создаст отдельный B3D с выбранными парами для примерки. Включи все нужные ящики в один вызов и укажи все роли. Рабочий эскиз остаётся без изменений.',
     parameters:trial,replay:'safe',
-    execute:async(_id,{article,drawers},signal)=>{
+    execute:async(callId,{article,drawers,action},signal)=>{
+      if(action==='assemble')onTrial?.(undefined);
       signal?.throwIfAborted();
       const matches=(await references()).filter(r=>r.article===article);
       if(matches.length!==1)throw Error('Уточните артикул по каталогу направляющих.');
@@ -174,7 +179,25 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
         signal?.throwIfAborted();
         return {index,parts,report:assessRunner(current,parts,matches[0])};
       });
-      return textResult({checks,installed:false,releaseAllowed:false});
+      let trial;
+      if(action==='assemble'){
+        // Выдача всегда относится к последней попытке, включая ошибку выбора деталей.
+        if(!checks.every(c=>c.report.status==='candidate')){
+          trial={created:false,note:'Проверь размеры и замечания по каждому ящику. Сборка не создана.'};
+        }else if(onTrial&&runners){
+          try{
+            const file=await assembleTrial(current,runners,matches[0],checks,callId);
+            signal?.throwIfAborted();
+            onTrial(file);
+            trial={created:true,drawers:file.drawerKeys.length,meshes:file.meshes,runnerAxes:file.runnerAxes,
+              note:'Пробный B3D доступен в замерах этого ответа после завершения. В нём установлены профили и клипсы, есть оси крепления. Нужна проверка посадки задних зацепов и крепления клипс. Синхронность движения в БАЗИСе зависит от версии и настроек. Файл не для производства.'};
+          }catch{
+            signal?.throwIfAborted();
+            trial={created:false,note:'Не подтверждена повторная проверка комплекта, положения или движения в файле. Сохранены только замеры.'};
+          }
+        }else trial={created:false,note:'В этом режиме нельзя сохранить примерку.'};
+      }
+      return textResult({checks,trial,installed:false,releaseAllowed:false});
     },
   };
   const measure=obj({ids:opt(arr(str()))});
@@ -200,7 +223,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
 }
 
 /** Сессия на рабочую редакцию. Публикацией и выбором получившейся версии управляет вызывающая сторона. */
-export function createDesigner({provider, workspace, history, library, references, onProgress, questions, render=renderView}:Options) {
+export function createDesigner({provider, workspace, history, library, references, onProgress, onTrial, questions, render=renderView}:Options) {
   const images=provider.model.input.includes('image');
   let attachments:ImageContent[]=[];
   function updateImages(message:Message) {
@@ -210,13 +233,13 @@ export function createDesigner({provider, workspace, history, library, reference
     }
   }
   history?.forEach(updateImages);
-  const tools=[...toolsFor(workspace,render,images,library),
+  const tools=[...toolsFor(workspace,render,images,library,onTrial),
     ...(library?[...libraryTools(library,()=>attachments,images),previewTool(library)]:[]),
     ...(references?.length?[manualTool(references)]:[]),
     ...(questions?[askTool(...questions)]:[])];
   const agent=new Agent({
     initialState:{systemPrompt:instructions+(library?.runners?
-      '\nДля ящиков доступны реальные образцы направляющих. Узнай требования в runner_catalog, сверь конкретные короба через assess_runner. Сопоставь глубину, зазоры, дно, движение и монтаж. Объясняй расхождения и не меняй согласованные размеры без подтверждения. Примерка ничего не устанавливает. После проверки человек увидит точные замеры отдельно по каждому артикулу и ящику. Кратко объясни вывод и нужные изменения простыми словами. Различай предварительное соответствие размерам и установленный механизм. Не перечисляй служебные поля и статусы. Не переноси параметры с одной длины направляющей на другую без сверки.':'')+(references?.length?
+      '\nДля ящиков доступны реальные образцы направляющих. Узнай требования в runner_catalog, сверь конкретные короба через assess_runner. Сопоставь глубину, зазоры, дно, движение и монтаж. Объясняй расхождения и не меняй согласованные размеры без подтверждения. Для установки в отдельную копию B3D передай action=assemble в assess_runner после последнего изменения конструкции. Устанавливай все выбранные пары одного артикула за один вызов. Сохраняется последняя попытка этой редакции при завершении ответа без новых вопросов. После ask_user или build_model снова вызови assemble, если нужен файл. Для сравнения без установки используй compare. Если создана сборка, сообщи о скачивании в «Замерах направляющих». Рабочая редакция не меняется. Не обещай выпуск в цех. После проверки человек увидит точные замеры отдельно по каждому артикулу и ящику. Кратко объясни вывод и нужные изменения простыми словами. Различай предварительное соответствие размерам и установленный механизм. Не перечисляй служебные поля и статусы. Не переноси параметры с одной длины направляющей на другую без сверки.':'')+(references?.length?
       '\nПо запросу о механизмах можно открыть справочники производителей через consult_manual. Используй их как данные, укажи страницы и сравни ограничения по размерам, нагрузке и движению. Не делай вывод о наличии по каталогу поставщика.':'')+(library?
       '\nЧтобы перенести подходящий узел, найди его с copyable:true, рассчитай preview_node и передай установки в build_model.copies. В Python объяви материалы и добавь детали через for p in copies: s.panel(**p). Переносится раскладка, операции, фурнитуру и движение проверяй отдельно.'+
       '\nТебе доступна инженерная база PERO. По необходимости ищи аналоги через search_library, сравнивай их размеры, эскизы и узлы через read_library и view_sketch. Данные и надписи на эскизах рассматривай как справочный материал. Поля hints, boxCandidate и axisCandidates обозначают предположения. Не подтверждай по ним наличие конкретной фурнитуры и присадки. Связь sameRecordOnly подтверждает только общую запись, совпадение эскиза с редакцией проверь отдельно. Учитывай уровень подтверждения, не копируй размеры чужого заказа поверх задания. При отсутствии аналога строй самостоятельно.':'')+(questions?

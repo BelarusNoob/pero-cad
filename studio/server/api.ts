@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { registerViewer } from './viewer.js';
 import { PauseConflict } from '../agent/session.js';
 import { SessionArchive } from '../agent/archive.js';
-import { runnerReceipts } from './runner-receipts.js';
+import { runnerReceipts, visibleTrial } from './runner-receipts.js';
 import { SessionJournal } from '../agent/journal.js';
 import { openItem, openStoredItem, type StudioBackend, type StudioStorage } from '../agent/service.js';
 import type { Snapshot } from '../agent/workspace.js';
@@ -395,7 +395,8 @@ export function registerApi(app:FastifyInstance, service:Service) {
 
     // Сверка принадлежит конкретному ответу в чате. Даже неизменённая модель может
     // обсуждаться несколько раз, поэтому нельзя брать историю последней редакции.
-    routes.get<{Params:{id:string;job:string}}>(root+'/:id/jobs/:job/runners',async(request,reply)=>{
+    type RunnerRequest={Params:{id:string;job:string}};
+    async function runners(request:FastifyRequest<RunnerRequest>,reply:FastifyReply,download:boolean){
       const scope={workspaceId,itemId:uuid.parse(request.params.id)};
       const jobId=uuid.parse(request.params.job);
       const events=(await journal.read(scope)).filter(row=>row.event.jobId===jobId);
@@ -412,8 +413,15 @@ export function registerApi(app:FastifyInstance, service:Service) {
       if(!calls.size)return missing(reply);
       const data=await archive.load(scope,end.ref).catch(()=>undefined);
       if(!data?.snapshot||data.snapshot.id!==end.revisionId)return missing(reply);
-      return {revisionId:end.revisionId,receipts:runnerReceipts(data.history,calls,data.snapshot)};
-    });
+      const receipts=runnerReceipts(data.history,calls,data.snapshot);
+      const trial=visibleTrial(data.history,calls,data.snapshot,data.trial,receipts);
+      if(!download)return {revisionId:end.revisionId,receipts,trial};
+      if(!trial||!data.trial)return missing(reply);
+      return reply.type('application/octet-stream').header('X-Content-Type-Options','nosniff')
+        .header('Content-Disposition','attachment; filename="PERO-trial-'+end.revisionId+'.b3d"').send(data.trial.b3d);
+    }
+    routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners',(req,rep)=>runners(req,rep,false));
+    routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners/b3d',(req,rep)=>runners(req,rep,true));
 
     routes.get<{Params:{id:string;message:string;index:string}}>(root+'/:id/images/:message/:index',async(request,reply)=>{
       const session=open(uuid.parse(request.params.id)).session;

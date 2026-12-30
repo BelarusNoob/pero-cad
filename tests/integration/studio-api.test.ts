@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,8 @@ import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { migrate } from '@bazis/storage';
 import { hasB3dExporter } from '../../packages/web-model/tests/b3d-test-helper.js';
+import { sampleFixture } from '../../packages/web-model/tests/studio-runner-native-fixture.js';
+import { installStudioRunners } from '../../studio/kernel/runner-native.js';
 import { SessionArchive } from '../../studio/agent/archive.js';
 import { SessionJournal } from '../../studio/agent/journal.js';
 import type { StudioBackend } from '../../studio/agent/service.js';
@@ -416,6 +418,83 @@ describe.skipIf(!db)('Локальный API студии', () => {
         }
         expect((await request('reader',path+'/b3d')).statusCode).toBe(403);
       }
+    }finally{await server.close();}
+  });
+
+  it.skipIf(!hasB3dExporter)('выдаёт B3D с направляющими только участнику успешной сверки, сохраняя исходник',async()=>{
+    const itemId=randomUUID(),revisionId=randomUUID(),scope={workspaceId:'runner-files',itemId};
+    // Учебный комплект с искусственными сетками. Для HTTP используем два настоящих, разных B3D.
+    type Panel=KernelScene['panels'][number];
+    const panel=(id:string,min:Panel['min'],max:Panel['max'],plane:Panel['plane']='yz',groupId?:string):Panel=>{
+      const [a,b]={xy:[0,1],yz:[1,2],xz:[0,2]}[plane];
+      const w=max[a]-min[a],h=max[b]-min[b];
+      return {id,moduleId:'m',name:id,materialId:'oak',plane,min,max,groupId,edges:[],holes:[],
+        contours:[[{type:'line',start:[0,0],end:[w,0]},{type:'line',start:[w,0],end:[w,h]},
+          {type:'line',start:[w,h],end:[0,h]},{type:'line',start:[0,h],end:[0,0]}]]};
+    };
+    const scene:KernelScene={name:'Ящик',units:'mm',modules:[{id:'m',name:'Секция'}],
+      materials:[{id:'oak',name:'Дуб',color:'#AB8060'}],explicitGroupFrames:true,
+      groups:[{id:'box',name:'Ящик',moduleId:'m',linearMotion:{origin:[10,0,20],delta:[0,0,-240]}}],
+      panels:[panel('left',[0,0,10],[18,500,400]),panel('right',[582,0,10],[600,500,400]),
+        panel('a',[28,50,6],[42,190,286],'yz','box'),panel('b',[558,50,6],[572,190,286],'yz','box'),
+        panel('rear',[42,60,272],[558,190,286],'xy','box'),panel('floor',[42,60,6],[558,72,272],'xz','box')]};
+    const artifact=await deliverArtifact(scene,exporter);
+    const snapshot:Snapshot={id:revisionId,parentId:null,program:{source:privateMarker,params:{}},artifact,
+      result:{scene,status:'calculated',info:{partCount:scene.panels.length},proof:{
+        protocol:1,runtime:'vm',image:privateMarker,inputHash:'in',sceneHash:'out',elapsedMs:1}}};
+    const maker='Пример',article='Demo/300',callId='measured';
+    const {b3d,meshes,runnerAxes}=installStudioRunners({...sampleFixture(),base:artifact.b3d,maker,article,
+      mounts:[{motionId:'box',leftSupportId:'left',rightSupportId:'right',rearId:'rear'}]});
+    const trial={maker,article,drawerKeys:['["a","b"]'],meshes,runnerAxes,sha256:createHash('sha256').update(b3d).digest('hex')};
+    const dimensions={boxWidthMm:544,leftDepthMm:280,rightDepthMm:280,bottomWidthMm:516,bottomDepthMm:266,bottomMm:12,
+      bottomBottomYMm:60,leftWallBottomYMm:50,rightWallBottomYMm:50,leftGapMm:10,rightGapMm:10,
+      travelMm:240,facadeOffsetMm:4,rightFacadeOffsetMm:4};
+    const check={index:0,parts:{leftSide:'a',rightSide:'b',bottom:'floor',rear:'rear',leftSupport:'left',rightSupport:'right'},
+      report:{revisionId,maker,article,nominalMm:300,status:'candidate',drillingVerified:false,releaseAllowed:false,
+        actual:{...dimensions,freeDepthMm:390},required:{...dimensions,riseMm:10,minDepthMm:310},notes:[privateMarker]}};
+    const text=JSON.stringify({checks:[check],trial:{created:true,drawers:1,meshes,runnerAxes},installed:false,releaseAllowed:false});
+    const ref=await new SessionArchive(directory).save(scope,{snapshot,
+      trial:{...trial,revisionId,callId,b3d,sourceSha:artifact.hashes.b3d},
+      history:[{role:'toolResult',toolName:'assess_runner',toolCallId:callId,isError:false,timestamp:1,content:[{type:'text',text}]}]});
+    await journal.append(scope,0,'input',{kind:'input',id:'seed',userId:'employee:owner',input:{text:privateMarker}});
+    const assessmentId=randomUUID(),unrelated=randomUUID(),failed=randomUUID();
+    let seq=1;
+    // Одинаковый архив во всех трёх ответах. Право на выдачу определяет журнал конкретного хода.
+    for(const jobId of [assessmentId,unrelated,failed]){
+      await journal.append(scope,seq++,'start/'+jobId,{kind:'start',id:'seed',jobId});
+      await journal.append(scope,seq++,'progress/'+jobId,{kind:'progress',jobId,activity:{
+        type:'tool_end',tool:'assess_runner',id:jobId===unrelated?'another':callId,ok:jobId!==failed}});
+      await journal.append(scope,seq++,'end/'+jobId,{kind:'end',jobId,revisionId,ref,status:'completed',parentId:null});
+    }
+    const server=Fastify();
+    registerApi(server,{workspaceId:scope.workspaceId,execution:'external',profiles:[profile],
+      backend:{pool,privateArchive:directory,exporter},
+      team:{invites:new Map(['owner','reader'].map(name=>['employee:'+name,'invite-'+name])),
+        currentSession:async req=>({kind:'invite',owner_key:'employee:'+req.headers.cookie,invite_hash:'invite-'+req.headers.cookie})}});
+    try{
+      const address=await server.listen({port:0,host:'127.0.0.1'})+url(itemId);
+      const get=(path:string,cookie='owner')=>fetch(address+path,{headers:{cookie}});
+      const audit=(id:string)=>'/jobs/'+id+'/runners';
+      const path=audit(assessmentId);
+      const measured=await get(path);
+      expect(measured.status).toBe(200);
+      const data=await measured.json();
+      expect(data.receipts).toMatchObject([{article,maker,drawerKey:trial.drawerKeys[0],status:'candidate'}]);
+      expect(data.trial).toEqual(trial);
+      expect(data.revisionId).toBe(revisionId);
+      expect(JSON.stringify(data)).not.toContain(privateMarker);
+      const download=await get(path+'/b3d');
+      expect(download.status).toBe(200);
+      expect(download.headers.get('content-disposition')).toMatch(/^attachment;.*\.b3d"/);
+      expect(download.headers.get('cache-control')).toContain('no-store');
+      expect(Buffer.from(await download.arrayBuffer())).toEqual(b3d);
+      const initial=await get('/revisions/'+revisionId+'/b3d');
+      expect(initial.status).toBe(200);
+      expect(Buffer.from(await initial.arrayBuffer())).toEqual(artifact.b3d);
+      for(const id of [failed,unrelated])expect((await get(audit(id)+'/b3d')).status).toBe(404);
+      expect((await fetch(address+'/access',{method:'POST',headers:{cookie:'owner','Content-Type':'application/json'},
+        body:JSON.stringify({userId:'employee:reader',role:'viewer'})})).status).toBe(200);
+      for(const suffix of ['', '/b3d'])expect((await get(path+suffix,'reader')).status).toBe(403);
     }finally{await server.close();}
   });
 

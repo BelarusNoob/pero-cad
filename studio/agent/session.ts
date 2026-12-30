@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Message, UserMessage } from '@earendil-works/pi-ai';
-import type { SessionArchive } from './archive.js';
+import type { SessionArchive, RunnerTrial } from './archive.js';
 import { userMessage, type Input, type Questions } from './dialog.js';
 import { JournalConflict, type Entry, type SessionJournal, type SessionKey } from './journal.js';
 import { createDesigner, type Progress } from './loop.js';
@@ -322,7 +322,9 @@ export class DesignSession {
       m.join===jobId && m.userId===first.userId && !taken.has(m.id));
     const valid=(s:State)=>!signal?.aborted && s.active?.jobId===jobId && !s.stop;
     let cursor=start.seq;
+    let trial:RunnerTrial|undefined;
     const agent=createDesigner({provider,workspace,history:prior.history,library:this.services.library,
+      onTrial:file=>{trial=file;},
       references:this.services.references,
       questions:[async questions=>{waiting=questions;},()=>({imageCount,hasModel:!!workspace.current})],
       onProgress:async activity=>{
@@ -416,7 +418,8 @@ export class DesignSession {
         const done:End={kind:'end',jobId,status:'failed'};
         if(success){
           const snapshot=workspace.current;
-          done.ref=await this.services.archive.save(this.scope,{snapshot,history});
+          const attachment=trial && !waiting && trial.revisionId===snapshot?.id ? trial : undefined;
+          done.ref=await this.services.archive.save(this.scope,{snapshot,history,...(attachment&&{trial:attachment})});
           done.status=waiting?'questions':'completed';
           done.questions=waiting;
           if(last?.role==='assistant')done.answer=last.content.filter(c=>c.type==='text').map(c=>c.text).join('');

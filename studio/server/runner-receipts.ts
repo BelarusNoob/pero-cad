@@ -2,6 +2,7 @@ import type {Message} from '@earendil-works/pi-ai';
 import {z} from 'zod';
 import {runnerItem} from '../../apps/api/src/web/approval3d-runner-manifest.js';
 import type {Snapshot} from '../agent/workspace.js';
+import type {RunnerTrial} from '../agent/archive.js';
 
 const mm=z.number().finite();
 const measured=mm.nullable();
@@ -27,7 +28,7 @@ const drawer=z.object({
     required:dimensions.extend({minDepthMm:mm.positive(),riseMm:mm}),
   }).strip(),
 });
-const reply=z.object({installed:z.literal(false),releaseAllowed:z.literal(false),checks:z.array(drawer)});
+const reply=z.object({installed:z.literal(false),releaseAllowed:z.literal(false),checks:z.array(drawer),trial:z.unknown().optional()});
 
 export type RunnerReceipt={
   maker:string;article:string;drawerKey:string;title:string;
@@ -124,4 +125,21 @@ export function runnerReceipts(history:readonly Message[],calls:ReadonlySet<stri
     }
   }
   return Array.from(results.values());
+}
+
+export function visibleTrial(history:readonly Message[],calls:ReadonlySet<string>,snapshot:Snapshot,
+  trial?:RunnerTrial,receipts=runnerReceipts(history,calls,snapshot)){
+  if(!trial||trial.revisionId!==snapshot.id||!calls.has(trial.callId))return;
+  const {maker,article,drawerKeys,meshes,runnerAxes,sha256}=trial;
+  const same=(receipt:RunnerReceipt)=>receipt.article===article&&receipt.maker===maker&&receipt.status==='candidate';
+  const record=history.find(m=>m.role==='toolResult'&&m.toolCallId===trial.callId);
+  if(record?.role!=='toolResult'||record.content[0]?.type!=='text')return;
+  const parsed=read(record.content[0].text);
+  if(!parsed?.success||!z.object({created:z.literal(true),drawers:z.literal(drawerKeys.length),
+    meshes:z.literal(meshes),runnerAxes:z.literal(runnerAxes)}).safeParse(parsed.data.trial).success)return;
+  const original=runnerReceipts(history,new Set([trial.callId]),snapshot);
+  if(!drawerKeys.length||original.length!==drawerKeys.length||
+    !original.every((r,i)=>same(r)&&r.drawerKey===drawerKeys[i])||
+    !drawerKeys.every(key=>receipts.some(r=>r.drawerKey===key&&same(r))))return;
+  return {maker,article,drawerKeys,meshes,runnerAxes,sha256};
 }

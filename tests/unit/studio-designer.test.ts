@@ -9,7 +9,7 @@ const model:Model<Api> = {id:'test',provider:'private',api:'openai-responses',ba
   cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};
 
 type Call = [string, Record<string,unknown>];
-function fixture(sequence:(Call|string)[],library?:Library) {
+function fixture(sequence:(Call|string)[],library?:Library,onTrial?:()=>void) {
   const contexts:Context[]=[];
   const streamFn=(_model:Model<Api>,context:Context)=>{
     const stream=new AssistantMessageEventStream();
@@ -42,7 +42,7 @@ function fixture(sequence:(Call|string)[],library?:Library) {
   } as unknown as Workspace;
   const updates:Progress[]=[];
   const render=vi.fn(async()=>Buffer.from('png'));
-  const api=createDesigner({provider:{model,streamFn},workspace,library,render,onProgress:event=>{updates.push(event);}});
+  const api=createDesigner({provider:{model,streamFn},workspace,library,render,onTrial,onProgress:event=>{updates.push(event);}});
   return {api,build,render,updates,contexts};
 }
 
@@ -118,6 +118,19 @@ it('спрашивает о доступных парах без изменен�
   expect(build).not.toHaveBeenCalled();
   expect(recheck).toHaveBeenCalledOnce();
   expect(api.state.tools?.some(t=>t.name==='assess_runner')).toBe(true);
+  expect(api.state.tools?.find(t=>t.name==='assess_runner')?.parameters.properties).toHaveProperty('action');
+  expect(api.state.systemPrompt).toContain('assemble');
+});
+
+it('убирает прежний файл даже при ошибке артикула следующей установки, при сравнении оставляет его на месте',async()=>{
+  const onTrial=vi.fn();
+  const runners={templates:[],recheck:async()=>{}};
+  const library={snapshot:{data:{}},runners} as unknown as Library;
+  const {api}=fixture([['assess_runner',{article:'oops',drawers:[],action:'compare'}],
+    ['assess_runner',{article:'oops',drawers:[],action:'assemble'}],'Перепроверю.'],library,onTrial);
+  await api.prompt('Поменяй направляющие');
+  expect(onTrial).toHaveBeenCalledTimes(1);
+  expect(onTrial).toHaveBeenCalledWith(undefined);
 });
 
 it('при повреждении комплекта агент получает понятную ошибку без имени файла',async()=>{
