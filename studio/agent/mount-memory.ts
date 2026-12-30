@@ -4,7 +4,9 @@ import type {BaseTrial,HardwareTrial,JointTrial,RunnerTrial,TrialFile} from './a
 import type {Library} from '../library/tools.js';
 import type {Snapshot} from './workspace.js';
 import {restoreRunner} from './runner-trial.js';
+import {invalidMount as retry,mountResponse as response} from './mount-response.js';
 import {panelReader} from './panel-tools.js';
+import {mountHistory} from './finish-history.js';
 import {makeJointTrial,storedLayout,trialAccess} from './joint-tools.js';
 import {makeHardwareTrial,storedPlacements} from './hardware-tools.js';
 
@@ -14,30 +16,26 @@ const hash=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 const redoRunner='Сначала восстановите направляющие через assess_runner с assemble.';
 const redoJoints='Сначала восстановите стяжки через join_panels. Для прежних стыков используйте update с пустым placements.';
 const redoSurface='Завершите сборку через mount_hardware. Для сохранения прежних установок используйте update с пустым placements.';
-const retry='Не удалось подтвердить предыдущую сборку. Проверьте выбранную редакцию и установите узлы заново.';
-
-// Назначения берём исключительно из ответов инструментов выбранной ветви. Текст
-// пользователя и свободное описание модели не могут стать планом установки.
-function response(history:readonly Message[],id:string,tool:string):unknown{
-  const entries=history.filter(m=>m.role==='toolResult'&&m.toolCallId===id);
-  const entry=entries[0];
-  if(entries.length!==1||entry?.role!=='toolResult'||entry.toolName!==tool||entry.isError!==false||
-     entry.content.length!==1||entry.content[0]?.type!=='text')throw Error(retry);
-  return JSON.parse(entry.content[0].text);
-}
 
 type Publication=(trial:TrialFile|undefined)=>void;
 
 export function mountMemory(library:Library|undefined,publish:Publication|undefined,
   history:readonly Message[],prior?:TrialFile,onClearAssembly?:(revisionId:string)=>void){
-  const surface=prior&&'hardware'in prior?prior:undefined;
-  const base=prior&&'hardware'in prior?prior.basis:prior;
-  const joined=base&&'joints'in base?base:undefined;
-  const stamp=base&&'joints'in base?base.runner:base;
+  function layersOf(file?:TrialFile){
+    const surface=file&&'hardware'in file?file:undefined;
+    const base=file&&'hardware'in file?file.basis:file;
+    return {surface,joined:base&&'joints'in base?base:undefined,stamp:base&&'joints'in base?base.runner:base};
+  }
+  history=mountHistory(history);
+  let {surface,joined,stamp}=layersOf(prior);
   const wanted=new Set<Layer>();
-  if(stamp)wanted.add('runners');
-  if(joined)wanted.add('joints');
-  if(surface)wanted.add('hardware');
+  function syncLayers(){
+    wanted.clear();
+    if(stamp)wanted.add('runners');
+    if(joined)wanted.add('joints');
+    if(surface)wanted.add('hardware');
+  }
+  syncLayers();
   const getJoints=()=>joined?storedLayout(joined,response(history,joined.callId,'join_panels')):[];
   const getHardware=()=>surface?storedPlacements(surface,response(history,surface.callId,'mount_hardware')):[];
   // Раскладку можно переносить на новую редакцию. Диагностика, напротив,
@@ -172,11 +170,29 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     if(!file)throw Error(retry);
     return {file,restored:true};
   }
+  function forFinish(current:Snapshot) {
+    if(!wanted.size&&!selected)return;
+    if(!publish||accessState==='pending'||!selected||selected.revisionId!==current.id)
+      throw Error('Монтаж ещё не подтверждён для этой редакции. Завершите установку перед переносом отделки.');
+    return selected;
+  }
+  function adopt(file:TrialFile,records:Message[]){
+    prior=selected=file;
+    history=records;
+    ({surface,joined,stamp}=layersOf(file));
+    activeSurface=surface;
+    measured=runner=joint=undefined;
+    started.clear();
+    syncLayers();
+    accessState='ready';
+    publish?.(file);
+  }
   return {
-    begin,forJoints,forHardware,getJoints,getHardware,clearHardware,access,
+    begin,forJoints,forHardware,getJoints,getHardware,clearHardware,access,forFinish,adopt,
     panels:(snapshot?:Snapshot)=>readPanels(snapshot,selected,accessState),
     onDrop:(layer:Layer,handler:()=>void)=>{dropHandlers.set(layer,handler);},
-    hasJoints:!!joined,hasHardware:!!surface,
+    get hasJoints(){return !!joined;},
+    get hasHardware(){return !!surface;},
     summary:()=>{
       const active=started.has('runners')?runner:wanted.has('runners')?stamp:undefined;
       return {revisionId:selected?.revisionId??prior?.revisionId,layers:[...wanted],article:active?.article,maker:active?.maker};

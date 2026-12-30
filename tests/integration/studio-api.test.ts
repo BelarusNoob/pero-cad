@@ -25,6 +25,12 @@ import {auditBoring} from '../../studio/kernel/boring-audit.js';
 import { teamMayRun } from '../../studio/server/access.js';
 import {installStudioJoints} from '../../studio/kernel/joint-native.js';
 import {joint,teachingKit} from '../unit/studio-joint-native-fixture.js';
+import {AssistantMessageEventStream} from '@earendil-works/pi-ai/utils/event-stream';
+import type {AssistantMessage} from '@earendil-works/pi-ai';
+import {DesignSession} from '../../studio/agent/session.js';
+import {Workspace} from '../../studio/agent/workspace.js';
+import {setup as mountSetup,turn as mountTurn,runner as rails,joints as layout,pulls,model as testModel}
+  from '../unit/studio-mount-fixture.js';
 
 const db = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const migrations = fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url));
@@ -425,6 +431,102 @@ describe.skipIf(!db)('Локальный API студии', () => {
         expect((await request('reader',path+'/b3d')).statusCode).toBe(403);
       }
     }finally{await server.close();}
+  });
+
+  it.skipIf(!hasB3dExporter).each(['сразу','после подтверждения','с повторной правкой','с двумя уточнениями'])(
+    'сохраняет правку отделки с фурнитурой и следующую замену ручки — %s',async flow=>{
+    const itemId=randomUUID(),scope={workspaceId,itemId},initial=randomUUID(),firstJob=randomUUID();
+    const {snapshot,library}=await mountSetup();
+    snapshot.id=initial;
+    const seed=mountTurn(snapshot,library);
+    await seed.run('assess_runner','r',rails);
+    await seed.run('join_panels','j',layout);
+    await seed.run('mount_hardware','m',{placements:pulls});
+    const archive=new SessionArchive(directory);
+    const ref=await archive.save(scope,{snapshot,history:seed.history,trial:seed.file});
+    await journal.append(scope,0,'input',{kind:'input',id:'seed',userId,input:{text:'Пример'}});
+    await journal.append(scope,1,'start/'+firstJob,{kind:'start',id:'seed',jobId:firstJob});
+    let seq=2;
+    for(const entry of seed.history){
+      if(entry.role!=='toolResult')throw Error();
+      await journal.append(scope,seq++,'progress/'+entry.toolCallId,{kind:'progress',jobId:firstJob,
+        activity:{type:'tool_end',tool:entry.toolName,id:entry.toolCallId,ok:true}});
+    }
+    await journal.append(scope,seq,'end/'+firstJob,{kind:'end',jobId:firstJob,ref,revisionId:initial,
+      status:'completed',parentId:null,hasAssembly:true});
+    const request={name:'ask_user',arguments:{questions:[{question:'Оставить этот цвет?',options:['Да','Изменить']}]}};
+    const edit={name:'finish_panels',arguments:{changes:[{panel:'face',name:'Матовая эмаль',color:'#44725D'}]}};
+    const questions=flow==='сразу'?0:flow==='с двумя уточнениями'?2:1;
+    const actions:Array<{name:string;arguments:Record<string,unknown>}|null>=[
+      flow==='с повторной правкой'?{name:'finish_panels',arguments:{changes:[{panel:'face',name:'Бук',color:'#E9DAB2'}]}}:edit,
+      ...Array(questions).fill(request),
+      ...(flow==='с повторной правкой'?[edit]:[]),null,
+      {name:'mount_hardware',arguments:{placements:[{key:'A',id:'two'}]}},null,
+    ];
+    let n=0;
+    const kernel=vi.fn(async()=>{throw Error('Неожиданный запуск');});
+    function session(){
+      return new DesignSession(scope,{archive,journal,library,
+        provider:()=>({model:testModel,streamFn:()=>{
+          const stream=new AssistantMessageEventStream();
+          const action=actions[n];
+          n++;
+          const response:AssistantMessage={role:'assistant',api:testModel.api,model:testModel.id,provider:testModel.provider,
+            timestamp:1,usage:{cacheRead:0,cacheWrite:0,input:0,output:0,totalTokens:0,cost:{...testModel.cost,total:0}},
+            stopReason:action?'toolUse':'stop',content:action?[{type:'toolCall',id:'outer-'+n,...action}]:[{type:'text',text:'Завершено'}]};
+          stream.push({type:'start',partial:response});
+          stream.push({type:'done',reason:action?'toolUse':'stop',message:response});
+          stream.end();
+          return stream;
+        }}),workspace:previous=>new Workspace(kernel,exporter,previous),
+      });
+    }
+    let baseRevisionId=initial,baseJobId=firstJob;
+    const paths:string[]=[];
+    for(const [i,text] of ['Зелёный фасад','Замени только одну ручку'].entries()){
+      const design=session();
+      await design.send({...command(text),userId,mode:'now',baseRevisionId,baseJobId});
+      await design.work();
+      let last=(await design.events()).at(-1)!;
+      if(!i)for(let k=0;k<questions;k++){
+        expect(last).toMatchObject({kind:'end',status:'questions'});
+        expect(last).not.toHaveProperty('hasAssembly');
+        expect(last).not.toHaveProperty('heldJobId');
+        const hidden=origin+url(itemId)+'/jobs/'+last.jobId+'/runners';
+        for(const suffix of ['','/b3d','/preview'])expect((await fetch(hidden+suffix)).status).toBe(404);
+        const resume=session();
+        await resume.send({...command('Подтверждаю зелёный'),userId,mode:'now'});
+        await resume.work();
+        last=(await resume.events()).at(-1)!;
+      }
+      expect(last).toMatchObject({kind:'end',status:'completed',hasAssembly:true});
+      const job=String(last.jobId),revision=String(last.revisionId);
+      expect(revision).not.toBe(initial);
+      if(i)expect(revision).toBe(baseRevisionId);
+      const path=origin+url(itemId)+'/jobs/'+job+'/runners';
+      paths.push(path);
+      const info=await fetch(path);
+      expect(info.status).toBe(200);
+      const body=await info.json();
+      expect(body.hardware).toMatchObject({runner:{drawers:1},joints:{connections:1},axes:2});
+      expect(body.hardware.items[0].id).toBe(i?'two':'one');
+      expect(body.panelSheet.panels).toContainEqual(expect.objectContaining({sourceId:'face',material:'Матовая эмаль'}));
+      const bytes=Buffer.from(await (await fetch(path+'/b3d')).arrayBuffer());
+      expect(createHash('sha256').update(bytes).digest('hex')).toBe(body.hardware.sha256);
+      const view=await (await fetch(path+'/preview')).json();
+      expect(view.sha256).toBe(body.hardware.sha256);
+      expect(view.parts).toContainEqual(expect.objectContaining({sourceId:'face',color:'#44725d'}));
+      baseJobId=job;
+      baseRevisionId=revision;
+    }
+    const original=await fetch(origin+url(itemId)+'/jobs/'+firstJob+'/runners/b3d');
+    expect(Buffer.from(await original.arrayBuffer())).toEqual(seed.file!.b3d);
+    expect((await (await fetch(paths[0])).json()).hardware.items[0].id).toBe('one');
+    const changes=await (await fetch(origin+url(itemId)+'/revisions/'+baseRevisionId+'/compare/'+initial)).json();
+    expect(changes.changed).toMatchObject([{id:'face',fields:['material']}]);
+    const publicData=await (await fetch(origin+url(itemId))).text();
+    expect(publicData).not.toMatch(/"receipts"|"layout"|originalSource|"placements"|"heldJobId"/);
+    expect(kernel).not.toHaveBeenCalled();
   });
 
   it.skipIf(!hasB3dExporter)('выдаёт крепёж в сборке без направляющих только через результат подходящего хода',async()=>{

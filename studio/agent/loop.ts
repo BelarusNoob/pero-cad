@@ -17,6 +17,7 @@ import {hardwareTools} from './hardware-tools.js';
 import {mountMemory} from './mount-memory.js';
 import {panelTool} from './panel-tools.js';
 import {finishCatalog} from './finish-catalog.js';
+import {refinishTool} from './refinish-tool.js';
 
 export type Progress =
   | { type:'tool_start'; id:string; tool:string; label:string }
@@ -47,7 +48,8 @@ const instructions = `Ты проектируешь мебель PERO. Обща�
 У тебя есть программируемая геометрия. Решай самостоятельно, как построить изделие. Получай справку по мере надобности, начиная с geometry_help по теме build.
 Для поиска материала и образцов есть material_catalog. При назначении декора по точному ID обратись к geometry_help по теме material. Различай поворот картинки PERO и направление волокон в БАЗИСе. Сохраняй простой цвет, если декор не нужен.
 Пиши программу параметрически, давай деталям устойчивые id и ясные названия. Оси в мм, Y вверх, Z от наблюдателя вглубь. Для поворота используй Hinge, для выдвижения Slide. Смотри темы hinge и slide.
-При правке изучи действующую программу и модель. Сохрани незатронутые детали, их обозначения, отделку и привязки. Применяй все изменения из сообщения.
+При правке изучи действующую модель. Сохрани незатронутые детали, их обозначения, отделку и привязки. Применяй все изменения из сообщения.
+Для изменения только отделки используй finish_panels, если задание выполнимо этим способом. Нужные ID и текущее покрытие доступны в inspect_panels, получать всю программу для этого необязательно. Успешная правка переносит и сверяет прежнюю сборку автоматически. В read_program поле finishes хранит назначения поверх программы. При изменении конструкции учитывай их, они сохраняются у неизменённых деталей.
 После построения измерь результат, проверь вид и состав по задаче, исправляй расхождения. Выборки и движения сверяй с данными, а не только с видом.
 В geometryReview видны возможные пересечения деталей в закрытом виде. Для остальных пар и их размеров используй review_geometry. Разбери причину, при необходимости исправь конструкцию и повтори проверку. Сверяй малые наложения на кривых с программой, сетка приближённая. Для partial и unavailable объясняй, что не проверено. Это не проверка прочности или полного хода.
 Проверь, как опираются и к чему крепятся элементы. В geometryReview.contacts перечислены детали и узлы с зазором до остальной сборки. Запрашивай measure_contacts для площадей плоских стыков. У пары по Y первая деталь снизу. Отдельно оцени подвижные группы и подвесы. Соприкосновение не доказывает прочность, а отсутствие плоского контакта не исключает крепёж, паз или гнутую поверхность.
@@ -61,7 +63,9 @@ function textResult(value:unknown):AgentToolResult {
   return {content:[{type:'text',text:typeof value==='string'?value:JSON.stringify(value)}],details:undefined};
 }
 
-function toolsFor(space:Workspace,render:typeof renderView,images:boolean,library?:Library,publish?:Options['onTrial'],history?:Message[],priorTrial?:TrialFile,onClearAssembly?:Options['onClearAssembly']) {
+function toolsFor(space:Workspace,render:typeof renderView,images:boolean,library?:Library,publish?:Options['onTrial'],
+  history?:Message[],priorTrial?:TrialFile,onClearAssembly?:Options['onClearAssembly'],
+  messages=():readonly Message[]=>history??[],progress?:Options['onProgress']) {
   const memory=mountMemory(library,publish,history??[],priorTrial,onClearAssembly);
   const help = obj({topic:opt(str({description:'Тема из оглавления. Для получения списка не передавай topic.'}))});
   const helpTool: AgentTool<typeof help> = {
@@ -73,7 +77,8 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
     name:'read_program',label:'Текущая конструкция',description:'Прочитать действующую программу, значения параметров и сводку последнего успешного построения.',
     parameters:nothing,replay:'safe',execute:async()=>{
       const current=space.current;
-      return textResult({model:space.inspect(),program:current?.program,assembly:memory.summary(),placements:current?.copies?.map(c=>c.request)});
+      return textResult({model:space.inspect(),program:current?.program,finishes:current?.finishes,
+        assembly:memory.summary(),placements:current?.copies?.map(c=>c.request)});
     },
   };
   const build=obj({
@@ -233,7 +238,8 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
       return {content:[{type:'image',data:data.toString('base64'),mimeType:'image/png'}],details:undefined};
     },
   };
-  return [helpTool,read,create,check,conflicts,contacts,travel,drawer,panelTool(space,memory),finishCatalog(images),...(runners?[offer,fit]:[]),
+  return [helpTool,read,create,check,conflicts,contacts,travel,drawer,panelTool(space,memory),finishCatalog(images),
+    refinishTool(space,memory,library,messages,progress),...(runners?[offer,fit]:[]),
     ...(library?.joints?jointTools(space,library.joints,()=>undefined,undefined,history,memory):[]),
     ...(library?.hardware?hardwareTools(space,library.hardware,()=>undefined,undefined,history,memory):[]),...(images?[show]:[])];
 }
@@ -249,7 +255,9 @@ export function createDesigner({provider, workspace, history, priorTrial, librar
     }
   }
   history?.forEach(updateImages);
-  const tools=[...toolsFor(workspace,render,images,library,onTrial,history,priorTrial,onClearAssembly),
+  const messages=():readonly Message[]=>agent.state.messages.filter((m):m is Message=>
+    m.role==='toolResult'||m.role==='assistant'||m.role==='user');
+  const tools=[...toolsFor(workspace,render,images,library,onTrial,history,priorTrial,onClearAssembly,messages,onProgress),
     ...(library?[...libraryTools(library,()=>attachments,images),previewTool(library)]:[]),
     ...(references?.length?[manualTool(references)]:[]),
     ...(questions?[askTool(...questions)]:[])];

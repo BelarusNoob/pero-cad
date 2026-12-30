@@ -1,6 +1,6 @@
 import type { Activity, EventRow } from './types';
 
-type Action = { label: string; ok?: boolean; durationMs?: number };
+type Action = { id?:string; label: string; ok?: boolean; durationMs?: number };
 export type Reply = {
   kind: 'reply';
   seq: number;
@@ -74,7 +74,9 @@ export function conversation(events: EventRow[]) {
           queued.length=0;
         }
         if(assessed.delete(jobId) && event.status==='completed' && event.revisionId)reply.runnerMeasurements=true;
-        if(joined.delete(jobId) && event.status==='completed' && event.revisionId)reply.jointAssembly=true;
+        // После уточнения сборка может быть выдана без нового вызова монтажа.
+        if((joined.delete(jobId)||event.hasAssembly&&!reply.runnerMeasurements) &&
+          event.status==='completed' && event.revisionId)reply.jointAssembly=true;
         reply.end=event;
         reply.imageId=imageId;
         messages.push(reply);
@@ -102,14 +104,17 @@ function record(reply: Reply, activity?: Activity) {
       reply.text += activity.delta ?? '';
       break;
     case 'tool_start':
-      reply.steps.push({label:activity.label || 'Работа с моделью'});
+      reply.steps.push({id:activity.id,label:activity.label || 'Работа с моделью'});
       break;
     case 'tool_end': {
-      // Инструменты в одном ходе исполняются последовательно.
-      const last = reply.steps.at(-1);
-      if(last) {
-        last.ok = !!activity.ok;
-        last.durationMs = activity.durationMs;
+      // Сверки монтажа завершаются внутри правки отделки.
+      // В старом журнале вызовы без идентификатора шли по одному.
+      for(let i=reply.steps.length-1;i>=0;i--){
+        const step=reply.steps[i];
+        if(step.ok!==undefined||step.id!==activity.id)continue;
+        step.ok=!!activity.ok;
+        step.durationMs=activity.durationMs;
+        break;
       }
       break;
     }
