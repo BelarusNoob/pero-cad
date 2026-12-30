@@ -9,6 +9,7 @@ import { browse } from './browse.js';
 import type { loadSnapshot } from './files.js';
 import type {RunnerCatalog} from './runner-catalog.js';
 import type {JointCatalog} from './joint-catalog.js';
+import type {HardwareCatalog} from './hardware-catalog.js';
 
 type Rank<T>=(input:T,signal?:AbortSignal)=>Promise<ReadonlyMap<string,number>>;
 export type Library={
@@ -18,6 +19,7 @@ export type Library={
   visualNote?:string;
   runners?:RunnerCatalog;
   joints?:JointCatalog;
+  hardware?:HardwareCatalog;
 };
 
 const pagination={

@@ -37,6 +37,12 @@ it('показывает сборку стыков даже при отсутс�
   expect(messages.filter(m=>m.kind==='reply'&&m.jointAssembly).map(m=>m.seq)).toEqual([1]);
 });
 
+it('показывает выдачу отдельной фурнитуры только после успешного монтажа',()=>{
+  const tool=(jobId:string,ok:boolean)=>({kind:'progress' as const,jobId,activity:{type:'tool_end' as const,tool:'mount_hardware',ok}});
+  const {messages}=journal(start('a'),tool('a',true),end('a','A'),start('b'),tool('b',false),end('b','B'));
+  expect(messages.filter(m=>m.kind==='reply'&&m.jointAssembly).map(m=>m.seq)).toEqual([1]);
+});
+
 describe('Изображения в истории обсуждения',()=>{
   it('после отмены паузы сохраняет переписку и показывает прежние заявки без метки ожидания',()=>{
     const result=journal(...history,input('redo',undefined,true),start('redo'),input('next',undefined,true,'queue'),

@@ -1,6 +1,7 @@
 import {badNative,nativeChild as child,nativeValue as value,nativeProperties,nativeContour,nativeFrame,type NativeNode} from './native-artifact.js';
 import {createFastenerCatalog,readFastenerCatalogReference} from './b3d-fastener-catalog.js';
 import type {ApprovalImportTags} from './b3d-approval-import.js';
+import {MountBranches} from './b3d-mount-import.js';
 
 function check(ok:unknown):asserts ok {
   if(!ok)badNative('не подтверждена структура пробной сборки направляющих.');
@@ -57,7 +58,14 @@ export class RunnerBranches {
   private fasteners=new Map<number,{owner:string;stage:Stage;count:number}>();
   private pairs=new Map<string,{article:string;halves:Set<Stage>;module:NativeNode;origin:number[]}>();
   private catalog?:ReturnType<typeof createFastenerCatalog>;
-  constructor(private furniture?:NativeNode){}
+  readonly mounts:MountBranches;
+  constructor(private furniture?:NativeNode){
+    this.mounts=new MountBranches(this.ids,key=>this.entry(key));
+  }
+  private entry(key:number){
+    this.catalog??=createFastenerCatalog(this.furniture);
+    return this.catalog(key);
+  }
   private register(n:NativeNode){
     const id=value(n,'ID');
     check(n.name==='Obj'&&typeof id==='number'&&Number.isSafeInteger(id)&&id>255&&!this.ids.has(id)&&
@@ -78,8 +86,7 @@ export class RunnerBranches {
     jointFields(child(n,'Trans'),tags,['X','Y','Z','Rx','Ry','Rz','Rw'],[5,5,5,5,5,5,5]);
     fields(child(n,'Params'),[]);
     const fastId=readFastenerCatalogReference(n,value(parent,'Type'));
-    this.catalog??=createFastenerCatalog(this.furniture);
-    const entry=this.catalog(fastId);
+    const entry=this.entry(fastId);
     if(entry.hasMesh||entry.name!==value(n,'Name'))badNative('не подтверждена ссылка на соединение 3001.');
     if(!this.jointEntries.has(fastId))jointRecord(entry.node,tags);
     this.jointEntries.add(fastId);
@@ -104,8 +111,7 @@ export class RunnerBranches {
       check(type===3001);
       fields(n,[...base,'FastID','SalonType']);
       const fastId=readFastenerCatalogReference(n,parent);
-      this.catalog??=createFastenerCatalog(this.furniture);
-      const entry=this.catalog(fastId);
+      const entry=this.entry(fastId);
       check(!entry.hasMesh&&child(entry.node,'Holes')?.children.length===1);
       const key=this.fasteners.get(fastId)??{owner,stage,count:0};
       check(key.owner===owner&&key.stage===stage);
@@ -163,12 +169,16 @@ export class RunnerBranches {
   }
 
   verify(lastOriginal:number){
-    if(!this.pairs.size&&!this.jointEntries.size)return 0;
+    const kits=this.mounts.verify();
+    if(!kits&&!this.pairs.size&&!this.jointEntries.size)return 0;
+    check([...this.mounts.fasteners].every(id=>id>Math.max(255,lastOriginal)&&!this.fasteners.has(id)&&
+      !this.jointEntries.has(id)&&!this.ids.has(id)));
     check([...this.jointEntries].every(id=>id>Math.max(255,lastOriginal)&&!this.fasteners.has(id)&&!this.ids.has(id)));
     check([...this.pairs.values()].every(p=>p.halves.size===2) &&
       [...this.ids].every(id=>id>lastOriginal&&!this.fasteners.has(id))&&
       [...this.fasteners].every(([id,f])=>id>lastOriginal&&f.count===(f.stage==='drawer'?1:2))&&
-      this.fasteners.size===this.pairs.size*4&&this.furniture?.children.length===this.fasteners.size+this.jointEntries.size);
-    return this.pairs.size;
+      this.fasteners.size===this.pairs.size*4&&
+      this.furniture?.children.length===this.fasteners.size+this.jointEntries.size+this.mounts.fasteners.size);
+    return this.pairs.size+this.mounts.animations;
   }
 }

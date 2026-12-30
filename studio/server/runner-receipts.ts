@@ -1,8 +1,8 @@
 import type {Message} from '@earendil-works/pi-ai';
 import {z} from 'zod';
-import {runnerItem} from '../../apps/api/src/web/approval3d-runner-manifest.js';
+const runnerLabel=z.string().min(1).max(256).refine(v=>v.trim()===v&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(v));
 import type {Snapshot} from '../agent/workspace.js';
-import type {RunnerTrial,JointTrial} from '../agent/archive.js';
+import type {RunnerTrial,JointTrial,HardwareTrial} from '../agent/archive.js';
 
 const mm=z.number().finite();
 const measured=mm.nullable();
@@ -21,7 +21,7 @@ const drawer=z.object({
     leftSide:id,rightSide:id,bottom:id.optional(),rear:id.optional(),facade:id.optional(),front:id.optional(),
     leftSupport:id.optional(),rightSupport:id.optional(),backSupport:id.optional(),
   }).strict(),
-  report:runnerItem.extend({
+  report:z.object({maker:runnerLabel,article:runnerLabel,nominalMm:mm.positive(),
     revisionId:id,status,installed:z.literal(false).optional(),
     releaseAllowed:z.literal(false),drillingVerified:z.literal(false),
     actual:dimensions.extend({freeDepthMm:measured}),
@@ -128,7 +128,7 @@ export function runnerReceipts(history:readonly Message[],calls:ReadonlySet<stri
 }
 
 export function visibleTrial(history:readonly Message[],calls:ReadonlySet<string>,snapshot:Snapshot,
-  trial?:RunnerTrial,receipts=runnerReceipts(history,calls,snapshot)){
+  trial?:Omit<RunnerTrial,'b3d'>,receipts=runnerReceipts(history,calls,snapshot)){
   if(!trial||trial.revisionId!==snapshot.id||!calls.has(trial.callId))return;
   const {maker,article,drawerKeys,meshes,runnerAxes,sha256}=trial;
   const same=(receipt:RunnerReceipt)=>receipt.article===article&&receipt.maker===maker&&receipt.status==='candidate';
@@ -141,11 +141,11 @@ export function visibleTrial(history:readonly Message[],calls:ReadonlySet<string
   if(!drawerKeys.length||original.length!==drawerKeys.length||
     !original.every((r,i)=>same(r)&&r.drawerKey===drawerKeys[i])||
     !drawerKeys.every(key=>receipts.some(r=>r.drawerKey===key&&same(r))))return;
-  return {maker,article,drawerKeys,meshes,runnerAxes,sha256};
+  return {maker,article,drawerKeys,meshes,runnerAxes,sha256,...(trial.notes&&{notes:trial.notes})};
 }
 
 export function visibleJoints(history:readonly Message[],runnerCalls:ReadonlySet<string>,calls:ReadonlySet<string>,
-  snapshot:Snapshot,trial:JointTrial,receipts:RunnerReceipt[]){
+  snapshot:Snapshot,trial:Omit<JointTrial,'b3d'>,receipts:RunnerReceipt[]){
   const {revisionId,sha256,joints,callId,runner}=trial;
   if(revisionId!==snapshot.id||!uniqueCalls(history,calls).has(callId))return;
   const record=history.find(m=>m.role==='toolResult'&&m.toolCallId===callId);
@@ -162,5 +162,36 @@ export function visibleJoints(history:readonly Message[],runnerCalls:ReadonlySet
   if(!runner)return {...joints,sha256};
   const confirmed=visibleTrial(history,runnerCalls,snapshot,{...trial,...runner},receipts);
   if(!confirmed)return;
-  return {...joints,sha256,runner:{maker:runner.maker,article:runner.article,drawers:runner.drawerKeys.length}};
+  return {...joints,sha256,runner:{maker:runner.maker,article:runner.article,drawers:runner.drawerKeys.length,...(runner.notes&&{notes:runner.notes})}};
+}
+
+export function visibleHardware(history:readonly Message[],runnerCalls:ReadonlySet<string>,jointCalls:ReadonlySet<string>,
+  calls:ReadonlySet<string>,snapshot:Snapshot,file:HardwareTrial,receipts:RunnerReceipt[]){
+  const {revisionId,sha256,hardware,callId,basis}=file;
+  if(revisionId!==snapshot.id||!uniqueCalls(history,calls).has(callId))return;
+  const r=history.find(m=>m.role==='toolResult'&&m.toolCallId===callId);
+  if(r?.role!=='toolResult'||r.toolName!=='mount_hardware'||r.isError!==false||
+    r.content.length!==1||r.content[0]?.type!=='text')return;
+  let result:unknown;
+  try{result=JSON.parse(r.content[0].text);}catch{return;}
+  const schema=z.object({
+    revisionId:z.literal(revisionId),created:z.literal(true),releaseAllowed:z.literal(false),
+    count:z.literal(hardware.items.length),axes:z.literal(hardware.axes),baseCall:z.literal(basis?.callId??null),
+    sha256:z.literal(sha256),
+  });
+  if(!schema.safeParse(result).success)return;
+  const parts=new Map(snapshot.result.scene.panels.map(p=>[p.id,p.name]));
+  if(!hardware.items.every(item=>parts.has(item.panel)))return;
+  const items=hardware.items.map(({key,id,panel,maker,article,title,axes})=>({key,id,panel:parts.get(panel)!,maker,article,title,axes}));
+  const mounted={items,axes:hardware.axes,sha256};
+  if(!basis)return mounted;
+  if('joints' in basis){
+    const checked=visibleJoints(history,runnerCalls,jointCalls,snapshot,basis,receipts);
+    if(!checked)return;
+    const {connections,owners,axes}=checked;
+    return {...mounted,joints:{connections,owners,axes},runner:'runner'in checked?checked.runner:undefined};
+  }
+  const checked=visibleTrial(history,runnerCalls,snapshot,basis,receipts);
+  if(!checked)return;
+  return {...mounted,runner:{maker:checked.maker,article:checked.article,drawers:checked.drawerKeys.length,notes:checked.notes}};
 }

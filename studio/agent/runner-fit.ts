@@ -1,4 +1,4 @@
-import type {RunnerTemplate} from '../../apps/api/src/web/approval3d-runner-types.js';
+import type {RunnerCard} from '../library/runner-catalog.js';
 import {inspectDrawer,type DrawerSelection} from './drawer.js';
 import type {Snapshot} from './workspace.js';
 import {geometryFor} from './geometry.js';
@@ -68,7 +68,8 @@ function relevantChecks(snapshot:Snapshot,ids:Set<string>,motionId:string|undefi
 /** Сверка текущей редакции с паспортом без изменения программы, B3D и согласованных размеров.
  * В студии +Z направлено от зрителя в корпус. Координаты привязки измеряются от торца опор.
  */
-export function assessRunner(snapshot:Snapshot,selection:DrawerSelection,template:RunnerTemplate & {facadeInsetMm?:number}){
+export function assessRunner(snapshot:Snapshot,selection:DrawerSelection,
+  template:Omit<RunnerCard,'facadeInsetMm'> & {facadeInsetMm?:number}){
   const drawer=inspectDrawer(snapshot,selection);
   const {parts,slides,rotations}=snapshot.artifact.readback;
   const byId=new Map(parts.map(p=>[p.id,p]));
@@ -210,7 +211,7 @@ export function assessRunner(snapshot:Snapshot,selection:DrawerSelection,templat
   const status=blockers.length?'blocked':unknowns.length?'incomplete':differences.length?'change':'candidate';
   const notes=[
     'Размеры по паспорту предназначены для примерки. Не меняйте согласованные параметры без подтверждения.',
-    'Смещение клипс '+template.clipAdjustmentZMm+' мм не подтверждено. В образце выявлено наложение заднего зацепа на материал. Для присадки винтов клипсы нет размерной карты.',
+    ...(template.notes??['Проверьте присадку, способ монтажа и регулировки по документации этого артикула.']),
   ];
   if(differences.some(d=>d.field==='travelMm'))
     notes.push('Проверка движения текущего ящика не распространяется на новый ход. Проверьте траектории после пересчёта.');

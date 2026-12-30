@@ -113,6 +113,15 @@ it('хранит комплекс крепежей с отдельным фай�
     await expect(archive.save(scope,{history,snapshot,trial:bad})).rejects.toThrow();
 });
 
+it('сохраняет независимые установки на панели без направляющих или стяжек',async()=>{
+  const snapshot=fixture(),b3d=Buffer.from('BZ85-пример');
+  const trial={revisionId:snapshot.id,sourceSha:snapshot.artifact.hashes.b3d,sha256:sha(b3d),callId:'mount',
+    hardware:{items:[{key:'a',id:'handle',panel:'p',maker:'Тест',article:'А',title:'Ручка',axes:2}],axes:2},b3d};
+  const ref=await archive.save(scope,{history,snapshot,trial});
+  expect((await archive.load(scope,ref)).trial).toEqual(trial);
+  await expect(archive.save(scope,{history,snapshot,trial:{...trial,hardware:{...trial.hardware,axes:4}}})).rejects.toThrow();
+});
+
 it('связывает пробный файл с ходом и исходным B3D, не передаёт его в контекст или следующую редакцию',async()=>{
   const snapshot=fixture();
   const b3d=Buffer.from('BZ85-только для примерки');

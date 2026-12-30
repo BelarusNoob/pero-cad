@@ -36,20 +36,22 @@ function receipt(data:Receipt){
 
 function trialGroup(data:unknown,articles:Map<string,Receipt[]>){
   if(!data||typeof data!=='object')return;
-  const {maker,article,drawerKeys,meshes,runnerAxes,sha256}=data as Record<string,unknown>;
+  const {maker,article,drawerKeys,meshes,runnerAxes,sha256,notes}=data as Record<string,unknown>;
+  if(!notesValid(notes))return;
   if(typeof maker!=='string'||typeof article!=='string'||!Array.isArray(drawerKeys)||!drawerKeys.length||
-    typeof meshes!=='number'||!Number.isSafeInteger(meshes)||meshes<=0||
-    typeof runnerAxes!=='number'||!Number.isSafeInteger(runnerAxes)||runnerAxes<=0||
+    typeof meshes!=='number'||!Number.isSafeInteger(meshes)||meshes<0||
+    typeof runnerAxes!=='number'||!Number.isSafeInteger(runnerAxes)||runnerAxes<0||
+    (meshes+runnerAxes===0||(!notes&&(meshes===0||runnerAxes===0)))||
     typeof sha256!=='string'||!/^[a-f0-9]{64}$/i.test(sha256))return;
   const group=articles.get(articleKey({maker,article}));
   if(!group)return;
   const eligible=new Set(group.filter(r=>r.status==='candidate').map(r=>r.drawerKey));
   const keys=new Set<string>(drawerKeys);
   if(keys.size!==drawerKeys.length||drawerKeys.some(key=>!eligible.has(key)))return;
-  return {group,keys,first:drawerKeys[0] as string};
+  return {group,keys,first:drawerKeys[0] as string,notes};
 }
 
-type Results={receipts:Receipt[];trial?:unknown;joints?:unknown;boring?:unknown;access?:unknown};
+type Results={receipts:Receipt[];trial?:unknown;joints?:unknown;hardware?:unknown;boring?:unknown;access?:unknown};
 type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'>&Results&{retry?:()=>void};
 const issues={ambiguous:'Несколько панелей',outside:'Вне панели',unsupported:'Не удалось проверить'};
 type Bore={
@@ -122,7 +124,7 @@ function AccessReview({value,hasJoints=false}:{value:unknown;hasJoints?:boolean}
     {hasJoints&&<>
       {count('front')>0&&<p>Чашка может быть видна спереди. Проверьте крепления ({count('front')}).</p>}
       {opening.length>0&&<p>Вход в чашку перекрывает соседняя панель ({opening.length}). Проверьте монтаж.</p>}
-      {count('profile')>0&&<p>Доступ к стяжкам перекрывает фурнитура ({count('profile')}). Затяните их до установки профилей и клипс.</p>}
+      {count('profile')>0&&<p>Доступ к стяжкам перекрывает фурнитура ({count('profile')}). Затяните стяжки до её установки.</p>}
       <details>
         <summary>Доступ к стяжкам</summary>
         <p>{coverage==='checked'?'Проверено чашек '+examined+'.':coverage==='partial'?'Проверка неполная.':'Проверка недоступна.'}
@@ -138,30 +140,79 @@ function AccessReview({value,hasJoints=false}:{value:unknown;hasJoints?:boolean}
   </div>;
 }
 
-type JointOutcome={connections:number;owners:number;axes:number;sha256:string;runner?:{maker:string;article:string;drawers:number}};
+type Joints={connections:number;owners:number;axes:number};
+type Runner={maker:string;article:string;drawers:number;notes?:string[]};
+type MountItem={key:string;id?:string;maker:string;article:string;title:string;panel:string;axes:number};
+type Hardware={items:MountItem[];axes:number;sha256:string;joints?:Joints;runner?:Runner};
+type JointOutcome=Joints&{sha256:string;runner?:Runner};
+
+const label=(v:unknown)=>typeof v==='string'&&v.trim().length>0;
+const digest=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const positive=(n:number)=>Number.isSafeInteger(n)&&n>0;
+const notesValid=(v:unknown):v is string[]|undefined=>v===undefined||Array.isArray(v)&&v.every(label);
+const validJoints=(v:Joints)=>!!v&&[v.connections,v.owners,v.axes].every(positive);
+const validRunner=(v?:Runner)=>v===undefined||!!v&&label(v.maker)&&label(v.article)&&positive(v.drawers)&&notesValid(v.notes);
+
 function assembled(value:unknown):value is JointOutcome{
+  const result=value as JointOutcome;
+  return validJoints(result)&&digest(result.sha256)&&validRunner(result.runner);
+}
+
+function mounted(value:unknown):value is Hardware{
   if(!value||typeof value!=='object')return false;
-  const {connections,owners,axes,sha256,runner}=value as JointOutcome;
-  return [connections,owners,axes].every(n=>Number.isSafeInteger(n)&&n>0)&&
-    typeof sha256==='string'&&/^[a-f0-9]{64}$/.test(sha256)&&
-    (!runner||typeof runner.maker==='string'&&typeof runner.article==='string'&&Number.isSafeInteger(runner.drawers));
+  const {items,axes,sha256,joints,runner}=value as Hardware;
+  return digest(sha256)&&validRunner(runner)&&(joints===undefined||validJoints(joints))&&
+    Array.isArray(items)&&items.length>0&&items.every(i=>i&&(i.id===undefined||label(i.id))&&
+      [i.key,i.maker,i.article,i.panel,i.title].every(label)&&
+      Number.isSafeInteger(i.axes)&&i.axes>=0)&&new Set(items.map(i=>i.key)).size===items.length&&
+    Number.isSafeInteger(axes)&&items.reduce((sum,i)=>sum+i.axes,0)===axes;
+}
+
+function Warnings({notes}:{notes?:string[]}){
+  return <>{notes?.map((text,i)=><p key={i}>{displayText(text)}</p>)}</>;
+}
+
+function HardwareList({items}:{items:MountItem[]}){
+  const groups=new Map<string,{item:MountItem;count:number}>();
+  for(const item of items){
+    const key=JSON.stringify([item.id,item.panel,item.maker,item.article,item.title,item.axes]);
+    const entry=groups.get(key);
+    if(entry)entry.count++;
+    else groups.set(key,{item,count:1});
+  }
+  return <ul className="lc-hardware" aria-label="Фурнитура по панелям">
+    {Array.from(groups,([key,{item,count}])=><li key={key}>
+      <strong>{displayText(item.title)}</strong>
+      <span>{displayText(item.maker)} {displayText(item.article)}</span>
+      <span>{displayText(item.panel)}, {count} шт.</span>
+      <span>Отверстий {item.axes*count}</span>
+    </li>)}
+  </ul>;
 }
 
 export function Measurements(props:MeasurementProps){
-  const {joints,itemId,jobId,number,boring,retry,receipts}=props;
+  const {itemId,jobId,number,boring,retry,receipts}=props;
+  const hardware=mounted(props.hardware)?props.hardware:undefined;
+  const joints=hardware?hardware.joints:assembled(props.joints)?props.joints:undefined;
+  const runner=hardware?hardware.runner:assembled(props.joints)?props.joints.runner:undefined;
   return <>
-    {assembled(joints)&&<div className="lc-runner-trial">
-      <strong>Сборка с крепежом, редакция {number}</strong>
-      <p>Стыков {joints.connections}, креплений {joints.owners}, отверстий под них {joints.axes}.</p>
-      {joints.runner&&<p>Пар направляющих {displayText(joints.runner.maker)} {displayText(joints.runner.article)} — {joints.runner.drawers}.</p>}
-      <a href={runnerUrl(itemId,jobId)+'/b3d'} download><Download size={15}/>Скачать B3D с крепежом</a>
+    {(joints||hardware)&&<div className="lc-runner-trial">
+      <strong>{hardware?'Сборка с фурнитурой':'Сборка с крепежом'}, редакция {number}</strong>
+      {hardware&&<HardwareList items={hardware.items}/>}
+      {joints&&<p>Стыков {joints.connections}, креплений {joints.owners}, отверстий под них {joints.axes}.</p>}
+      {runner&&<p>Пар направляющих {displayText(runner.maker)} {displayText(runner.article)} — {runner.drawers}.</p>}
+      <a href={runnerUrl(itemId,jobId)+'/b3d'} download><Download size={15}/>
+        {hardware?'Скачать B3D с фурнитурой':'Скачать B3D с крепежом'}
+      </a>
       <BoringDetails report={boring} retry={retry}/>
-      <AccessReview value={props.access} hasJoints/>
-      <p>Крепёж записан в каталог БАЗИСа с отверстиями. В 3D часть крепежа не видна. Проверьте материалы, полноту соединений и порядок сборки.</p>
-      {joints.runner&&<p>Проверьте также посадку зацепов и крепления клипс.</p>}
+      <AccessReview value={props.access} hasJoints={!!joints}/>
+      {joints&&<p>Крепёж записан в каталог БАЗИСа с отверстиями. В 3D часть крепежа не видна.</p>}
+      <p>Проверьте материалы, полноту соединений и порядок сборки.</p>
+      {runner&&(!hardware&&runner.notes===undefined?<p>Проверьте также посадку зацепов и крепления клипс.</p>:
+        <Warnings notes={runner.notes}/>)}
       <strong>Передавать в производство пока нельзя.</strong>
     </div>}
-    {receipts.length>0&&<RunnerTable {...props}/>}
+    {receipts.length>0&&<RunnerTable {...props} trial={hardware||joints?undefined:props.trial}/>}
   </>;
 }
 
@@ -209,8 +260,8 @@ function RunnerTable({receipts,trial,boring,access,itemId,jobId,number,retry}:Me
           <a href={runnerUrl(itemId,jobId)+'/b3d'} download><Download size={15}/>Скачать B3D для примерки</a>
           <BoringDetails report={boring} retry={retry}/>
           <AccessReview value={access}/>
-          <p>Откройте файл в разделе «Просмотр». Клипсы, посадка зацепов и присадка требуют проверки.
-            В разных версиях БАЗИСа части направляющих могут двигаться по отдельности.</p>
+          <p>Откройте файл в разделе «Просмотр». В разных версиях БАЗИСа части направляющих могут двигаться по отдельности.</p>
+          {file.notes===undefined?<p>Клипсы, посадка зацепов и присадка требуют проверки.</p>:<Warnings notes={file.notes}/>}
           <strong>Передавать в производство пока нельзя.</strong>
         </div>}
     </Values>:<p role="status">Для этого ящика и артикула нет замеров.</p>}
@@ -252,7 +303,8 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       if(!response.ok)throw Error();
       const result=await response.json();
       if(result?.revisionId!==revisionId||!Array.isArray(result.receipts)||!result.receipts.every(receipt))throw Error();
-      if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial,joints:result.joints,boring:result.boring,access:result.access});
+      if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial,joints:result.joints,
+        hardware:result.hardware,boring:result.boring,access:result.access});
     }).catch(()=>{if(!signal.aborted)setError(true);});
     return ()=>controller.abort();
   },[open,itemId,jobId,revisionId,attempt,data]);
@@ -278,7 +330,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       </div>
       {error?<p role="alert">Не удалось загрузить замеры. <button type="button" onClick={()=>setAttempt(n=>n+1)}>Повторить</button></p>
         :!data?<p role="status">Загружаем замеры…</p>
-        :!data.receipts.length&&!assembled(data.joints)?<p role="status">Для этой редакции нет сохранённых результатов.</p>
+        :!data.receipts.length&&!assembled(data.joints)&&!mounted(data.hardware)?<p role="status">Для этой редакции нет сохранённых результатов.</p>
         :<Measurements {...data} retry={()=>{setData(undefined);setAttempt(n=>n+1);}} itemId={itemId} jobId={jobId} number={number}/>}
     </div>
   </div>;

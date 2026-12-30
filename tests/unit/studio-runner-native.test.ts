@@ -3,7 +3,7 @@ import { encodeTree, readTree } from '../../packages/web-model/src/approval-b3d-
 import { field } from '../../packages/web-model/src/approval-b3d-assembly-layout.js';
 import { nativeChild, nativeProperties, nativeValue, type NativeNode } from '../../packages/web-model/src/native-artifact.js';
 import { hasB3dExporter } from '../../packages/web-model/tests/b3d-test-helper.js';
-import { installStudioRunners, verifyStudioRunners } from '../../studio/kernel/runner-native.js';
+import { installStudioRunners, verifyStudioRunners } from './studio-legacy-runner-native.js';
 import { studioRunnerFixture } from './studio-runner-native-fixture.js';
 
 function edit(bytes: Buffer, change: (nodes: NativeNode[], entries: NativeNode[]) => void) {

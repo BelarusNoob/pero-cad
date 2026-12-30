@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { registerViewer } from './viewer.js';
 import { PauseConflict } from '../agent/session.js';
 import { SessionArchive } from '../agent/archive.js';
-import { runnerReceipts, visibleTrial, visibleJoints } from './runner-receipts.js';
+import { runnerReceipts, visibleTrial, visibleJoints, visibleHardware } from './runner-receipts.js';
 import { SessionJournal } from '../agent/journal.js';
 import { openItem, openStoredItem, type StudioBackend, type StudioStorage } from '../agent/service.js';
 import type { Snapshot } from '../agent/workspace.js';
@@ -405,7 +405,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const end=events.at(-1)?.event;
       if(events[0]?.event.kind!=='start'||end?.kind!=='end'||end.status!=='completed'||
         typeof end.ref!=='string'||!uuid.safeParse(end.revisionId).success)return missing(reply);
-      const calls=new Set<string>(),jointCalls=new Set<string>();
+      const calls=new Set<string>(),jointCalls=new Set<string>(),mountCalls=new Set<string>();
       for(const {event} of events){
         if(event.kind!=='progress')continue;
         const activity=eventRow.shape.activity.safeParse(event.activity).data;
@@ -413,18 +413,24 @@ export function registerApi(app:FastifyInstance, service:Service) {
           calls.add(activity.id);
         if(activity?.type==='tool_end' && activity.id && activity.tool==='join_panels' && activity.ok)
           jointCalls.add(activity.id);
+        if(activity?.type==='tool_end' && activity.id && activity.tool==='mount_hardware' && activity.ok)
+          mountCalls.add(activity.id);
       }
-      if(!calls.size&&!jointCalls.size)return missing(reply);
+      if(!calls.size&&!jointCalls.size&&!mountCalls.size)return missing(reply);
       const data=await archive.load(scope,end.ref).catch(()=>undefined);
       if(!data?.snapshot||data.snapshot.id!==end.revisionId)return missing(reply);
       const receipts=runnerReceipts(data.history,calls,data.snapshot);
       const file=data.trial;
-      const trial=file&&'joints' in file?undefined:visibleTrial(data.history,calls,data.snapshot,file,receipts);
+      const trial=file&&!('hardware' in file)&&!('joints' in file)?visibleTrial(data.history,calls,data.snapshot,file,receipts):undefined;
+      const hardware=file&&'hardware'in file?
+        visibleHardware(data.history,calls,jointCalls,mountCalls,data.snapshot,file,receipts):undefined;
       const joints=file&&'joints' in file?visibleJoints(data.history,calls,jointCalls,data.snapshot,file,receipts):undefined;
-      const expected=trial?.runnerAxes??(joints&&file&&'joints' in file?joints.axes+(file.runner?.runnerAxes??0):undefined);
+      const base=file&&'hardware'in file?file.basis:file;
+      const runner=base&&'joints'in base?base.runner:base;
+      const expected=trial||joints||hardware?(runner?.runnerAxes??0)+(base&&'joints'in base?base.joints.axes:0)+(hardware?.axes??0):undefined;
       if(!download){
-        const result={revisionId:end.revisionId,receipts,trial,joints};
-        if(!expected||!file)return result;
+        const result={revisionId:end.revisionId,receipts,trial,joints,hardware};
+        if(expected===undefined||!file)return result;
         if(reply.raw.destroyed)return;
         const controller=new AbortController();
         const cancel=()=>controller.abort();
@@ -444,7 +450,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
           return {...result,access,boring:boringReport(audit,expected,data.snapshot)};
         }finally{reply.raw.off('close',cancel);}
       }
-      if(!expected||!file)return missing(reply);
+      if(expected===undefined||!file)return missing(reply);
       return reply.type('application/octet-stream').header('X-Content-Type-Options','nosniff')
         .header('Content-Disposition','attachment; filename="PERO-trial-'+end.revisionId+'.b3d"').send(file.b3d);
     }
