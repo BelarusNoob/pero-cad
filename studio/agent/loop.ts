@@ -15,6 +15,7 @@ import type {TrialFile} from './archive.js';
 import {jointTools} from './joint-tools.js';
 import {hardwareTools} from './hardware-tools.js';
 import {mountMemory} from './mount-memory.js';
+import {panelTool} from './panel-tools.js';
 
 export type Progress =
   | { type:'tool_start'; id:string; tool:string; label:string }
@@ -49,6 +50,7 @@ const instructions = `Ты проектируешь мебель PERO. Обща�
 В geometryReview видны возможные пересечения деталей в закрытом виде. Для остальных пар и их размеров используй review_geometry. Разбери причину, при необходимости исправь конструкцию и повтори проверку. Сверяй малые наложения на кривых с программой, сетка приближённая. Для partial и unavailable объясняй, что не проверено. Это не проверка прочности или полного хода.
 Проверь, как опираются и к чему крепятся элементы. В geometryReview.contacts перечислены детали и узлы с зазором до остальной сборки. Запрашивай measure_contacts для площадей плоских стыков. У пары по Y первая деталь снизу. Отдельно оцени подвижные группы и подвесы. Соприкосновение не доказывает прочность, а отсутствие плоского контакта не исключает крепёж, паз или гнутую поверхность.
 Проверка движения geometryReview.motion отделена от проверки закрытой модели. Уточни возможные столкновения через review_motion. По ящику можно вызвать inspect_drawer и указать, какие детали играют роль бортов, короба и фасада. Указывай только роли, которые действительно есть. Выбирай сами детали по программе и измерениям. Сверяй зазоры с конкретной фурнитурой. Если нужны промежуточные положения, не обещай больше, чем измерил инструмент.
+Для сверки материала и присадки выбранного файла есть inspect_panels. В panelSummary edgeHoles — все входы в торец, bandHoles — только через кромку. Если они есть, обозначь необходимость проверки технологии. Отсутствие каталожных отверстий само по себе не доказывает отсутствие крепления. Размер распила не выводи по одной толщине кромки.
 Различай внешний вид, движение, имитацию механизма панелями и реальную фурнитуру. Не заявляй о наличии направляющих, отверстий или крепежа без подтверждения в сборке. Перед заменой уже выбранного размера из-за конфликта требований согласуй компромисс с пользователем.
 Укажи, что принято условно и что ещё не проверено. Это рабочий B3D для согласования. Передача в производство требует отдельной проверки.
 Если инструмент сообщил об ошибке, используй замечание для исправления. При невозможности завершить работу объясни, что осталось, не выдавай старое изделие за новое.`;
@@ -229,7 +231,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
       return {content:[{type:'image',data:data.toString('base64'),mimeType:'image/png'}],details:undefined};
     },
   };
-  return [helpTool,read,create,check,conflicts,contacts,travel,drawer,...(runners?[offer,fit]:[]),
+  return [helpTool,read,create,check,conflicts,contacts,travel,drawer,panelTool(space,memory),...(runners?[offer,fit]:[]),
     ...(library?.joints?jointTools(space,library.joints,()=>undefined,undefined,history,memory):[]),
     ...(library?.hardware?hardwareTools(space,library.hardware,()=>undefined,undefined,history,memory):[]),...(images?[show]:[])];
 }

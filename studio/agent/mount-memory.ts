@@ -4,6 +4,7 @@ import type {BaseTrial,HardwareTrial,JointTrial,RunnerTrial,TrialFile} from './a
 import type {Library} from '../library/tools.js';
 import type {Snapshot} from './workspace.js';
 import {restoreRunner} from './runner-trial.js';
+import {panelReader} from './panel-tools.js';
 import {makeJointTrial,storedLayout,trialAccess} from './joint-tools.js';
 import {makeHardwareTrial,storedPlacements} from './hardware-tools.js';
 
@@ -42,6 +43,7 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
   // Раскладку можно переносить на новую редакцию. Диагностика, напротив,
   // относится только к считанным байтам конкретного файла этой редакции.
   let selected=prior;
+  const readPanels=panelReader();
   let accessState:'saved'|'pending'|'ready'='saved';
   let measured:ReturnType<typeof trialAccess>|undefined;
   function access(snapshot?:Snapshot){
@@ -172,6 +174,7 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
   }
   return {
     begin,forJoints,forHardware,getJoints,getHardware,clearHardware,access,
+    panels:(snapshot?:Snapshot)=>readPanels(snapshot,selected,accessState),
     onDrop:(layer:Layer,handler:()=>void)=>{dropHandlers.set(layer,handler);},
     hasJoints:!!joined,hasHardware:!!surface,
     summary:()=>{

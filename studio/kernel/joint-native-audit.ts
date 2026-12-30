@@ -48,7 +48,9 @@ export function verifyJointBores(b3d:Buffer,expected:Map<number,ExpectedOwner>){
         Math.hypot(...minus(bore.entry,h.entry))>epsilon||Math.hypot(...minus(bore.direction,h.direction))>epsilon||
         Math.abs(bore.depthMm-h.depth)>epsilon||Math.abs(bore.diameterMm-h.diameter)>epsilon||bore.drillMode!==h.mode)
         throw new StudioJointError(target.index,'Ось из записанного файла не совпала с панелью или картой отверстий.');
-      if(bore.edgeBand)throw new StudioJointError(target.index,'На входе отверстия есть кромка. Проверьте порядок обработки.');
+      // Учитываем кромку в ведомости входов наравне с другими узлами.
+      // Для примерки сохраняем ось по карте. Технологию и глубину сверления
+      // после облицовки из одной толщины ленты вывести нельзя.
       if(bore.holeIndex===target.holes.length-1)remaining.delete(bore.ownerId);
       axes++;
     }

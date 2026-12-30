@@ -13,6 +13,7 @@ import {explicitRotation} from '../kernel/explicit-rotation.js';
 import {readHardware,type HardwareCatalog} from '../library/hardware-catalog.js';
 import type {Snapshot,Workspace} from './workspace.js';
 import type {MountMemory} from './mount-memory.js';
+import {panelReader} from './panel-tools.js';
 import {trialAccess} from './joint-tools.js';
 import type {BaseTrial,HardwareTrial,MountItem} from './archive.js';
 
@@ -185,7 +186,8 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
         else publish?.(file);
         previous=effective;
         const diagnostics=memory?memory.access(current):{...trialAccess(file,current),accessState:'ready'};
-        return result({created:true,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...diagnostics,
+        const {summary:panelSummary}=memory?memory.panels(current):panelReader()(current,file);
+        return result({created:true,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...diagnostics,panelSummary,
           restored:base.restored??false,baseSha256:base.file?.sha256,
           placements:effective,baseCall:file.basis?.callId??null,count:file.hardware.items.length,axes:file.hardware.axes,
           note:'Скачать общий B3D с фурнитурой можно под этим ответом в «Сборка и присадка». Подтверждены только записанные установки и привязка осей. Сверь доступ, пересечения с другими деталями, монтажные условия и недостающие операции. Не для цеха.'});
