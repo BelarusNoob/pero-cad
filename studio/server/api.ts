@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { registerViewer } from './viewer.js';
 import { PauseConflict } from '../agent/session.js';
 import { SessionArchive } from '../agent/archive.js';
+import { runnerReceipts } from './runner-receipts.js';
 import { SessionJournal } from '../agent/journal.js';
 import { openItem, openStoredItem, type StudioBackend, type StudioStorage } from '../agent/service.js';
 import type { Snapshot } from '../agent/workspace.js';
@@ -251,7 +252,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
       }
       if(route.endsWith('/:id/access') && access!=='owner' && access!=='admin')return forbidden(reply);
       if(access==='viewer' && (request.method==='POST' || route.endsWith('/b3d') ||
-        route.includes('/images/')))return forbidden(reply);
+        route.includes('/images/') || route.endsWith('/runners')))return forbidden(reply);
       roles.set(request,access);
     });
     registerViewer(routes,{root:join(backend.privateArchive,'incoming',directory),skpConverter:service.skpConverter});
@@ -390,6 +391,28 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const data=z.object({discardJobId:uuid}).strict().optional().parse(request.body);
       await session.stop(data?.discardJobId);
       return {ok:true};
+    });
+
+    // Сверка принадлежит конкретному ответу в чате. Даже неизменённая модель может
+    // обсуждаться несколько раз, поэтому нельзя брать историю последней редакции.
+    routes.get<{Params:{id:string;job:string}}>(root+'/:id/jobs/:job/runners',async(request,reply)=>{
+      const scope={workspaceId,itemId:uuid.parse(request.params.id)};
+      const jobId=uuid.parse(request.params.job);
+      const events=(await journal.read(scope)).filter(row=>row.event.jobId===jobId);
+      const end=events.at(-1)?.event;
+      if(events[0]?.event.kind!=='start'||end?.kind!=='end'||end.status!=='completed'||
+        typeof end.ref!=='string'||!uuid.safeParse(end.revisionId).success)return missing(reply);
+      const calls=new Set<string>();
+      for(const {event} of events){
+        if(event.kind!=='progress')continue;
+        const activity=eventRow.shape.activity.safeParse(event.activity).data;
+        if(activity?.type==='tool_end' && activity.id && activity.tool==='assess_runner' && activity.ok)
+          calls.add(activity.id);
+      }
+      if(!calls.size)return missing(reply);
+      const data=await archive.load(scope,end.ref).catch(()=>undefined);
+      if(!data?.snapshot||data.snapshot.id!==end.revisionId)return missing(reply);
+      return {revisionId:end.revisionId,receipts:runnerReceipts(data.history,calls,data.snapshot)};
     });
 
     routes.get<{Params:{id:string;message:string;index:string}}>(root+'/:id/images/:message/:index',async(request,reply)=>{

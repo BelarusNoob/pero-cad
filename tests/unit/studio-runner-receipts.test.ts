@@ -1,0 +1,125 @@
+import {expect,it} from 'vitest';
+import type {ToolResultMessage} from '@earendil-works/pi-ai';
+import type {Snapshot} from '../../studio/agent/workspace.js';
+import {runnerReceipts} from '../../studio/server/runner-receipts.js';
+
+const selection={leftSide:'a',rightSide:'b',bottom:'c',facade:'d',leftSupport:'u',rightSupport:'v'};
+const calls=new Set(['check-a','check-b']);
+function snapshot(){
+  const panel=(id:string,name:string,min:number[],max:number[],thickness:number)=>
+    ({id,name,bounds:{min,max},thickness});
+  const parts=[
+    panel('a','Боковина слева',[30,60,30],[42,210,380],12),
+    panel('b','Боковина справа',[514,60,30],[526,210,380],12),
+    panel('c','Дно',[30,52,30],[526,60,380],8),
+    panel('d','Верхний фасад',[0,40,9],[560,231,29],20),
+    panel('u','Левая стенка корпуса',[0,0,30],[20,250,450],20),
+    panel('v','Правая стенка корпуса',[536,0,30],[556,250,450],20),
+  ];
+  return {id:'version',program:{source:'private-code'},result:{scene:{panels:parts}},artifact:{readback:{
+    parts,slides:[{id:'movement',delta:[0,0,-300],movingIds:['a','b','c','d']}],rotations:[],
+  }}} as unknown as Snapshot;
+}
+
+function check(){
+  return {index:0,parts:{...selection},report:{
+    revisionId:'version',maker:'Фабрика',article:'S/360',nominalMm:360,status:'change',
+    actual:{freeDepthMm:420,boxWidthMm:496,leftDepthMm:350,rightDepthMm:350,
+      bottomWidthMm:496,bottomDepthMm:350,bottomMm:8,bottomBottomYMm:52,leftWallBottomYMm:60,rightWallBottomYMm:60,
+      leftGapMm:10,rightGapMm:10,travelMm:300,facadeOffsetMm:1,rightFacadeOffsetMm:1},
+    required:{minDepthMm:370,boxWidthMm:500,leftDepthMm:350,rightDepthMm:350,
+      bottomWidthMm:476,bottomDepthMm:338,bottomMm:10,bottomBottomYMm:70,leftWallBottomYMm:62,rightWallBottomYMm:62,
+      leftGapMm:8,rightGapMm:8,travelMm:320,facadeOffsetMm:3,rightFacadeOffsetMm:3,riseMm:8},
+    notes:['private-note'],releaseAllowed:false,drillingVerified:false,
+  }};
+}
+function result(id:string,...checks:unknown[]):ToolResultMessage{
+  const text=JSON.stringify({checks,installed:false,releaseAllowed:false,internal:'private-field'});
+  return {role:'toolResult',toolName:'assess_runner',toolCallId:id,isError:false,timestamp:1,content:[{type:'text',text}]};
+}
+
+it('показывает для каждого артикула свою глубину дна, включая отрицательный подъём накладного дна',()=>{
+  const first=check(),second=check();
+  second.report.article='S/460';
+  second.report.nominalMm=460;
+  second.report.required.leftDepthMm=second.report.required.rightDepthMm=450;
+  second.report.required.bottomDepthMm=438;
+  second.report.required.minDepthMm=470;
+  second.report.status='blocked';
+  const receipts=runnerReceipts([result('check-a',first),result('check-b',second)],calls,snapshot());
+  expect(receipts).toHaveLength(2);
+  expect(receipts[0]).toMatchObject({title:'Верхний фасад',maker:'Фабрика',article:'S/360',status:'change',
+    minDepthMm:370,freeDepthMm:420});
+  expect(receipts[0].rows).toContainEqual({label:'Подъём дна',actualMm:-8,requiredMm:8});
+  expect(receipts[0].rows).toContainEqual({label:'Глубина дна',actualMm:350,requiredMm:338});
+  expect(receipts[1].rows).toContainEqual({label:'Глубина дна',actualMm:350,requiredMm:438});
+  expect(receipts[1]).toMatchObject({article:'S/460',status:'blocked',minDepthMm:470});
+  expect(JSON.stringify(receipts)).not.toContain('private');
+  expect(receipts[0].drawerKey).toBe(receipts[1].drawerKey);
+});
+
+it('оставляет последнюю успешную сверку артикула и ящика в этом ходе, не склеивая производителей',()=>{
+  const changed=check(),other=check();
+  changed.report.status='blocked';
+  other.report.maker='Вторая фабрика';
+  const history=[
+    result('one',check()),result('two',other),result('three',changed),
+    {...result('error',check()),isError:true},result('outside',check()),
+  ];
+  const entries=runnerReceipts(history,new Set(['error','three','two','one']),snapshot());
+  expect(entries.map(r=>[r.maker,r.drawerKey,r.status])).toEqual([
+    ['Фабрика','["a","b"]','blocked'],['Вторая фабрика','["a","b"]','change'],
+  ]);
+});
+
+it('различает два ящика с одинаковыми названиями фасадов при перестановке порядка проверки',()=>{
+  const s=snapshot();
+  const second=check();
+  second.parts={...second.parts,leftSide:'a2',rightSide:'b2',bottom:'c2',facade:'d2'};
+  second.index=1;
+  for(const p of s.artifact.readback.parts.slice(0,4))s.artifact.readback.parts.push({...p,id:p.id+'2'});
+  s.artifact.readback.slides.push({...s.artifact.readback.slides[0],id:'other',movingIds:['a2','b2','c2','d2']});
+  const first=check();
+  const again={...second,index:0,report:{...second.report,status:'incomplete'}};
+  const entries=runnerReceipts([result('check-a',first,second),result('check-b',again)],calls,s);
+  expect(entries.map(r=>[r.title,r.drawerKey,r.status])).toEqual([
+    ['Верхний фасад','["a","b"]','change'],['Верхний фасад','["a2","b2"]','incomplete'],
+  ]);
+});
+
+it('принимает только однозначную успешную сверку указанного хода, не использует ответы из другой редакции',()=>{
+  const valid=result('check-a',check());
+  const old=check();old.report.revisionId='wrong';
+  expect(runnerReceipts([
+    {role:'user',timestamp:0,content:JSON.stringify(valid)},
+    result('other-job',check()),result('check-a',old),result('check-b',check()),
+    {...valid,toolName:'other-tool'},
+  ],calls,snapshot()).map(r=>r.article)).toEqual(['S/360']);
+  for(const item of [{...valid,isError:true},{...valid,toolName:'runner_catalog'},result('check-a',old)])
+    expect(runnerReceipts([item],calls,snapshot())).toEqual([]);
+  expect(runnerReceipts([valid,valid],calls,snapshot())).toEqual([]);
+});
+
+it('не связывает результат с отсутствующими, повторными или чужими деталями',()=>{
+  const original=check();
+  const receipts=(item:typeof original,s=snapshot())=>runnerReceipts([result('check-a',item)],calls,s);
+  expect(receipts({...original,parts:{...selection,bottom:'not-found'}})).toEqual([]);
+  expect(receipts({...original,parts:{...selection,facade:'a'}})).toEqual([]);
+  const s=snapshot();
+  s.artifact.readback.slides[0].movingIds=['a','b','c'];
+  expect(receipts(original,s)).toEqual([]);
+  const duplicate=snapshot();
+  duplicate.artifact.readback.parts.push(duplicate.artifact.readback.parts[0]);
+  expect(receipts(original,duplicate)).toEqual([]);
+});
+
+it('пропускает повреждённый архив и отбрасывает числа с посторонними типами',()=>{
+  const item=check();
+  const invalid={...item,report:{...item.report,actual:{...item.report.actual,bottomDepthMm:'private'}}};
+  expect(runnerReceipts([result('check-a',invalid)],calls,snapshot())).toEqual([]);
+  const first=result('check-a',item),second=result('check-b',item);
+  first.content=[{type:'text',text:'not JSON'}];
+  expect(runnerReceipts([first,second],calls,snapshot())).toHaveLength(1);
+  first.content=[...second.content,...second.content];
+  expect(runnerReceipts([first],calls,snapshot())).toEqual([]);
+});

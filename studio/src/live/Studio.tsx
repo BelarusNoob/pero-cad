@@ -450,7 +450,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           <Tool icon={X} label="Скрыть чат" onClick={()=>setHidden(true)}/>
         </div>
         {pinned&&<div className="live-parent">Изменения создадут вариант от редакции {revisions.findIndex(r=>r.id===revision)+1}</div>}
-        <Chat events={events} active={active} paused={!!paused} sending={sending} pins={pins} profiles={profiles}
+        <Chat itemId={id} events={events} active={active} paused={!!paused} sending={sending} pins={pins} profiles={profiles}
           profile={profile} onProfile={changeProfile} onRemovePin={pin=>setPins(p=>p.filter(v=>!equal(v,pin)))}
           onSend={send} onStop={()=>void stop()} imageUrl={(msg,i)=>base+'/images/'+encodeURIComponent(msg)+'/'+i}
           onRevision={select} onView={mode=>{setView({mode,seq:(view?.seq??0)+1});if(narrow)setHidden(true);}}

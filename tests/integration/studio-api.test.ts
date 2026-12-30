@@ -362,6 +362,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const damaged=structuredClone(report);
     damaged.contacts!.pairs[0].partIds[0]=privateMarker;
     const old=randomUUID(),middle=randomUUID(),latest=randomUUID(),bad=randomUUID(),archive=new SessionArchive(directory);
+    const assessmentId=randomUUID();
     await journal.append(scope,0,'input',{kind:'input',id:'seed',userId:'employee:owner',input:{text:privateMarker}});
     for(const [seq,id,parentId,version] of [
       [1,old,null,legacy], [2,middle,old,{...legacy,geometryReview:previous}],
@@ -372,6 +373,13 @@ describe.skipIf(!db)('Локальный API студии', () => {
           protocol:1,runtime:'vm',image:privateMarker,inputHash:'in',sceneHash:'out',elapsedMs:1}}};
       const ref=await archive.save(scope,{history:[{role:'user',timestamp:0,content:privateMarker}],snapshot});
       await journal.append(scope,seq,'end/'+id,{kind:'end',jobId:id,status:'completed',revisionId:id,parentId,ref});
+      if(id===bad){
+        const outcome=await archive.save(scope,{history:[{role:'user',timestamp:0,content:privateMarker}],snapshot});
+        await journal.append(scope,seq+1,'start/'+assessmentId,{kind:'start',id:'seed',jobId:assessmentId});
+        await journal.append(scope,seq+2,'progress/'+assessmentId,{kind:'progress',jobId:assessmentId,
+          activity:{type:'tool_end',tool:'assess_runner',id:'checked',ok:true}});
+        await journal.append(scope,seq+3,'end/'+assessmentId,{kind:'end',jobId:assessmentId,revisionId:id,ref:outcome,status:'completed',parentId});
+      }
     }
     const server=Fastify();
     const headers=(name:string)=>({cookie:name});
@@ -385,6 +393,13 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect((await server.inject({method:'POST',url:url(itemId)+'/access',headers:headers('owner'),
         payload:{userId:'employee:reader',role:'viewer'}})).statusCode).toBe(200);
       expect((await request('reader','')).json()).toMatchObject({events:[],access:'viewer'});
+      const audit='/jobs/'+assessmentId+'/runners';
+      expect((await request('reader',audit)).statusCode).toBe(403);
+      expect((await request('owner','/jobs/'+randomUUID()+'/runners')).statusCode).toBe(404);
+      const measured=await request('owner',audit);
+      expect(measured.statusCode).toBe(200);
+      expect(measured.json()).toEqual({revisionId:bad,receipts:[]});
+      expect(measured.body).not.toContain(privateMarker);
       const invalid=await request('reader','/revisions/'+bad);
       expect(invalid.statusCode).toBe(200);
       expect(invalid.json().geometryReview).toMatchObject({

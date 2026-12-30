@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, Clo
 import type { ChatProps, EventRow, ImageData, Input, Pin, Question } from './types';
 import { conversation, type Reply } from './ChatThread';
 import { ChatText, displayText } from './ChatText';
+import { RunnerMeasurements } from './RunnerMeasurements';
 import './chat.css';
 
 const views = { front:'Фасад', top:'Вид сверху', corner:'Общий вид', side:'Вид сбоку' };
@@ -244,6 +245,9 @@ export function Chat(chat:ChatProps) {
             <Signature/>
             <Actions reply={m}/>
             {content && <ChatText text={content}/>}
+            {m.runnerMeasurements && rev && end?.revisionId && <RunnerMeasurements
+              key={chat.itemId+'/'+m.jobId+'/'+end.revisionId} itemId={chat.itemId} jobId={m.jobId}
+              revisionId={end.revisionId} number={rev} current={rev===chat.version} onRevision={chat.onRevision}/>}
             {end?.questions && <Questions chat={chat} list={end.questions} interactive={waiting===end.seq}
               imageId={m.imageId} view={setPreview} values={answers}
               change={(index,answer)=>setValues({seq:end.seq,answers:{...answers,[index]:answer}})}/>}

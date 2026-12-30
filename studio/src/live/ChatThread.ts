@@ -8,6 +8,7 @@ export type Reply = {
   steps: Action[];
   text: string;
   stopping: boolean;
+  runnerMeasurements?: boolean;
   end?: EventRow;
   imageId?: string;
 };
@@ -20,6 +21,7 @@ export function conversation(events: EventRow[]) {
   const revisionImages = new Map<string, string | undefined>();
   const started = new Set(events.filter(e => e.kind === 'start').map(e => e.id));
   const jobs = new Map<string, Reply>();
+  const assessed = new Set<string>();
   const deferred = new Map<string,EventRow>();
   const queued: Message[] = [];
   const messages: Message[] = [];
@@ -57,6 +59,7 @@ export function conversation(events: EventRow[]) {
     }
     switch(event.kind){
       case 'progress':
+        if(event.activity?.type==='tool_end' && event.activity.tool==='assess_runner' && event.activity.ok)assessed.add(jobId);
         record(reply,event.activity);
         break;
       case 'stop':
@@ -67,6 +70,7 @@ export function conversation(events: EventRow[]) {
           for(const row of queued)if(row.kind==='user')messages.push({...row,queued:false});
           queued.length=0;
         }
+        if(assessed.delete(jobId) && event.status==='completed' && event.revisionId)reply.runnerMeasurements=true;
         reply.end=event;
         reply.imageId=imageId;
         messages.push(reply);
