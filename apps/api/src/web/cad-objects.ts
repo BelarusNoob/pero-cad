@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, link, lstat, mkdir, open, realpath, unlink } from 'node:fs/promises';
+import { access, link, lstat, mkdir, open, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { WebError, type Scene } from './types.js';
+import { resolvedPath } from './catalog-files.js';
+export { resolvedPath } from './catalog-files.js';
 
 const windows = process.platform === 'win32';
 const digestPattern = /^[0-9a-f]{64}$/u;
@@ -25,16 +27,6 @@ function sha256(data: Buffer): string {
 
 function requireDigest(digest: string) {
   if (typeof digest !== 'string' || digest.length !== 64 || !digestPattern.test(digest)) throw unavailable();
-}
-
-export async function resolvedPath(path: string): Promise<string> {
-  try {
-    return await realpath(path);
-  } catch (error) {
-    const parent = dirname(path);
-    if (!hasCode(error, 'ENOENT') || parent === path) throw error;
-    return join(await resolvedPath(parent), basename(path));
-  }
 }
 
 async function syncDirectory(path: string) {
