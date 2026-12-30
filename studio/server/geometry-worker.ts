@@ -1,5 +1,21 @@
 import {reviewFile} from '../agent/geometry.js';
 import {auditBoring} from '../kernel/boring-audit.js';
+import {reviewJointAccess} from '../kernel/joint-access.js';
+import {readNativePreviewModel,nativeChild,nativeValue,type NativeNode} from '../../packages/web-model/src/native-artifact.js';
+
+function assembly(bytes:Buffer){
+  const boring=auditBoring(bytes);
+  const hasShiftRisk=(node:NativeNode):boolean=>{
+    const anim=nativeChild(node,'Anim');
+    return (nativeValue(anim,'AnimType')===1&&!nativeChild(anim,'Shift'))||
+      !!nativeChild(node,'Objs')?.children.some(hasShiftRisk);
+  };
+  let implicitRotation:boolean|undefined;
+  try{
+    implicitRotation=readNativePreviewModel(bytes).model.children.some(hasShiftRisk);
+    return {...boring,implicitRotation,access:reviewJointAccess(bytes)};
+  }catch{return {...boring,implicitRotation};}
+}
 
 // Единственный вход — сохранённый B3D, без истории диалога, программы и адресов файлов.
 try{
@@ -11,5 +27,5 @@ try{
     chunks.push(chunk);
   }
   const bytes=Buffer.concat(chunks);
-  process.stdout.write(JSON.stringify(process.argv[2]==='boring'?auditBoring(bytes):reviewFile(bytes)));
+  process.stdout.write(JSON.stringify(process.argv[2]==='boring'?assembly(bytes):reviewFile(bytes)));
 }catch{process.exitCode=1;}

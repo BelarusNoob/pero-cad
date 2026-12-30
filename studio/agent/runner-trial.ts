@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {installStudioRunners} from '../kernel/runner-native.js';
+import {explicitRotation} from '../kernel/explicit-rotation.js';
 import {readRunnerPair,type RunnerCard,type RunnerCatalog} from '../library/runner-catalog.js';
 import {importB3dWithNativeMeshes} from '../../packages/web-model/src/b3d-import.js';
 import type {RunnerTrial} from './archive.js';
@@ -41,7 +42,10 @@ export async function assembleTrial(snapshot:Snapshot,catalog:RunnerCatalog,card
     return {motionId:slide.id,leftSupportId:leftSupport,rightSupportId:rightSupport,rearId:rear};
   });
   const pair=await readRunnerPair(catalog,article);
-  const {b3d,meshes,runnerAxes,stages}=installStudioRunners({base:artifact.b3d,...pair,maker,article,mounts});
+  // При установке на старую редакцию устраняем неявный перенос БАЗИСа
+  // только в новой копии. Хеш исходной редакции остаётся прежним.
+  const base=artifact.readback.rotations.length?explicitRotation(artifact.b3d):artifact.b3d;
+  const {b3d,meshes,runnerAxes,stages}=installStudioRunners({base,...pair,maker,article,mounts});
   // Повторно декодируем именно выдаваемые байты, включая две независимые
   // величины хода. Не выводим количество деталей в чате только из паспорта.
   const {scene,nativeMeshes}=importB3dWithNativeMeshes(b3d,'Примерка');

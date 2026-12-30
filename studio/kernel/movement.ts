@@ -55,9 +55,11 @@ export function measureMotions(bytes: Buffer, scene: Scene) {
     let active = parents;
     if (animation) {
       const rotating = nativeValue(animation,'AnimType') === 1;
-      const fields = rotating ? 'AnimType,AxisStart,AxisEnd,Limit' : 'AnimType,AxisStart,AxisEnd';
+      const shift = rotating ? nativeChild(animation,'Shift') : undefined;
+      const fields = ['AnimType','AxisStart','AxisEnd',...(rotating ? ['Limit'] : []),...(shift ? ['Shift'] : [])];
       if (node.children.filter(n=>n.name==='Anim').length!==1 || tags.get(animation)!==0 ||
-          animation.children.map(n=>n.name).join(',')!==fields ||
+          animation.children.length!==fields.length || animation.children.some((c,i)=>c.name!==fields[i]) ||
+          (shift && (tags.get(shift)!==5 || shift.children.length || !Object.is(shift.value,0))) ||
           tags.get(animation.children[0])!==3 || animation.children[0].children.length)
         return badNative('Лишние или неоднозначные поля движения.');
       const id = properties.get('PERO_GROUP_ID');

@@ -84,12 +84,19 @@ export function readLinearAnimations(model: NativeNode, tags: ApprovalImportTags
   }
   function movement(anim: NativeNode) {
     const rotating = nativeValue(anim, 'AnimType') === 1;
-    fields(anim, ['AnimType', 'AxisStart', 'AxisEnd', ...(rotating ? ['Limit'] : [])]);
+    // В ранних файлах студии Shift отсутствовал. При наличии допускается
+    // только явно записанный +0.0 после угла, исключительно для поворота.
+    const shift = rotating ? nativeChild(anim, 'Shift') : undefined;
+    fields(anim, ['AnimType', 'AxisStart', 'AxisEnd', ...(rotating ? ['Limit'] : []), ...(shift ? ['Shift'] : [])]);
     scalar(anim.children[0], 3);
     if (rotating) {
       scalar(anim.children[3], 5);
       const degrees = Math.abs(Number(anim.children[3].value));
       check(degrees >= .1 && degrees <= 360);
+      if (shift) {
+        scalar(shift, 5);
+        check(Object.is(shift.value, 0));
+      }
     } else check(anim.children[0].value === 2);
     for (const axis of anim.children.slice(1, 3)) {
       fields(axis, ['x', 'y', 'z']);

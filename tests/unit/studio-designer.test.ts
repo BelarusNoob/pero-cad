@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { AssistantMessageEventStream, type AssistantMessage, type Context, type Model, type Api } from '@earendil-works/pi-ai';
 import { createDesigner, type Progress } from '../../studio/agent/loop.js';
-import {inheritJointLayout} from '../../studio/agent/joint-tools.js';
+import {inheritJointLayout,updateJointLayout} from '../../studio/agent/joint-tools.js';
 import type { Workspace } from '../../studio/agent/workspace.js';
 import type {Library} from '../../studio/library/tools.js';
 
@@ -132,6 +132,18 @@ it('сохраняет порядок отступов только у преж�
   expect(inheritJointLayout([turn],[same])[0].anchorCup).toBe('y+');
   expect(inheritJointLayout([{...turn,layout:'reset'}],[same])[0].anchorCup).toBe('y-');
   expect(inheritJointLayout([{...turn,scheme:'S5'}],[same])[0].anchorCup).toBe('y-');
+});
+
+it('сохраняет остальные стыки, последовательность и прежние привязки при точечной правке',()=>{
+  const a={face:'a',edge:'b',scheme:'S1',cup:'y+' as const,anchorCup:'y-' as const};
+  const b={face:'c',edge:'d',scheme:'S2',cup:'x+' as const};
+  const change={...b,cup:'x-' as const};
+  expect(updateJointLayout([change],[a,b])).toEqual([a,{...change,anchorCup:'x+'}]);
+  expect(updateJointLayout([],[a,b])).toEqual([a,b]);
+  expect(()=>updateJointLayout([change],[])).toThrow(/раскладк/);
+  expect(()=>updateJointLayout([{...change,edge:'чужая'}],[a,b])).toThrow(/стык/);
+  expect(()=>updateJointLayout([b,change],[a,b])).toThrow();
+  expect(()=>updateJointLayout([b],[b,b])).toThrow();
 });
 
 it('даёт агенту подобрать соединитель по карточкам, оставляет комплект и исходные артикулы в разных полях',async()=>{

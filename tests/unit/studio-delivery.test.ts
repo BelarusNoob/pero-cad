@@ -4,6 +4,8 @@ import { expect,it } from 'vitest';
 import { hasB3dExporter } from '../../packages/web-model/tests/b3d-test-helper.js';
 import { importB3dWithNativeMeshes } from '../../packages/web-model/src/b3d-import.js';
 import { makeArtifact } from '../../studio/kernel/artifact.js';
+import {readTree} from '../../packages/web-model/src/approval-b3d-assembly-codec.js';
+import {nativeChild,nativeValue,type NativeNode} from '../../packages/web-model/src/native-artifact.js';
 import { deliverArtifact, downloadFile } from '../../studio/kernel/delivery.js';
 import type { KernelScene } from '../../studio/kernel/runtime/result.js';
 import { Workspace } from '../../studio/agent/workspace.js';
@@ -26,6 +28,23 @@ function outline(w:number,h:number):NonNullable<KernelScene['panels'][number]['c
   return [{type:'line',start:[0,0],end:[w,0]},{type:'line',start:[w,0],end:[w,h]},
     {type:'line',start:[w,h],end:[0,h]},{type:'line',start:[0,h],end:[0,0]}];
 }
+
+it.skipIf(!hasB3dExporter)('записывает чистое вращение без автоматического сдвига БАЗИСа в обе проекции',async()=>{
+  for(const record of [await makeArtifact(sample(),exporter),await deliverArtifact(sample(),exporter)]){
+    const {document,tags}=readTree(record.b3d);
+    const rotations:NativeNode[]=[];
+    const visit=(n:NativeNode)=>{
+      if(n.name==='Anim'&&nativeValue(n,'AnimType')===1)rotations.push(n);
+      n.children.forEach(visit);
+    };
+    visit(document);
+    expect(rotations).toHaveLength(1);
+    const shift=nativeChild(rotations[0],'Shift');
+    expect(shift?.value).toBe(0);
+    expect(tags.get(shift!)).toBe(5);
+    expect(record.hashes.b3d).toBe(createHash('sha256').update(record.b3d).digest('hex'));
+  }
+});
 
 it.skipIf(!hasB3dExporter)('в БАЗИСе вид слева соответствует большему X, а в программе сохраняется меньший X',async()=>{
   const model=sample();

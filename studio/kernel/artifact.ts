@@ -10,6 +10,7 @@ import { badNative, nativeValue, readNativeArtifact } from '../../packages/web-m
 import type { Scene } from '../../packages/web-model/src/spec.js';
 import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.js';
 import { readbackB3d } from './readback.js';
+import {explicitRotation} from './explicit-rotation.js';
 import { parseKernelResult, type KernelScene } from './runtime/result.js';
 
 const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
@@ -133,7 +134,8 @@ export async function makeArtifact(scene: KernelScene, exporterPath: string, sig
   signal?.throwIfAborted();
   if (!isAbsolute(exporterPath)) throw new Error('Не задан абсолютный путь к экспортёру B3D.');
   const source = parseKernelResult(Buffer.from(JSON.stringify({ ok: true, scene }))).scene;
-  const b3d = await writeB3d(source, exporterPath, signal);
+  const raw = await writeB3d(source, exporterPath, signal);
+  const b3d = source.groups?.some(group=>group.rotationMotion) ? explicitRotation(raw) : raw;
   signal?.throwIfAborted();
   // Сверка использует проверенные поля геометрии, материалов и групп. У задания нет
   // веб-ролей и единиц сметы. Полную Scene для 3D получаем только из записанных байтов.

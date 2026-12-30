@@ -2,6 +2,7 @@ import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import type {GeometryReview} from '../kernel/geometry-review.js';
 import type {BoringAudit} from '../kernel/boring-audit.js';
+import type {JointAccessReport} from '../kernel/joint-access.js';
 
 type Artifact={b3d:Buffer;hashes:{b3d:string};geometryReview?:GeometryReview};
 type Runner<T>=(bytes:Buffer,signal:AbortSignal)=>Promise<T>;
@@ -118,7 +119,8 @@ export class GeometryQueue extends FileQueue<GeometryReview> {
 }
 
 // У примерочной сборки собственный хеш. Не используем замеры из эскиза без фурнитуры.
-export class BoringQueue extends FileQueue<BoringAudit>{
+type AssemblyCheck=BoringAudit&{access?:JointAccessReport;implicitRotation?:boolean};
+export class BoringQueue extends FileQueue<AssemblyCheck>{
   constructor(){
     super(workerTask('boring'),(note)=>({
       coverage:'unavailable',panels:0,owners:0,matched:0,through:0,banded:0,holes:[],

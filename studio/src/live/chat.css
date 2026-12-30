@@ -149,6 +149,10 @@
 }
 .lc-runner-trial a:hover {text-decoration:underline}
 .lc-runner-trial a svg {flex:none}
+.lc-access>p {border-left:2px solid var(--accent);padding-left:8px}
+.lc-access summary {cursor:pointer;font-weight:600;padding:5px 0}
+.lc-access ul {margin:6px 0;padding-left:17px;max-height:200px;overflow:auto;overflow-wrap:anywhere}
+.lc-access li+li {margin-top:5px}
 .lc-boring {background:var(--surface);border:1px solid var(--line);border-radius:8px;margin:3px 0 8px;padding:0 8px}
 .lc-boring summary {display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;min-height:36px}
 .lc-boring summary::-webkit-details-marker {display:none}

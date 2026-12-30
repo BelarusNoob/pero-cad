@@ -6,6 +6,8 @@ import {arr,int,obj,oneOf,opt,str} from '@earendil-works/pi-schema';
 import {readJointKit,type JointCatalog} from '../library/joint-catalog.js';
 import {installStudioJoints,StudioJointError,type StudioJointPlacement} from '../kernel/joint-native.js';
 import {auditBoring} from '../kernel/boring-audit.js';
+import {reviewJointAccess} from '../kernel/joint-access.js';
+import {explicitRotation} from '../kernel/explicit-rotation.js';
 import {importB3dWithNativeMeshes} from '../../packages/web-model/src/b3d-import.js';
 import type {JointTrial,RunnerTrial} from './archive.js';
 import type {Workspace,Snapshot} from './workspace.js';
@@ -49,7 +51,7 @@ export async function makeJointTrial(snapshot:Snapshot,runner:RunnerTrial|undefi
     sha(artifact.b3d)!==artifact.hashes.b3d||!placements.length)throw Error();
   if(runner&&(runner.revisionId!==snapshot.id||runner.sourceSha!==artifact.hashes.b3d||sha(runner.b3d)!==runner.sha256))
     throw Error();
-  const base=runner?.b3d??artifact.b3d;
+  const base=runner?.b3d??(artifact.readback.rotations.length?explicitRotation(artifact.b3d):artifact.b3d);
   const kit=await readJointKit(catalog);
   const {b3d,owners,axes,targets}=installStudioJoints({base,kit,placements});
   const audit=auditBoring(b3d);
@@ -81,6 +83,22 @@ export function inheritJointLayout(entries:readonly Selection[],prior:readonly S
   const anchors=new Map(prior.map(p=>[key(p),p.anchorCup??p.cup]));
   return entries.map(({face,edge,scheme,cup,layout})=>({face,edge,scheme,cup,
     anchorCup:layout==='reset'?cup:anchors.get(key({face,edge,scheme,cup}))??cup}));
+}
+
+// Идентичность стыка определяет пара деталей, а не артикул или позиция в списке.
+export function updateJointLayout(changes:readonly Selection[],previous:readonly StudioJointPlacement[]){
+  if(!previous.length)throw Error('Для этой редакции нет прежней раскладки. Передайте все стыки в режиме replace.');
+  const key=(p:StudioJointPlacement)=>JSON.stringify([p.face,p.edge]);
+  const positions=new Map(previous.map((p,i)=>[key(p),i]));
+  if(positions.size!==previous.length)throw Error('В раскладке есть неоднозначные стыки. Передайте полный список.');
+  const result=[...previous];
+  for(const p of inheritJointLayout(changes,previous)){
+    const index=positions.get(key(p));
+    if(index===undefined)throw Error('Укажите прежний стык один раз или передайте весь список в режиме replace.');
+    result[index]=p;
+    positions.delete(key(p));
+  }
+  return result;
 }
 
 function previousLayout(history:readonly Message[],revision?:string):StudioJointPlacement[]{
@@ -129,25 +147,28 @@ export function jointTools(space:Workspace,catalog:JointCatalog,currentRunner:()
   const entry=obj({face:str({description:'ID панели A с пластью'}),edge:str({description:'ID панели B с торцом'}),
     scheme:str({description:'ID из joint_catalog'}),cup:oneOf([...choices]),
     layout:opt(oneOf(['keep','reset']))});
-  const join=obj({placements:arr(entry,{minItems:1})});
+  const join=obj({mode:opt(oneOf(['replace','update'])),placements:arr(entry)});
   const install:AgentTool<typeof join>={
     name:'join_panels',label:'Монтаж крепежа и проверка отверстий',replay:'never',parameters:join,
-    description:'Установить крепёж в копию B3D. Укажи все выбранные стыки одним списком. cup — наружная нормаль пласти B для затяжки в осях программы, например y- для доступа снизу. Для наклонных панелей n+ по нативной нормали B, n- против неё. Повтор заменяет список. При смене стороны расположение вдоль стыка сохраняется, layout=reset только для новой раскладки. Для совместной сборки сначала установи направляющие через assess_runner с assemble в этом же ходе.',
-    execute:async(callId,{placements},signal)=>{
+    description:'Установить крепёж в копию B3D. По умолчанию replace — укажи все стыки. В update передай только меняемые пары из previous, остальные сохранятся. Для повторной установки всего прежнего списка используй update и пустой массив. cup — наружная нормаль пласти B для затяжки в осях программы, например y- для доступа снизу. Для наклонных панелей n+ по нативной нормали B, n- против неё. При смене стороны расположение вдоль стыка сохраняется, layout=reset только для новой раскладки. Для совместной сборки сначала установи направляющие через assess_runner с assemble в этом же ходе.',
+    execute:async(callId,{placements,mode},signal)=>{
       publish?.(undefined);
       if(!publish)throw Error('В текущем режиме сборка недоступна.');
       const current=space.current;
       if(!current)throw Error('Сначала постройте изделие.');
+      const layout=mode==='update'?updateJointLayout(placements,previous):inheritJointLayout(placements,previous);
+      if(!layout.length)throw Error('Выберите хотя бы один стык.');
       signal?.throwIfAborted();
       try{
-        const layout=inheritJointLayout(placements,previous);
         const file=await makeJointTrial(current,currentRunner(),catalog,layout,callId);
         signal?.throwIfAborted();
+        const access=reviewJointAccess(file.b3d);
         publish(file);
         previous=layout;
-        return response({created:true,layout,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...file.joints,
+
+        return response({created:true,access,layout,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...file.joints,
           runnerCallId:file.runner?.callId??null,runnerAxes:file.runner?.runnerAxes??0,
-          note:'Один B3D с проверенными привязками осей. Скачать в «Сборка и присадка». Каталожные крепления без видимых головок. Укажи неохваченные стыки и ограничения при сборке. Учитывай порядок затяжки до установки клипс и профилей. Не для цеха.'});
+          note:'Один B3D с привязками осей. Скачать в «Сборка и присадка». В access отдельная проверка доступа в закрытой модели. front — чашка может быть видна спереди. panel — соседняя панель, при distanceMm=0 устье перекрыто. profile — на оси инструмента фурнитура. Устрани внешние чашки и зажатые устья по возможности, можно передать только правки в режиме update, учитывай порядок монтажа. При смене ориентации выбирай доступ с внутренней стороны. Если доступа нет после установки направляющих или клипс, объясни, что затянуть раньше. Укажи оставшиеся ограничения. Это не полная проверка сборки. Не для цеха.'});
       }catch(error){
         signal?.throwIfAborted();
         if(error instanceof StudioJointError)throw Error(error.message);
