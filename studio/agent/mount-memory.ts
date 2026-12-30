@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {Message} from '@earendil-works/pi-ai';
-import type {BaseTrial,HardwareTrial,JointTrial,RunnerTrial,TrialFile} from './archive.js';
+import {verifyTrial,type BaseTrial,type HardwareTrial,type JointTrial,type RunnerTrial,type TrialFile} from './archive.js';
 import type {Library} from '../library/tools.js';
 import type {Snapshot} from './workspace.js';
 import {restoreRunner} from './runner-trial.js';
@@ -44,6 +44,19 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
   const readPanels=panelReader();
   let accessState:'saved'|'pending'|'ready'='saved';
   let measured:ReturnType<typeof trialAccess>|undefined;
+  function preview(snapshot:Snapshot):{file:TrialFile;state:typeof accessState}|undefined{
+    if(!selected||selected.revisionId!==snapshot.id)return;
+    try{
+      // Доверие к предыдущей проверке не переносится на новый запрос кадров.
+      // Визуализатор получает свою копию и байтов, и вложенных данных монтажа.
+      verifyTrial(selected,snapshot);
+      if(!Buffer.isBuffer(snapshot.artifact.b3d)||hash(snapshot.artifact.b3d)!==selected.sourceSha)throw Error();
+      const {b3d,...metadata}=selected;
+      return {file:{...structuredClone(metadata),b3d:Buffer.from(b3d)},state:accessState};
+    }catch{
+      throw Error('Не удалось подтвердить сборку и её связь с текущим эскизом. Повторите проверку монтажа.');
+    }
+  }
   function access(snapshot?:Snapshot){
     const file=selected;
     if(!snapshot||!file||!('hardware'in file||'joints'in file)||
@@ -84,6 +97,7 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     }
     if(!onClearAssembly)throw Error('Сохранение снятия сейчас недоступно.');
     onClearAssembly(snapshot.id);
+    selected=measured=undefined;
     for(const layer of layers)drop(layer);
   }
   function begin(layer:Layer){
@@ -188,7 +202,7 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     publish?.(file);
   }
   return {
-    begin,forJoints,forHardware,getJoints,getHardware,clearHardware,access,forFinish,adopt,
+    begin,forJoints,forHardware,getJoints,getHardware,clearHardware,access,preview,forFinish,adopt,
     panels:(snapshot?:Snapshot)=>readPanels(snapshot,selected,accessState),
     onDrop:(layer:Layer,handler:()=>void)=>{dropHandlers.set(layer,handler);},
     get hasJoints(){return !!joined;},

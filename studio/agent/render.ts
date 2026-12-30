@@ -7,7 +7,11 @@ import {
 } from '../../packages/web-model/src/glb-artifact.js';
 
 const views = {
-  front: [0, 0, -1], corner: [0.5, 0.33, -1], side: [1, 0, 0], top: [0, 1, 0],
+  front: [0, 0, -1], corner: [0.5, 0.33, -1], below: [0.5, -0.7, -1], side: [1, 0, 0], top: [0, 1, 0],
+};
+export type RenderOptions = {
+  nativeX?: boolean;
+  motion?: ReadonlyMap<string, Matrix4>;
 };
 const width = 896, height = 768;
 const w = width * 2, h = height * 2;
@@ -116,14 +120,22 @@ class Canvas {
 }
 
 /** Ортогональный контроль непрозрачных деталей из проверенного GLB текущей редакции. */
-export async function renderView(glb: Buffer, view: keyof typeof views, signal?: AbortSignal): Promise<Buffer> {
+export async function renderView(glb: Buffer, view: keyof typeof views, signal?: AbortSignal,
+  { nativeX, motion }: RenderOptions = {}): Promise<Buffer> {
   signal?.throwIfAborted();
   const asset = readGlbArtifact(glb);
   const projection = camera(view);
+  // В монтажном B3D ось X направлена влево. Движение задаётся в исходных
+  // миллиметрах модели, до отражения. Оба прохода используют одну позу.
+  if (nativeX) projection.multiply(new Matrix4().makeScale(-1, 1, 1));
+  function posed(matrix: Matrix4, id?: string) {
+    const movement = id === undefined ? undefined : motion?.get(id);
+    return movement ? matrix.clone().multiply(movement) : matrix;
+  }
   let minX=Infinity, minY=Infinity, maxX=-Infinity, maxY=-Infinity;
   let count=0;
   for (const part of glbParts(asset)) {
-    for (const triangle of glbTriangles(asset, part, projection)) {
+    for (const triangle of glbTriangles(asset, part, posed(projection, part.id))) {
       if (++count % 4096 === 0) await setImmediate(undefined, { signal });
       for (const [x,y] of triangle) {
         minX=Math.min(minX,x); minY=Math.min(minY,y);
@@ -141,6 +153,7 @@ export async function renderView(glb: Buffer, view: keyof typeof views, signal?:
   await setImmediate(undefined, { signal });
   for (const part of glbParts(asset)) {
     owner++;
+    const screen = posed(transform, part.id);
     for (const surface of part.primitives) {
       const pbr = asset.doc.materials[surface.material]?.pbrMetallicRoughness;
       if (!pbr?.baseColorFactor) throw Error('Для детали GLB не задан цвет.');
@@ -152,7 +165,7 @@ export async function renderView(glb: Buffer, view: keyof typeof views, signal?:
       }
       const uv = tex && readUv(asset, surface);
       let i=0;
-      for (const triangle of glbTriangles(asset, {...part,primitives:[surface]}, transform)) {
+      for (const triangle of glbTriangles(asset, {...part,primitives:[surface]}, screen)) {
         samples += canvas.triangle(triangle, owner, pbr.baseColorFactor, tex, uv && [uv(i),uv(i+1),uv(i+2)]);
         i+=3;
         // На крупных гранях отмена ждёт обработки максимум нескольких экранов.
