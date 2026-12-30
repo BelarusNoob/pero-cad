@@ -7,6 +7,8 @@ import {geometryFor,reviewSummary} from './geometry.js';
 import {inspectDrawer,type DrawerSelection} from './drawer.js';
 import type { createKernel, Program } from '../kernel/runtime/program.js';
 import { KernelBuildError } from '../kernel/runtime/result.js';
+import {effectiveScene,finishScene,rebaseFinishes,updateFinishes,FinishPlanError,
+  type FinishChange,type FinishPlan} from './finish-plan.js';
 
 type Kernel = ReturnType<typeof createKernel>;
 export type Snapshot = {
@@ -14,6 +16,7 @@ export type Snapshot = {
   parentId: string | null;
   program: Program;
   copies?: Copy[];
+  finishes?: FinishPlan;
   result: Awaited<ReturnType<Kernel>>;
   artifact: Awaited<ReturnType<typeof makeArtifact>> & {geometryReview?:GeometryReview};
 };
@@ -85,32 +88,82 @@ export class Workspace {
       program.params.copies=copies.flatMap(c=>c.parts);
     }else if(input.copies && previous?.copies?.length && input.params===undefined)delete program.params.copies;
     this.#busy=true;
-    let exporting: Snapshot['result']['scene'] | undefined;
     try {
       const result=await this.kernel(program,signal);
       signal?.throwIfAborted();
-      exporting=result.scene;
-      const artifact=await this.exporter(result.scene,this.exporterPath,signal);
+      const {finishes,issues}=rebaseFinishes(previous,result.scene);
+      const next=await this.candidate({program,copies,result,finishes},issues,signal);
       signal?.throwIfAborted();
-      const next={id:randomUUID(),parentId:previous?.id ?? null,program,result,artifact,copies};
-      if(copies?.length){
-        try {artifact.issues.push(...checkCopies(copies,next));}
-        catch(error) {
-          throw new WorkspaceError('export',error instanceof Error?error.message:'Нарушена привязка узла.');
-        }
-        artifact.issues=[...new Set([...artifact.issues,...copies.flatMap(c=>c.issues)])];
-      }
       const snapshot=copy(next);
       this.#head=next;
       return snapshot;
     } catch(error) {
       signal?.throwIfAborted();
       if(error instanceof WorkspaceError)throw error;
-      if(exporting) throw new WorkspaceError('export', ImportPartError.diagnostic(error,exporting)
-        ?? 'Не удалось записать и проверить B3D по заданной геометрии.');
+      if(error instanceof FinishPlanError)throw new WorkspaceError('input',error.message);
       if(error instanceof KernelBuildError) throw new WorkspaceError(error.code,error.message,error.line);
       throw new WorkspaceError('runtime','Не удалось завершить изолированный расчёт.');
     } finally { this.#busy=false; }
+  }
+
+  // Программа и доказательство расчёта относятся к исходной геометрии.
+  // В экспорт передаём отдельную сцену с назначениями отделки этой редакции.
+  private async candidate({program,copies,result,finishes}:Pick<Snapshot,'program'|'copies'|'result'|'finishes'>,
+    issues:string[],signal?:AbortSignal):Promise<Snapshot>{
+    const scene=finishScene(result.scene,finishes);
+    let artifact:Snapshot['artifact'];
+    try{
+      artifact=await this.exporter(scene,this.exporterPath,signal);
+      if(!artifact.readback.verified)throw Error();
+    }catch(error){
+      signal?.throwIfAborted();
+      if(error instanceof WorkspaceError)throw error;
+      throw new WorkspaceError('export',ImportPartError.diagnostic(error,scene)
+        ?? 'Не удалось записать и проверить B3D по заданной геометрии.');
+    }
+    signal?.throwIfAborted();
+    const next:Snapshot={id:randomUUID(),parentId:this.#head?.id??null,program,result,artifact,copies,
+      ...(finishes&&{finishes})};
+    if(copies?.length){
+      // Проверка копии сверяет исходное назначение материала и реальные
+      // габариты после экспорта. Отдельная смена отделки не меняет источник.
+      try{issues.push(...checkCopies(copies,next));}
+      catch(error){
+        throw new WorkspaceError('export',error instanceof Error?error.message:'Нарушена привязка узла.');
+      }
+      const edited=new Set(finishes?.assignments.map(a=>a.panel));
+      for(const copy of copies){
+        issues.push(...copy.issues);
+        for(const target of copy.targets)if(edited.has(target.id))
+          issues.push('Панель «'+target.id+'». После переноса узла отделка изменена отдельно.');
+      }
+    }
+    if(issues.length)artifact.issues=[...new Set([...artifact.issues,...issues])];
+    return next;
+  }
+
+  async refinish(changes:readonly FinishChange[],check:(before:Snapshot,after:Snapshot)=>Promise<void>,
+    signal?:AbortSignal):Promise<Snapshot>{
+    signal?.throwIfAborted();
+    if(this.#busy)throw new WorkspaceError('conflict','Дождитесь завершения правки текущей редакции.');
+    const previous=this.#head;
+    if(!previous)throw new WorkspaceError('missing','Сначала постройте модель.');
+    this.#busy=true;
+    try{
+      const finishes=updateFinishes(previous,changes);
+      const next=await this.candidate({...previous,finishes},[],signal);
+      signal?.throwIfAborted();
+      // Проверяющий получает собственные копии, включая оба бинарных файла.
+      await check(copy(previous),copy(next));
+      signal?.throwIfAborted();
+      const snapshot=copy(next);
+      this.#head=next;
+      return snapshot;
+    }catch(error){
+      signal?.throwIfAborted();
+      if(error instanceof FinishPlanError)throw new WorkspaceError('input',error.message);
+      throw error;
+    }finally{this.#busy=false;}
   }
 
   inspect() {
@@ -183,7 +236,8 @@ export class Workspace {
 
   measure(ids?: string[]) {
     if(!this.#head) throw new WorkspaceError('missing','Сначала постройте модель.');
-    const {result:{scene},artifact}=this.#head;
+    const {artifact}=this.#head;
+    const scene=effectiveScene(this.#head);
     const source=new Map([...scene.panels,...scene.solids ?? []].map(part=>[part.id,part]));
     const selected=new Set(ids);
     if(ids?.some(id=>!source.has(id))) throw new WorkspaceError('missing','Проверьте идентификаторы деталей текущей редакции.');

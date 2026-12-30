@@ -1,5 +1,6 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
 import type { Snapshot } from './workspace.js';
+import {effectiveScene} from './finish-plan.js';
 
 type Measured = Snapshot['artifact']['readback']['parts'][number];
 type Vector = readonly number[];
@@ -64,7 +65,7 @@ function native(part:Measured) {
 }
 
 function describe(snapshot:Snapshot) {
-  const scene=snapshot.result.scene, {parts,slides}=snapshot.artifact.readback;
+  const scene=effectiveScene(snapshot), {parts,slides}=snapshot.artifact.readback;
   const planned=index([...scene.panels,...scene.solids??[]]);
   const measured=index(parts);
   if(measured.size!==planned.size)throw new Error('Не подтверждён состав деталей.');
