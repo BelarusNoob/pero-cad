@@ -1,10 +1,12 @@
 import {reviewFile} from '../agent/geometry.js';
 import {auditBoring} from '../kernel/boring-audit.js';
+import {panelSheet} from '../kernel/panel-sheet.js';
 import {reviewJointAccess} from '../kernel/joint-access.js';
 import {readNativePreviewModel,nativeChild,nativeValue,type NativeNode} from '../../packages/web-model/src/native-artifact.js';
 
 function assembly(bytes:Buffer){
   const boring=auditBoring(bytes);
+  const sheet=panelSheet(bytes,boring);
   const hasShiftRisk=(node:NativeNode):boolean=>{
     const anim=nativeChild(node,'Anim');
     return (nativeValue(anim,'AnimType')===1&&!nativeChild(anim,'Shift'))||
@@ -13,8 +15,8 @@ function assembly(bytes:Buffer){
   let implicitRotation:boolean|undefined;
   try{
     implicitRotation=readNativePreviewModel(bytes).model.children.some(hasShiftRisk);
-    return {...boring,implicitRotation,access:reviewJointAccess(bytes)};
-  }catch{return {...boring,implicitRotation};}
+    return {...boring,panelSheet:sheet,implicitRotation,access:boring.owners?reviewJointAccess(bytes):undefined};
+  }catch{return {...boring,panelSheet:sheet,implicitRotation};}
 }
 
 // Единственный вход — сохранённый B3D, без истории диалога, программы и адресов файлов.

@@ -436,7 +436,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
           min:[0,200,0],max:[400,218,300],contours:[[
             {type:'line',start:[0,0],end:[400,0]},{type:'line',start:[400,0],end:[400,300]},
             {type:'line',start:[400,300],end:[0,300]},{type:'line',start:[0,300],end:[0,0]}]]},
-        {id:'upright',name:'Боковина',plane:'yz',moduleId:'m',materialId:'plate',edges:[],holes:[],
+        {id:'upright',name:'Боковина',plane:'yz',moduleId:'m',materialId:'plate',edges:[{contourIndex:0,segmentIndex:1,materialId:'plate',thickness:1,width:22}],holes:[],
           min:[364,0,0],max:[380,200,300],contours:[[
             {type:'line',start:[0,0],end:[200,0]},{type:'line',start:[200,0],end:[200,300]},
             {type:'line',start:[200,300],end:[0,300]},{type:'line',start:[0,300],end:[0,0]}]]},
@@ -466,6 +466,22 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const endpoint=origin+url(itemId)+'/jobs/'+jobId+'/runners';
     const receipt=await (await fetch(endpoint)).json();
     expect(receipt).toMatchObject({revisionId,joints:{...joints,sha256},boring:{matched:6,expected:6},receipts:[]});
+    const [{panelSheet:plain},{panelSheet:preview}]=await Promise.all([
+      fetch(origin+url(itemId)+'/revisions/'+revisionId).then(r=>r.json()),
+      fetch(endpoint+'/preview').then(r=>r.json()),
+    ]);
+    const cut={segment:1,thicknessMm:1,widthMm:22,material:'Плита',lengthMm:300,clip:false,allowanceMm:0};
+    expect(plain).toMatchObject({coverage:'checked',panels:expect.arrayContaining([
+      expect.objectContaining({sourceId:'upright',catalogHoles:0,bands:[expect.objectContaining({...cut,holes:0})]}),
+    ])});
+    expect(receipt.panelSheet).toMatchObject({coverage:'checked',panels:expect.arrayContaining([
+      expect.objectContaining({sourceId:'upright',name:'Боковина',catalogHoles:4,edgeHoles:2,
+        bands:[expect.objectContaining({...cut,holes:2})]}),
+      expect.objectContaining({sourceId:'cover',catalogHoles:2,material:'Плита'}),
+      expect.objectContaining({sourceId:'obstacle',name:'Планка',catalogHoles:0}),
+    ])});
+    expect(receipt.boring.banded).toBe(2);
+    expect(preview).toEqual(receipt.panelSheet);
     expect(receipt.access).toMatchObject({examined:2,implicitRotation:false});
     expect(receipt.access.issues).toHaveLength(2);
     for(const entry of receipt.access.issues){
@@ -559,6 +575,8 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(preview.headers.get('cache-control')).toContain('no-store');
       const mounted=await preview.json();
       expect(mounted).toMatchObject({revisionId,jobId,sha256:hash(bytes),b3d:''});
+      expect(mounted.panelSheet).toEqual(receipt.panelSheet);
+      expect(mounted.panelSheet.panels).toMatchObject([{sourceId:'leaf',catalogHoles:1,edgeHoles:0,bands:[]}]);
       expect(mounted.glb.length).toBeGreaterThan(0);
       expect(mounted.parts.some((p:{name:string})=>p.name==='Кнопка')).toBe(true);
       expect(mounted.motions[0].tracks.flatMap((t:{partIds:string[]})=>t.partIds)).toHaveLength(2);
@@ -575,6 +593,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect((await fetch(address+'/access',{method:'POST',headers:{cookie:'designer','Content-Type':'application/json'},
         body:JSON.stringify({userId:'employee:guest',role:'viewer'})})).status).toBe(200);
       expect((await get('/revisions/'+revisionId,'guest')).status).toBe(200);
+      expect(await (await get('/revisions/'+revisionId,'guest')).json()).not.toHaveProperty('panelSheet');
       for(const suffix of ['','/b3d','/preview'])expect((await get(path+suffix,'guest')).status).toBe(403);
     }finally{await server.close();}
   });
