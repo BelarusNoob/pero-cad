@@ -13,9 +13,10 @@ import { sourceMotionIds } from '../kernel/motion-review.js';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { registerViewer } from './viewer.js';
+import {convertFile} from './convert.js';
 import { PauseConflict } from '../agent/session.js';
 import { SessionArchive } from '../agent/archive.js';
-import { runnerReceipts, visibleTrial, visibleJoints, visibleHardware } from './runner-receipts.js';
+import { runnerReceipts, visibleTrial, visibleJoints, visibleHardware, inheritCalls } from './runner-receipts.js';
 import { SessionJournal } from '../agent/journal.js';
 import { openItem, openStoredItem, type StudioBackend, type StudioStorage } from '../agent/service.js';
 import type { Snapshot } from '../agent/workspace.js';
@@ -46,6 +47,7 @@ const message = z.object({
   profile: z.string(),
   mode: z.enum(['now','queue']),
   baseRevisionId: uuid.optional(),
+  baseJobId: uuid.optional(),
   resumeJobId:uuid.optional(),
   input: z.object({
     text: z.string().optional(),
@@ -61,6 +63,8 @@ const eventRow = z.object({
   mode:z.enum(['now','queue']).optional(), status:z.string().optional(), answer:z.string().optional(),
   revisionId:z.string().optional(), parentId:z.string().nullable().optional(), baseRevisionId:z.string().optional(),
   discardPending:z.boolean().optional(),
+  baseJobId:uuid.optional(),hasAssembly:z.boolean().optional(),
+  assemblyJobId:uuid.optional(),assemblyCleared:z.boolean().optional(),
   join:z.string().nullable().optional(),
   input:z.object({
     text:z.string().optional(),
@@ -254,7 +258,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
       }
       if(route.endsWith('/:id/access') && access!=='owner' && access!=='admin')return forbidden(reply);
       if(access==='viewer' && (request.method==='POST' || route.endsWith('/b3d') ||
-        route.includes('/images/') || route.endsWith('/runners')))return forbidden(reply);
+        route.includes('/images/') || route.endsWith('/runners') || route.endsWith('/runners/preview')))return forbidden(reply);
       roles.set(request,access);
     });
     registerViewer(routes,{root:join(backend.privateArchive,'incoming',directory),skpConverter:service.skpConverter});
@@ -342,7 +346,8 @@ export function registerApi(app:FastifyInstance, service:Service) {
             ? original.content.filter(p=>p.type==='image').map(({mimeType},index)=>({index,mimeType})) : undefined;
           row.input={text:row.text,images};
         }
-        events.push(eventRow.parse({...row,seq,at}));
+        const assemblyJobId=row.kind==='end'&&!row.hasAssembly?row.carriedJobId:undefined;
+        events.push(eventRow.parse({...row,seq,at,assemblyJobId}));
       }
       return {events,revisions,active:!!active||queued,pausedJobId,paused:paused||undefined,access:service.team?access:undefined};
     });
@@ -353,6 +358,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const actor=people.get(request)!;
       const {userId}=actor;
       const data=message.parse(request.body);
+      if(data.baseJobId!==undefined&&!data.baseRevisionId)return invalid(reply);
       if(!profiles.some(p=>p.id===data.profile))return invalid(reply);
       try {userMessage(data.input,Date.now());} catch {return invalid(reply);}
       for(const image of data.input.images??[])if(!await imageBytes(image))return invalid(reply);
@@ -398,10 +404,11 @@ export function registerApi(app:FastifyInstance, service:Service) {
     // Сверка принадлежит конкретному ответу в чате. Даже неизменённая модель может
     // обсуждаться несколько раз, поэтому нельзя брать историю последней редакции.
     type RunnerRequest={Params:{id:string;job:string}};
-    async function runners(request:FastifyRequest<RunnerRequest>,reply:FastifyReply,download:boolean){
+    async function runners(request:FastifyRequest<RunnerRequest>,reply:FastifyReply,action:'detail'|'file'|'preview'){
       const scope={workspaceId,itemId:uuid.parse(request.params.id)};
       const jobId=uuid.parse(request.params.job);
-      const events=(await journal.read(scope)).filter(row=>row.event.jobId===jobId);
+      const log=await journal.read(scope);
+      const events=log.filter(row=>row.event.jobId===jobId);
       const end=events.at(-1)?.event;
       if(events[0]?.event.kind!=='start'||end?.kind!=='end'||end.status!=='completed'||
         typeof end.ref!=='string'||!uuid.safeParse(end.revisionId).success)return missing(reply);
@@ -419,6 +426,18 @@ export function registerApi(app:FastifyInstance, service:Service) {
       if(!calls.size&&!jointCalls.size&&!mountCalls.size)return missing(reply);
       const data=await archive.load(scope,end.ref).catch(()=>undefined);
       if(!data?.snapshot||data.snapshot.id!==end.revisionId)return missing(reply);
+      if(data.trial&&typeof end.carriedJobId==='string'){
+        const source=log.find(row=>row.event.jobId===end.carriedJobId&&row.event.kind==='end'&&
+          row.event.status==='completed'&&row.event.revisionId===end.revisionId&&row.seq<events[0].seq)?.event;
+        if(typeof source?.ref==='string'){
+          const prior=await archive.load(scope,source.ref).catch(()=>undefined);
+          if(prior?.trial){
+            const inherited=inheritCalls(data.history,data.trial,prior.trial,jointCalls,mountCalls);
+            if(inherited.joint)jointCalls.add(inherited.joint);
+            if(inherited.runner)calls.add(inherited.runner);
+          }
+        }
+      }
       const receipts=runnerReceipts(data.history,calls,data.snapshot);
       const file=data.trial;
       const trial=file&&!('hardware' in file)&&!('joints' in file)?visibleTrial(data.history,calls,data.snapshot,file,receipts):undefined;
@@ -428,7 +447,24 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const base=file&&'hardware'in file?file.basis:file;
       const runner=base&&'joints'in base?base.runner:base;
       const expected=trial||joints||hardware?(runner?.runnerAxes??0)+(base&&'joints'in base?base.joints.axes:0)+(hardware?.axes??0):undefined;
-      if(!download){
+      if(action==='preview'){
+        if(!file||expected===undefined)return missing(reply);
+        if(reply.raw.destroyed)return;
+        const stop=new AbortController();
+        const abort=()=>stop.abort();
+        reply.raw.once('close',abort);
+        try{
+          const source=data.snapshot.result.scene.name;
+          const view=await convertFile(file.b3d,'b3d','assembly.b3d',undefined,stop.signal);
+          if(stop.signal.aborted)return;
+          if(view.sha256!==file.sha256)throw Error();
+          return {...view,title:source,revisionId:end.revisionId,jobId};
+        }catch{
+          if(!stop.signal.aborted)return reply.code(422).send({error:'Не удалось проверить 3D сборки. Можно скачать файл из этого ответа.'});
+          return;
+        }finally{reply.raw.off('close',abort);}
+      }
+      if(action==='detail'){
         const result={revisionId:end.revisionId,receipts,trial,joints,hardware};
         if(expected===undefined||!file)return result;
         if(reply.raw.destroyed)return;
@@ -454,8 +490,9 @@ export function registerApi(app:FastifyInstance, service:Service) {
       return reply.type('application/octet-stream').header('X-Content-Type-Options','nosniff')
         .header('Content-Disposition','attachment; filename="PERO-trial-'+end.revisionId+'.b3d"').send(file.b3d);
     }
-    routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners',(req,rep)=>runners(req,rep,false));
-    routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners/b3d',(req,rep)=>runners(req,rep,true));
+    routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners',(req,rep)=>runners(req,rep,'detail'));
+    routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners/b3d',(req,rep)=>runners(req,rep,'file'));
+    routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners/preview',(req,rep)=>runners(req,rep,'preview'));
 
     routes.get<{Params:{id:string;message:string;index:string}}>(root+'/:id/images/:message/:index',async(request,reply)=>{
       const session=open(uuid.parse(request.params.id)).session;

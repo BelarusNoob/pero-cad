@@ -1,7 +1,33 @@
 import {expect,it} from 'vitest';
 import type {ToolResultMessage} from '@earendil-works/pi-ai';
 import type {Snapshot} from '../../studio/agent/workspace.js';
-import {runnerReceipts,visibleTrial,visibleJoints} from '../../studio/server/runner-receipts.js';
+import {runnerReceipts,visibleTrial,visibleJoints,inheritCalls} from '../../studio/server/runner-receipts.js';
+import type {HardwareTrial} from '../../studio/agent/archive.js';
+
+it('связывает восстановленные соединения только с проверенной основой той же редакции',()=>{
+  const prior:HardwareTrial={revisionId:'one',sourceSha:'base',callId:'earlier',sha256:'f'.repeat(64),b3d:Buffer.from('old'),
+    basis:{revisionId:'one',sourceSha:'base',sha256:'d'.repeat(64),joints:{connections:1,owners:2,axes:4},callId:'j1',
+      runner:{callId:'r1',maker:'Фабрика',article:'S1',drawerKeys:['1'],meshes:1,runnerAxes:2}},
+    hardware:{items:[],axes:0}};
+  const file={...prior,callId:'new',sha256:'b'.repeat(64)};
+  function proof(change:Record<string,unknown>={}):ToolResultMessage{
+    return {role:'toolResult',toolName:'mount_hardware',isError:false,timestamp:2,toolCallId:'new',
+      content:[{type:'text',text:JSON.stringify({restored:true,baseSha256:prior.basis!.sha256,baseCall:'j1',
+        created:true,sha256:file.sha256,revisionId:'one',...change})}]};
+  }
+  const eligible=(record:ToolResultMessage,source=prior)=>inheritCalls([record],file,source,new Set(),new Set(['new']));
+  expect(eligible(proof())).toEqual({joint:'j1',runner:'r1'});
+  const onlyRunner:HardwareTrial={...file,basis:{maker:'Фабрика',article:'S1',drawerKeys:['1'],meshes:1,runnerAxes:2,
+    callId:'r1',sha256:'c'.repeat(64),revisionId:'one',sourceSha:'base'}};
+  const noJoints=proof({baseCall:'r1',baseSha256:onlyRunner.basis!.sha256});
+  expect(inheritCalls([noJoints],onlyRunner,prior,new Set(),new Set(['new']))).toEqual({runner:'r1'});
+  for(const change of [{restored:false},{baseSha256:'oops'},{baseCall:'wrong'},{sha256:'oops'}])
+    expect(eligible(proof(change))).toEqual({});
+  expect(eligible(proof(),{...prior,revisionId:'another'})).toEqual({});
+  expect(eligible(proof(),{...prior,sourceSha:'another'})).toEqual({});
+  expect(inheritCalls([proof()],file,prior,new Set(),new Set())).toEqual({});
+});
+
 
 it('выдаёт стяжки только по ответу с совпадающей контрольной суммой файла того же хода и той же редакции',()=>{
   const base=snapshot();

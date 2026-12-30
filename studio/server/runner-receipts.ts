@@ -2,7 +2,7 @@ import type {Message} from '@earendil-works/pi-ai';
 import {z} from 'zod';
 const runnerLabel=z.string().min(1).max(256).refine(v=>v.trim()===v&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(v));
 import type {Snapshot} from '../agent/workspace.js';
-import type {RunnerTrial,JointTrial,HardwareTrial} from '../agent/archive.js';
+import type {RunnerTrial,JointTrial,HardwareTrial,TrialFile} from '../agent/archive.js';
 
 const mm=z.number().finite();
 const measured=mm.nullable();
@@ -163,6 +163,42 @@ export function visibleJoints(history:readonly Message[],runnerCalls:ReadonlySet
   const confirmed=visibleTrial(history,runnerCalls,snapshot,{...trial,...runner},receipts);
   if(!confirmed)return;
   return {...joints,sha256,runner:{maker:runner.maker,article:runner.article,drawers:runner.drawerKeys.length,...(runner.notes&&{notes:runner.notes})}};
+}
+
+// Подтверждение относится к вызову текущего хода и к конкретной базе
+// из закрытого архива предыдущего ответа. История сама по себе права не даёт.
+export function inheritCalls(history:readonly Message[],file:TrialFile,prior:TrialFile,
+  jointCalls:ReadonlySet<string>,mountCalls:ReadonlySet<string>):{joint?:string;runner?:string}{
+  if(file.revisionId!==prior.revisionId||file.sourceSha!==prior.sourceSha)return {};
+  const old='hardware'in prior?prior.basis:prior;
+  if(!old)return {};
+  function proof(id:string,tool:string,calls:ReadonlySet<string>){
+    if(!uniqueCalls(history,calls).has(id))return;
+    const r=history.find(m=>m.role==='toolResult'&&m.toolCallId===id);
+    if(r?.role!=='toolResult'||r.isError!==false||r.toolName!==tool||r.content.length!==1||r.content[0]?.type!=='text')return;
+    try{
+      const data=JSON.parse(r.content[0].text);
+      if(data?.created===true&&data.revisionId===file.revisionId)return data;
+    }catch{return;}
+  }
+  const base='hardware'in file?file.basis:file;
+  if(!base)return {};
+  if('hardware'in file){
+    const mounted=proof(file.callId,'mount_hardware',mountCalls);
+    if(!mounted||mounted.sha256!==file.sha256||mounted.baseCall!==base.callId)return {};
+    if(mounted.restored===true&&mounted.baseSha256===base.sha256&&!('joints'in base)&&'joints'in old&&
+      old.runner?.callId===base.callId&&(!old.runner.sha256||old.runner.sha256===base.sha256))return {runner:base.callId};
+    if(mounted.restored===true&&mounted.baseSha256===base.sha256&&old.sha256===base.sha256&&old.callId===base.callId){
+      return 'joints'in old?{joint:old.callId,runner:old.runner?.callId}:{runner:old.callId};
+    }
+  }
+  if(!('joints'in base)||!base.runner)return {};
+  const original='joints'in old?old.runner:old;
+  const joined=proof(base.callId,'join_panels',jointCalls);
+  if(joined?.runnerRestored===true&&joined.sha256===base.sha256&&original&&base.runner.callId===original.callId&&
+    joined.runnerCallId===original.callId&&base.runner.sha256&&joined.runnerSha256===base.runner.sha256&&
+    (!original.sha256||original.sha256===base.runner.sha256))return {runner:original.callId};
+  return {};
 }
 
 export function visibleHardware(history:readonly Message[],runnerCalls:ReadonlySet<string>,jointCalls:ReadonlySet<string>,

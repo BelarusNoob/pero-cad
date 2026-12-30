@@ -1,0 +1,169 @@
+import {createHash} from 'node:crypto';
+import type {Message} from '@earendil-works/pi-ai';
+import type {BaseTrial,HardwareTrial,JointTrial,RunnerTrial,TrialFile} from './archive.js';
+import type {Library} from '../library/tools.js';
+import type {Snapshot} from './workspace.js';
+import {restoreRunner} from './runner-trial.js';
+import {makeJointTrial,storedLayout} from './joint-tools.js';
+import {makeHardwareTrial,storedPlacements} from './hardware-tools.js';
+
+export const layers=['runners','joints','hardware'] as const;
+type Layer=typeof layers[number];
+const hash=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
+const redoRunner='Сначала восстановите направляющие через assess_runner с assemble.';
+const redoJoints='Сначала восстановите стяжки через join_panels. Для прежних стыков используйте update с пустым placements.';
+const redoSurface='Завершите сборку через mount_hardware. Для сохранения прежних установок используйте update с пустым placements.';
+const retry='Не удалось подтвердить предыдущую сборку. Проверьте выбранную редакцию и установите узлы заново.';
+
+// Назначения берём исключительно из ответов инструментов выбранной ветви. Текст
+// пользователя и свободное описание модели не могут стать планом установки.
+function response(history:readonly Message[],id:string,tool:string):unknown{
+  const entries=history.filter(m=>m.role==='toolResult'&&m.toolCallId===id);
+  const entry=entries[0];
+  if(entries.length!==1||entry?.role!=='toolResult'||entry.toolName!==tool||entry.isError!==false||
+     entry.content.length!==1||entry.content[0]?.type!=='text')throw Error(retry);
+  return JSON.parse(entry.content[0].text);
+}
+
+type Publication=(trial:TrialFile|undefined)=>void;
+
+export function mountMemory(library:Library|undefined,publish:Publication|undefined,
+  history:readonly Message[],prior?:TrialFile,onClearAssembly?:(revisionId:string)=>void){
+  const surface=prior&&'hardware'in prior?prior:undefined;
+  const base=prior&&'hardware'in prior?prior.basis:prior;
+  const joined=base&&'joints'in base?base:undefined;
+  const stamp=base&&'joints'in base?base.runner:base;
+  const wanted=new Set<Layer>();
+  if(stamp)wanted.add('runners');
+  if(joined)wanted.add('joints');
+  if(surface)wanted.add('hardware');
+  const getJoints=()=>joined?storedLayout(joined,response(history,joined.callId,'join_panels')):[];
+  const getHardware=()=>surface?storedPlacements(surface,response(history,surface.callId,'mount_hardware')):[];
+  // Каталоги и B3D проверяем только при реальной установке. Консультация и
+  // обычное построение эскиза не запускают повторный расчёт фурнитуры.
+  let runner:RunnerTrial|undefined;
+  let joint:JointTrial|undefined;
+  const started=new Set<Layer>();
+  let activeSurface=surface;
+  const dropHandlers=new Map<Layer,()=>void>();
+  function drop(layer:Layer){
+    wanted.delete(layer);
+    started.delete(layer);
+    if(layer==='hardware')activeSurface=undefined;
+    if(layer==='runners')runner=undefined;
+    if(layer==='joints')joint=undefined;
+    dropHandlers.get(layer)?.();
+  }
+  function clearHardware(snapshot:Snapshot,omit:readonly Layer[]){
+    // Очищаем только полный проверенный набор из выбранной редакции. Удаление
+    // последней ручки не является разрешением на снятие стяжек или направляющих.
+    const expected=activeSurface;
+    if(!expected||expected.revisionId!==snapshot.id||expected.sourceSha!==snapshot.artifact.hashes.b3d||
+       hash(snapshot.artifact.b3d)!==expected.sourceSha||hash(expected.b3d)!==expected.sha256)throw Error(retry);
+    const keepJoint=wanted.has('joints')&&!omit.includes('joints');
+    const keepRunner=wanted.has('runners')&&!omit.includes('runners');
+    if(keepJoint||keepRunner){
+      const exclude=keepJoint?(keepRunner?['hardware']:['hardware','runners']):['hardware','joints'];
+      const next=keepJoint?'join_panels с mode=update и placements=[]':'assess_runner с action=assemble и прежними ящиками';
+      return 'Для снятия фурнитуры с панелей и сохранения остальных узлов выполните '+next+' и omit='+JSON.stringify(exclude)+'.';
+    }
+    if(!onClearAssembly)throw Error('Сохранение снятия сейчас недоступно.');
+    onClearAssembly(snapshot.id);
+    for(const layer of layers)drop(layer);
+  }
+  function begin(layer:Layer){
+    publish?.(undefined);
+    if(!publish)throw Error('В текущем режиме сборка недоступна.');
+    started.add(layer);
+    wanted.add(layer);
+    if(layer==='runners')runner=undefined;
+    if(layer!=='hardware')joint=undefined;
+  }
+  function finish(layer:Layer,trial:TrialFile,omit:readonly Layer[]=[]){
+    for(const key of omit)drop(key);
+    if(!wanted.has('runners'))runner=undefined;
+    if(!wanted.has('joints'))joint=undefined;
+    if(layer==='runners'&&wanted.has('joints'))return redoJoints;
+    if(layer!=='hardware'&&wanted.has('hardware'))return redoSurface;
+    publish?.(trial);
+  }
+  async function restore(snapshot:Snapshot){
+    if(!prior||prior.revisionId!==snapshot.id||prior.sourceSha!==snapshot.artifact.hashes.b3d||
+      hash(prior.b3d)!==prior.sha256)throw Error(retry);
+    let restored:RunnerTrial|undefined;
+    if(stamp){
+      if(!library?.runners)throw Error(redoRunner);
+      restored=await restoreRunner(snapshot,library.runners,stamp,response(history,stamp.callId,'assess_runner'));
+    }
+    let basis:BaseTrial|undefined=restored;
+    if(joined){
+      if(!library?.joints)throw Error(redoJoints);
+      const file=await makeJointTrial(snapshot,restored,library.joints,getJoints(),joined.callId);
+      // В старой сборке контрольной суммы пары ещё не было. Сверяем
+      // результат переноса всех стыков с записанным хешем промежуточного B3D.
+      if(file.sha256!==joined.sha256||file.joints.axes!==joined.joints.axes||
+        file.joints.owners!==joined.joints.owners)throw Error(retry);
+      basis=file;
+    }
+    if(surface){
+      if(!library?.hardware)throw Error(redoSurface);
+      const file=await makeHardwareTrial(snapshot,library.hardware,getHardware(),surface.callId,basis);
+      if(file.sha256!==surface.sha256)throw Error(retry);
+    }
+    return {runner:restored,basis};
+  }
+  async function previous(snapshot:Snapshot){
+    if(prior?.revisionId!==snapshot.id)throw Error(stamp?redoRunner:joined?redoJoints:retry);
+    try{return await restore(snapshot);}
+    catch{throw Error(retry+' '+(stamp?redoRunner:'')+' '+(joined?redoJoints:''));}
+  }
+  async function forJoints(snapshot:Snapshot,omit:readonly Layer[]){
+    if(omit.includes('runners')||!wanted.has('runners'))return {};
+    if(started.has('runners')){
+      if(!runner||runner.revisionId!==snapshot.id)throw Error(redoRunner);
+      return {file:runner,restored:false};
+    }
+    const original=await previous(snapshot);
+    if(!original.runner)throw Error(redoRunner);
+    return {file:original.runner,restored:true};
+  }
+  async function forHardware(snapshot:Snapshot,omit:readonly Layer[],replacing:boolean){
+    const keepJoint=!omit.includes('joints')&&wanted.has('joints');
+    const keepRunner=!omit.includes('runners')&&wanted.has('runners');
+    if(keepJoint&&started.has('joints')){
+      if(!joint||joint.revisionId!==snapshot.id||!!joint.runner!==keepRunner)throw Error(redoJoints);
+      return {file:joint,restored:false};
+    }
+    if(keepRunner&&started.has('runners')){
+      if(keepJoint)throw Error(redoJoints);
+      if(!runner||runner.revisionId!==snapshot.id)throw Error(redoRunner);
+      return {file:runner,restored:false};
+    }
+    if(!keepJoint&&!keepRunner){
+      if(!replacing&&surface&&activeSurface===surface&&prior?.revisionId===snapshot.id)
+        await previous(snapshot);
+      return {};
+    }
+    const original=await previous(snapshot);
+    if(keepJoint&&!!stamp!==keepRunner)throw Error(redoJoints);
+    const file=keepJoint?original.basis:original.runner;
+    if(!file)throw Error(retry);
+    return {file,restored:true};
+  }
+  return {
+    begin,forJoints,forHardware,getJoints,getHardware,clearHardware,
+    onDrop:(layer:Layer,handler:()=>void)=>{dropHandlers.set(layer,handler);},
+    hasJoints:!!joined,hasHardware:!!surface,
+    summary:()=>{
+      const active=started.has('runners')?runner:wanted.has('runners')?stamp:undefined;
+      return {revisionId:prior?.revisionId,layers:[...wanted],article:active?.article,maker:active?.maker};
+    },
+    runners:(file:RunnerTrial,omit:Layer[])=>{runner=file;return finish('runners',file,omit);},
+    joints:(file:JointTrial,omit:Layer[])=>{joint=file;return finish('joints',file,omit);},
+    hardware:(file:HardwareTrial,omit:Layer[])=>{
+      activeSurface=file;
+      finish('hardware',file,omit);
+    },
+  };
+}
+export type MountMemory=ReturnType<typeof mountMemory>;

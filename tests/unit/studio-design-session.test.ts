@@ -76,6 +76,47 @@ function setup(actions:Action[],mayRun?:(scope:SessionKey,userId:string)=>Promis
   return {session,entries,data,contexts,build,provider,journal,signals,intercept(fn:()=>Promise<void>){beforeReply=fn;}};
 }
 
+it('берёт контекст выбранной сборки даже при нескольких ответах об одной редакции',async()=>{
+  const {session,entries,data,contexts}=setup(['Изменено']);
+  const snapshot={id:'one',artifact:{hashes:{b3d:'sha'}}} as Snapshot;
+  for(const name of ['первая','вторая','третья']){
+    const ref='file-'+name;
+    data.set(ref,{snapshot,history:[{role:'user',timestamp:0,content:name}],
+      trial:{revisionId:'one',sourceSha:'sha',callId:'mount-'+name,maker:'Производитель',article:'S',
+        drawerKeys:['a'],meshes:1,runnerAxes:2,sha256:'proof',b3d:Buffer.from('test')}});
+    for(const event of [{kind:'start',id:'seed',jobId:name},
+      {kind:'progress',jobId:name,activity:{type:'tool_end',tool:'assess_runner',id:'mount-'+name,ok:true}},
+      {kind:'end',jobId:name,ref,revisionId:'one',status:'completed',hasAssembly:true}])
+      entries.push({seq:entries.length+1,key:event.kind+name,event,at:new Date().toISOString()});
+  }
+  const task={...command('edit','Новая ручка'),baseRevisionId:'one',baseJobId:'вторая'};
+  const client=session();
+  await expect(client.send({...task,baseJobId:'чужая'})).rejects.toThrow();
+  await expect(client.send({...task,baseRevisionId:undefined})).rejects.toThrow();
+  await client.send(task);
+  await expect(client.send({...task,baseJobId:'первая'})).rejects.toThrow();
+  await client.work();
+  expect(contexts).toHaveLength(1);
+  expect(contexts[0].messages.filter(m=>m.role==='user').map(m=>m.content)).toEqual(['вторая','Новая ручка']);
+  expect(JSON.stringify(await client.events())).not.toContain('file-вторая');
+  const answer=(await client.events()).at(-1);
+  expect(answer?.assemblyJobId).toBe('вторая');
+  expect(answer?.carriedJobId).toBeUndefined();
+});
+
+it('консультация после явного снятия сборки не возвращает предыдущую фурнитуру',async()=>{
+  const {session,entries,data}=setup(['Обсудили эскиз']);
+  const snapshot={id:'one',artifact:{hashes:{b3d:'base'}}} as Snapshot;
+  data.set('before',{snapshot,history:[]});
+  entries.push({seq:1,key:'end/cleared',at:new Date().toISOString(),event:{
+    kind:'end',jobId:'cleared',revisionId:'one',ref:'before',status:'completed',assemblyCleared:true}});
+  const client=session();
+  await client.send(command('1','Обсудим цвет'));
+  await client.work();
+  expect((await client.events()).at(-1)).toMatchObject({assemblyCleared:true,revisionId:'one'});
+  await expect(client.send({...command('2','Другая'),baseRevisionId:'one',baseJobId:'cleared'})).rejects.toThrow();
+});
+
 it('перезагрузка после вопроса сохраняет варианты и историю, дубликат не вызывает модель повторно',async()=>{
   const {session,contexts}=setup([question,'Выбрана высота 750 мм']);
   const first=session();
