@@ -8,14 +8,15 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { ArtifactViewProps } from '../artifacts.js';
 import { artifactDirection, artifactGrid, prepareArtifact } from './artifact-model.js';
 import { applyGlbProjectiveTextures } from '../../../apps/web/src/three-projective-texture.js';
-import { disposeScene } from '../../../apps/web/src/three-assets.js';
+import { disposeScene, readGlbNativeEdges, type GlbNativeEdges } from '../../../apps/web/src/three-assets.js';
+import { xrayLight } from './xray-light.js';
 import { OrbitMemory, pickPart, type Preset } from './artifact-inspect.js';
 import { illuminate, paintModel } from './artifact-light.js';
 import { dimensionLines } from './dimensions.js';
 
 const lastOrbit = new OrbitMemory();
 
-async function readScene(base64: string) {
+async function readScene(base64: string, signal: AbortSignal) {
   const manager = new LoadingManager();
   manager.setURLModifier(path => {
     // GLTFLoader сам создаёт URL встроенных в BIN материалов SketchUp.
@@ -28,14 +29,19 @@ async function readScene(base64: string) {
   const gltf = await new GLTFLoader(manager).parseAsync(bytes.buffer, '');
   try {
     applyGlbProjectiveTextures([gltf.scene]);
-    return gltf.scene;
+    // Сохраняем исходные рёбра из того же встроенного GLB. Если в старом
+    // файле нет корректной разметки, остаётся обводка по самой поверхности.
+    const edges=await readGlbNativeEdges(gltf,signal).catch(()=>new Map());
+    signal.throwIfAborted();
+    return {root:gltf.scene,edges};
   }catch(error){
     disposeScene(gltf.scene);
     throw error;
   }
 }
 
-function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group, initial: ArtifactViewProps) {
+function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group, initial: ArtifactViewProps,
+  nativeEdges: GlbNativeEdges) {
   const { artifact } = initial;
   const model = prepareArtifact(root, artifact);
   const { size, frame, primitives } = model;
@@ -90,7 +96,8 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     }
     includeBounds(box);
   }
-  const paint = paintModel(model);
+  const paint = paintModel(model, nativeEdges);
+  const lighting = xrayLight(scene, renderer, grid);
   const distance = radius * 2.6;
   let state = initial;
   let pending = 0;
@@ -179,6 +186,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     shadow.visible = !state.xray && !feet.some(({ id }) =>
       state.hiddenIds?.has(id) || state.transparentIds?.has(id));
     labels.hidden = !state.dimensions;
+    lighting(state.xray);
     paint.update(state);
     renderer.shadowMap.needsUpdate = true;
     schedule();
@@ -267,22 +275,22 @@ export function ArtifactView(props: ArtifactViewProps) {
     instance.current?.update(props);
   }, [props]);
   useLayoutEffect(() => {
-    let cancelled = false;
+    const loading = new AbortController();
     setStatus('Загружаем модель…');
-    readScene(props.artifact.glb).then(root => {
-      if (cancelled) {disposeScene(root);return;}
+    readScene(props.artifact.glb, loading.signal).then(({root,edges}) => {
+      if (loading.signal.aborted) {disposeScene(root);return;}
       try{
-        instance.current = mount(canvas.current!, labels.current!, root, latest.current);
+        instance.current = mount(canvas.current!, labels.current!, root, latest.current, edges);
         setStatus('');
       }catch(error){
         disposeScene(root);
         throw error;
       }
     }).catch(() => {
-      if (!cancelled) setStatus('Не удалось открыть 3D. Проверьте файл и поддержку WebGL 2 в браузере.');
+      if (!loading.signal.aborted) setStatus('Не удалось открыть 3D. Проверьте файл и поддержку WebGL 2 в браузере.');
     });
     return () => {
-      cancelled = true;
+      loading.abort();
       instance.current?.dispose();
       instance.current = null;
     };

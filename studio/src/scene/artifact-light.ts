@@ -1,7 +1,7 @@
 import {
-  CanvasTexture, DirectionalLight, EdgesGeometry, Float32BufferAttribute, HemisphereLight,
+  BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, Float32BufferAttribute, HemisphereLight,
   LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry,
-  Scene, Texture, Vector3, type BufferGeometry,
+  Scene, Texture, Vector3, type BufferAttribute, type Object3D,
 } from 'three';
 import type { Artifact, ArtifactViewProps } from '../artifacts.js';
 import type { prepareArtifact } from './artifact-model.js';
@@ -28,14 +28,34 @@ function woodUV(geometry: BufferGeometry) {
   geometry.setAttribute('uv', new Float32BufferAttribute(uv, 2));
 }
 
-export function paintModel(model: Model) {
+type Outline = LineSegments<BufferGeometry, LineBasicMaterial>;
+const hardware = new Set(['fastener', 'hardware', 'hardware_proxy']);
+
+function surfaceOwner(mesh: Mesh) {
+  for (let node: Object3D | null = mesh; node; node = node.parent) {
+    if (typeof node.userData.partId === 'string') return node;
+  }
+  throw new Error('В 3D отсутствует владелец поверхности.');
+}
+
+// Рёбра остаются в локальной системе детали. Они двигаются вместе с ней
+// и освобождаются при общем обходе сцены, но не попадают в выбор лучом.
+function outline(parent: Object3D, geometry: BufferGeometry): Outline {
+  const edge = new LineSegments(geometry, new LineBasicMaterial({transparent:true, depthWrite:false}));
+  edge.visible = false;
+  parent.add(edge);
+  return edge;
+}
+
+export function paintModel(model: Model, nativeEdges: ReadonlyMap<Object3D, BufferAttribute | null> = new Map()) {
   let grain: ReturnType<typeof grainTexture> | undefined;
-  const textures=new Set<Texture>();
-  const maps=['map','normalMap','metalnessMap','roughnessMap','aoMap','emissiveMap','alphaMap'] as const;
-  const wires=model.lines.map(({mesh,part})=>{
-    if(!(mesh.material instanceof LineBasicMaterial))throw new Error('Неизвестный материал линий.');
-    const line=mesh.material.clone();
-    mesh.material=line;
+  const textures = new Set<Texture>();
+  const maps = ['map','normalMap','metalnessMap','roughnessMap','aoMap','emissiveMap','alphaMap'] as const;
+  const contours = new Map<Object3D, {id:string; edge:Outline}>();
+  const wires = model.lines.map(({mesh,part}) => {
+    if (!(mesh.material instanceof LineBasicMaterial)) throw new Error('Неизвестный материал линий.');
+    const line = mesh.material.clone();
+    mesh.material = line;
     return {mesh,line,id:part.id,color:line.color.clone(),opacity:line.opacity};
   });
   const items = model.surfaces.map(({ mesh, part }) => {
@@ -56,70 +76,93 @@ export function paintModel(model: Model) {
       surface.metalness = 0.28;
       surface.roughness = 0.31;
     }
-    const edge = new LineSegments(new EdgesGeometry(mesh.geometry, 28), new LineBasicMaterial({
-      transparent: true, depthWrite: false,
-    }));
-    mesh.add(edge);
     mesh.material = surface;
-    const color = surface.color.clone();
-    const images=maps.flatMap(key=>{
-      const value=surface[key];
-      if(!value)return [];
-      textures.add(value);
-      return [{key,value}];
-    });
-    return { mesh, surface, edge, images, original, color, id: part.id };
+    for (const key of maps) {
+      const texture = surface[key];
+      if (texture) textures.add(texture);
+    }
+    const owner = surfaceOwner(mesh);
+    const positions = nativeEdges.get(owner);
+    if (positions && !contours.has(owner)) {
+      const geometry = new BufferGeometry().setAttribute('position', positions);
+      contours.set(owner, {id:part.id,edge:outline(owner,geometry)});
+    }
+    return {
+      mesh, surface, original, id:part.id, hardware:hardware.has(owner.userData.role),
+      // null означает гладкую сетку без авторских линий. При отсутствии
+      // записи можно вычислить контур по углам между гранями.
+      derive:positions===undefined,
+      regular:undefined as Outline | undefined,
+      xray:undefined as Outline | undefined,
+    };
   });
 
   type PaintState = Pick<ArtifactViewProps,
     'selected' | 'xray' | 'dark' | 'hiddenIds' | 'transparentIds' | 'measuredIds'>;
   function update({ selected, xray, dark, hiddenIds, transparentIds, measuredIds }: PaintState) {
-    for(const {mesh,line,id,color,opacity} of wires){
-      mesh.visible=!hiddenIds?.has(id);
-      line.color.copy(color);
-      if(id===selected)line.color.set(0xc4542b);
-      else if(measuredIds?.has(id))line.color.set(0x008993);
-      else if(xray)line.color.set(dark?0xc2dfea:0x4c7187);
-      line.opacity=transparentIds?.has(id)?opacity*.28:opacity;
-      line.transparent=line.opacity<1;
+    function showEdge(edge:Outline,id:string) {
+      const picked = id===selected;
+      const measured = measuredIds?.has(id);
+      edge.visible = true;
+      edge.material.color.set(picked ? 0xc4542b : measured ? 0x008993 : xray ? 0x322e29 : dark ? 0xc2dfea : 0x4c7187);
+      edge.material.opacity = picked || measured ? 1 : .34;
     }
-    for (const { mesh, surface, edge, images, original, color, id } of items) {
-      const picked = id === selected;
+    // Самостоятельные линии модели сохраняют исходную окраску в обоих режимах.
+    for (const {mesh,line,id,color,opacity} of wires) {
+      mesh.visible = !hiddenIds?.has(id);
+      line.color.copy(color);
+      if (id===selected) line.color.set(0xc4542b);
+      else if (measuredIds?.has(id)) line.color.set(0x008993);
+      line.opacity = transparentIds?.has(id) ? opacity*.28 : opacity;
+      line.transparent = line.opacity<1;
+    }
+    for (const {edge,id} of contours.values()) {
+      if (xray && !hiddenIds?.has(id)) showEdge(edge,id);
+      else edge.visible = false;
+    }
+    for (const item of items) {
+      const {mesh,surface,original,id} = item;
+      const picked = id===selected;
       const measured = measuredIds?.has(id) ?? false;
       const accent = picked || measured;
       const ghost = transparentIds?.has(id) ?? false;
-      const transparent = xray || ghost || original.transparent;
+      const faded = xray && !picked && !item.hardware;
+      const transparent = faded || ghost || original.transparent;
       mesh.visible = !hiddenIds?.has(id);
-      mesh.castShadow = mesh.receiveShadow = mesh.visible && !transparent;
-      if(surface.transparent!==transparent)surface.needsUpdate=true;
-      for(const {key,value} of images){
-        const texture=xray?null:value;
-        if(surface[key]!==texture)surface.needsUpdate=true;
-        surface[key]=texture;
-      }
+      mesh.castShadow = mesh.receiveShadow = mesh.visible && !xray && !transparent;
+      if (surface.transparent!==transparent) surface.needsUpdate = true;
       surface.transparent = transparent;
       surface.polygonOffset = accent;
       surface.polygonOffsetFactor = 1;
       surface.polygonOffsetUnits = 1;
-      surface.depthWrite = !xray && !ghost && original.depthWrite;
-      surface.opacity = Math.min(original.opacity,ghost ? (xray ? 0.14 : 0.28) : xray ? (accent ? 0.62 : 0.22) : 1);
-      surface.color.copy(color);
-      if (xray) surface.color.set(dark ? 0xc3deea : 0x5a7a8a);
+      surface.depthWrite = !faded && !ghost && original.depthWrite;
+      surface.opacity = Math.min(original.opacity,ghost ? (xray ? .14 : .28) : faded ? .22 : 1);
       surface.emissive.copy(original.emissive);
-      if(accent)surface.emissive.set(picked?0xc65432:0x008993);
-      surface.emissiveIntensity = accent ? 0.21 : xray ? 0 : original.emissiveIntensity;
-      edge.visible = mesh.visible && (accent || ghost || xray);
-      edge.material.color.set(picked ? 0xc4542b : measured ? 0x008993 : dark ? 0xc2dfea : 0x4c7187);
-      edge.material.opacity = accent ? 1 : ghost ? 0.34 : 0.55;
+      if (accent) surface.emissive.set(picked?0xc65432:0x008993);
+      surface.emissiveIntensity = accent ? .21 : original.emissiveIntensity;
+
+      // В обычном режиме оставляем прежнюю обводку выделения. Вычисляем
+      // каждый вариант только при первом показе и повторно используем.
+      if (item.regular) item.regular.visible = false;
+      if (item.xray) item.xray.visible = false;
+      if (!mesh.visible) continue;
+      if (xray && item.derive) {
+        item.xray ??= outline(mesh,new EdgesGeometry(mesh.geometry,26));
+        showEdge(item.xray,id);
+      } else if (!xray && (accent || ghost)) {
+        item.regular ??= outline(mesh,new EdgesGeometry(mesh.geometry,28));
+        showEdge(item.regular,id);
+      }
     }
   }
   function dispose() {
-    const bitmaps=new Set<ImageBitmap>();
-    for(const texture of textures){
-      if(typeof ImageBitmap!=='undefined' && texture.image instanceof ImageBitmap)bitmaps.add(texture.image);
+    const bitmaps = new Set<ImageBitmap>();
+    for (const texture of textures) {
+      if (typeof ImageBitmap!=='undefined' && texture.image instanceof ImageBitmap) bitmaps.add(texture.image);
       texture.dispose();
     }
-    for(const bitmap of bitmaps)bitmap.close();
+    textures.clear();
+    for (const bitmap of bitmaps) bitmap.close();
   }
   return { update, dispose };
 }

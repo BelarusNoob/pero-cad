@@ -102,8 +102,8 @@ it('сохраняет исходную полупрозрачность, кар
   Object.assign(door.material,{map,normalMap,transparent:true,opacity:.35,depthWrite:false});
   const paint=paintModel(prepareArtifact(root,data));
   paint.update({...state,xray:true});
-  expect(door.material.map).toBeNull();
-  expect(door.material.normalMap).toBeNull();
+  expect(door.material.map).toBe(map);
+  expect(door.material.normalMap).toBe(normalMap);
   paint.update(state);
   expect(door.material.map).toBe(map);
   expect(door.material.normalMap).toBe(normalMap);
