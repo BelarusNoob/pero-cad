@@ -116,19 +116,48 @@ export class Workspace {
     return this.#head ? structuredClone(summary(this.#head)) : {id:null,partCount:0,partIds:[]};
   }
 
-  review({ids,offset=0,limit=12}:{ids?:string[];offset?:number;limit?:number}={}){
+  private selection(ids?:string[]){
     if(!this.#head)throw new WorkspaceError('missing','Сначала постройте модель.');
     const {id,artifact,result:{scene}}=this.#head;
     const source=new Map([...scene.panels,...scene.solids??[]].map(p=>[p.id,p]));
     const selected=new Set(ids);
     if(ids?.some(key=>!source.has(key)))throw new WorkspaceError('missing','Проверьте идентификаторы деталей текущей редакции.');
-    const {findings,...coverage}=geometryFor(artifact);
-    const matches=findings.filter(f=>!selected.size||f.partIds.some(key=>selected.has(key)));
+    const include=(keys:string[])=>!selected.size||keys.some(key=>selected.has(key));
+    function describe(involved:Set<string>){
+      return artifact.readback.parts.filter(p=>involved.has(p.id)).map(p=>({
+        id:p.id,name:source.get(p.id)?.name,bounds:p.bounds,
+      }));
+    }
+    return {id,review:geometryFor(artifact),include,describe};
+  }
+
+  contacts({ids,axis,offset=0,limit=12}:{ids?:string[];axis?:'x'|'y'|'z';offset?:number;limit?:number}={}){
+    const {id,review,include,describe}=this.selection(ids);
+    const report=review.contacts;
+    if(!report)throw new WorkspaceError('missing','Для этой редакции измерения примыканий недоступны.');
+    const matches=report.pairs.filter(p=>(!axis||axis===p.axis)&&include(p.partIds));
+    // Сначала показываем детали с разрывом, затем стыки. Ограничиваем их суммарное
+    // число, чтобы крупная изолированная группа не повторялась с каждой страницей.
+    const separate=axis?[]:[
+      ...report.unconnected.map(id=>({id})),
+      ...(report.islands??[]).flatMap((group,i)=>group.map(id=>({id,group:i+1}))),
+    ].filter(entry=>include([entry.id]));
+    const total=separate.length+matches.length;
+    const detached=separate.slice(offset,offset+limit);
+    const start=Math.max(offset-separate.length,0);
+    const pairs=matches.slice(start,start+limit-detached.length);
+    const involved=new Set([...detached.map(row=>row.id),...pairs.flatMap(p=>p.partIds)]);
+    return structuredClone({id,coverage:report.coverage,notes:report.notes,examined:report.examined,
+      total,pairs,detached,parts:describe(involved),
+      next:offset+limit<total?offset+limit:undefined});
+  }
+
+  review({ids,offset=0,limit=12}:{ids?:string[];offset?:number;limit?:number}={}){
+    const {id,review:{findings,coverage:status,notes,examined},include,describe}=this.selection(ids);
+    const coverage={coverage:status,notes,examined};
+    const matches=findings.filter(f=>include(f.partIds));
     const page=matches.slice(offset,offset+limit);
-    const involved=new Set(page.flatMap(f=>f.partIds));
-    const parts=artifact.readback.parts.filter(p=>involved.has(p.id)).map(p=>({
-      id:p.id,name:source.get(p.id)?.name,bounds:p.bounds,
-    }));
+    const parts=describe(new Set(page.flatMap(f=>f.partIds)));
     return structuredClone({id,...coverage,total:matches.length,findings:page,parts,
       next:offset+page.length<matches.length?offset+page.length:undefined});
   }
