@@ -1,4 +1,5 @@
 import type { Artifact } from '../artifacts.js';
+import type { PanelSheet } from '../../kernel/panel-sheet-types.js';
 
 export type Revision = {id:string;parentId:string|null;jobId:string;seq:number};
 export type ImageData = {type:'image';mimeType:string;data:string};
@@ -42,6 +43,7 @@ export type GeometryReview = {
 export type LiveArtifact = Omit<Artifact,'b3d'|'parts'> & {
   b3d:string;parts:(Artifact['parts'][number]&{sourceId:string})[];
   geometryReview?:GeometryReview;
+  panelSheet?:PanelSheet;
 };
 export type AssemblyRef={revisionId:string;jobId:string;sha256?:string};
 export type ChatProps={

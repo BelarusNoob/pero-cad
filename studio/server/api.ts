@@ -9,6 +9,7 @@ import { userMessage } from '../agent/dialog.js';
 import { compare } from '../agent/compare.js';
 import { GeometryQueue, BoringQueue } from './geometry-queue.js';
 import {boringReport} from './boring-report.js';
+import {linkSheet} from '../kernel/panel-identity.js';
 import {explainAccess} from '../kernel/access-details.js';
 import { sourceMotionIds } from '../kernel/motion-review.js';
 import { createHash } from 'node:crypto';
@@ -456,10 +457,14 @@ export function registerApi(app:FastifyInstance, service:Service) {
         reply.raw.once('close',abort);
         try{
           const source=data.snapshot.result.scene.name;
-          const view=await convertFile(file.b3d,'b3d','assembly.b3d',undefined,stop.signal);
+          const [view,audit]=await Promise.all([
+            convertFile(file.b3d,'b3d','assembly.b3d',undefined,stop.signal),
+            boringQueue.get(file,stop.signal),
+          ]);
           if(stop.signal.aborted)return;
           if(view.sha256!==file.sha256)throw Error();
-          return {...view,title:source,revisionId:end.revisionId,jobId};
+          return {...view,title:source,revisionId:end.revisionId,jobId,
+            panelSheet:linkSheet(audit.panelSheet,data.snapshot.result.scene.panels,expected)};
         }catch{
           if(!stop.signal.aborted)return reply.code(422).send({error:'Не удалось проверить 3D сборки. Можно скачать файл из этого ответа.'});
           return;
@@ -485,7 +490,8 @@ export function registerApi(app:FastifyInstance, service:Service) {
                 distanceMm:h.distanceMm,overlapMm:h.overlapMm,cup:h.cup,
               })),
             };
-          return {...result,access,boring:boringReport(audit,expected,data.snapshot)};
+          return {...result,access,boring:boringReport(audit,expected,data.snapshot),
+            panelSheet:linkSheet(audit.panelSheet,data.snapshot.result.scene.panels,expected)};
         }finally{reply.raw.off('close',cancel);}
       }
       if(expected===undefined||!file)return missing(reply);
@@ -515,10 +521,18 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const cancel=()=>controller.abort();
       reply.raw.once('close',cancel);
       try{
-        const result=await preview(data.snapshot,geometry,controller.signal);
+        const {artifact}=data.snapshot;
+        // Архив до введения нативной ориентации требует перевыпуска при
+        // скачивании. Не показываем его прежние байты как ведомость выдачи.
+        const inspect=roles.get(request)!=='viewer'&&'nativeOrientation' in artifact&&
+          artifact.nativeOrientation==='front-x-left-v1';
+        const [result,audit]=await Promise.all([
+          preview(data.snapshot,geometry,controller.signal),
+          inspect?boringQueue.get({b3d:artifact.b3d,sha256:artifact.hashes.b3d},controller.signal):undefined,
+        ]);
         if(controller.signal.aborted)return;
         titles.set(id+'/'+revision,result.title);
-        return result;
+        return audit?{...result,panelSheet:linkSheet(audit.panelSheet,data.snapshot.result.scene.panels)}:result;
       }finally{reply.raw.off('close',cancel);}
     });
 

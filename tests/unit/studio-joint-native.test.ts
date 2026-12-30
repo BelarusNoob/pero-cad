@@ -34,6 +34,22 @@ test('сохраняет движение узла, зеркальную сто�
   expect(check.holes[1].direction[0]).toBeCloseTo(1,5);
 });
 
+test('в примерочной сборке оставляет кромку на торце стыка и обе оси из карты без сдвига',()=>{
+  const scene=jointScene();
+  scene.materials.push({id:'rim',name:'Лента 0,8',color:'#227744',thickness:.8,kind:'edge',unit:'м'});
+  scene.panels[1].edges=[{contourIndex:0,segmentIndex:1,materialId:'rim',thickness:.8,width:22}];
+  const base=exportB3dBytesForTest(scene);
+  const bytes=installStudioJoints({base,kit:teachingKit(),placements:[joint]}).b3d;
+  const reference=auditBoring(installStudioJoints({base:build(),kit:teachingKit(),placements:[joint]}).b3d);
+  const found=auditBoring(bytes);
+  expect(found).toMatchObject({coverage:'checked',banded:2,matched:6});
+  expect(found.holes.filter(h=>h.edgeBand)).toMatchObject(Array(2).fill({side:'edge',segment:1,
+    sourceId:'upright',depthMm:10,diameterMm:5}));
+  expect(found.holes.map(({entry,direction})=>[entry,direction])).toEqual(
+    reference.holes.map(({entry,direction})=>[entry,direction]));
+  expect(()=>installStudioJoints({base,kit:teachingKit(),placements:[joint,joint]})).toThrow(/Стык 2/);
+});
+
 test('выбирает противоположную пласть, пересчитывает отступы после изменения пролёта и не требует движения',()=>{
   const base=build({length:421.5,move:'neither',split:true});
   const result=installStudioJoints({base,kit:teachingKit(),placements:[{...joint,cup:'x-'}]});

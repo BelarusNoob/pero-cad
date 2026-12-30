@@ -12,6 +12,7 @@ import { Measure } from './Measure';
 import { ReviewDetails, reviewNotice } from './GeometryReview';
 import { motionLabels, motionSummary } from './MotionChecks';
 import { PartContacts } from './PartContacts';
+import { PanelMaterials } from './PanelMaterials';
 import './canvas.css';
 
 const View = lazy(() => import('../scene/ArtifactView').then(m => ({ default: m.ArtifactView })));
@@ -55,12 +56,13 @@ function Versions({ revisions, revisionId, onRevision, active, toggle, compare }
 }
 
 type Part = LiveArtifact['parts'][number];
-function Details({ artifact, onSelect, onPin, assembly }: {
-  artifact: LiveArtifact; onSelect: (part: Part) => void; onPin?: (part: Part) => void; assembly?: boolean;
+function Details({ artifact, onSelect, onPin, assembly, viewer }: {
+  artifact: LiveArtifact; onSelect: (part: Part) => void; onPin?: (part: Part) => void; assembly?: boolean; viewer?: boolean;
 }) {
   return (
     <div className="lc-menu lc-details" data-menu="">
       <h2>{assembly?'Сборка для примерки':artifact.sourceFormat?'Сведения о файле':'Эскиз для согласования'}</h2>
+      <PanelMaterials value={artifact.panelSheet} viewer={viewer}/>
       {artifact.geometryReview && <ReviewDetails review={artifact.geometryReview} parts={artifact.parts}
         motions={artifact.motions} onSelect={onSelect} onPin={onPin} />}
       <p>{assembly?'Показан файл B3D из выбранного ответа. До изготовления проверьте монтаж, присадку и комплектность.':artifact.sourceFormat?'Файл открыт для просмотра. Исходная модель сохранена без изменений.':
@@ -269,6 +271,8 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
       <div className="lc-measurement">
         <Measure artifact={artifact} selected={selected} onChange={setMeasuredIds} compact={!!contacts} />
         {contacts && <PartContacts key={part.id} part={part} parts={artifact.parts} contacts={contacts} onSelect={select} />}
+        <PanelMaterials key={'sheet/'+part.id} value={artifact.panelSheet} viewer={viewer}
+          part={part} assembly={artifact.sourceFormat==='b3d'}/>
       </div>
     </div>}
     <div className="lc-bottom">
@@ -355,7 +359,7 @@ function ItemCanvas(props: CanvasProps) {
               <span>{notice ?? (active ? 'Агент работает' : assembly?.showing?'Примерка':artifact.sourceFormat?.toUpperCase()??'Эскиз')}</span>
             </button>
           </div>
-          {menu === 'details' && <Details artifact={artifact} assembly={assembly?.showing} onSelect={show}
+          {menu === 'details' && <Details artifact={artifact} assembly={assembly?.showing} viewer={viewer} onSelect={show}
             onPin={viewer||assembly?.showing ? undefined : part => {
               show(part);
               props.onPin({revisionId,partId:part.sourceId,name:part.name});

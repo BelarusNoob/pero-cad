@@ -11,6 +11,7 @@ import {hardwareRunners} from '../../studio/library/hardware-runners.js';
 import {loadJointCatalog} from '../../studio/library/joint-catalog.js';
 import {createDesigner} from '../../studio/agent/loop.js';
 import {auditBoring} from '../../studio/kernel/boring-audit.js';
+import {deliverArtifact} from '../../studio/kernel/delivery.js';
 import type {TrialFile,HardwareTrial} from '../../studio/agent/archive.js';
 import type {Workspace,Snapshot} from '../../studio/agent/workspace.js';
 import type {Library} from '../../studio/library/tools.js';
@@ -89,6 +90,78 @@ async function setup(){
   return {root,library,snapshot,prior:first.file,history:first.history};
 }
 const test=it.skipIf(!hasB3dExporter);
+test('inspect_panels читает выбранный файл и его страницы, отделяет промежуточную сборку и новый эскиз',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const edit=turn(snapshot,library,history,prior);
+  const read=(args:Record<string,unknown>={})=>edit.run('inspect_panels','check',args);
+  const saved=await read();
+  expect(saved).toMatchObject({state:'saved',revisionId:snapshot.id,sha256:prior.sha256,coverage:'checked',
+    panelCount:10,catalogHoles:6,edgeHoles:1,bandHoles:0,withoutCatalog:7});
+  expect(saved.rows).toBeUndefined();
+  expect(edit.file).toBeUndefined();
+  const card=await read({sourceId:'face'});
+  expect(card).toMatchObject({total:1,rows:[{sourceId:'face',name:'Панель face',material:expect.any(String),
+    thicknessMm:18,panelId:expect.any(Number),segmentCount:4,catalogHoles:2,edgeHoles:0}]});
+  const first=await read({view:'withoutCatalog',limit:2});
+  const rest=await read({view:'withoutCatalog',offset:first.next,sha256:first.sha256});
+  expect(first).toMatchObject({total:7,next:2});
+  expect(new Set([...first.rows,...rest.rows].map(p=>p.panelId)).size).toBe(7);
+  const step=await edit.run('join_panels','step',{mode:'update',placements:[]});
+  expect(step.panelSummary).toMatchObject({state:'pending',sha256:step.sha256,catalogHoles:4,withoutCatalog:8});
+  expect((await read({panelId:card.rows[0].panelId})).rows[0].catalogHoles).toBe(0);
+  await expect(read({view:'panels',offset:2,sha256:first.sha256})).rejects.toThrow();
+  const ready=await edit.run('mount_hardware','done',{placements:[]});
+  expect(ready.panelSummary).toMatchObject({state:'ready',sha256:edit.file!.sha256,catalogHoles:6,withoutCatalog:7});
+  Object.assign(edit.workspace,{current:{...snapshot,id:'other'}});
+  const sketch=await read();
+  expect(sketch).toMatchObject({state:'sketch',revisionId:'other',sha256:snapshot.artifact.hashes.b3d,catalogHoles:0});
+  expect(sketch.notes.join(' ')).toMatch(/эскиз/i);
+});
+
+test('inspect_panels не доверяет подмене файла, основы или числа осей, проверяет повторное чтение',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const copy={...prior,b3d:Buffer.from(prior.b3d)};
+  const edit=turn(snapshot,library,[...history],copy);
+  expect((await edit.run('inspect_panels','known',{})).coverage).toBe('checked');
+  copy.b3d[0]^=1;
+  expect(await edit.run('inspect_panels','bad',{})).toMatchObject({coverage:'unavailable',catalogHoles:null});
+  const invalid=Buffer.from('повреждено');
+  for(const entry of [{...prior,b3d:invalid,sha256:createHash('sha256').update(invalid).digest('hex')},
+    {...prior,sourceSha:'b'.repeat(64)},{...prior,basis:{...prior.basis!,revisionId:'foreign'}},
+    {...prior,hardware:{...prior.hardware,axes:99}}]){
+    const next=turn(snapshot,library,[...history],entry);
+    const reading=await next.run('inspect_panels','unverified',{view:'withoutCatalog'});
+    expect(reading.coverage).not.toBe('checked');
+    expect(reading.withoutCatalog).toBeNull();
+    expect(reading.total).toBeNull();
+    expect(reading.notes.length).toBeGreaterThan(0);
+    expect(reading.rows).toEqual([]);
+  }
+});
+
+test('inspect_panels показывает на какой кромке сверлят, сохраняя исходные оси и статус примерки',async()=>{
+  const {library,snapshot}=await setup();
+  const scene=structuredClone(snapshot.result.scene);
+  scene.materials.push({id:'rim',name:'Лента 0,8',color:'#227744'});
+  scene.panels.find(p=>p.id==='base')!.edges=[0,1,2,3].map(segmentIndex=>({
+    contourIndex:0,segmentIndex,materialId:'rim',thickness:.8,width:22,
+  }));
+  const withBand={...snapshot,artifact:await deliverArtifact(scene,exporter),result:{...snapshot.result,scene}};
+  const edit=turn(withBand,library);
+  const joined=await edit.run('join_panels','first',joints);
+  const mounted=await edit.run('mount_hardware','finish',{placements:pulls});
+  for(const result of [joined,mounted]){
+    expect(result.releaseAllowed).toBe(false);
+    expect(result.panelSummary).toMatchObject({state:'ready',bandHoles:1,edgeHoles:1,coverage:'checked'});
+    expect(result.panelSummary.notes.join(' ')).toMatch(/технолог/i);
+  }
+  const found=await edit.run('inspect_panels','read',{view:'bandHoles'});
+  expect(found).toMatchObject({total:1,rows:[{sourceId:'base',panelId:expect.any(Number),name:'Панель base',
+    band:{segment:expect.any(Number),holes:1,thicknessMm:.8,widthMm:22}}]});
+  expect((await edit.run('inspect_panels','all',{view:'bands',sourceId:'base'})).total).toBe(4);
+  expect(auditBoring(edit.file!.b3d)).toMatchObject({banded:1,matched:4});
+});
+
 const sideCam={scheme:'J43',face:'face',edge:'a',cup:'x-'};
 const obstruction={
   kind:'panel',sourceId:'a',mateSourceId:'face',obstacleSourceId:'l',

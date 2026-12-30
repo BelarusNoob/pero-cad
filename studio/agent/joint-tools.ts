@@ -11,6 +11,7 @@ import {explainAccess} from '../kernel/access-details.js';
 import {explicitRotation} from '../kernel/explicit-rotation.js';
 import {importB3dWithNativeMeshes} from '../../packages/web-model/src/b3d-import.js';
 import type {MountMemory} from './mount-memory.js';
+import {panelReader} from './panel-tools.js';
 import type {JointTrial,RunnerTrial,TrialFile} from './archive.js';
 import type {Workspace,Snapshot} from './workspace.js';
 import {geometryFor} from './geometry.js';
@@ -196,8 +197,9 @@ export function jointTools(space:Workspace,catalog:JointCatalog,currentRunner:()
         if(!memory)publish?.(file);
         previous=layout;
         const diagnostics=memory?memory.access(current):{...trialAccess(file,current),accessState:'ready'};
+        const {summary:panelSummary}=memory?memory.panels(current):panelReader()(current,file);
 
-        return response({created:true,pending,...diagnostics,layout,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...file.joints,
+        return response({created:true,pending,...diagnostics,panelSummary,layout,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...file.joints,
           runnerCallId:file.runner?.callId??null,runnerAxes:file.runner?.runnerAxes??0,
           runnerRestored:base.restored??false,runnerSha256:base.file?.sha256,
           note:pending?'Файл не опубликован. '+pending:'Один B3D с привязками осей. Скачать в «Сборка и присадка». В access отдельная проверка доступа в закрытой модели. front — чашка может быть видна спереди. panel — соседняя панель, при distanceMm=0 устье перекрыто. profile — на оси инструмента фурнитура. Устрани внешние чашки и зажатые устья по возможности, можно передать только правки в режиме update, учитывай порядок монтажа. При смене ориентации выбирай доступ с внутренней стороны. Если доступа нет после установки направляющих или клипс, объясни, что затянуть раньше. Укажи оставшиеся ограничения. Это не полная проверка сборки. Не для цеха.'});

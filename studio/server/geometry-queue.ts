@@ -3,6 +3,7 @@ import {fileURLToPath} from 'node:url';
 import type {GeometryReview} from '../kernel/geometry-review.js';
 import type {BoringAudit} from '../kernel/boring-audit.js';
 import type {JointAccessReport} from '../kernel/joint-access.js';
+import type {PanelSheet} from '../kernel/panel-sheet.js';
 
 type Artifact={b3d:Buffer;hashes:{b3d:string};geometryReview?:GeometryReview};
 type Runner<T>=(bytes:Buffer,signal:AbortSignal)=>Promise<T>;
@@ -36,7 +37,8 @@ const workerTask=<T>(mode:'geometry'|'boring'):Runner<T>=>(bytes,signal)=>new Pr
   child.stdout.on('data',(chunk:Buffer)=>{
     if(failed)return;
     size+=chunk.length;
-    if(size>1024*1024)stop();
+    // Сведения о панелях и их торцах идут вместе с присадкой того же B3D.
+    if(size>(mode==='boring'?4:1)*1024*1024)stop();
     else chunks.push(chunk);
   });
   signal.addEventListener('abort',stop,{once:true});
@@ -49,6 +51,7 @@ class FileQueue<T extends {coverage:string}> {
   private tail=Promise.resolve();
   private closed=false;
   constructor(private readonly run:Runner<T>,private readonly unavailable:(note?:string)=>T){}
+  protected cacheable(review:T){return review.coverage!=='unavailable';}
 
   async close(){
     this.closed=true;
@@ -76,7 +79,7 @@ class FileQueue<T extends {coverage:string}> {
           stop.signal.throwIfAborted();
           const review=await this.run(b3d,stop.signal);
           stop.signal.throwIfAborted();
-          if(review.coverage!=='unavailable'){
+          if(this.cacheable(review)){
             if(this.cache.size>=32)this.cache.delete(this.cache.keys().next().value!);
             this.cache.set(key,review);
           }
@@ -119,13 +122,17 @@ export class GeometryQueue extends FileQueue<GeometryReview> {
 }
 
 // У примерочной сборки собственный хеш. Не используем замеры из эскиза без фурнитуры.
-type AssemblyCheck=BoringAudit&{access?:JointAccessReport;implicitRotation?:boolean};
+type AssemblyCheck=BoringAudit&{access?:JointAccessReport;implicitRotation?:boolean;panelSheet?:PanelSheet};
 export class BoringQueue extends FileQueue<AssemblyCheck>{
   constructor(){
     super(workerTask('boring'),(note)=>({
       coverage:'unavailable',panels:0,owners:0,matched:0,through:0,banded:0,holes:[],
       notes:[note??'Не удалось проверить присадку пробной сборки.'],
     }));
+  }
+  protected override cacheable(review:AssemblyCheck){
+    // Эскиз без каталожных отверстий имеет собственную проверенную ведомость.
+    return super.cacheable(review)||(review.owners===0&&review.panelSheet?.coverage==='checked');
   }
   get({b3d,sha256}:{b3d:Buffer;sha256:string},signal?:AbortSignal){
     return this.calculate(b3d,sha256,signal);

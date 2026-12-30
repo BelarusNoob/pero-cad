@@ -2,6 +2,7 @@ import {useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
 import {ArrowUpRight, Box, ChevronDown, Download, Ruler} from 'lucide-react';
 import {assemblyUrl as runnerUrl} from './assembly';
 import {displayText} from './ChatText';
+import {PanelMaterials} from './PanelMaterials';
 
 type Props={
   itemId:string;jobId:string;revisionId:string;number:number;current:boolean;onRevision:(id:string)=>void;
@@ -53,7 +54,8 @@ function trialGroup(data:unknown,articles:Map<string,Receipt[]>){
   return {group,keys,first:drawerKeys[0] as string,notes,sha256};
 }
 
-type Results={receipts:Receipt[];trial?:unknown;joints?:unknown;hardware?:unknown;boring?:unknown;access?:unknown};
+type Results={receipts:Receipt[];trial?:unknown;joints?:unknown;hardware?:unknown;boring?:unknown;access?:unknown;
+  panelSheet?:unknown};
 type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'|'showing'|'onPreview'>&Results&{retry?:()=>void};
 const issues={ambiguous:'Несколько панелей',outside:'Вне панели',unsupported:'Не удалось проверить'};
 type Bore={
@@ -273,8 +275,7 @@ export function Measurements(props:MeasurementProps){
       <AssemblyActions itemId={itemId} jobId={jobId} onPreview={props.onPreview} showing={props.showing}
         sha256={hardware?.sha256??standalone!.sha256}
         label={hardware?'Скачать B3D с фурнитурой':'Скачать B3D с крепежом'}/>
-
-
+      <PanelMaterials value={props.panelSheet}/>
       <BoringDetails report={boring} retry={retry}/>
       <AccessReview value={props.access} hasJoints={!!joints}/>
       {joints&&<p>Крепёж записан в каталог БАЗИСа с отверстиями. В 3D часть крепежа не видна.</p>}
@@ -287,7 +288,7 @@ export function Measurements(props:MeasurementProps){
   </>;
 }
 
-function RunnerTable({receipts,trial,boring,access,itemId,jobId,number,retry,onPreview,showing}:MeasurementProps){
+function RunnerTable({receipts,trial,boring,access,panelSheet,itemId,jobId,number,retry,onPreview,showing}:MeasurementProps){
   // Все артикулы используют один список ящиков. Порядок проверок может отличаться.
   const articles=new Map<string,Receipt[]>();
   const drawers=new Map<string,string>();
@@ -330,6 +331,7 @@ function RunnerTable({receipts,trial,boring,access,itemId,jobId,number,retry,onP
           <strong>Редакция {number}, {drawerCount(file.keys.size)} с направляющими</strong>
           <AssemblyActions itemId={itemId} jobId={jobId} onPreview={onPreview} showing={showing}
             sha256={file.sha256} label="Скачать B3D для примерки"/>
+          <PanelMaterials value={panelSheet}/>
           <BoringDetails report={boring} retry={retry}/>
           <AccessReview value={access}/>
           <p>В разных версиях БАЗИСа части направляющих могут двигаться по отдельности.</p>
@@ -376,7 +378,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       const result=await response.json();
       if(result?.revisionId!==revisionId||!Array.isArray(result.receipts)||!result.receipts.every(receipt))throw Error();
       if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial,joints:result.joints,
-        hardware:result.hardware,boring:result.boring,access:result.access});
+        hardware:result.hardware,boring:result.boring,access:result.access,panelSheet:result.panelSheet});
     }).catch(()=>{if(!signal.aborted)setError(true);});
     return ()=>controller.abort();
   },[open,itemId,jobId,revisionId,attempt,data]);

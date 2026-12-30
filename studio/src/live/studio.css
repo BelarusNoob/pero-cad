@@ -1,3 +1,5 @@
+@import './panel-materials.css';
+
 .live-work{display:flex;flex:1;min-height:0;min-width:0;position:relative;isolation:isolate}
 .live.team .logo{color:inherit;text-decoration:none;justify-self:start}
 .live.team .logo:hover{color:var(--accent)}
