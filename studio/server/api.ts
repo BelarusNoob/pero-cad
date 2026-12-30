@@ -7,7 +7,8 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { userMessage } from '../agent/dialog.js';
 import { compare } from '../agent/compare.js';
-import { GeometryQueue } from './geometry-queue.js';
+import { GeometryQueue, BoringQueue } from './geometry-queue.js';
+import {boringReport} from './boring-report.js';
 import { sourceMotionIds } from '../kernel/motion-review.js';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -213,6 +214,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
   const forbidden=(reply:FastifyReply)=>reply.code(403).send({error:'Недостаточно прав на это действие.'});
   const thumbnails=new Thumbnails();
   const geometry=new GeometryQueue();
+  const boringQueue=new BoringQueue();
   const profiles=service.profiles.map(({id,title,reasoning})=>({id,title,reasoning}));
   const titles=new Map<string,string>();
   const archive=new SessionArchive(backend.privateArchive);
@@ -257,7 +259,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
     });
     registerViewer(routes,{root:join(backend.privateArchive,'incoming',directory),skpConverter:service.skpConverter});
     if(service.origin)registerExpenses(routes,{authorize,pool:backend.pool,origin:service.origin});
-    routes.addHook('preClose',()=>geometry.close());
+    routes.addHook('preClose',async()=>{await Promise.all([geometry.close(),boringQueue.close()]);});
     routes.addHook('onClose',async()=>{await Promise.allSettled([...workers]);});
     routes.setErrorHandler((error,_,reply)=>{
       if(error instanceof PauseConflict)return reply.code(409).send({error:error.message});
@@ -415,7 +417,19 @@ export function registerApi(app:FastifyInstance, service:Service) {
       if(!data?.snapshot||data.snapshot.id!==end.revisionId)return missing(reply);
       const receipts=runnerReceipts(data.history,calls,data.snapshot);
       const trial=visibleTrial(data.history,calls,data.snapshot,data.trial,receipts);
-      if(!download)return {revisionId:end.revisionId,receipts,trial};
+      if(!download){
+        const result={revisionId:end.revisionId,receipts,trial};
+        if(!trial||!data.trial)return result;
+        if(reply.raw.destroyed)return;
+        const controller=new AbortController();
+        const cancel=()=>controller.abort();
+        reply.raw.once('close',cancel);
+        try{
+          const audit=await boringQueue.get(data.trial,controller.signal);
+          if(controller.signal.aborted)return;
+          return {...result,boring:boringReport(audit,trial.runnerAxes,data.snapshot)};
+        }finally{reply.raw.off('close',cancel);}
+      }
       if(!trial||!data.trial)return missing(reply);
       return reply.type('application/octet-stream').header('X-Content-Type-Options','nosniff')
         .header('Content-Disposition','attachment; filename="PERO-trial-'+end.revisionId+'.b3d"').send(data.trial.b3d);

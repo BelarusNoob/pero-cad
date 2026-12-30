@@ -1,21 +1,22 @@
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import type {GeometryReview} from '../kernel/geometry-review.js';
+import type {BoringAudit} from '../kernel/boring-audit.js';
 
 type Artifact={b3d:Buffer;hashes:{b3d:string};geometryReview?:GeometryReview};
-type Runner=(bytes:Buffer,signal:AbortSignal)=>Promise<GeometryReview>;
-type Job={stop:AbortController;result:Promise<GeometryReview>;observers:number};
+type Runner<T>=(bytes:Buffer,signal:AbortSignal)=>Promise<T>;
+type Job<T>={stop:AbortController;result:Promise<T>;observers:number};
 const worker=fileURLToPath(new URL('./geometry-worker.ts',import.meta.url));
 const root=fileURLToPath(new URL('../../',import.meta.url));
 const unavailable=(note='Не удалось проверить сетки архивной редакции.'):GeometryReview=>
   ({coverage:'unavailable',examined:0,notes:[note],findings:[]});
 
-const reviewInWorker:Runner=(bytes,signal)=>new Promise((resolve,reject)=>{
+const workerTask=<T>(mode:'geometry'|'boring'):Runner<T>=>(bytes,signal)=>new Promise((resolve,reject)=>{
   const env:NodeJS.ProcessEnv={};
   for(const key of ['PATH','SystemRoot','WINDIR','TEMP','TMP','TMPDIR']){
     if(process.env[key])env[key]=process.env[key];
   }
-  const child=spawn(process.execPath,['--max-old-space-size=384','--import','tsx',worker],{
+  const child=spawn(process.execPath,['--max-old-space-size=384','--import','tsx',worker,mode],{
     cwd:root,env,timeout:60000,killSignal:'SIGKILL',windowsHide:true,stdio:['pipe','pipe','ignore'],
   });
   let size=0,failed=false;
@@ -41,12 +42,12 @@ const reviewInWorker:Runner=(bytes,signal)=>new Promise((resolve,reject)=>{
   child.stdin.end(bytes);
 });
 
-export class GeometryQueue {
-  private readonly cache=new Map<string,GeometryReview>();
-  private readonly pending=new Map<string,Job>();
+class FileQueue<T extends {coverage:string}> {
+  private readonly cache=new Map<string,T>();
+  private readonly pending=new Map<string,Job<T>>();
   private tail=Promise.resolve();
   private closed=false;
-  constructor(private readonly run:Runner=reviewInWorker){}
+  constructor(private readonly run:Runner<T>,private readonly unavailable:(note?:string)=>T){}
 
   async close(){
     this.closed=true;
@@ -54,6 +55,49 @@ export class GeometryQueue {
     await this.tail;
     this.cache.clear();
   }
+
+  protected async calculate(b3d:Buffer,key:string,signal?:AbortSignal):Promise<T>{
+    if(this.closed || signal?.aborted || !b3d.length || b3d.length>32*1024*1024)return this.unavailable();
+    const cached=this.cache.get(key);
+    if(cached)return cached;
+    let task=this.pending.get(key);
+    if(task?.stop.signal.aborted){
+      // Дождаться закрытия прерванного процесса. Его результат не относится к новой вкладке.
+      await task.result;
+      return this.calculate(b3d,key,signal);
+    }
+    if(!task){
+      // Один файл рассчитывается и один ждёт. В памяти не растёт очередь полных сборок.
+      if(this.pending.size>=2)return this.unavailable('Проверка занята. Откройте редакцию повторно чуть позже.');
+      const stop=new AbortController();
+      const result=this.tail.then(async()=>{
+        try{
+          stop.signal.throwIfAborted();
+          const review=await this.run(b3d,stop.signal);
+          stop.signal.throwIfAborted();
+          if(review.coverage!=='unavailable'){
+            if(this.cache.size>=32)this.cache.delete(this.cache.keys().next().value!);
+            this.cache.set(key,review);
+          }
+          return review;
+        }catch{return this.unavailable();}
+        finally{this.pending.delete(key);}
+      });
+      task={stop,result,observers:0};
+      this.pending.set(key,task);
+      this.tail=result.then(()=>{});
+    }
+    const job=task;
+    job.observers++;
+    const leave=()=>{if(--job.observers===0)job.stop.abort();};
+    signal?.addEventListener('abort',leave,{once:true});
+    try{return await job.result;}
+    finally{signal?.removeEventListener('abort',leave);}
+  }
+}
+
+export class GeometryQueue extends FileQueue<GeometryReview> {
+  constructor(run:Runner<GeometryReview>=workerTask('geometry')){super(run,unavailable);}
 
   async get({geometryReview,hashes,b3d}:Artifact,signal?:AbortSignal):Promise<GeometryReview>{
     if(geometryReview?.contacts && geometryReview.motion)return geometryReview;
@@ -71,43 +115,17 @@ export class GeometryQueue {
       },
     };
   }
+}
 
-  private async calculate(b3d:Buffer,key:string,signal?:AbortSignal):Promise<GeometryReview>{
-    if(this.closed || signal?.aborted || !b3d.length || b3d.length>32*1024*1024)return unavailable();
-    const cached=this.cache.get(key);
-    if(cached)return cached;
-    let task=this.pending.get(key);
-    if(task?.stop.signal.aborted){
-      // Дождаться закрытия прерванного процесса. Его результат не относится к новой вкладке.
-      await task.result;
-      return this.calculate(b3d,key,signal);
-    }
-    if(!task){
-      // Один файл рассчитывается и один ждёт. В памяти не растёт очередь полных сборок.
-      if(this.pending.size>=2)return unavailable('Проверка занята. Откройте редакцию повторно чуть позже.');
-      const stop=new AbortController();
-      const result=this.tail.then(async()=>{
-        try{
-          stop.signal.throwIfAborted();
-          const review=await this.run(b3d,stop.signal);
-          stop.signal.throwIfAborted();
-          if(review.coverage!=='unavailable'){
-            if(this.cache.size>=32)this.cache.delete(this.cache.keys().next().value!);
-            this.cache.set(key,review);
-          }
-          return review;
-        }catch{return unavailable();}
-        finally{this.pending.delete(key);}
-      });
-      task={stop,result,observers:0};
-      this.pending.set(key,task);
-      this.tail=result.then(()=>{});
-    }
-    const job=task;
-    job.observers++;
-    const leave=()=>{if(--job.observers===0)job.stop.abort();};
-    signal?.addEventListener('abort',leave,{once:true});
-    try{return await job.result;}
-    finally{signal?.removeEventListener('abort',leave);}
+// У примерочной сборки собственный хеш. Не используем замеры из эскиза без фурнитуры.
+export class BoringQueue extends FileQueue<BoringAudit>{
+  constructor(){
+    super(workerTask('boring'),(note)=>({
+      coverage:'unavailable',panels:0,owners:0,matched:0,through:0,banded:0,holes:[],
+      notes:[note??'Не удалось проверить присадку пробной сборки.'],
+    }));
+  }
+  get({b3d,sha256}:{b3d:Buffer;sha256:string},signal?:AbortSignal){
+    return this.calculate(b3d,sha256,signal);
   }
 }

@@ -481,6 +481,11 @@ describe.skipIf(!db)('Локальный API студии', () => {
       const data=await measured.json();
       expect(data.receipts).toMatchObject([{article,maker,drawerKey:trial.drawerKeys[0],status:'candidate'}]);
       expect(data.trial).toEqual(trial);
+      expect(data.boring).toMatchObject({expected:6,matched:6,coverage:'checked',through:0,banded:0});
+      expect(data.boring.rows).toHaveLength(6);
+      expect(data.boring.rows.map((r:{panel:string})=>r.panel).sort()).toEqual(['left','left','rear','rear','right','right']);
+      expect(data.boring.rows[0]).toMatchObject({diameterMm:4,depthMm:5,through:false});
+      expect(data.boring.rows[0]).not.toHaveProperty('fastId');
       expect(data.revisionId).toBe(revisionId);
       expect(JSON.stringify(data)).not.toContain(privateMarker);
       const download=await get(path+'/b3d');

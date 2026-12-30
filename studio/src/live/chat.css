@@ -149,6 +149,17 @@
 }
 .lc-runner-trial a:hover {text-decoration:underline}
 .lc-runner-trial a svg {flex:none}
+.lc-boring {background:var(--surface);border:1px solid var(--line);border-radius:8px;margin:3px 0 8px;padding:0 8px}
+.lc-boring summary {display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;min-height:36px}
+.lc-boring summary::-webkit-details-marker {display:none}
+.lc-boring summary span {margin-left:auto;white-space:nowrap;font-size:12px;color:var(--sub)}
+.lc-boring summary svg {flex:none}
+.lc-boring[open] summary svg {transform:rotate(180deg)}
+.lc-boring summary:hover {color:var(--accent)}
+.lc-boring-scroll {overflow:auto;scrollbar-width:thin;max-height:min(310px,40dvh);margin-bottom:6px}
+.lc-boring-scroll thead {position:sticky;top:0;background:var(--surface)}
+.lc-boring-scroll tbody span {display:block;font-size:12px;color:var(--sub)}
+.lc-boring-scroll:focus-visible, .lc-boring summary:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
 .lc-runner table {
   width:100%;table-layout:fixed;border-collapse:collapse;line-height:1.35;
   font-variant-numeric:tabular-nums;

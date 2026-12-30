@@ -1,4 +1,5 @@
 import {reviewFile} from '../agent/geometry.js';
+import {auditBoring} from '../kernel/boring-audit.js';
 
 // Единственный вход — сохранённый B3D, без истории диалога, программы и адресов файлов.
 try{
@@ -9,5 +10,6 @@ try{
     if(length>32*1024*1024)throw Error();
     chunks.push(chunk);
   }
-  process.stdout.write(JSON.stringify(reviewFile(Buffer.concat(chunks))));
+  const bytes=Buffer.concat(chunks);
+  process.stdout.write(JSON.stringify(process.argv[2]==='boring'?auditBoring(bytes):reviewFile(bytes)));
 }catch{process.exitCode=1;}
