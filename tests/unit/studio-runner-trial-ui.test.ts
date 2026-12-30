@@ -12,8 +12,8 @@ const receipts=[row,{...row,drawerKey:'b'}];
 const trial={
   maker:row.maker,article:row.article,drawerKeys:['a','b'],meshes:36,runnerAxes:12,sha256:'a'.repeat(64),
 };
-function render(data:unknown,entries:ComponentProps<typeof Measurements>['receipts']=receipts){
-  const props={receipts:entries,trial:data,itemId:'a/b',jobId:'x?y',number:7};
+function render(data:unknown,entries:ComponentProps<typeof Measurements>['receipts']=receipts,boring?:unknown){
+  const props={receipts:entries,trial:data,itemId:'a/b',jobId:'x?y',number:7,boring};
   return renderToStaticMarkup(createElement(Measurements,props));
 }
 
@@ -53,4 +53,50 @@ it('находит выбранный ящик среди одноимённых
   const html=render({...trial,drawerKeys:['b'],meshes:18,runnerAxes:6});
   expect(html).toContain('1 ящик');
   expect(html).toMatch(/<option[^>]*value="b"[^>]*selected[^>]*>Фасад №2/);
+});
+
+const hole={panel:'Стенка',panelId:55,status:'matched',side:'face',diameterMm:2.5,
+  depthMm:2.5,effectiveDepthMm:2.5,through:false,edgeBand:false};
+const audit={coverage:'checked',expected:2,matched:2,through:1,banded:1,
+  rows:[hole,{...hole,panelId:56,side:'edge',diameterMm:8,depthMm:20,effectiveDepthMm:18,through:true,edgeBand:true}]};
+const file={...trial,runnerAxes:2};
+
+it('показывает свёрнутую карту присадки для всей сборки, различая одноимённые панели по ID',()=>{
+  const html=render(file,receipts,audit);
+  expect(html).toMatch(/<details[^>]*><summary[^>]*>.*Присадка в B3D/);
+  expect(html).not.toMatch(/<details[^>]* open/);
+  expect(html.indexOf('Присадка в B3D')).toBeGreaterThan(html.indexOf('Скачать B3D'));
+  expect(html).toContain('2 из 2');
+  expect(html).toContain('всей сборки');
+  expect(html).toContain('номинальн');
+  expect(html).toContain('Стенка №55');
+  expect(html).toContain('Стенка №56');
+  expect(html).toContain('Пласть');
+  expect(html).toContain('Торец');
+  expect(html).toContain('Ø2,5 × 2,5');
+  expect(html).toContain('Ø8 × 20');
+  expect(html).toContain('В панели 18 мм');
+  expect(html).toContain('Сквозное');
+  expect(html).toContain('Глухое');
+  expect(html).toContain('С кромкой');
+  expect(html).toContain('Без кромки');
+  expect(html.match(/Передавать в производство/g)).toHaveLength(1);
+});
+
+it('различает неизвестную панель и причину неполной сверки, не присваивая неизвестным признакам «нет»',()=>{
+  const missing={...hole,panel:null,panelId:null,side:null,effectiveDepthMm:null,through:null,edgeBand:null};
+  const rows=[hole,...['ambiguous','outside','unsupported'].map(status=>({...missing,status}))];
+  const html=render({...trial,runnerAxes:4},receipts,{coverage:'partial',expected:4,matched:1,through:0,banded:0,rows});
+  for(const label of ['1 из 4','Несколько панелей','Вне панели','Не удалось проверить','Кромка неизвестна'])
+    expect(html).toContain(label);
+  expect(html.match(/Глухое/g)).toHaveLength(1);
+  expect(html.match(/Без кромки/g)).toHaveLength(1);
+});
+
+it('оставляет прежнюю карточку без отчёта, а недоступную проверку обозначает явно',()=>{
+  const unavailable={coverage:'unavailable',expected:2,matched:0,through:0,banded:0,rows:[]};
+  expect(render(file,receipts,unavailable)).toContain('Проверка недоступна');
+  for(const invalid of [undefined,null,{...audit,rows:[null]},{...audit,expected:-1},{...audit,rows:[{...hole,depthMm:'bad'}]}])
+    expect(render(file,receipts,invalid)).not.toContain('Присадка в B3D');
+  expect(render(undefined,receipts,audit)).not.toContain('Присадка в B3D');
 });

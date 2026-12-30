@@ -48,9 +48,66 @@ function trialGroup(data:unknown,articles:Map<string,Receipt[]>){
   return {group,keys,first:drawerKeys[0] as string};
 }
 
-type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'>&{receipts:Receipt[];trial?:unknown};
+type Results={receipts:Receipt[];trial?:unknown;boring?:unknown};
+type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'>&Results&{retry?:()=>void};
+const issues={ambiguous:'Несколько панелей',outside:'Вне панели',unsupported:'Не удалось проверить'};
+type Bore={
+  panel:string|null;panelId:number|null;side:'face'|'edge'|null;status:'matched'|keyof typeof issues;
+  diameterMm:number;depthMm:number;effectiveDepthMm:number|null;through:boolean|null;edgeBand:boolean|null;
+};
+type Boring={
+  coverage:'checked'|'partial'|'unavailable';expected:number;matched:number;through:number;banded:number;rows:Bore[];
+};
 
-export function Measurements({receipts,trial,itemId,jobId,number}:MeasurementProps){
+function isBoring(value:unknown):value is Boring{
+  if(!value||typeof value!=='object')return false;
+  const {coverage,expected,matched,through,banded,rows}=value as Boring;
+  return ['checked','partial','unavailable'].includes(coverage)&&
+    [expected,matched,through,banded].every(n=>Number.isSafeInteger(n)&&n>=0)&&
+    Array.isArray(rows)&&rows.every(r=>r&&(r.panel===null||typeof r.panel==='string')&&
+      (r.panelId===null||Number.isSafeInteger(r.panelId))&&
+      (r.status==='matched'||typeof r.status==='string'&&Object.hasOwn(issues,r.status))&&
+      (r.side===null||r.side==='face'||r.side==='edge')&&
+      Number.isFinite(r.diameterMm)&&Number.isFinite(r.depthMm)&&valid(r.effectiveDepthMm)&&
+      [r.through,r.edgeBand].every(b=>b===null||typeof b==='boolean'))&&
+    rows.filter(r=>r.status==='matched').length===matched;
+}
+
+function BoringDetails({report,retry}:{report:unknown;retry?:()=>void}){
+  if(!isBoring(report))return null;
+  const {coverage,expected,matched,through,banded,rows}=report;
+  const complete=coverage==='checked'&&expected===matched&&expected===rows.length;
+  return <details className="lc-boring">
+    <summary>Присадка в B3D <span>{matched} из {expected}</span><ChevronDown size={14} aria-hidden="true"/></summary>
+    <p>{coverage==='unavailable'?'Проверка недоступна.':complete?'Все оси сопоставлены.':'Проверка неполная.'}
+      {' '}Показана привязка номинальных отверстий всей сборки к панелям.</p>
+    {coverage==='unavailable'&&retry&&<button type="button" onClick={retry}>Повторить проверку</button>}
+    {rows.length>0&&<>
+      <p>Сквозных {through}, через кромку {banded}.</p>
+      <div className="lc-boring-scroll" tabIndex={0} role="region" aria-label="Привязка отверстий всей сборки">
+        <table aria-label="Присадка по панелям в миллиметрах">
+          <thead><tr><th scope="col">Панель</th><th scope="col">Ø × глубина, мм</th></tr></thead>
+          <tbody>{rows.map((h,i)=><tr key={i}>
+            <th scope="row">
+              {h.panel||h.panelId!==null?<>{displayText(h.panel||'Панель')}{h.panelId!==null?' №'+h.panelId:''}</>
+                :h.status==='matched'?'Панель без названия':issues[h.status]}
+              {h.status!=='matched'&&(h.panel||h.panelId!==null)&&<span>{issues[h.status]}</span>}
+              <span>{h.side==='face'?'Пласть':h.side==='edge'?'Торец':'Сторона неизвестна'}</span>
+            </th>
+            <td>Ø{size(h.diameterMm)} × {size(h.depthMm)}
+              {h.effectiveDepthMm===null?<span>Глубина в панели неизвестна</span>
+                :h.effectiveDepthMm!==h.depthMm&&<span>В панели {size(h.effectiveDepthMm)} мм</span>}
+              <span>{h.through===null?'Тип неизвестен':h.through?'Сквозное':'Глухое'}</span>
+              <span>{h.edgeBand===null?'Кромка неизвестна':h.edgeBand?'С кромкой':'Без кромки'}</span>
+            </td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </>}
+  </details>;
+}
+
+export function Measurements({receipts,trial,boring,itemId,jobId,number,retry}:MeasurementProps){
   // Все артикулы используют один список ящиков. Порядок проверок может отличаться.
   const articles=new Map<string,Receipt[]>();
   const drawers=new Map<string,string>();
@@ -92,6 +149,7 @@ export function Measurements({receipts,trial,itemId,jobId,number}:MeasurementPro
         <div className="lc-runner-trial">
           <strong>Редакция {number}, {drawerCount(file.keys.size)} с направляющими</strong>
           <a href={runnerUrl(itemId,jobId)+'/b3d'} download><Download size={15}/>Скачать B3D для примерки</a>
+          <BoringDetails report={boring} retry={retry}/>
           <p>Откройте файл в разделе «Просмотр». Клипсы, посадка зацепов и присадка требуют проверки.
             В разных версиях БАЗИСа части направляющих могут двигаться по отдельности.</p>
           <strong>Передавать в производство пока нельзя.</strong>
@@ -123,7 +181,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
   const id=useId();
   const panel=useRef<HTMLDivElement>(null);
   const [open,setOpen]=useState(false);
-  const [data,setData]=useState<{receipts:Receipt[];trial?:unknown}>();
+  const [data,setData]=useState<Results>();
   const [error,setError]=useState(false);
   const [attempt,setAttempt]=useState(0);
   useEffect(()=>{
@@ -135,7 +193,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       if(!response.ok)throw Error();
       const result=await response.json();
       if(result?.revisionId!==revisionId||!Array.isArray(result.receipts)||!result.receipts.every(receipt))throw Error();
-      if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial});
+      if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial,boring:result.boring});
     }).catch(()=>{if(!signal.aborted)setError(true);});
     return ()=>controller.abort();
   },[open,itemId,jobId,revisionId,attempt,data]);
@@ -162,7 +220,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       {error?<p role="alert">Не удалось загрузить замеры. <button type="button" onClick={()=>setAttempt(n=>n+1)}>Повторить</button></p>
         :!data?<p role="status">Загружаем замеры…</p>
         :!data.receipts.length?<p role="status">Для этой редакции нет сохранённых замеров.</p>
-        :<Measurements {...data} itemId={itemId} jobId={jobId} number={number}/>}
+        :<Measurements {...data} retry={()=>{setData(undefined);setAttempt(n=>n+1);}} itemId={itemId} jobId={jobId} number={number}/>}
     </div>
   </div>;
 }

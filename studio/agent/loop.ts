@@ -186,11 +186,11 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
           trial={created:false,note:'Проверь размеры и замечания по каждому ящику. Сборка не создана.'};
         }else if(onTrial&&runners){
           try{
-            const file=await assembleTrial(current,runners,matches[0],checks,callId);
+            const {file,boring}=await assembleTrial(current,runners,matches[0],checks,callId);
             signal?.throwIfAborted();
             onTrial(file);
-            trial={created:true,drawers:file.drawerKeys.length,meshes:file.meshes,runnerAxes:file.runnerAxes,
-              note:'Пробный B3D доступен в замерах этого ответа после завершения. В нём установлены профили и клипсы, есть оси крепления. Нужна проверка посадки задних зацепов и крепления клипс. Синхронность движения в БАЗИСе зависит от версии и настроек. Файл не для производства.'};
+            trial={created:true,boring,drawers:file.drawerKeys.length,meshes:file.meshes,runnerAxes:file.runnerAxes,
+              note:'Пробный B3D доступен в замерах этого ответа после завершения. В нём установлены профили и клипсы, есть оси крепления. Сверка осей показывает только совпадение с заданными панелями. Если привязка неполная, разберись с замечаниями и объясни это человеку. Нужна проверка посадки задних зацепов и крепления клипс. Синхронность движения в БАЗИСе зависит от версии и настроек. Файл не для производства.'};
           }catch{
             signal?.throwIfAborted();
             trial={created:false,note:'Не подтверждена повторная проверка комплекта, положения или движения в файле. Сохранены только замеры.'};
