@@ -20,6 +20,23 @@ const ask=(jobId:string,revisionId?:string)=>({
 const history=[input('first',undefined,true),start('first'),end('first','A'),
   input('second',undefined,true),start('second'),end('second','B')];
 
+it('относит длительность и результат каждой вложенной проверки к своему действию',()=>{
+  const step=(activity:NonNullable<EventRow['activity']>)=>({kind:'progress' as const,jobId:'a',activity});
+  const result=journal(start('a'),
+    step({type:'tool_start',id:'finish',label:'Отделка'}),
+    step({type:'tool_start',id:'rerun',label:'Проверка крепежа'}),
+    step({type:'tool_end',id:'rerun',ok:true,durationMs:40}),
+    step({type:'tool_end',id:'other',ok:false,durationMs:10}),
+    step({type:'tool_end',id:'finish',ok:true,durationMs:90}),end('a','A'));
+  expect(result.messages.at(-1)).toMatchObject({steps:[
+    {label:'Отделка',ok:true,durationMs:90},
+    {label:'Проверка крепежа',ok:true,durationMs:40},
+  ]});
+  expect(journal(start('b'),{kind:'progress',jobId:'b',activity:{type:'tool_start',label:'Замеры'}},
+    {kind:'progress',jobId:'b',activity:{type:'tool_end',ok:false,durationMs:77}}).messages.at(-1))
+    .toMatchObject({steps:[{label:'Замеры',ok:false,durationMs:77}]});
+});
+
 it('замеры связаны только с завершённым ходом с успешной сверкой образца',()=>{
   const tool=(jobId:string,ok:boolean,tool:string)=>({kind:'progress' as const,jobId,activity:{type:'tool_end' as const,tool,ok}});
   const {messages}=journal(

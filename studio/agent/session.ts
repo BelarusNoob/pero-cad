@@ -18,7 +18,8 @@ type Posted = Omit<Command,'input'> & {kind:'input'; digest:string; ref:string; 
   input:Omit<Input,'images'> & {images?:{index:number;mimeType:string}[]}};
 type Run = {kind:'start';jobId:string;id:string;cancelled?:boolean};
 type End = {kind:'end';jobId:string;status:'cancelled'|'unknown'|'completed'|'questions'|'failed';
-  answer?:string; hasAssembly?:boolean; assemblyCleared?:boolean; carriedJobId?:string; revisionId?:string; parentId?:string|null; ref?:string; questions?:Questions; discardPending?:boolean};
+  answer?:string; hasAssembly?:boolean; assemblyCleared?:boolean; carriedJobId?:string; heldJobId?:string;
+  revisionId?:string; parentId?:string|null; ref?:string; questions?:Questions; discardPending?:boolean};
 type Checkpoint = {kind:'checkpoint';jobId:string;ref:string;revisionId:string};
 type Event = Posted | Run | End | Checkpoint | {kind:'stop';jobId:string} | {kind:'progress';jobId:string;activity:Progress};
 type Job = SessionKey & {jobId:string;userId:string;profile:string;operation:'create'|'edit'};
@@ -178,7 +179,7 @@ export class DesignSession {
   async events(after=0) {
     const rows=await this.services.journal.read(this.scope,after);
     return rows.map(({seq,at,event})=>{
-      const {ref,digest,carriedJobId,...visible}=event;
+      const {ref,digest,carriedJobId,heldJobId,...visible}=event;
       return {seq,at,...visible,...(visible.kind==='end'&&!visible.hasAssembly&&carriedJobId?{assemblyJobId:carriedJobId}:{})};
     });
   }
@@ -217,7 +218,7 @@ export class DesignSession {
     const ref=selected?.ref??(revisionId===undefined?s.latest?.ref:revision(s,revisionId).ref);
     if(!ref)return {history:[],snapshot:undefined};
     const data=await this.services.archive.load(this.scope,ref);
-    if(baseJobId!==undefined&&(!data.trial||!s.calls.get(baseJobId)?.has(data.trial.callId)))
+    if(baseJobId!==undefined&&(!data.trial||!s.calls.get(selected?.heldJobId??baseJobId)?.has(data.trial.callId)))
       throw new Error('В этом изделии нет такой завершённой редакции.');
     if(revisionId!==undefined && data.snapshot?.id!==revisionId)
       throw new Error('Архив не соответствует выбранной редакции.');
@@ -372,16 +373,18 @@ export class DesignSession {
     const valid=(s:State)=>!signal?.aborted && s.active?.jobId===jobId && !s.stop;
     let cursor=start.seq;
     let trial:TrialFile|undefined;
+    const held=previousEnd?.status==='questions'?previousEnd.heldJobId:undefined;
+    let attempted=false;
     let cleared=previousEnd?.assemblyCleared?previousEnd.revisionId:undefined;
     const agent=createDesigner({provider,workspace,history:prior.history,priorTrial,library:this.services.library,
-      onTrial:file=>{trial=file;if(file)cleared=undefined;},
-      onClearAssembly:revisionId=>{cleared=revisionId;trial=undefined;},
+      onTrial:file=>{attempted=true;trial=file;if(file)cleared=undefined;},
+      onClearAssembly:revisionId=>{attempted=true;cleared=revisionId;trial=undefined;},
       references:this.services.references,
       questions:[async questions=>{waiting=questions;},()=>({imageCount,hasModel:!!workspace.current})],
       onProgress:async activity=>{
         if(signal?.aborted)return;
         if(activity.type==='turn')waiting=undefined;
-        if(activity.type==='tool_end' && activity.tool==='build_model' && activity.ok){
+        if(activity.type==='tool_end' && (activity.tool==='build_model'||activity.tool==='finish_panels') && activity.ok){
           const snapshot=workspace.current;
           if(!snapshot)throw new Error('Нет проверенной сборки.');
           const ref=await this.services.archive.save(this.scope,{history:[],snapshot});
@@ -469,11 +472,21 @@ export class DesignSession {
         const done:End={kind:'end',jobId,status:'failed'};
         if(success){
           const snapshot=workspace.current;
-          const attachment=trial && !waiting && trial.revisionId===snapshot?.id ? trial : undefined;
+          // Вопросы не публикуют B3D, но следующая правка должна работать
+          // с тем же монтажом. Не возвращаем его при новой неудачной попытке.
+          const keep=held&&!attempted&&priorTrial?.revisionId===snapshot?.id?priorTrial:undefined;
+          const attachment=trial&&trial.revisionId===snapshot?.id?trial:keep;
           done.ref=await this.services.archive.save(this.scope,{snapshot,history,...(attachment&&{trial:attachment})});
-          if(attachment)done.hasAssembly=true;
-          if(!attachment&&cleared&&cleared===snapshot?.id)done.assemblyCleared=true;
-          else if(priorTrial&&sourceJob&&snapshot?.id===priorTrial.revisionId)done.carriedJobId=sourceJob;
+          if(attachment&&!waiting)done.hasAssembly=true;
+          if(keep){
+            done.heldJobId=held;
+            done.carriedJobId=previousEnd?.carriedJobId;
+          }else{
+            if(attachment&&waiting)done.heldJobId=jobId;
+            if(!attachment&&cleared&&cleared===snapshot?.id)done.assemblyCleared=true;
+            else if(priorTrial&&sourceJob&&snapshot?.id===priorTrial.revisionId&&(!held||attachment))
+              done.carriedJobId=held??sourceJob;
+          }
           done.status=waiting?'questions':'completed';
           done.questions=waiting;
           if(last?.role==='assistant')done.answer=last.content.filter(c=>c.type==='text').map(c=>c.text).join('');

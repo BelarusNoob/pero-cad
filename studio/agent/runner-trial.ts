@@ -22,7 +22,7 @@ const savedRoles=z.object({
 
 // Повторяется только вычисление в ядре. Нет обращения к поставщику ИИ
 // и переноса неподтверждённых чисел из сохранённого инструмента.
-export async function restoreRunner(snapshot:Snapshot,catalog:RunnerCatalog,stamp:RunnerStamp,result:unknown){
+export async function restoreRunnerPlan(snapshot:Snapshot,catalog:RunnerCatalog,stamp:RunnerStamp,result:unknown){
   const {maker,article,drawerKeys,meshes,runnerAxes}=stamp;
   const receipt=z.object({
     installed:z.literal(false),releaseAllowed:z.literal(false),
@@ -45,7 +45,11 @@ export async function restoreRunner(snapshot:Snapshot,catalog:RunnerCatalog,stam
     (stamp.runnerOwners===undefined||stamp.runnerOwners===file.runnerOwners)&&
     (stamp.sha256===undefined||stamp.sha256===file.sha256)&&
     (receipt.trial.sha256===undefined||receipt.trial.sha256===file.sha256));
-  return file;
+  return {file,card,parts:checks.map(c=>c.parts)};
+}
+
+export async function restoreRunner(snapshot:Snapshot,catalog:RunnerCatalog,stamp:RunnerStamp,result:unknown){
+  return (await restoreRunnerPlan(snapshot,catalog,stamp,result)).file;
 }
 
 const sha=(b:Buffer)=>createHash('sha256').update(b).digest('hex');

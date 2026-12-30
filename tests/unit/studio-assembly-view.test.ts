@@ -114,6 +114,17 @@ it('не отправляет ответы на вопросы другой сб
   expect(chat(working,true,true)).toContain('В очередь для выбранной сборки');
 });
 
+it('после уточнения показывает выданную сборку с присадкой даже без повторного вызова монтажа',()=>{
+  const question={...end(1,'question','two'),status:'questions' as const,hasAssembly:undefined};
+  const held=chat([question,end(2,'reply','two')]);
+  expect(held).toContain('Сборка и присадка');
+  expect(held).not.toContain('Замеры направляющих');
+  const simple=chat([{seq:1,at:'',kind:'progress',jobId:'runner',
+    activity:{type:'tool_end',tool:'assess_runner',ok:true}},end(2,'runner','one')]);
+  expect(simple).toContain('Замеры направляющих');
+  expect(simple).not.toContain('Сборка и присадка');
+});
+
 it('после снятия последнего компонента показывает только эскиз и оставляет доступ к истории',()=>{
   const clear:EventRow={...end(7,'active','two'),hasAssembly:undefined,assemblyCleared:true};
   const history:EventRow[]=[...working,{seq:6,at:'',kind:'progress',jobId:'active',
@@ -126,7 +137,8 @@ it('после снятия последнего компонента показ
   expect(assemblyFor([...history,end(8,'new','two')],versions,'two')).toMatchObject({jobId:'new'});
   expect(assemblyFor([...working,{...clear,status:'failed'}],versions,'two')).toEqual(selected);
   expect(assemblyFor([...working,{...clear,status:'questions'}],versions,'two')).toBeUndefined();
-  expect(chat(history)).not.toContain('Сборка и присадка');
+  expect(chat(history.slice(rows.length))).not.toContain('Сборка и присадка');
+  expect(chat(history).match(/Сборка и присадка/gu)).toHaveLength(rows.length);
 });
 
 it('не возвращает картинку чужого задания при отправке запроса к другой сборке в очередь',()=>{

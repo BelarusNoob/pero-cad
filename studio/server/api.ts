@@ -19,6 +19,7 @@ import {convertFile} from './convert.js';
 import { PauseConflict } from '../agent/session.js';
 import { SessionArchive } from '../agent/archive.js';
 import { runnerReceipts, visibleTrial, visibleJoints, visibleHardware, inheritCalls } from './runner-receipts.js';
+import {mountHistory} from '../agent/finish-history.js';
 import { SessionJournal } from '../agent/journal.js';
 import { openItem, openStoredItem, type StudioBackend, type StudioStorage } from '../agent/service.js';
 import type { Snapshot } from '../agent/workspace.js';
@@ -414,8 +415,24 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const end=events.at(-1)?.event;
       if(events[0]?.event.kind!=='start'||end?.kind!=='end'||end.status!=='completed'||
         typeof end.ref!=='string'||!uuid.safeParse(end.revisionId).success)return missing(reply);
+      const data=await archive.load(scope,end.ref).catch(()=>undefined);
+      if(!data?.snapshot||data.snapshot.id!==end.revisionId)return missing(reply);
+      // Вопросы не дают прав на скачивание. Если завершённый ответ
+      // продолжил ровно ту же сборку, сверяем исходный закрытый файл
+      // и считаем результаты действий из того же изделия до уточнения.
+      let proof=events;
+      if(typeof end.heldJobId==='string'){
+        const earlier=log.filter(r=>r.seq<events[0].seq&&r.event.jobId===end.heldJobId);
+        const held=earlier.at(-1)?.event;
+        if(!data.trial||earlier[0]?.event.kind!=='start'||held?.kind!=='end'||held.status!=='questions'||
+          held.heldJobId!==end.heldJobId||held.revisionId!==end.revisionId||typeof held.ref!=='string')return missing(reply);
+        const source=await archive.load(scope,held.ref).catch(()=>undefined);
+        if(!source?.trial||source.trial.sha256!==data.trial.sha256||source.trial.sourceSha!==data.trial.sourceSha||
+           source.trial.callId!==data.trial.callId)return missing(reply);
+        proof=earlier;
+      }
       const calls=new Set<string>(),jointCalls=new Set<string>(),mountCalls=new Set<string>();
-      for(const {event} of events){
+      for(const {event} of proof){
         if(event.kind!=='progress')continue;
         const activity=eventRow.shape.activity.safeParse(event.activity).data;
         if(activity?.type==='tool_end' && activity.id && activity.tool==='assess_runner' && activity.ok)
@@ -426,26 +443,26 @@ export function registerApi(app:FastifyInstance, service:Service) {
           mountCalls.add(activity.id);
       }
       if(!calls.size&&!jointCalls.size&&!mountCalls.size)return missing(reply);
-      const data=await archive.load(scope,end.ref).catch(()=>undefined);
-      if(!data?.snapshot||data.snapshot.id!==end.revisionId)return missing(reply);
+      const records=mountHistory(data.history);
       if(data.trial&&typeof end.carriedJobId==='string'){
         const source=log.find(row=>row.event.jobId===end.carriedJobId&&row.event.kind==='end'&&
-          row.event.status==='completed'&&row.event.revisionId===end.revisionId&&row.seq<events[0].seq)?.event;
+          (row.event.status==='completed'||row.event.status==='questions'&&row.event.heldJobId===end.carriedJobId)&&
+          row.event.revisionId===end.revisionId&&row.seq<proof[0].seq)?.event;
         if(typeof source?.ref==='string'){
           const prior=await archive.load(scope,source.ref).catch(()=>undefined);
           if(prior?.trial){
-            const inherited=inheritCalls(data.history,data.trial,prior.trial,jointCalls,mountCalls);
+            const inherited=inheritCalls(records,data.trial,prior.trial,jointCalls,mountCalls);
             if(inherited.joint)jointCalls.add(inherited.joint);
             if(inherited.runner)calls.add(inherited.runner);
           }
         }
       }
-      const receipts=runnerReceipts(data.history,calls,data.snapshot);
+      const receipts=runnerReceipts(records,calls,data.snapshot);
       const file=data.trial;
-      const trial=file&&!('hardware' in file)&&!('joints' in file)?visibleTrial(data.history,calls,data.snapshot,file,receipts):undefined;
+      const trial=file&&!('hardware' in file)&&!('joints' in file)?visibleTrial(records,calls,data.snapshot,file,receipts):undefined;
       const hardware=file&&'hardware'in file?
-        visibleHardware(data.history,calls,jointCalls,mountCalls,data.snapshot,file,receipts):undefined;
-      const joints=file&&'joints' in file?visibleJoints(data.history,calls,jointCalls,data.snapshot,file,receipts):undefined;
+        visibleHardware(records,calls,jointCalls,mountCalls,data.snapshot,file,receipts):undefined;
+      const joints=file&&'joints' in file?visibleJoints(records,calls,jointCalls,data.snapshot,file,receipts):undefined;
       const base=file&&'hardware'in file?file.basis:file;
       const runner=base&&'joints'in base?base.runner:base;
       const expected=trial||joints||hardware?(runner?.runnerAxes??0)+(base&&'joints'in base?base.joints.axes:0)+(hardware?.axes??0):undefined;
