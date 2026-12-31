@@ -150,9 +150,9 @@ OpenAI отклоняет запросы из Беларуси по регион
 
 Службы на VPS `edge.peromebel.by`:
 
-- `wg-quick@pero-relay` держит туннель Windscribe по `/etc/wireguard/pero-relay.conf` из шаблона [pero-relay.conf.example](pero-relay.conf.example). Без строки DNS и с `Table = off`: маршрут по умолчанию, `wg0` и NetBird остаются как были.
+- `wg-quick@pero-relay` держит туннель Windscribe по `/etc/wireguard/pero-relay.conf` из шаблона [pero-relay.conf.example](pero-relay.conf.example). Без строки DNS и с `Table = off`: маршрут по умолчанию, `wg0` и NetBird остаются как были. `PersistentKeepalive = 25` не даёт сессии устареть за простой: без него первый запрос после паузы ждёт новый хендшейк и обрывается.
 - `pero-relay-guard` по скрипту [pero-relay-guard.sh](pero-relay-guard.sh) разрешает пользователю `pero-relay` выбирать маршрут только по таблице 358, где всегда лежит blackhole. Туннель добавляет в таблицу маршрут по умолчанию. Без туннеля трафик ретранслятора глохнет, а не уходит напрямую. IPv6 для этого пользователя закрыт.
-- `caddy-pero-relay` запускает второй экземпляр Caddy от пользователя `pero-relay` по [openai-relay-inner.Caddyfile](openai-relay-inner.Caddyfile) и слушает `127.0.0.1:18080`.
+- `caddy-pero-relay` запускает второй экземпляр Caddy от пользователя `pero-relay` по [openai-relay-inner.Caddyfile](openai-relay-inner.Caddyfile) и слушает `127.0.0.1:18080`. Соединение с OpenAI ждёт до 20 с вместо стандартных 3 с: так запрос переживает возобновление хендшейка туннеля, а не получает 502.
 - Основной Caddy подключает `/etc/caddy/pero-relay/site.caddy` из [openai-relay.Caddyfile](openai-relay.Caddyfile): пропускает `/v1/*` только с заголовком `X-Pero-Relay-Key`, снимает заголовок до передачи и отвечает 404 всем остальным. Журналирование доступа выключено.
 
 ### Установка на VPS
@@ -195,5 +195,7 @@ set -a; . /opt/pero-cad-staging/secrets/web.env; set +a
 curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $PERO_APPROVAL3D_OPENAI_API_KEY" \
   -H "X-Pero-Relay-Key: $PERO_APPROVAL3D_OPENAI_RELAY_KEY" https://relay.peromebel.by/v1/models   # 200
 ```
+
+Тот же запрос после паузы в несколько минут тоже возвращает 200: туннель поддерживается в рабочем состоянии.
 
 `systemctl stop wg-quick@pero-relay` останавливает только туннель: профили OpenAI отвечают «поставщик недоступен», профили Go работают как раньше. Для отзыва секрета удалите его из `keys.caddy` и перезагрузите Caddy. Новый конфиг Windscribe переносят в `/etc/wireguard/pero-relay.conf` тем же способом и выполняют `systemctl restart wg-quick@pero-relay`.

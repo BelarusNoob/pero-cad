@@ -60,8 +60,11 @@ test('Ретранслятор OpenAI пропускает /v1/* только с
     assert.ok(inner.includes(option), option);
   }
   assert.doesNotMatch(inner, /^\s*log\s/mu);
+  // После простоя первый запрос ждёт новый хендшейк WireGuard (повтор через 5 с), а не получает 502.
+  assert.match(inner, /reverse_proxy https:\/\/api\.openai\.com \{[^}]*transport http \{\s*dial_timeout 20s\s*\}/u);
   const tunnel = read('pero-relay.conf.example');
   assert.match(tunnel, /^Table = off$/mu);
+  assert.match(tunnel, /^PersistentKeepalive = 25$/mu, 'Без прогрева сессия туннеля устаревает за время простоя');
   assert.doesNotMatch(tunnel, /^DNS =/mu, 'DNS кабинета заменил бы резолвер VPS');
   assert.match(tunnel, /^PostUp = ip route replace default dev %i metric 100 table 358$/mu);
   assert.match(tunnel, /^PostDown = ip route del default dev %i metric 100 table 358$/mu);
