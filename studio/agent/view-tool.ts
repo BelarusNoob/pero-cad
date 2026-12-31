@@ -106,5 +106,5 @@ export function viewTools(space:Workspace,memory:MountMemory,render:typeof rende
         {type:'image',data:data.toString('base64'),mimeType:'image/png'}],details:undefined};
     },
   };
-  return {show,shownSizes:(current?:Snapshot)=>current?select(current).facts:undefined};
+  return {show,select,shownSizes:(current?:Snapshot)=>current?select(current).facts:undefined};
 }

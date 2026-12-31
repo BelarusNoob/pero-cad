@@ -9,6 +9,7 @@ import { handbook } from './handbook.js';
 import { askTool } from './dialog.js';
 import { renderView } from './render.js';
 import {viewTools} from './view-tool.js';
+import {assemblyReview} from './assembly-review.js';
 import type {ScreenViews} from './screen-views.js';
 import type { Workspace } from './workspace.js';
 import {assessRunner} from './runner-fit.js';
@@ -63,7 +64,7 @@ const instructions = `Ты проектируешь мебель PERO. Обща�
 При проверке изображения через render_view учитывай источник и позу. У монтажной сборки видны сетки установленной фурнитуры с её ходом. parts — общее число отображаемых объектов, meshes — дополнительные тела фурнитуры, unresolvedFasteners — количество креплений без видимого тела. По одной картинке нельзя судить о наличии крепежа. Проверяй отверстия и комплект по данным инструментов. При estimatedMaterials цвет показан приблизительно. Когда пользователь указывает на проблему, сверь текущее задание с приложенным видом и выделенной деталью. Смена вида или видимости сама по себе не снимает установленную фурнитуру.
 В geometryReview видны возможные пересечения деталей в закрытом виде. Для остальных пар и их размеров используй review_geometry. Разбери причину, при необходимости исправь конструкцию и повтори проверку. Сверяй малые наложения на кривых с программой, сетка приближённая. Для partial и unavailable объясняй, что не проверено. Это не проверка прочности или полного хода.
 Проверь, как опираются и к чему крепятся элементы. В geometryReview.contacts перечислены детали и узлы с зазором до остальной сборки. Запрашивай measure_contacts для площадей плоских стыков. У пары по Y первая деталь снизу. Отдельно оцени подвижные группы и подвесы. Соприкосновение не доказывает прочность, а отсутствие плоского контакта не исключает крепёж, паз или гнутую поверхность.
-Проверка движения geometryReview.motion отделена от проверки закрытой модели. Уточни возможные столкновения через review_motion. По ящику можно вызвать inspect_drawer и указать, какие детали играют роль бортов, короба и фасада. Указывай только роли, которые действительно есть. Выбирай сами детали по программе и измерениям. Сверяй зазоры с конкретной фурнитурой. Если нужны промежуточные положения, не обещай больше, чем измерил инструмент.
+Проверка движения geometryReview.motion отделена от проверки закрытой модели. После монтажа проверь возможные столкновения через review_motion. Учитывай отдельно данные hardware по точным сеткам этого B3D, включая помехи, посадки и неполные замеры. Не считай внутренний контакт частей одного механизма автоматическим доказательством дефекта. По ящику можно вызвать inspect_drawer и указать, какие детали играют роль бортов, короба и фасада. Указывай только роли, которые действительно есть. Выбирай сами детали по программе и измерениям. Сверяй зазоры с конкретной фурнитурой. Если нужны промежуточные положения, не обещай больше, чем измерил инструмент.
 Для сверки материала и присадки выбранного файла есть inspect_panels. Сверяй число отверстий по drilling именно текущего файла. edge — все входы в торец, edgeWithBand — только через кромочную ленту. Если есть такие сверления, уточни порядок обработки. Отсутствие каталожных отверстий само по себе не доказывает отсутствие крепления. Сквозные отверстия крепежа проверяй по данным through. Не смешивай их с вырезами в контуре. Размер распила не выводи по одной толщине кромки.
 В монтажной сборке panelSummary.connections показывает группы с раздельными частями и примеры отдельных панелей. Даже если все детали двигаются вместе и у каждой есть отверстия, проверь связь фасадов, дна и стенок с остальной конструкцией. При сомнении вызови inspect_panels с view=connections, затем сверь предполагаемые стыки и технологию. Для съёмных частей, пазов и клея могут не требоваться дополнительные стяжки. Не меняй детали за пределами просьбы пользователя, сообщи о выявленной проблеме.
 Во время повторной установки фурнитуры пользователь продолжает видеть последнюю полную сборку той же редакции. Если инструмент сообщил pending, заверши расчёт. В render_view и inspect_panels по умолчанию виден файл с экрана, для сверки незавершённого монтажа есть source=calculation. Не повторяй успешный перенос узлов только ради измерений.
@@ -78,7 +79,8 @@ function textResult(value:unknown):AgentToolResult {
 function toolsFor(space:Workspace,memory:MountMemory,render:typeof renderView,images:boolean,library?:Library,publish?:Options['onTrial'],
   history?:Message[],messages=():readonly Message[]=>history??[],progress?:Options['onProgress'],
   screens?:ScreenViews,onReplan?:SaveMountPlan) {
-  const {show,shownSizes}=viewTools(space,memory,render,screens);
+  const {show,shownSizes,select}=viewTools(space,memory,render,screens);
+  const inspect=assemblyReview(space,select);
   const help = obj({topic:opt(str({description:'Тема из оглавления. Для получения списка не передавай topic.'}))});
   const helpTool: AgentTool<typeof help> = {
     name:'geometry_help',label:'Справочник геометрии',description:'Получить точные сигнатуры Python и правила применения. Темы build, material, panel, contour, machining, bend, oriented, turned, slide, hinge, check.',
@@ -95,15 +97,17 @@ function toolsFor(space:Workspace,memory:MountMemory,render:typeof renderView,im
   };
   const create=buildTool(space,memory,library,messages,progress,onReplan);
   const review=obj({
+    source:opt(oneOf(['assembly','sketch','calculation'] as const)),
+    sha256:opt(str({description:'Для сверки с ранее осмотренным или показанным B3D.'})),
     ids:opt(arr(str(),{description:'Детали, для которых нужны пары. По умолчанию всё изделие.'})),
     offset:opt(int({minimum:0,description:'Для следующей страницы передай next.'})),
     limit:opt(int({minimum:1})),
   });
   const conflicts:AgentTool<typeof review>={
     name:'review_geometry',label:'Проверка пересечений',
-    description:'Проверить текущую редакцию по объёмам сеток B3D в закрытом виде. Получить пары деталей, их границы в мм и объём пересечения в мм³. У кривых возможна погрешность.',
+    description:'Сверить закрытую сборку на экране. В findings пересечения панелей и заготовок, в hardware отдельно фурнитура. ID деталей из программы или показанного файла. seat — посадка, mechanism — внутри узла. beforeDrilling означает измерение до вычета отверстий. Объём доступен у подтверждённых замкнутых тел. Для внутренней незавершённой проверки есть source=calculation.',
     parameters:review,replay:'safe',
-    execute:async(_id,query)=>textResult(space.review(query)),
+    execute:async(_id,query,signal)=>textResult(await inspect(false,query,signal)),
   };
   const areas=obj({
     ids:opt(arr(str(),{description:'Выбрать стыки, касающиеся хотя бы одной из перечисленных деталей.'})),
@@ -119,9 +123,9 @@ function toolsFor(space:Workspace,memory:MountMemory,render:typeof renderView,im
   };
   const travel:AgentTool<typeof review>={
     name:'review_motion',label:'Проверка открывания',
-    description:'Возможные столкновения по сеткам B3D в пути. Доля 0 соответствует закрытому положению, 1 полному открыванию. Измеряется объём в мм³. Учитывай неполное покрытие и отдельные проверенные позы.',
+    description:'Проверить открывание показанной сборки. findings относятся к деталям программы, hardware — к парам с фурнитурой. У hardware.findings travel — помеха в пути, closed — в закрытом виде, seat — сопряжение, mechanism — контакт внутри узла. crossing подтверждает пересечение поверхностей без измеренного объёма. beforeDrilling — до вычета сверлений, проверь посадку. В render_view передай sha256 и motions для motionId с open=fraction, открой requiresOpen, закрой остальные. Частичная проверка и отдельные позы не гарантируют свободный ход.',
     parameters:review,replay:'safe',
-    execute:async(_id,query)=>textResult(space.motion(query)),
+    execute:async(_id,query,signal)=>textResult(await inspect(true,query,signal)),
   };
   const roles=obj({
     leftSide:str({description:'ID левой стенки подвижного короба.'}),

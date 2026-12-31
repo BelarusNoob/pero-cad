@@ -1,7 +1,9 @@
 import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import type {GeometryReview} from '../kernel/geometry-review.js';
 import type {BoringAudit} from '../kernel/boring-audit.js';
+import type {HardwareMotionReview} from '../kernel/hardware-motion.js';
 import type {JointAccessReport} from '../kernel/joint-access.js';
 import type {PanelSheet} from '../kernel/panel-sheet.js';
 
@@ -10,10 +12,11 @@ type Runner<T>=(bytes:Buffer,signal:AbortSignal)=>Promise<T>;
 type Job<T>={stop:AbortController;result:Promise<T>;observers:number};
 const worker=fileURLToPath(new URL('./geometry-worker.ts',import.meta.url));
 const root=fileURLToPath(new URL('../../',import.meta.url));
+const maxBytes=32*1024*1024;
 const unavailable=(note='Не удалось проверить сетки архивной редакции.'):GeometryReview=>
   ({coverage:'unavailable',examined:0,notes:[note],findings:[]});
 
-const workerTask=<T>(mode:'geometry'|'boring'):Runner<T>=>(bytes,signal)=>new Promise((resolve,reject)=>{
+const workerTask=<T>(mode:'geometry'|'boring'|'motion'):Runner<T>=>(bytes,signal)=>new Promise((resolve,reject)=>{
   const env:NodeJS.ProcessEnv={};
   for(const key of ['PATH','SystemRoot','WINDIR','TEMP','TMP','TMPDIR']){
     if(process.env[key])env[key]=process.env[key];
@@ -61,7 +64,7 @@ class FileQueue<T extends {coverage:string}> {
   }
 
   protected async calculate(b3d:Buffer,key:string,signal?:AbortSignal):Promise<T>{
-    if(this.closed || signal?.aborted || !b3d.length || b3d.length>32*1024*1024)return this.unavailable();
+    if(this.closed || signal?.aborted || !b3d.length || b3d.length>maxBytes)return this.unavailable();
     const cached=this.cache.get(key);
     if(cached)return cached;
     let task=this.pending.get(key);
@@ -136,5 +139,23 @@ export class BoringQueue extends FileQueue<AssemblyCheck>{
   }
   get({b3d,sha256}:{b3d:Buffer;sha256:string},signal?:AbortSignal){
     return this.calculate(b3d,sha256,signal);
+  }
+}
+
+const noMotion=(note='Не удалось проверить открывание этой сборки.'):HardwareMotionReview=>({
+  coverage:'unavailable',examined:0,tested:0,unverified:0,parts:[],motions:[],findings:[],notes:[note],
+});
+
+export class MotionQueue extends FileQueue<HardwareMotionReview>{
+  constructor(run:Runner<HardwareMotionReview>=workerTask('motion')){super(run,noMotion);}
+
+  async get({b3d,sha256}:{b3d:Buffer;sha256:string},signal?:AbortSignal):Promise<HardwareMotionReview>{
+    if(signal?.aborted || !b3d.length || b3d.length>maxBytes)return noMotion();
+    // Проверяем те же байты, которые получит отложенный расчёт. Буфер у вызывающего кода может измениться.
+    const bytes=Buffer.from(b3d);
+    const key=createHash('sha256').update(bytes).digest('hex');
+    if(key!==sha256)return noMotion('Не удалось подтвердить, что файл относится к выбранной сборке.');
+    const report=await this.calculate(bytes,key,signal);
+    return signal?.aborted ? noMotion() : structuredClone(report);
   }
 }
