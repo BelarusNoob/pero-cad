@@ -7,7 +7,7 @@
 
 Старые проекты по описанию и эскизу со своими редакциями и выгрузками доступны в **Архиве проектов**. Рабочий сайт команды — [cad.peromebel.by](https://cad.peromebel.by/).
 
-Проверки выпуска описаны в [CI](scripts/ci/README.md) и [сквозной приёмке](scripts/acceptance/README.md). Помощник использует GLM‑5.3‑Flash через серверный OpenCode Go.
+Проверки выпуска описаны в [CI](scripts/ci/README.md) и [сквозной приёмке](scripts/acceptance/README.md). Помощник использует GLM‑5.3‑Flash через серверный OpenCode Go. Профили OpenAI в «Мебели по фото» обращаются к `api.openai.com` только через ретранслятор на VPS: зачем он нужен, как устроен, как встроен в приложение и как с ним работать — [OPENAI_RELAY.md](OPENAI_RELAY.md).
 
 Правила разработки для агентов и людей: [AGENTS.md](AGENTS.md) — GitFlow с номерными ветками `feature/N` / `bugfix/N` / `hotfix/N` и TDD; очередь задач — [IMPROVEMENTS_PLAN.md](IMPROVEMENTS_PLAN.md). Правила владельца в AGENTS.md имеют приоритет над историческими указаниями в документах и QA-скриптах.
 
