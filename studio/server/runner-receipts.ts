@@ -2,6 +2,7 @@ import type {Message} from '@earendil-works/pi-ai';
 import {z} from 'zod';
 import {storedPlacements} from '../agent/hardware-request.js';
 import {validBearings,type BearingReport} from '../agent/bearing-report.js';
+import {verifyThroughItem} from '../agent/through-mount.js';
 const runnerLabel=z.string().min(1).max(256).refine(v=>v.trim()===v&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(v));
 import type {Snapshot} from '../agent/workspace.js';
 import type {RunnerTrial,JointTrial,HardwareTrial,TrialFile} from '../agent/archive.js';
@@ -220,10 +221,10 @@ export function visibleHardware(history:readonly Message[],runnerCalls:ReadonlyS
   if(!schema.safeParse(result).success)return;
   const parts=new Map(snapshot.result.scene.panels.map(p=>[p.id,p.name]));
   if(!validBearings(file))return;
-  if(hardware.items.some(item=>item.pivot||item.bearing)){
+  if(hardware.items.some(item=>item.pivot||item.bearing||item.through)){
     try{storedPlacements(file,result);}catch{return;}
   }
-  if(!hardware.items.every(item=>parts.has(item.panel)&&(!item.pivot||
+  if(!hardware.items.every(item=>parts.has(item.panel)&&verifyThroughItem(item,snapshot)&&(!item.pivot||
     parts.has(item.pivot.support)&&item.pivot.support!==item.panel)&&(!item.bearing||
     parts.has(item.bearing.panel)&&item.bearing.panel!==item.panel)))return;
   // Разные двери могут иметь одно имя. Для пары стоек под одинаковыми
@@ -236,8 +237,12 @@ export function visibleHardware(history:readonly Message[],runnerCalls:ReadonlyS
     position.set(name,n);
     labels.set(id,numbers.get(name)!>1?name+' №'+n:name);
   }
-  const items=hardware.items.map(({key,id,panel,maker,article,title,axes,catalogParts,pivot})=>({
-    key,id,panel:(pivot?labels:parts).get(panel)!,maker,article,title,axes,
+  const items=hardware.items.map(({key,id,panel,maker,article,title,axes,catalogParts,pivot,through})=>({
+    key,id,panel:(pivot||through?labels:parts).get(panel)!,maker,article,title,axes,
+    ...(through&&{through:{status:through.status,diameterMm:through.diameterMm,
+      thicknessMm:through.thicknessMm,referenceMm:through.referenceMm,
+      ...(through.status==='proposed'&&{variantId:through.variantId,name:through.name,
+        lengthMm:through.lengthMm,projectionMm:through.projectionMm})}}),
     ...(catalogParts&&{catalogParts:catalogParts.map(({name,count,axes,mesh})=>({name,count,axes,mesh}))}),
     ...(pivot&&{pivot:{support:labels.get(pivot.support)!,edge:pivot.edge,fromTopMm:pivot.fromTopMm,
       kinematicsProven:pivot.kinematicsProven,...(pivot.plateArticle&&{plateArticle:pivot.plateArticle})}}),

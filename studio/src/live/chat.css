@@ -164,6 +164,16 @@
 .lc-catalog-parts dt {min-width:0;flex:1 1 100px}
 .lc-catalog-parts dd {margin:0;white-space:nowrap;font-variant-numeric:tabular-nums}
 .lc-catalog-parts small {display:inline-block;font-size:inherit;color:var(--sub);margin-inline-start:5px}
+.lc-catalog-parts summary {display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:28px;cursor:pointer}
+.lc-catalog-parts summary::-webkit-details-marker {display:none}
+.lc-catalog-parts[open] summary svg {transform:rotate(180deg)}
+.lc-through {grid-column:1/-1;min-width:0;font-size:12px}
+.lc-through dl {margin:3px 0;font-variant-numeric:tabular-nums}
+.lc-through dl>div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 6px}
+.lc-through dt {color:var(--sub)}
+.lc-through dd {margin:0 0 0 auto;text-align:right}
+.lc-through strong {margin-top:6px}
+.lc-runner .lc-through p {margin-bottom:0}
 .lc-pivot {grid-column:1/-1;margin:4px 0 0;font-size:12px}
 .lc-pivot>div {display:flex;justify-content:space-between;align-items:baseline;gap:0 10px;flex-wrap:wrap}
 .lc-pivot>div+div {margin-top:3px}

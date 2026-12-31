@@ -8,7 +8,8 @@ import type {HardwareTrial} from './archive.js';
 export const hingeEdges=['left','right'] as const;
 export const sides=['front','back','left','right','top','bottom','n+','n-'] as const;
 const keyFields={key:z.string().min(1),id:z.string().min(1),panel:z.string().min(1)};
-const surfaceRequest=z.object({...keyFields,side:z.enum(sides),uMm:z.number().finite().optional(),
+const surfaceRequest=z.object({...keyFields,side:z.enum(sides),screwVariant:z.string().min(1).optional(),
+  uMm:z.number().finite().optional(),
   vMm:z.number().finite().optional(),angleDeg:z.number().finite().optional()}).strict();
 const pivotRequest=z.object({...keyFields,support:z.string().min(1),edge:z.enum(hingeEdges),
   fromTopMm:z.number().finite().positive()}).strict();
@@ -33,6 +34,7 @@ export function storedPlacements(file:HardwareTrial,raw:unknown):Placement[]{
   if(!data.placements.every((p,i)=>{
     const item=hardware.items[i];
     if(item.id!==p.id||item.key!==p.key||item.panel!==p.panel)return false;
+    if(('screwVariant'in p?p.screwVariant:undefined)!==item.through?.variantId)return false;
     if('bearing'in p)return !item.pivot&&isDeepStrictEqual(item.bearing,p.bearing);
     if(item.bearing)return false;
     const site=item.pivot;

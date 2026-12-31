@@ -8,6 +8,8 @@ import type { Snapshot } from './workspace.js';
 import { readInstallation, type InstallationReport } from './installation-report.js';
 import type {BearingSite} from '../kernel/bearing-placement.js';
 import {validBearings,type BearingReport} from './bearing-report.js';
+import type {ThroughMount} from '../kernel/through-fit.js';
+import {verifyThroughItem} from './through-mount.js';
 
 type Scope = {workspaceId: string; itemId: string};
 // Выдача принадлежит конкретной сверке. Она не попадает в историю модели или в следующую сборку.
@@ -24,7 +26,7 @@ export type BaseTrial=RunnerTrial|JointTrial;
 type CatalogPart={name:string;count:number;axes:number;mesh:boolean};
 export type PivotMount={support:string;edge:'left'|'right';fromTopMm:number;kinematicsProven:false;plateArticle?:string};
 export type MountItem={key:string;id:string;panel:string;maker:string;article:string;title:string;axes:number;
-  catalogParts?:CatalogPart[];pivot?:PivotMount;bearing?:BearingSite};
+  catalogParts?:CatalogPart[];pivot?:PivotMount;bearing?:BearingSite;through?:ThroughMount};
 export type HardwareTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sha256'|'b3d'> & {
   hardware:{items:MountItem[];axes:number};
   unverifiedPivotPairs?:number;bearings?:BearingReport;
@@ -96,7 +98,10 @@ export function verifyTrial(trial:TrialFile,snapshot:Snapshot|undefined) {
     check(items.length>0&&new Set(items.map(i=>i.key)).size===items.length&&
       items.every(i=>i.key&&i.id&&i.panel&&i.maker&&i.article&&i.title&&Number.isSafeInteger(i.axes)&&i.axes>=0)&&
       items.reduce((sum,i)=>sum+i.axes,0)===axes);
-    for(const item of items)verifyContents(item);
+    for(const item of items){
+      verifyContents(item);
+      check(verifyThroughItem(item,snapshot));
+    }
     check(validBearings(trial));
     if(trial.unverifiedPivotPairs!==undefined)
       check(Number.isSafeInteger(trial.unverifiedPivotPairs)&&trial.unverifiedPivotPairs>0&&items.filter(i=>i.pivot).length>1);

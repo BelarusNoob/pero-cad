@@ -265,8 +265,11 @@ type Joints={connections:number;owners:number;axes:number};
 type Runner={maker:string;article:string;drawers:number;notes?:string[]};
 type CatalogPart={name:string;count:number;axes:number;mesh:boolean};
 type Pivot={support:string;edge:'left'|'right';fromTopMm:number;kinematicsProven:false;plateArticle?:string};
+type Through={referenceMm:number;thicknessMm:number;diameterMm:number}&(
+  {status:'unselected'}|{status:'proposed';variantId:string;name:string;lengthMm:number;projectionMm:number}
+);
 type MountItem={key:string;id?:string;maker:string;article:string;title:string;panel:string;axes:number;
-  catalogParts?:CatalogPart[];pivot?:Pivot};
+  catalogParts?:CatalogPart[];pivot?:Pivot;through?:Through};
 type Hardware={items:MountItem[];axes:number;sha256:string;joints?:Joints;unverifiedPivotPairs?:number;runner?:Runner;bearings?:unknown};
 type JointOutcome=Joints&{sha256:string;runner?:Runner};
 
@@ -305,14 +308,43 @@ function catalogParts({catalogParts:parts,axes}:MountItem){
   return parts;
 }
 
-function CatalogParts({parts,count}:{parts:CatalogPart[];count:number}){
+function CatalogParts({parts,count,compact}:{parts:CatalogPart[];count:number;compact?:boolean}){
   if(!parts.every(p=>Number.isSafeInteger(count*p.count)))return null;
-  return <div className="lc-catalog-parts">
-    Состав в БАЗИСе
-    <dl>{parts.map((p,i)=><div key={i}>
-      <dt>{displayText(p.name)}{!p.mesh&&<small>Без 3D</small>}</dt>
-      <dd>{count*p.count} шт.</dd>
-    </div>)}</dl>
+  const rows=<dl>{parts.map((p,i)=><div key={i}>
+    <dt>{displayText(p.name)}{!p.mesh&&<small>Без 3D</small>}</dt>
+    <dd>{count*p.count} шт.</dd>
+  </div>)}</dl>;
+  const title='Состав в БАЗИСе';
+  return compact?<details className="lc-catalog-parts">
+    <summary>{title}<ChevronDown size={14} aria-hidden="true"/></summary>{rows}
+  </details>:<div className="lc-catalog-parts">{title}{rows}</div>;
+}
+
+function throughChannel({through:t,axes,pivot}:MountItem){
+  if(!t||pivot!==undefined||!axes||![t.referenceMm,t.thicknessMm,t.diameterMm].every(measured)||
+     Math.abs(t.referenceMm-t.thicknessMm)<=1e-6)return;
+  if(t.status==='unselected')return t;
+  if(t.status==='proposed'&&label(t.variantId)&&label(t.name)&&measured(t.lengthMm)&&measured(t.projectionMm)&&
+      Math.abs(t.lengthMm-t.thicknessMm-t.projectionMm)<=1e-6)return t;
+}
+
+function ThroughDetails({channel:t}:{channel:Through}){
+  return <div className="lc-through">
+    <dl>
+      <div><dt>Толщина панели</dt><dd>{size(t.thicknessMm)} мм</dd></div>
+      <div><dt>В образце</dt><dd>{size(t.referenceMm)} мм</dd></div>
+      <div><dt>Сквозное отверстие</dt><dd>Ø{size(t.diameterMm)} мм</dd></div>
+      <div><dt>Глубина</dt><dd>{size(t.thicknessMm)} мм</dd></div>
+    </dl>
+    {t.status==='unselected'?<strong>Винт не выбран</strong>:<>
+      <strong>Предложен винт</strong>
+      <div>{displayText(t.name)}</div>
+      <dl>
+        <div><dt>Длина</dt><dd>{size(t.lengthMm)} мм</dd></div>
+        <div><dt>Выход из плиты</dt><dd>{size(t.projectionMm)} мм по расчёту</dd></div>
+      </dl>
+    </>}
+    <p>Сверьте резьбу и глубину завинчивания по фактической поставке.</p>
   </div>;
 }
 
@@ -332,7 +364,7 @@ function PivotDetails({pivot,heights}:{pivot:Pivot;heights:number[]}){
 }
 
 function HardwareList({items}:{items:MountItem[]}){
-  const groups=new Map<string,{item:MountItem;count:number;parts?:CatalogPart[];pivot?:Pivot;heights:number[]}>();
+  const groups=new Map<string,{item:MountItem;count:number;parts?:CatalogPart[];pivot?:Pivot;heights:number[];channel?:Through}>();
   let hasPivot=false;
   for(const item of items){
     const parts=catalogParts(item);
@@ -340,8 +372,13 @@ function HardwareList({items}:{items:MountItem[]}){
     const pivot=validPivot(item.pivot)?item.pivot:undefined;
     // У одинаковых петель различаются высоты. Не объединяем неполную запись с другой фурнитурой.
     const site=pivot?[pivot.support,pivot.edge,pivot.plateArticle]:item.pivot===undefined?null:item.key;
-    const key=JSON.stringify([item.id,item.panel,item.maker,item.article,item.title,item.axes,composition,site]);
-    const entry=groups.get(key)??{item,count:0,parts,pivot,heights:[]};
+    const channel=throughChannel(item);
+    // Название каталожной позиции не определяет, какой винт предложен для этой толщины.
+    const variant=channel?.status==='proposed'?[channel.variantId,channel.name,channel.lengthMm,channel.projectionMm]:null;
+    const hole=channel?[channel.referenceMm,channel.thicknessMm,channel.diameterMm,channel.status,variant]:
+      item.through===undefined?null:item.key;
+    const key=JSON.stringify([item.id,item.panel,item.maker,item.article,item.title,item.axes,composition,site,hole]);
+    const entry=groups.get(key)??{item,count:0,parts,pivot,heights:[],channel};
     entry.count++;
     if(pivot){
       entry.heights.push(pivot.fromTopMm);
@@ -351,13 +388,14 @@ function HardwareList({items}:{items:MountItem[]}){
   }
   return <>
     <ul className="lc-hardware" aria-label="Фурнитура по панелям">
-      {Array.from(groups,([key,{item,count,parts,pivot,heights}])=><li key={key}>
+      {Array.from(groups,([key,{item,count,parts,pivot,heights,channel}])=><li key={key}>
         <strong>{displayText(item.title)}</strong>
         <span>{displayText(item.maker)} {displayText(item.article)}</span>
         <span>{displayText(item.panel)}, {count} шт.</span>
         <span>Отверстий {item.axes*count}</span>
         {pivot&&<PivotDetails pivot={pivot} heights={heights}/>}
-        {parts&&<CatalogParts parts={parts} count={count}/>}
+        {channel&&<ThroughDetails channel={channel}/>}
+        {parts&&<CatalogParts parts={parts} count={count} compact={!!channel}/>}
       </li>)}
     </ul>
     {hasPivot&&<p className="lc-pivot-note">Поворот показан условно. Работа рычагов не подтверждена.</p>}
