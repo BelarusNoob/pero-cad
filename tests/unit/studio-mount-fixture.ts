@@ -45,7 +45,8 @@ export function turn(snapshot:Snapshot,library:Library,history:Message[]=[],prio
   return {run,history,workspace,cleared,get file(){return trial;}};
 }
 
-export async function setup(installation:Readonly<Record<string,HardwareInstallation>>={},extraHandle=false){
+export async function setup(installation:Readonly<Record<string,HardwareInstallation>>={},extraHandle=false,
+  {buttonMesh}:{buttonMesh?:Buffer}={}){
   const root=await mkdtemp(join(tmpdir(),'mount-plan-'));
   temp.push(root);
   async function save(dir:string,name:string,data:unknown){
@@ -60,7 +61,9 @@ export async function setup(installation:Readonly<Record<string,HardwareInstalla
     id,maker:'Фабрика',article:'H-'+(i+1),title:'Ручка',notes:[],fit:{thicknessMm:18},
     parts:[{type:3001,anchor:'surface',bind:'host',targets:['host'],name:'Кнопка',origin:[0,0,0],rotation:[0,0,0,1],
       record:{Name:'Кнопка '+id,DatumMode:1,ParamOffset:0,MinX:-5,MinY:-5,MinZ:-18,MaxX:5,MaxY:5,MaxZ:5,
-        RotHoleIndex:-1,RotEdgeIndex:-1,Holes:[{X:0,Y:0,Z:0,DirX:0,DirY:0,DirZ:-1,Radius:2+i,Depth:18,DrillMode:1}]}}]}));
+        ...(buttonMesh&&{TriData:buttonMesh.toString('base64'),Edges:Buffer.alloc(4).toString('base64'),RotTriIndex:1}),
+        RotHoleIndex:buttonMesh?1:-1,RotEdgeIndex:buttonMesh?0:-1,
+        Holes:[{X:0,Y:0,Z:0,DirX:0,DirY:0,DirZ:-1,Radius:2+i,Depth:18,DrillMode:1}]}}]}));
   defs.push({id:'rail',maker:'Механика',article:runner.article,title:'Профиль',notes:[],
     fit:{nominalMm:300,physicalDepthMm:314,minWidthExclusiveMm:160,supportThicknessMm:[18],facadeThicknessMm:18,
       facadeOffsetZMm:0,baseOffsetYMm:14,meshMinY:-12,meshMaxY:30,meshMinZ:-305,reservedAboveWallMm:3,facadeInsetMm:12,

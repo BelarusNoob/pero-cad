@@ -473,6 +473,7 @@ export class DesignSession {
     let cursor=start.seq;
     let trial:TrialFile|undefined;
     let progressFile:TrialFile|undefined;
+    let lastView:{revisionId:string;stage:WorkStage;sha256:string}|undefined;
     let removed=false;
     const held=previousEnd?.status==='questions'?previousEnd.heldJobId:undefined;
     let attempted=false;
@@ -513,9 +514,15 @@ export class DesignSession {
         if(display&&display.revisionId!==snapshot.id)return;
         if(layer)progressFile=undefined;
         if(clearedNow)removed=false;
+        // Проверка уже показанных байтов не меняет ни картинку, ни адрес
+        // кадра, к которому сотрудник может прямо сейчас писать уточнение.
+        const stage=stageOf(display);
+        const sha256=display?.sha256??snapshot.artifact.hashes.b3d;
+        if(lastView?.revisionId===snapshot.id&&lastView.stage===stage&&lastView.sha256===sha256)return;
         const ref=await this.services.archive.save(this.scope,{history:[],snapshot,...(display&&{trial:display})});
         await this.update(s=>valid(s)?{key:'snapshot/'+randomUUID(),
-          event:{kind:'checkpoint',jobId,ref,revisionId:snapshot.id,stage:stageOf(display)}}:undefined);
+          event:{kind:'checkpoint',jobId,ref,revisionId:snapshot.id,stage}}:undefined);
+        lastView={revisionId:snapshot.id,stage,sha256};
       },
     });
     const abort=()=>agent.abort();

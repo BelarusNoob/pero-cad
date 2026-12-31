@@ -13,7 +13,7 @@ import { sampleFixture } from '../../packages/web-model/tests/studio-runner-nati
 import { installStudioRunners } from '../unit/studio-legacy-runner-native.js';
 import { SessionArchive } from '../../studio/agent/archive.js';
 import type { ScreenContext } from '../../studio/agent/screen-types.js';
-import { SessionJournal } from '../../studio/agent/journal.js';
+import { SessionJournal, type Entry } from '../../studio/agent/journal.js';
 import type { StudioBackend } from '../../studio/agent/service.js';
 import type { Snapshot } from '../../studio/agent/workspace.js';
 import { deliverArtifact } from '../../studio/kernel/delivery.js';
@@ -22,12 +22,13 @@ import { registerApi } from '../../studio/server/api.js';
 import {loadHardwareCatalog,type HardwareDefinition} from '../../studio/library/hardware-catalog.js';
 import {makeHardwareTrial} from '../../studio/agent/hardware-tools.js';
 import {importB3dWithNativeMeshes} from '../../packages/web-model/src/b3d-import.js';
+import {readGlbTriangles} from '../../packages/web-model/src/glb-artifact.js';
 import {auditBoring} from '../../studio/kernel/boring-audit.js';
 import { teamMayRun } from '../../studio/server/access.js';
 import {installStudioJoints} from '../../studio/kernel/joint-native.js';
 import {joint,teachingKit} from '../unit/studio-joint-native-fixture.js';
 import {AssistantMessageEventStream} from '@earendil-works/pi-ai/utils/event-stream';
-import type {AssistantMessage} from '@earendil-works/pi-ai';
+import type {AssistantMessage,ToolCall} from '@earendil-works/pi-ai';
 import {DesignSession} from '../../studio/agent/session.js';
 import {Workspace} from '../../studio/agent/workspace.js';
 import {setup as mountSetup,turn as mountTurn,runner as rails,joints as layout,pulls,model as testModel}
@@ -572,7 +573,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const request={name:'ask_user',arguments:{questions:[{question:'Оставить этот цвет?',options:['Да','Изменить']}]}};
     const edit={name:'finish_panels',arguments:{changes:[{panel:'face',name:'Матовая эмаль',color:'#44725D'}]}};
     const questions=flow==='сразу'?0:flow==='с двумя уточнениями'?2:1;
-    const actions:Array<{name:string;arguments:Record<string,unknown>}|null>=[
+    const actions:Array<Pick<ToolCall,'name'|'arguments'>|null>=[
       flow==='с повторной правкой'?{name:'finish_panels',arguments:{changes:[{panel:'face',name:'Бук',color:'#E9DAB2'}]}}:edit,
       ...Array(questions).fill(request),
       ...(flow==='с повторной правкой'?[edit]:[]),null,
@@ -596,13 +597,13 @@ describe.skipIf(!db)('Локальный API студии', () => {
         }}),workspace:previous=>new Workspace(kernel,exporter,previous),
       });
     }
-    let baseRevisionId=initial,baseJobId=firstJob;
+    let baseRevisionId:string=initial,baseJobId:string=firstJob;
     const paths:string[]=[];
     for(const [i,text] of ['Зелёный фасад','Замени только одну ручку'].entries()){
       const design=session();
       await design.send({...command(text),userId,mode:'now',baseRevisionId,baseJobId});
       await design.work();
-      let last=(await design.events()).at(-1)!;
+      let last:Entry['event']=(await design.events()).at(-1)!;
       if(!i)for(let k=0;k<questions;k++){
         expect(last).toMatchObject({kind:'end',status:'questions'});
         expect(last).not.toHaveProperty('hasAssembly');
@@ -657,6 +658,124 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const publicData=await (await fetch(origin+url(itemId))).text();
     expect(publicData).not.toMatch(/"receipts"|"layout"|originalSource|"placements"|"heldJobId"|"installation"|"connections"|Проверить упоры/);
     expect(kernel).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(!hasB3dExporter)('сохраняет полную рабочую сборку при повторной сверке и показывает явное снятие ручек',async()=>{
+    const scope={workspaceId:'repeated-assembly',itemId:randomUUID()};
+    const {snapshot,library}=await mountSetup({},false,{buttonMesh:buttonTriangles()});
+    const web=webOnly(scope.workspaceId),archive=new SessionArchive(directory);
+    const kernel=vi.fn(async()=>snapshot.result);
+    const path=url(scope.itemId),get=(suffix='')=>web.inject({url:path+suffix});
+    const digest=(file:Buffer)=>createHash('sha256').update(file).digest('hex');
+    type Point={seq:number;stage:string;jobId:string;revisionId:string;sha256:string;glbHash:string;buttons:number};
+    const checkpoint=(p:Point)=>'/jobs/'+p.jobId+'/checkpoints/'+p.seq;
+    const download=(job:string)=>'/jobs/'+job+'/runners/b3d';
+    const install=(prefix:string):ToolCall[]=>[
+      {type:'toolCall',id:prefix+'-r',name:'assess_runner',arguments:rails},
+      {type:'toolCall',id:prefix+'-j',name:'join_panels',arguments:layout},
+      {type:'toolCall',id:prefix+'-m',name:'mount_hardware',
+        arguments:{placements:pulls.map(p=>({...p,angleDeg:p.angleDeg??0}))}},
+    ];
+    async function run(text:string,actions:ToolCall[],base?:Point){
+      const response=await web.inject({method:'POST',url:path+'/messages',payload:{...command(text),
+        ...(base&&{baseRevisionId:base.revisionId,baseJobId:base.jobId})}});
+      expect(response.statusCode).toBe(202);
+      const frames:Point[]=[];
+      // Пока поставщик ещё не прислал следующую команду, сотрудник уже может открыть текущую точку.
+      async function observe(action:ToolCall){
+        const state=(await get()).json();
+        expect(state.active).toBe(true);
+        const job=state.events.filter((e:{kind:string})=>e.kind==='start').at(-1).jobId;
+        const events=state.events.filter((e:{jobId?:string})=>e.jobId===job);
+        expect(events).toContainEqual(expect.objectContaining({kind:'progress',
+          activity:expect.objectContaining({type:'tool_end',tool:action.name,id:action.id,ok:true})}));
+        const point=events.filter((e:{kind:string})=>e.kind==='checkpoint').at(-1);
+        expect(point).toBeDefined();
+        const working=await get(checkpoint(point));
+        expect(working.statusCode).toBe(200);
+        const view=working.json();
+        expect(view).toMatchObject({jobId:job,revisionId:point.revisionId,stage:point.stage,checkpointSeq:point.seq,b3d:''});
+        const mesh=Buffer.from(view.glb,'base64');
+        const visible=new Set([...readGlbTriangles(mesh)].map(t=>t.partId));
+        const buttons=view.parts.filter((p:{name:string})=>p.name==='Кнопка one');
+        for(const button of buttons)expect(visible.has(button.id)).toBe(true);
+        const early=await get(download(job));
+        expect(early.statusCode).toBe(404);
+        expect(early.headers['content-disposition']).toBeUndefined();
+        frames.push({jobId:job,revisionId:point.revisionId,seq:point.seq,stage:point.stage,
+          sha256:view.sha256,glbHash:digest(mesh),buttons:buttons.length});
+      }
+      let calls=0,failure:unknown;
+      const session=new DesignSession(scope,{archive,journal,library,
+        workspace:prior=>new Workspace(kernel,exporter,prior),
+        provider:()=>({model:testModel,streamFn:()=>{
+          const stream=new AssistantMessageEventStream();
+          const i=calls++,action=actions[i];
+          function emit(){
+            const message:AssistantMessage={role:'assistant',api:testModel.api,model:testModel.id,provider:testModel.provider,
+              timestamp:1,usage:{cacheRead:0,cacheWrite:0,input:0,output:0,totalTokens:0,cost:{...testModel.cost,total:0}},
+              stopReason:action?'toolUse':'stop',content:action?[action]:[{type:'text',text:'Готово'}]};
+            stream.push({type:'start',partial:message});
+            stream.push({type:'done',reason:action?'toolUse':'stop',message});
+            stream.end();
+          }
+          if(i)void observe(actions[i-1]).catch(error=>{failure??=error;}).then(emit);
+          else emit();
+          return stream;
+        }}),
+      });
+      await session.work();
+      if(failure)throw failure;
+      expect(calls).toBe(actions.length+1);
+      const last=frames.at(-1)!;
+      const state=(await get()).json();
+      const events=state.events.filter((e:{jobId?:string})=>e.jobId===last.jobId);
+      expect(events.filter((e:{kind:string})=>e.kind==='end')).toMatchObject([
+        {status:'completed',hasAssembly:true,revisionId:last.revisionId},
+      ]);
+      expect((await get(checkpoint(last))).statusCode).toBe(404);
+      const downloadResult=await get(download(last.jobId));
+      expect(downloadResult.statusCode).toBe(200);
+      const file=downloadResult.rawPayload;
+      expect(digest(file)).toBe(last.sha256);
+      const display=await get('/revisions/'+last.revisionId+'/display');
+      expect(display.statusCode).toBe(200);
+      expect(display.json().sha256).toBe(last.sha256);
+      return {frames,last,file,stages:events.filter((e:{kind:string})=>e.kind==='checkpoint').map((p:Point)=>p.stage)};
+    }
+    try{
+      const first=await run('Собери ящик с двумя ручками',[
+        {type:'toolCall',id:'start-shape',name:'build_model',arguments:{source:snapshot.program.source}},...install('initial'),
+      ]);
+      expect(first.stages).toEqual(['shape','runners','joints','hardware']);
+      expect(first.frames.map(p=>p.buttons)).toEqual([0,0,0,2]);
+      expect(new Set(first.frames.map(f=>f.sha256)).size).toBe(4);
+      expect(auditBoring(first.file)).toMatchObject({coverage:'checked',matched:6,through:3});
+
+      const repeated=await run('Перекрась фасад и перепроверь все узлы',[
+        {type:'toolCall',id:'paint',name:'finish_panels',arguments:{changes:[{panel:'face',name:'Эмаль',color:'#44725D'}]}},
+        ...install('repeat'),
+      ],first.last);
+      const [painted]=repeated.frames;
+      expect(painted.stage).toBe('hardware');
+      expect(painted.buttons).toBe(2);
+      expect(painted.revisionId).not.toBe(first.last.revisionId);
+      expect(painted.sha256).not.toBe(first.last.sha256);
+      expect(repeated.frames).toEqual([painted,painted,painted,painted]);
+      expect(repeated.stages).toEqual(['hardware']);
+      expect(auditBoring(repeated.file)).toMatchObject({coverage:'checked',matched:6,through:3});
+
+      const removed=await run('Сними обе ручки, сохрани направляющие и стяжку',[
+        {type:'toolCall',id:'remove',name:'join_panels',arguments:{mode:'update',placements:[],omit:['hardware']}},
+      ],repeated.last);
+      expect(removed.stages).toEqual(['joints']);
+      expect(removed.last.buttons).toBe(0);
+      expect(removed.last.revisionId).toBe(painted.revisionId);
+      expect(removed.last.sha256).not.toBe(painted.sha256);
+      expect(auditBoring(removed.file)).toMatchObject({coverage:'checked',matched:4,through:1});
+      expect((await get(download(painted.jobId))).rawPayload).toEqual(repeated.file);
+      expect(kernel).toHaveBeenCalledOnce();
+    }finally{await web.close();}
   });
 
   it.skipIf(!hasB3dExporter).each(['adapt','replan'])(
@@ -948,6 +1067,15 @@ describe.skipIf(!db)('Локальный API студии', () => {
     expect(Buffer.from(await (await fetch(origin+url(itemId)+'/revisions/'+revisionId+'/b3d')).arrayBuffer())).toEqual(artifact.b3d);
   });
 
+  function buttonTriangles(){
+    // Учебный треугольник вместо закрытого фрагмента из каталога предприятия.
+    const tri=Buffer.alloc(253);
+    tri.writeUInt32LE(1);
+    tri.writeUInt32LE(1,137);
+    [-4,-4,0,4,-4,0,0,4,3,...Array(4).fill([0,0,1]).flat()].forEach((v,i)=>tri.writeFloatLE(v,141+i*4));
+    return tri;
+  }
+
   async function buttonFixture(){
     const itemId=randomUUID(),revisionId=randomUUID(),scope={workspaceId:'surface-mount',itemId};
     const scene:KernelScene={
@@ -963,11 +1091,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const snapshot:Snapshot={id:revisionId,parentId:null,program:{source:privateMarker,params:{}},artifact,
       result:{scene,status:'calculated',info:{partCount:1},proof:{
         protocol:1,runtime:'vm',image:privateMarker,inputHash:'in',sceneHash:'out',elapsedMs:1}}};
-    // Учебный треугольник вместо закрытого фрагмента из каталога предприятия.
-    const tri=Buffer.alloc(253);
-    tri.writeUInt32LE(1);
-    tri.writeUInt32LE(1,137);
-    [-4,-4,0,4,-4,0,0,4,3,...Array(4).fill([0,0,1]).flat()].forEach((v,i)=>tri.writeFloatLE(v,141+i*4));
+    const tri=buttonTriangles();
     const kit=await mkdtemp(join(directory,'test-kit-'));
     const id='knob-test',article='K/44',maker='Фабрика',title='Кнопка';
     const definition:HardwareDefinition={id,maker,article,title,notes:[privateMarker],fit:{thicknessMm:18},
