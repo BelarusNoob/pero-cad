@@ -63,8 +63,17 @@ export type HardwareDefinition=z.infer<typeof definition>;
 export type HardwarePart=HardwareDefinition['parts'][number];
 export type HardwareRecord=z.infer<typeof record>;
 export type HardwareHole=z.infer<typeof hole>;
+const installation=z.object({
+  datum:label.optional(),
+  needs:z.array(z.object({
+    title:label,count:z.number().int().positive().safe().optional(),
+    samePanel:z.array(id).min(1).max(4096).optional(),note:label.optional(),
+  }).strict()).max(100),
+}).strict().refine(value=>value.datum!==undefined||value.needs.length>0);
+export type HardwareInstallation=z.infer<typeof installation>;
 export type HardwareCard=Omit<HardwareDefinition,'parts'>&{
   meshes:number;axes:number;owners:number;travelStagesMm:number[];
+  installation?:HardwareInstallation;
   supersededBy?:string;appearances?:HardwareAppearance[];uncoloredMeshes?:number;
   coordinates?:{entry:Vec3;diameterMm:number;depthMm:number}[];
   boundsMm?:{min:Vec3;max:Vec3};
@@ -72,9 +81,14 @@ export type HardwareCard=Omit<HardwareDefinition,'parts'>&{
 export type HardwareCatalog={templates:readonly HardwareCard[];recheck:()=>Promise<void>};
 
 const maxBytes=32*1024*1024;
+export const hardwareIndexMaxBytes=1024*1024;
+const mounting=z.object({
+  version:z.literal(1),items:z.array(z.object({id,installation}).strict()).min(1).max(4096),
+}).strict();
 const index=z.object({
   version:z.literal(1),kind:z.literal('pero-hardware'),releaseAllowed:z.literal(false),
-  items:z.array(z.object({id,file:z.string(),bytes:z.number().int().positive().max(maxBytes),sha256:digest}).strict())
+  items:z.array(z.object({id,file:z.string(),bytes:z.number().int().positive().max(maxBytes),sha256:digest,
+    installation:installation.optional()}).strict())
     .min(1).max(4096),
 }).strict();
 const webRoots=['../dist','../../apps/web/dist'].map(dir=>fileURLToPath(new URL(dir,import.meta.url)));
@@ -109,6 +123,15 @@ function decode(bytes:Buffer):unknown{
   });
   ensure(!keys);
   return data;
+}
+// Лист читается только при сборке пакета. В работающем каталоге условия
+// поступают из индекса с проверенной контрольной суммой.
+export function readHardwareInstallations(bytes:Buffer){
+  ensure(bytes.length<=hardwareIndexMaxBytes);
+  const {items}=mounting.parse(decode(bytes));
+  const rows=new Map(items.map(item=>[item.id,item.installation]));
+  ensure(rows.size===items.length);
+  return rows;
 }
 function binary(text:string){
   const block=Buffer.from(text,'base64');
@@ -179,7 +202,7 @@ function replacements(items:Map<string,HardwareDefinition>){
   return latest;
 }
 
-function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string):HardwareCard{
+function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,installation?:HardwareInstallation):HardwareCard{
   const budget={triangles:800000,edgeSegments:120000,bytes:88*1024*1024};
   const travel=new Set<number>();
   const {fit}=item;
@@ -245,6 +268,7 @@ function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string):Hardw
   ensure(owners||meshes);
   return freeze({...item,meshes,owners,axes,travelStagesMm:[...travel].sort((a,b)=>a-b),
     ...(supersededBy&&{supersededBy}),
+    ...(installation&&{installation}),
     ...(finishes.size>0&&{appearances:[...finishes.values()]}),
     ...(uncoloredMeshes>0&&{uncoloredMeshes}),
     ...('thicknessMm'in fit?{coordinates,...(meshes&&{boundsMm:{min,max}})}:{})});
@@ -271,7 +295,7 @@ export async function loadHardwareCatalog(root:string,indexSha256:string):Promis
       return file.bytes;
     }
     await checkRoot();
-    const list=index.parse(decode(await read('index.json',indexSha256,1024*1024)));
+    const list=index.parse(decode(await read('index.json',indexSha256,hardwareIndexMaxBytes)));
     const data=new Map<string,HardwareDefinition>();
     for(const item of list.items){
       ensure(item.file===item.id+'.json'&&item.id!=='index'&&!data.has(item.id));
@@ -282,7 +306,17 @@ export async function loadHardwareCatalog(root:string,indexSha256:string):Promis
       data.set(item.id,parsed);
     }
     const latest=replacements(data);
-    const templates=Array.from(data.values(),item=>makeCard(item,latest.get(item.id)));
+    const templates=list.items.map(({id,installation})=>{
+      const source=data.get(id)!;
+      const seen=new Set([id]);
+      // У пары направляющих несколько опор, единой монтажной панели нет.
+      for(const need of installation?.needs??[])for(const candidate of need.samePanel??[]){
+        const target=data.get(candidate);
+        ensure(!seen.has(candidate)&&target&&'thicknessMm' in source.fit&&'thicknessMm' in target.fit);
+        seen.add(candidate);
+      }
+      return makeCard(source,latest.get(id),installation);
+    });
     async function recheck(){
       try{
         await checkRoot();

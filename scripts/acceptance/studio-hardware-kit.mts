@@ -5,9 +5,10 @@ import {dirname,isAbsolute,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {checkDirectory,separate,unchanged,verifiedFile} from '../../apps/api/src/web/catalog-files.js';
-import {loadHardwareCatalog} from '../../studio/library/hardware-catalog.js';
+import {hardwareIndexMaxBytes,loadHardwareCatalog,readHardwareInstallations,type HardwareInstallation} from '../../studio/library/hardware-catalog.js';
 
 const repository=fileURLToPath(new URL('../../',import.meta.url));
+const mountingFile='_mounting.json';
 const sha=(data:Buffer)=>createHash('sha256').update(data).digest('hex');
 const options={mode:0o600,flag:'wx',flush:true};
 class KitError extends Error{}
@@ -41,10 +42,10 @@ async function checkFolder(path:string){
 
 // Читаем ровно исходный размер через открытый дескриптор. Перед публикацией
 // проверяем, что карточки не были заменены при подготовке комплекта.
-async function card(path:string){
+async function sourceFile(path:string,limit=32*1024*1024){
   const before=await lstat(path,{bigint:true});
-  check(before.isFile()&&before.nlink===1n&&before.size>0&&before.size<=32n*1024n*1024n,
-    'Для каждой карточки нужен отдельный обычный файл размером до 32 МиБ.');
+  check(before.isFile()&&before.nlink===1n&&before.size>0&&before.size<=BigInt(limit),
+    'Нужны отдельные обычные файлы. Размер каждой карточки до 32 МиБ, требований к монтажу до 1 МиБ.');
   const handle=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0));
   const recheck=async()=>unchanged(before,await lstat(path,{bigint:true}));
   try{
@@ -69,21 +70,33 @@ export async function buildHardwareKit(input:string,destination:string){
   const used='Такая версия уже существует. Задайте другое имя новой папки.';
   check(await absent(out),used);
   const names=(await readdir(source)).sort();
-  check(names.length>0&&names.length<=4096,'Проверьте число файлов в исходной папке. Ожидается от 1 до 4096 карточек.');
-  check(names.every(file=>file!=='index.json'&&/^[a-z0-9]+(?:-[a-z0-9]+)*\.json$/u.test(file)),
-    'Оставьте в исходной папке только карточки с именами вида item-1.json. Не переносите прежний index.json.');
+  const cards=names.filter(name=>name!==mountingFile);
+  check(cards.length>0&&cards.length<=4096,'В исходной папке должно быть от 1 до 4096 карточек.');
+  check(cards.every(file=>file!=='index.json'&&/^[a-z0-9]+(?:-[a-z0-9]+)*\.json$/u.test(file)),
+    'Оставьте только карточки с именами вида item-1.json и необязательный файл _mounting.json. Не переносите прежний index.json.');
   const stage=await mkdtemp(join(parent,'.pero-hardware-'));
   const identity=await lstat(stage,{bigint:true});
   let moved=false;
   try{
     const items=[],checks=[];
-    for(const file of names){
-      const {bytes,recheck}=await card(join(source,file));
+    let installations=new Map<string,HardwareInstallation>();
+    if(names.includes(mountingFile)){
+      const {bytes,recheck}=await sourceFile(join(source,mountingFile),hardwareIndexMaxBytes);
       checks.push(recheck);
-      items.push({id:file.slice(0,-5),file,bytes:bytes.length,sha256:sha(bytes)});
+      try{installations=readHardwareInstallations(bytes);}
+      catch{throw new KitError('Проверьте формат требований к монтажу и повторы карточек в _mounting.json.');}
+    }
+    for(const file of cards){
+      const {bytes,recheck}=await sourceFile(join(source,file));
+      checks.push(recheck);
+      const id=file.slice(0,-5),installation=installations.get(id);
+      items.push({id,file,bytes:bytes.length,sha256:sha(bytes),...(installation&&{installation})});
+      installations.delete(id);
       await writeFile(join(stage,file),bytes,options);
     }
+    check(!installations.size,'В _mounting.json указана карточка, которой нет в исходной папке.');
     const index=Buffer.from(JSON.stringify({version:1,kind:'pero-hardware',releaseAllowed:false,items},null,2));
+    check(index.length<=hardwareIndexMaxBytes,'Индекс фурнитуры с требованиями к монтажу превышает 1 МиБ.');
     const sha256=sha(index);
     await writeFile(join(stage,'index.json'),index,options);
     const prepared=await loadHardwareCatalog(stage,sha256);
