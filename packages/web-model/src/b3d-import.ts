@@ -570,7 +570,12 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
   let textureBytesRemaining = 16 * 1024 * 1024;
   const panels: ScenePanel[] = [], solids: Solid[] = [], groups: Group[] = [];
   const previewParts: PreviewPart[] = [], nativeMeshes: B3dViewMesh[] = [];
-  const catalogMeshes = new Map<number, Pick<B3dViewMesh, 'primitives' | 'edges'> & { materialId: string; triangles: number }>();
+  const catalogMeshes = new Map<number, {
+    geometry: ReturnType<typeof readB3dCatalogMeshGeometry>;
+    variants: Map<string, B3dViewMesh['primitives']>;
+    triangles: number;
+    fallbackId?: string;
+  }>();
   const importWarnings: NonNullable<Scene['importWarnings']> = [];
   const budget: GeometryBudget & B3dMeshBudget = { segments: 80_000, triangles: profile === '23.15' ? 1_000_000 : 800_000,
     holeChecks: 2_000_000, contourChecks: 4_000_000, edgeSegments: 120_000, bytes: 88 * 1024 * 1024 };
@@ -645,16 +650,37 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
     nativeFacesRemaining -= count;
     if (nativeFacesRemaining < 0) badNative('в модели слишком много треугольников нативных сеток.');
   }
-  function catalogMesh(entry: B3dCatalogEntry) {
-    const saved = catalogMeshes.get(entry.fastId);
-    if (saved) return saved;
-    const node = runners.mounts.fasteners.has(entry.fastId) ? mountedCatalogMesh(entry.node) : entry.node;
-    const { primitives, edges } = readB3dCatalogMeshGeometry(node, budget, profile);
-    const materialId = materialFor(entry.node, 'component', 0, undefined, label(entry.name, 'Каталожный крепёж')).id;
-    const decoded = { primitives: primitives.map(primitive => ({ ...primitive, materialId })), edges, materialId,
-      triangles: primitives.reduce((sum, primitive) => sum + primitive.positions.length / 9, 0) };
-    catalogMeshes.set(entry.fastId, decoded);
-    return decoded;
+  function mountedMaterial(node: NativeNode) {
+    const finish = runners.mounts.appearances.get(node);
+    if (!finish) return;
+    const { name, color, quality } = finish;
+    const key = JSON.stringify(['mount', name, color, quality]);
+    const cached = materials.get(key);
+    if (cached) return cached.id;
+    const id = 'b3d-material-' + (materials.size + 1);
+    materials.set(key, { id, name, color, kind: 'component', thickness: 0, unit: 'шт',
+      appearanceEstimate: quality === 'estimated' });
+    return id;
+  }
+  function catalogMesh(entry: B3dCatalogEntry, instance: NativeNode) {
+    let saved = catalogMeshes.get(entry.fastId);
+    if (!saved) {
+      const node = runners.mounts.fasteners.has(entry.fastId) ? mountedCatalogMesh(entry.node) : entry.node;
+      const geometry = readB3dCatalogMeshGeometry(node, budget, profile);
+      saved = { geometry, variants: new Map(),
+        triangles: geometry.primitives.reduce((sum, primitive) => sum + primitive.positions.length / 9, 0) };
+      catalogMeshes.set(entry.fastId, saved);
+    }
+    const materialId = mountedMaterial(instance) ??
+      (saved.fallbackId ??= materialFor(entry.node, 'component', 0, undefined, label(entry.name, 'Каталожный крепёж')).id);
+    // GLB объединяет повторные вхождения по массиву примитивов. Для каждой
+    // отделки свой массив, а сами вершины, нормали, UV и рёбра общие.
+    let primitives = saved.variants.get(materialId);
+    if (!primitives) {
+      primitives = saved.geometry.primitives.map(primitive => ({ ...primitive, materialId }));
+      saved.variants.set(materialId, primitives);
+    }
+    return { primitives, edges: saved.geometry.edges, materialId, triangles: saved.triangles };
   }
   for (const object of objects) {
     const { node, type, frame, properties, parent } = object;
@@ -690,7 +716,7 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
     if (type === 10000 || bendSurface) {
       const { primitives, edges, boundsMm } = bendSurface ? readB3dBendSurface(node, frame, budget) : readB3dMeshGeometry(node, frame, budget);
       useNativeFaces(primitives.reduce((sum, primitive) => sum + primitive.positions.length / 9, 0));
-      const materialId = materialFor(node, 'component', 0, properties, undefined, bendSurface).id;
+      const materialId = mountedMaterial(node) ?? materialFor(node, 'component', 0, properties, undefined, bendSurface).id;
       appendMesh({ id, name, moduleId, groupId, materialId, role: 'component', source: 'b3d', appearanceEditable: false, ...boundsMm },
         { id, frame, primitives: primitives.map(primitive => ({ ...primitive, materialId })), edges });
       if (bendSurface) unresolvedB3dBendThickness++;
@@ -699,7 +725,7 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
     if (type === 3001) {
       const entry = object.catalogEntry;
       if (!entry) badNative('ссылка FastID не связана с записью FurnList.');
-      const { primitives, edges, materialId, triangles } = catalogMesh(entry);
+      const { primitives, edges, materialId, triangles } = catalogMesh(entry, node);
       useNativeFaces(triangles);
       const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
       for (const { positions } of primitives) {

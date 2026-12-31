@@ -64,6 +64,18 @@ function preview():Scene{
     estimatedMotionIds:['slide'],
   };
 }
+it('отмечает приблизительный цвет только у соответствующей детали на экране',async()=>{
+  const scene=preview();
+  scene.materials.push({...scene.materials[0],id:'dark',name:'Чёрный матовый',color:'#1E1E1E',appearanceEstimate:true});
+  scene.previewParts!.push({...scene.previewParts![0],id:'second',name:'Ручка',materialId:'dark'});
+  const mock=vi.fn<processAdapter.CadImportConvert>(async()=>({scene,glb:Buffer.from('glTF')}));
+  vi.spyOn(processAdapter,'createCadImportConverter').mockReturnValue(mock);
+  const a=await convertFile(Buffer.from('sample'),'b3d','Узел.b3d');
+  expect(a.parts[1]).toMatchObject({name:'Ручка',material:'Чёрный матовый',color:'#1E1E1E',appearanceEstimate:true});
+  expect(a.parts[0].appearanceEstimate).toBeUndefined();
+  expect(a.issues.join(' ')).toContain('Часть материалов показана приблизительно.');
+});
+
 it('показывает компоненты просмотра и предупреждает о неполноте без подмены оценочного движения точным',async()=>{
   const mock=vi.fn<processAdapter.CadImportConvert>(async()=>({scene:preview(),glb:Buffer.from('glTF')}));
   vi.spyOn(processAdapter,'createCadImportConverter').mockReturnValue(mock);

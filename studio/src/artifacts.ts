@@ -24,6 +24,7 @@ export type Artifact = {
     materialId?: string;
     surface?: 'wood' | 'metal';
     color: string;
+    appearanceEstimate?:boolean;
     min: Point3;
     max: Point3;
   }[];
