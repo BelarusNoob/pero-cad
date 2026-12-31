@@ -123,6 +123,58 @@ it('спрашивает о доступных парах без изменен�
   expect(api.state.systemPrompt).toContain('assemble');
 });
 
+const planningSample={
+  article:'RX-2',hardwareId:'pair-b',maker:'Фабрика',nominalMm:300,
+  physicalDepthMm:314,minWidthExclusiveMm:160,supportThicknessMm:[18],facadeThicknessMm:18,
+  facadeOffsetZMm:2,baseOffsetYMm:14,meshMinY:-12,meshMaxY:30,meshMinZ:-305,
+  reservedAboveWallMm:3,facadeInsetMm:12,
+  box:{bottom:'insetRear' as const,depthMm:287,travelMm:261,wallMm:16,bottomMm:16,riseMm:10,gapMm:6},
+  privateData:'PRIVATE_CATALOG_PATH',
+};
+const opening={leftX:18,rightX:582,frontZ:20,backZ:466,bottomY:18,topY:282,facadeBottomY:2,facadeTopY:298,wallHeight:150};
+
+it('получает координаты короба до вызова программы и отличает предложение от установки',async()=>{
+  const recheck=vi.fn(async()=>{});
+  const lib={snapshot:{data:{}},runners:{templates:[planningSample],recheck}} as unknown as Library;
+  const {api,contexts,build}=fixture([
+    ['plan_runner',{article:'RX-2',openings:[opening,{...opening,frontZ:100,backZ:150}]}],'Проверил проёмы.',
+  ],lib);
+  await api.prompt('Спланируй два ящика и сравни глубину');
+  const msg=contexts[1].messages.at(-1)!;
+  expect(msg.role).toBe('toolResult');
+  if(msg.role!=='toolResult'||msg.content[0]?.type!=='text')throw Error('Нет проверки');
+  expect(msg.isError).toBe(false);
+  expect(msg.content[0].text).not.toContain('PRIVATE_CATALOG_PATH');
+  expect(JSON.parse(msg.content[0].text)).toMatchObject({
+    maker:planningSample.maker,article:planningSample.article,units:'mm',installed:false,releaseAllowed:false,
+    layouts:[{
+      ok:true,travel:261,facade:{frontZ:0,backZ:18},
+      parts:{leftSide:{min:[24,32,18],max:[40,182,305]},rightSide:{min:[560,32,18],max:[576,182,305]},
+        bottom:{min:[40,42,18],max:[560,58,289]},rear:{min:[40,42,289],max:[560,182,305]}},
+    },{ok:false,blockers:expect.arrayContaining([expect.any(String)])}],
+  });
+  expect(recheck).toHaveBeenCalledOnce();
+  expect(build).not.toHaveBeenCalled();
+  expect(api.state.systemPrompt).toContain('plan_runner');
+});
+
+it('не смешивает одноимённые паспорта разных поставщиков и проверяет комплект перед каждым расчётом',async()=>{
+  const recheck=vi.fn(async()=>{});
+  const lib={snapshot:{data:{}},runners:{templates:[planningSample,{...planningSample,hardwareId:'other',maker:'Другой'}],recheck}} as unknown as Library;
+  const {api}=fixture([],lib);
+  const tool=api.state.tools!.find(t=>t.name==='plan_runner')!;
+  expect(tool).toBeDefined();
+  const run=(args:object)=>tool.execute('choice',{article:'RX-2',openings:[opening],...args} as never);
+  await expect(run({})).rejects.toThrow(/уточн/i);
+  await expect(run({id:'pair-b',maker:'Другой'})).rejects.toThrow();
+  const result=await run({maker:'Фабрика'});
+  expect(JSON.stringify(result.content)).toContain('pair-b');
+  recheck.mockRejectedValueOnce(Error('PRIVATE_CATALOG_PATH'));
+  await expect(run({id:'other'})).rejects.toThrow(/комплект/);
+  expect(recheck).toHaveBeenCalledTimes(4);
+  expect(fixture([]).api.state.tools!.some(t=>t.name==='plan_runner')).toBe(false);
+});
+
 it('сохраняет порядок отступов только у прежних пар и позволяет явно заменить его',()=>{
   const old={face:'a',edge:'b',scheme:'S4',cup:'y+' as const};
   const turn={...old,cup:'y-' as const};
