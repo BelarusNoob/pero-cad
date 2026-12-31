@@ -5,6 +5,7 @@ import {displayText} from './ChatText';
 import {PanelMaterials} from './PanelMaterials';
 import {InstallationNotes} from './InstallationNotes';
 import {ConnectionDetails} from './ConnectionDetails';
+import {RunnerSites} from './RunnerSites';
 import {BearingDetails,readBearings} from './BearingDetails';
 import {AssemblyMotion} from './AssemblyMotion';
 import type {InspectionActions} from './types';
@@ -14,6 +15,7 @@ type Props={
   jointAssembly?:boolean;label?:string;
   onPreview?:(sha256:string)=>void;showing?:boolean;
   inspection?:InspectionActions;
+  inspectionSeq?:number;
 };
 type Row={label:string;actualMm:number|null;requiredMm:number|null};
 type Receipt={
@@ -61,7 +63,7 @@ function trialGroup(data:unknown,articles:Map<string,Receipt[]>){
 }
 
 type Results={receipts:Receipt[];trial?:unknown;joints?:unknown;hardware?:unknown;boring?:unknown;access?:unknown;
-  panelSheet?:unknown;installation?:unknown;connections?:unknown};
+  panelSheet?:unknown;installation?:unknown;connections?:unknown;runnerSites?:unknown};
 type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'|'showing'|'onPreview'|'inspection'>&Results&{
   revisionId?:string;retry?:()=>void;
 };
@@ -424,6 +426,8 @@ export function Measurements(props:MeasurementProps){
     {(joints||hardware)&&<div className="lc-runner-trial">
       <strong>{hardware?'Сборка с фурнитурой':'Сборка с крепежом'}, редакция {number}</strong>
       <ConnectionDetails value={props.connections} sha256={hardware?.sha256??standalone!.sha256} hasBearings={!!bearings?.rows.length}/>
+      {runner&&<RunnerSites value={props.runnerSites} sha256={hardware?.sha256??standalone!.sha256}
+        article={runner.article} drawers={runner.drawers}/>}
       {bearings&&<BearingDetails report={bearings}/>}
       {hardware&&<HardwareList items={hardware.items}/>}
       {hardware?.unverifiedPivotPairs!==undefined&&positive(hardware.unverifiedPivotPairs)&&
@@ -446,16 +450,30 @@ export function Measurements(props:MeasurementProps){
   </>;
 }
 
-function RunnerTable(props:MeasurementProps){
-  const {receipts,trial,boring,access,panelSheet,installation,connections,number,retry}=props;
-  // Все артикулы используют один список ящиков. Порядок проверок может отличаться.
+function byArticle(receipts:Receipt[]){
   const articles=new Map<string,Receipt[]>();
-  const drawers=new Map<string,string>();
-  const names=new Map<string,string[]>();
   for(const entry of receipts){
     const key=articleKey(entry);
     if(!articles.has(key))articles.set(key,[]);
     articles.get(key)!.push(entry);
+  }
+  return articles;
+}
+
+function runnerSource(data:Results){
+  const file=mounted(data.hardware)?data.hardware:assembled(data.joints)?data.joints:undefined;
+  if(file)return file.runner&&{sha256:file.sha256,article:file.runner.article,drawers:file.runner.drawers};
+  const trial=trialGroup(data.trial,byArticle(data.receipts));
+  if(trial)return {sha256:trial.sha256,article:trial.group[0].article,drawers:trial.keys.size};
+}
+
+function RunnerTable(props:MeasurementProps){
+  const {receipts,trial,boring,access,panelSheet,installation,connections,number,retry}=props;
+  // Все артикулы используют один список ящиков. Порядок проверок может отличаться.
+  const articles=byArticle(receipts);
+  const drawers=new Map<string,string>();
+  const names=new Map<string,string[]>();
+  for(const entry of receipts){
     if(drawers.has(entry.drawerKey))continue;
     const label=displayText(entry.title);
     drawers.set(entry.drawerKey,label);
@@ -489,6 +507,7 @@ function RunnerTable(props:MeasurementProps){
         <div className="lc-runner-trial">
           <strong>Редакция {number}, {drawerCount(file.keys.size)} с направляющими</strong>
           <ConnectionDetails value={connections} sha256={file.sha256}/>
+          <RunnerSites value={props.runnerSites} sha256={file.sha256} article={choice.article} drawers={file.keys.size}/>
           <AssemblyPreview data={props} sha256={file.sha256}/>
           <PanelMaterials value={panelSheet}/>
           <BoringDetails report={boring} retry={retry}/>
@@ -521,15 +540,18 @@ function Values({choice,children}:{choice:Receipt;children?:React.ReactNode}){
   </>;
 }
 
-export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRevision,jointAssembly,onPreview,showing,label,inspection}:Props){
+export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRevision,jointAssembly,onPreview,showing,label,
+  inspection,inspectionSeq}:Props){
   const id=useId();
   const panel=useRef<HTMLDivElement>(null);
   const [open,setOpen]=useState(false);
-  const [data,setData]=useState<Results>();
+  const [data,setData]=useState<Results&{inspectionSeq?:number}>();
   const [error,setError]=useState(false);
   const [attempt,setAttempt]=useState(0);
   useEffect(()=>{
-    if(!open||data)return;
+    if(!open||data&&(!inspectionSeq||data.inspectionSeq===inspectionSeq||data.runnerSites))return;
+    const source=data&&runnerSource(data);
+    if(data&&!source)return;
     const controller=new AbortController();
     const {signal}=controller;
     setError(false);
@@ -537,12 +559,23 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       if(!response.ok)throw Error();
       const result=await response.json();
       if(result?.revisionId!==revisionId||!Array.isArray(result.receipts)||!result.receipts.every(receipt))throw Error();
-      if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial,joints:result.joints,
+      if(signal.aborted)return;
+      if(data&&source){
+        // При повторном осмотре меняется только измерение. Не заменяем
+        // открытый файл, выбранный ящик или ракурс другим вариантом.
+        const next=runnerSource(result),sites=result.runnerSites;
+        const same=next?.sha256===source.sha256&&next.article===source.article&&next.drawers===source.drawers&&
+          sites?.sha256===source.sha256&&sites.article===source.article&&sites.releaseAllowed===false&&
+          Array.isArray(sites.drawers)&&sites.drawers.length===source.drawers;
+        setData({...data,inspectionSeq,...(same&&{runnerSites:sites})});
+        return;
+      }
+      setData({inspectionSeq,receipts:result.receipts,trial:result.trial,joints:result.joints,
         hardware:result.hardware,boring:result.boring,access:result.access,panelSheet:result.panelSheet,
-        installation:result.installation,connections:result.connections});
-    }).catch(()=>{if(!signal.aborted)setError(true);});
+        installation:result.installation,connections:result.connections,runnerSites:result.runnerSites});
+    }).catch(()=>{if(!signal.aborted&&!data)setError(true);});
     return ()=>controller.abort();
-  },[open,itemId,jobId,revisionId,attempt,data]);
+  },[open,itemId,jobId,revisionId,attempt,data,inspectionSeq]);
   useLayoutEffect(()=>{
     if(!open)return;
     const el=panel.current;

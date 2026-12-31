@@ -238,6 +238,16 @@
 .lc-bearings dl>div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 6px}
 .lc-bearings dt {color:var(--sub)}
 .lc-bearings dd {margin:0 0 0 auto}
+.lc-sites-choice,.lc-sites-empty {display:flex;align-items:center;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin:4px 0}
+.lc-sites-choice select {font:inherit;max-width:100%;text-overflow:ellipsis;padding:4px 6px;border:1px solid var(--line);border-radius:7px;background:var(--page);color:var(--text)}
+.lc-runner-sites .lc-connection-list {margin-top:5px}
+.lc-sites-empty {padding-top:6px;border-top:1px solid var(--line)}
+.lc-sites-empty span,.lc-runner-sites caption span {font-weight:400;color:var(--sub);font-size:12px}
+.lc-runner-sites caption {font-weight:600;text-align:left;padding:7px 0 3px}
+.lc-runner-sites caption span,.lc-site-readout b {display:block;margin-top:3px}
+.lc-runner .lc-runner-sites tr th:first-child {width:32%}
+.lc-runner .lc-site-readout {padding:2px 0 6px;text-align:left;font-size:12px;color:var(--sub)}
+.lc-site-readout b {color:var(--text);font-weight:600}
 .lc-runner table {
   width:100%;table-layout:fixed;border-collapse:collapse;line-height:1.35;
   font-variant-numeric:tabular-nums;
