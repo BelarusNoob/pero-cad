@@ -1,6 +1,7 @@
 import type {Message} from '@earendil-works/pi-ai';
 import {z} from 'zod';
 import {storedPlacements} from '../agent/hardware-request.js';
+import {validBearings} from '../agent/bearing-report.js';
 const runnerLabel=z.string().min(1).max(256).refine(v=>v.trim()===v&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(v));
 import type {Snapshot} from '../agent/workspace.js';
 import type {RunnerTrial,JointTrial,HardwareTrial,TrialFile} from '../agent/archive.js';
@@ -218,11 +219,13 @@ export function visibleHardware(history:readonly Message[],runnerCalls:ReadonlyS
   });
   if(!schema.safeParse(result).success)return;
   const parts=new Map(snapshot.result.scene.panels.map(p=>[p.id,p.name]));
-  if(hardware.items.some(item=>item.pivot)){
+  if(!validBearings(file))return;
+  if(hardware.items.some(item=>item.pivot||item.bearing)){
     try{storedPlacements(file,result);}catch{return;}
   }
   if(!hardware.items.every(item=>parts.has(item.panel)&&(!item.pivot||
-    parts.has(item.pivot.support)&&item.pivot.support!==item.panel)))return;
+    parts.has(item.pivot.support)&&item.pivot.support!==item.panel)&&(!item.bearing||
+    parts.has(item.bearing.panel)&&item.bearing.panel!==item.panel)))return;
   // Разные двери могут иметь одно имя. Для пары стоек под одинаковыми
   // названиями нужны разные подписи, иначе интерфейс объединит две навески.
   const numbers=new Map<string,number>(),labels=new Map<string,string>();
@@ -239,7 +242,13 @@ export function visibleHardware(history:readonly Message[],runnerCalls:ReadonlyS
     ...(pivot&&{pivot:{support:labels.get(pivot.support)!,edge:pivot.edge,fromTopMm:pivot.fromTopMm,
       kinematicsProven:pivot.kinematicsProven,...(pivot.plateArticle&&{plateArticle:pivot.plateArticle})}}),
   }));
-  const mounted={items,axes:hardware.axes,sha256,
+  const bearings=file.bearings&&{
+    notes:file.bearings.notes,
+    rows:file.bearings.rows.map(({panel,host,side,fromEdgesMm,supportYmm,bottomYmm,gapMm,overlapMm,shoulderClearanceMm,seated,notes})=>({
+      panel:labels.get(panel)!,host:labels.get(host)!,side,fromEdgesMm,supportYmm,bottomYmm,gapMm,overlapMm,shoulderClearanceMm,seated,notes,
+    })),
+  };
+  const mounted={items,axes:hardware.axes,sha256,...(bearings&&{bearings}),
     ...(file.unverifiedPivotPairs&&{unverifiedPivotPairs:file.unverifiedPivotPairs})};
   if(!basis)return mounted;
   if('joints' in basis){

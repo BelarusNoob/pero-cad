@@ -1,4 +1,6 @@
 import {z} from 'zod';
+import {isDeepStrictEqual} from 'node:util';
+import {bearingSite} from './bearing-report.js';
 import type {HardwareTrial} from './archive.js';
 
 // Единый формат назначения используется в инструментах, при переносе
@@ -10,7 +12,8 @@ const surfaceRequest=z.object({...keyFields,side:z.enum(sides),uMm:z.number().fi
   vMm:z.number().finite().optional(),angleDeg:z.number().finite().optional()}).strict();
 const pivotRequest=z.object({...keyFields,support:z.string().min(1),edge:z.enum(hingeEdges),
   fromTopMm:z.number().finite().positive()}).strict();
-export const request=z.union([surfaceRequest,pivotRequest]);
+const bearingRequest=z.object({...keyFields,bearing:bearingSite}).strict();
+export const request=z.union([surfaceRequest,pivotRequest,bearingRequest]);
 export type Surface=z.infer<typeof surfaceRequest>;
 export type Placement=z.infer<typeof request>;
 
@@ -30,6 +33,8 @@ export function storedPlacements(file:HardwareTrial,raw:unknown):Placement[]{
   if(!data.placements.every((p,i)=>{
     const item=hardware.items[i];
     if(item.id!==p.id||item.key!==p.key||item.panel!==p.panel)return false;
+    if('bearing'in p)return !item.pivot&&isDeepStrictEqual(item.bearing,p.bearing);
+    if(item.bearing)return false;
     const site=item.pivot;
     return 'support'in p?site?.support===p.support&&site.edge===p.edge&&site.fromTopMm===p.fromTopMm:!site;
   }))throw Error();

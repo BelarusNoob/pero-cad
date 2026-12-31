@@ -37,6 +37,7 @@ export function checkTargets(after:Snapshot,drawers:DrawerSelection[],layout:Stu
     const where='Позиция «'+label(placement.key)+'»';
     const p=panel(placement.panel,where);
     if('support'in placement)panel(placement.support,where);
+    if('bearing'in placement)panel(placement.bearing.panel,where);
     const fit=hardware?.templates.find(c=>c.id===placement.id)?.fit;
     if(fit&&'thicknessMm'in fit&&p.thickness!==null&&Math.abs(fit.thicknessMm-p.thickness)>1e-6)
       throw new AdaptMountError(where+'. Толщина панели «'+label(p.id)+'» '+p.thickness+' мм. Для установки нужно '+fit.thicknessMm+' мм.');

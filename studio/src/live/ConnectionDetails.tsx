@@ -1,7 +1,7 @@
 import {ChevronDown} from 'lucide-react';
 import {displayText} from './ChatText';
 
-type Panel={sourceId:string;name:string;holes:number};
+type Panel={sourceId:string;name:string;holes:number;bearingContacts?:number};
 type ConnectionGroup={
   moduleId:string;moduleName:string;groupId:string|null;name:string;
   kind:'fixed'|'slide'|'rotation';components:Panel[][];
@@ -46,7 +46,7 @@ function heading(g:ConnectionGroup){
   return displayText(g.name===g.moduleName?g.name:g.moduleName+', '+g.name);
 }
 
-function Group({group}:{group:ConnectionGroup}){
+function Group({group,supported}:{group:ConnectionGroup;supported?:Panel}){
   const split=group.components.length>1;
   const single=!split&&group.components[0].length===1;
   const all=group.components.flat();
@@ -63,32 +63,49 @@ function Group({group}:{group:ConnectionGroup}){
         <span>{displayText(p.name)}{(names.get(p.name)??0)>1?' №'+position.get(p):''}</span>
         <span>{holes(p.holes)}</span>
       </li>)}</ul>
-      {split&&list.length===1&&<div>Соединение с другими панелями не подтверждено.</div>}
+      {split&&list.length===1&&<div>{list[0]===supported?'Опирание проверено отдельно.':
+        'Соединение с другими панелями не подтверждено.'}</div>}
     </div>)}
   </section>;
 }
 
-export function ConnectionDetails({value,sha256}:{value:unknown;sha256:string}){
+export function ConnectionDetails({value,sha256,hasBearings}:{value:unknown;sha256:string;hasBearings?:boolean}){
   const report=value as Report|undefined;
   if(!report||report.sha256!==sha256||!valid(report))return null;
   const {coverage,groups,unknownHoles,crossGroupOwners,linkedOwners,notes}=report;
   const separate=groups.filter(g=>g.components.length>1);
   const first=separate.find(g=>g.kind!=='fixed')??separate[0];
-  const isolated=first?.components.find(list=>list.length===1)?.[0];
+  // Сервер отмечает конкретную панель только после сверки всех назначенных
+  // ей опор. Старые или неполные данные не отменяют предупреждение по крепежу.
+  const confirmed=(p:Panel)=>hasBearings&&coverage==='checked'&&p.bearingContacts!==undefined&&
+    count(p.bearingContacts)&&p.bearingContacts>0;
+  const components=first?.kind==='fixed'&&hasBearings?
+    groups.filter(g=>g.kind==='fixed').flatMap(g=>g.components):first?.components??[];
+  const singletons=components.filter(list=>list.length===1).map(list=>list[0]);
+  const isolated=singletons.find(p=>!confirmed(p))??singletons[0];
+  const supported=singletons.length===1&&confirmed(isolated)&&separate.length===1&&first.kind==='fixed'&&
+    first.components.length===2&&first.components.some(c=>c.length===1)&&linkedOwners>0&&
+    first.components.some(c=>c.length>1&&c.every(p=>p.holes>0))
+    ?isolated:undefined;
   const status=coverage==='unavailable'?'Нет данных':coverage==='partial'?'Проверка неполная':panels(report.panels);
-  const alert=first||coverage!=='checked';
+  const alert=first&&!supported||coverage!=='checked';
   return <details className={'lc-boring lc-connections'+(alert?' lc-connections-review':'')}>
     <summary>Связи деталей<span>{status}</span><ChevronDown size={14} aria-hidden="true"/>
-      {first&&<small>Нет подтверждённой связи {isolated?'у панели «'+displayText(isolated.name)+'»':
+      {supported?<small>{supported.bearingContacts===1?
+        'У панели «'+displayText(supported.name)+'» подтверждён контакт с опорой.':
+        'Панель «'+displayText(supported.name)+'» лежит на опорах.'} Жёсткое крепление не подтверждено.</small>:
+       first&&<small>Нет подтверждённой связи {hasBearings&&'по крепежу '}{isolated?'у панели «'+displayText(isolated.name)+'»':
         'между частями «'+heading(first)+'»'}{separate.length>1?' и в других группах':''}.</small>}
     </summary>
     <div className="lc-connection-list" role="region" aria-label="Связи панелей по крепежу" tabIndex={0}>
+      {hasBearings&&!supported&&<p>Съёмная панель может лежать на опорах без жёсткого крепления.
+        Контакт с опорами проверяется отдельно.</p>}
       {coverage!=='unavailable'&&<>
         <p>Внутри групп учтено {quantity(linkedOwners,'крепление','крепления','креплений')} между панелями.</p>
         {crossGroupOwners>0&&<p>Отдельно учтены крепления между группами — {crossGroupOwners}.</p>}
         {unknownHoles>0&&<p>Отверстий без подтверждённой панели — {unknownHoles}.</p>}
       </>}
-      {[...separate,...groups.filter(g=>g.components.length===1)].map((g,i)=><Group key={i} group={g}/>)}
+      {[...separate,...groups.filter(g=>g.components.length===1)].map((g,i)=><Group key={i} group={g} supported={supported}/>)}
       {notes.map((note,i)=><p key={i}>{displayText(note)}</p>)}
     </div>
   </details>;

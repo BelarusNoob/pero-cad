@@ -27,6 +27,8 @@ function summarize(report:ConnectionReport,notes:string[]):Connections{
   const split=report.groups.filter(g=>g.components.length>1);
   const isolated=split.flatMap(g=>g.components.filter(c=>c.length===1).map(c=>c[0].sourceId));
   if(coverage==='partial')notes.push('Связи сверены только по подтверждённым адресам сверлений.');
+  if(report.groups.some(g=>g.components.some(c=>c.some(p=>p.bearingContacts))))
+    notes.push('У отдельных панелей измерен контакт с опорами. bearingContacts показывает их число. Опирание само по себе не является жёстким креплением.');
   if(split.length)notes.push('Не все части связаны по присадке. Проверь inspect_panels с view=connections. Оси ручки или механизма на одной плите сами по себе не связывают её с другими. Сверь иной способ крепления или добавь недостающие стыки, учитывай съёмные детали.');
   // Сначала показываем отдельные детали подвижных узлов. Полный состав доступен по страницам.
   const first=split.filter(g=>g.kind!=='fixed').flatMap(g=>g.components.filter(c=>c.length===1).map(c=>c[0].sourceId));
@@ -113,7 +115,8 @@ export function panelReader(){
     if(!checked)notes.push('Не подтверждены все адреса отверстий или их привязка к кромкам. Неизвестные значения отмечены null.');
     if(file&&checked&&unbound.length)notes.push('Проверь панели без каталожных осей через inspect_panels с view=withoutCatalog. Возможны другие способы крепления.');
     if(bandHoles)notes.push('Примерка. Для входов через кромку подтверди технологию и порядок обработки. Адреса в inspect_panels с view=bandHoles.');
-    const connections=file?connectionReport(cached.audit,snapshot,expected(file)):undefined;
+    const connections=file?connectionReport(cached.audit,snapshot,expected(file),
+      'hardware'in file?file.bearings?.rows:undefined):undefined;
     const drilling=file?boringSummary(cached.audit,expected(file)):undefined;
     let through:ThroughEntry[]|undefined;
     if(checked&&drilling?.coverage==='checked'){

@@ -19,6 +19,7 @@ import type { Snapshot } from '../../studio/agent/workspace.js';
 import { deliverArtifact } from '../../studio/kernel/delivery.js';
 import {bodyDefinition} from '../unit/studio-hardware-body-fixture.js';
 import {pivotDefinition} from '../unit/studio-pivot-fixture.js';
+import {bearingBlock,bearingLibrary,pin} from '../unit/studio-bearing-block-fixture.js';
 import type { KernelScene } from '../../studio/kernel/runtime/result.js';
 import { registerApi } from '../../studio/server/api.js';
 import {loadHardwareCatalog,type HardwareDefinition} from '../../studio/library/hardware-catalog.js';
@@ -1157,6 +1158,47 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect((await post('/access',{userId:'employee:'+member,role})).status).toBe(200);
     return {...seed,shape,mounted,append,get,post,server};
   }
+
+  it.skipIf(!hasB3dExporter)('сохраняет опирание после загрузки архива и не выдаёт диагностику зрителю',async()=>{
+    const {scope,jobId,revisionId,get,server,append}=await sharedButton();
+    try{
+      const snapshot={...await bearingBlock(),id:revisionId};
+      const library=await bearingLibrary();
+      const session=mountTurn(snapshot,library);
+      const positions=['l','r'].flatMap(panel=>['front','back'].map(edge=>({
+        key:panel+'-'+edge,id:pin.id,panel,bearing:{panel:'deck',edge,offsetMm:37},
+      })));
+      const response=await session.run('mount_hardware','add',{placements:positions});
+      const trial=session.file!;
+      const ref=await new SessionArchive(directory).save(scope,{snapshot,trial,history:session.history});
+      await append({kind:'start',id:'seed',jobId,profile:profile.id});
+      await append({kind:'progress',jobId,activity:{type:'tool_end',tool:'mount_hardware',id:'add',ok:true}});
+      await append({kind:'end',jobId,revisionId,ref,status:'completed',parentId:null,hasAssembly:true});
+      const path='/jobs/'+jobId+'/runners';
+      const report=await get(path,'editor');
+      expect(report.status).toBe(200);
+      const detail=await report.json();
+      expect(detail.hardware.sha256).toBe(response.sha256);
+      expect(detail.hardware.bearings.rows).toHaveLength(4);
+      for(const row of detail.hardware.bearings.rows){
+        expect(row).toMatchObject({panel:'Полка',gapMm:0,overlapMm:8,seated:true,shoulderClearanceMm:0});
+        expect(row).not.toHaveProperty('key');
+        expect(row).not.toHaveProperty('positionMm');
+      }
+      expect(detail.connections.groups[0].components).toHaveLength(3);
+      const measured=detail.connections.groups[0].components.flat().filter((p:{bearingContacts?:number})=>p.bearingContacts);
+      expect(measured).toEqual([{name:'Полка',sourceId:'deck',holes:0,bearingContacts:4}]);
+      expect((await get(path,'guest')).status).toBe(403);
+      const shown=await get('/revisions/'+revisionId+'/display','guest');
+      expect(shown.status).toBe(200);
+      const body=await shown.json();
+      expect(body.sha256).toBe(trial.sha256);
+      expect(body.parts).toHaveLength(7);
+      expect(body).not.toHaveProperty('hardware');
+      expect(body).not.toHaveProperty('bearings');
+      expect(Buffer.from(await (await get(path+'/b3d','editor')).arrayBuffer())).toEqual(trial.b3d);
+    }finally{await server.close();}
+  });
 
   it.skipIf(!hasB3dExporter)('сверяет сохранённые позиции петель и состав для сотрудника при одной модели у зрителя',async()=>{
     const {append,jobId,callId,revisionId,get,server,ref,trial}=await sharedButton(true,true);

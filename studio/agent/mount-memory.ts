@@ -11,6 +11,7 @@ import {mountHistory} from './finish-history.js';
 import {makeJointTrial,storedLayout,trialAccess} from './joint-tools.js';
 import {makeHardwareTrial,storedPlacements} from './hardware-tools.js';
 import {pivotLimits} from './hardware-request.js';
+import {bearingNotes} from './bearing-report.js';
 
 export const layers=['runners','joints','hardware'] as const;
 type Layer=typeof layers[number];
@@ -275,7 +276,7 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
       const file=visible?shown?.file:selected;
       const current=snapshot&&file?.revisionId===snapshot.id
         ?(visible?displayPanels(snapshot):readPanels(snapshot,file,accessState)).summary:undefined;
-      const limits=current&&file&&'hardware'in file?pivotLimits(file):{};
+      const limits=current&&file&&'hardware'in file?{...pivotLimits(file),...bearingNotes(file)}:{};
       const check=current?.connections?{state:current.state,sha256:current.sha256,
         connections:current.connections,drilling:current.drilling}:undefined;
       // В программе показываем артикул и состав того же проверенного файла.

@@ -6,6 +6,8 @@ import type { Message } from '@earendil-works/pi-ai';
 import type { ScreenContext } from './screen-types.js';
 import type { Snapshot } from './workspace.js';
 import { readInstallation, type InstallationReport } from './installation-report.js';
+import type {BearingSite} from '../kernel/bearing-placement.js';
+import {validBearings,type BearingReport} from './bearing-report.js';
 
 type Scope = {workspaceId: string; itemId: string};
 // Выдача принадлежит конкретной сверке. Она не попадает в историю модели или в следующую сборку.
@@ -22,10 +24,10 @@ export type BaseTrial=RunnerTrial|JointTrial;
 type CatalogPart={name:string;count:number;axes:number;mesh:boolean};
 export type PivotMount={support:string;edge:'left'|'right';fromTopMm:number;kinematicsProven:false;plateArticle?:string};
 export type MountItem={key:string;id:string;panel:string;maker:string;article:string;title:string;axes:number;
-  catalogParts?:CatalogPart[];pivot?:PivotMount};
+  catalogParts?:CatalogPart[];pivot?:PivotMount;bearing?:BearingSite};
 export type HardwareTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sha256'|'b3d'> & {
   hardware:{items:MountItem[];axes:number};
-  unverifiedPivotPairs?:number;
+  unverifiedPivotPairs?:number;bearings?:BearingReport;
   basis?:Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>;
 };
 export type TrialFile=BaseTrial|HardwareTrial;
@@ -95,6 +97,7 @@ export function verifyTrial(trial:TrialFile,snapshot:Snapshot|undefined) {
       items.every(i=>i.key&&i.id&&i.panel&&i.maker&&i.article&&i.title&&Number.isSafeInteger(i.axes)&&i.axes>=0)&&
       items.reduce((sum,i)=>sum+i.axes,0)===axes);
     for(const item of items)verifyContents(item);
+    check(validBearings(trial));
     if(trial.unverifiedPivotPairs!==undefined)
       check(Number.isSafeInteger(trial.unverifiedPivotPairs)&&trial.unverifiedPivotPairs>0&&items.filter(i=>i.pivot).length>1);
     const parent=trial.basis;
