@@ -3,6 +3,7 @@ import {ArrowUpRight, Box, ChevronDown, Ruler} from 'lucide-react';
 import {assemblyUrl as runnerUrl} from './assembly';
 import {displayText} from './ChatText';
 import {PanelMaterials} from './PanelMaterials';
+import {InstallationNotes} from './InstallationNotes';
 
 type Props={
   itemId:string;jobId:string;revisionId:string;number:number;current:boolean;onRevision:(id:string)=>void;
@@ -55,7 +56,7 @@ function trialGroup(data:unknown,articles:Map<string,Receipt[]>){
 }
 
 type Results={receipts:Receipt[];trial?:unknown;joints?:unknown;hardware?:unknown;boring?:unknown;access?:unknown;
-  panelSheet?:unknown};
+  panelSheet?:unknown;installation?:unknown};
 type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'|'showing'|'onPreview'>&Results&{retry?:()=>void};
 const issues={ambiguous:'Несколько панелей',outside:'Вне панели',unsupported:'Не удалось проверить'};
 type Bore={
@@ -189,7 +190,7 @@ function AccessReview({value,hasJoints=false}:{value:unknown;hasJoints?:boolean}
       {front>0&&<p>Чашка может быть видна спереди. Проверьте крепления ({front}).</p>}
       {opening>0&&<p>Вход в чашку перекрывает соседняя панель ({opening}). Проверьте монтаж.</p>}
       {approach>0&&<p>В закрытом положении панели могут мешать доступу к {approach} {plural.select(approach)==='one'?'чашке':'чашкам'}.</p>}
-      {profile>0&&<p>Доступ к стяжкам перекрывает фурнитура ({profile}). Затяните стяжки до её установки.</p>}
+      {profile>0&&<p>Доступ к стяжкам перекрывает фурнитура ({profile}). Проверьте, можно ли затянуть стяжки до установки этой фурнитуры.</p>}
       <details>
         <summary>Доступ к стяжкам{coverage==='partial'&&<small><br/>Проверка неполная</small>}</summary>
         <p>{coverage==='checked'?'Проверено чашек '+examined+'. ':coverage==='unavailable'?'Проверка недоступна. ':''}
@@ -275,6 +276,7 @@ export function Measurements(props:MeasurementProps){
       <AssemblyPreview onPreview={props.onPreview} showing={props.showing} sha256={hardware?.sha256??standalone!.sha256}/>
       <PanelMaterials value={props.panelSheet}/>
       <BoringDetails report={boring} retry={retry}/>
+      <InstallationNotes value={props.installation} sha256={hardware?.sha256??standalone!.sha256}/>
       <AccessReview value={props.access} hasJoints={!!joints}/>
       {joints&&<p>Крепёж записан в каталог БАЗИСа с отверстиями. В 3D часть крепежа не видна.</p>}
       <p>Проверьте материалы, полноту соединений и порядок сборки.</p>
@@ -286,7 +288,7 @@ export function Measurements(props:MeasurementProps){
   </>;
 }
 
-function RunnerTable({receipts,trial,boring,access,panelSheet,number,retry,onPreview,showing}:MeasurementProps){
+function RunnerTable({receipts,trial,boring,access,panelSheet,installation,number,retry,onPreview,showing}:MeasurementProps){
   // Все артикулы используют один список ящиков. Порядок проверок может отличаться.
   const articles=new Map<string,Receipt[]>();
   const drawers=new Map<string,string>();
@@ -330,6 +332,7 @@ function RunnerTable({receipts,trial,boring,access,panelSheet,number,retry,onPre
           <AssemblyPreview onPreview={onPreview} showing={showing} sha256={file.sha256}/>
           <PanelMaterials value={panelSheet}/>
           <BoringDetails report={boring} retry={retry}/>
+          <InstallationNotes value={installation} sha256={file.sha256}/>
           <AccessReview value={access}/>
           <p>В разных версиях БАЗИСа части направляющих могут двигаться по отдельности.</p>
           {file.notes===undefined?<p>Клипсы, посадка зацепов и присадка требуют проверки.</p>:<Warnings notes={file.notes}/>}
@@ -375,7 +378,8 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       const result=await response.json();
       if(result?.revisionId!==revisionId||!Array.isArray(result.receipts)||!result.receipts.every(receipt))throw Error();
       if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial,joints:result.joints,
-        hardware:result.hardware,boring:result.boring,access:result.access,panelSheet:result.panelSheet});
+        hardware:result.hardware,boring:result.boring,access:result.access,panelSheet:result.panelSheet,
+        installation:result.installation});
     }).catch(()=>{if(!signal.aborted)setError(true);});
     return ()=>controller.abort();
   },[open,itemId,jobId,revisionId,attempt,data]);
