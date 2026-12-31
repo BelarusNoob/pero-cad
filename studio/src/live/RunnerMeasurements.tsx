@@ -4,6 +4,7 @@ import {assemblyUrl as runnerUrl} from './assembly';
 import {displayText} from './ChatText';
 import {PanelMaterials} from './PanelMaterials';
 import {InstallationNotes} from './InstallationNotes';
+import {ConnectionDetails} from './ConnectionDetails';
 
 type Props={
   itemId:string;jobId:string;revisionId:string;number:number;current:boolean;onRevision:(id:string)=>void;
@@ -56,7 +57,7 @@ function trialGroup(data:unknown,articles:Map<string,Receipt[]>){
 }
 
 type Results={receipts:Receipt[];trial?:unknown;joints?:unknown;hardware?:unknown;boring?:unknown;access?:unknown;
-  panelSheet?:unknown;installation?:unknown};
+  panelSheet?:unknown;installation?:unknown;connections?:unknown};
 type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'|'showing'|'onPreview'>&Results&{retry?:()=>void};
 const issues={ambiguous:'Несколько панелей',outside:'Вне панели',unsupported:'Не удалось проверить'};
 type Bore={
@@ -270,6 +271,7 @@ export function Measurements(props:MeasurementProps){
   return <>
     {(joints||hardware)&&<div className="lc-runner-trial">
       <strong>{hardware?'Сборка с фурнитурой':'Сборка с крепежом'}, редакция {number}</strong>
+      <ConnectionDetails value={props.connections} sha256={hardware?.sha256??standalone!.sha256}/>
       {hardware&&<HardwareList items={hardware.items}/>}
       {joints&&<p>Стыков {joints.connections}, креплений {joints.owners}, отверстий под них {joints.axes}.</p>}
       {runner&&<p>Пар направляющих {displayText(runner.maker)} {displayText(runner.article)} — {runner.drawers}.</p>}
@@ -288,7 +290,7 @@ export function Measurements(props:MeasurementProps){
   </>;
 }
 
-function RunnerTable({receipts,trial,boring,access,panelSheet,installation,number,retry,onPreview,showing}:MeasurementProps){
+function RunnerTable({receipts,trial,boring,access,panelSheet,installation,connections,number,retry,onPreview,showing}:MeasurementProps){
   // Все артикулы используют один список ящиков. Порядок проверок может отличаться.
   const articles=new Map<string,Receipt[]>();
   const drawers=new Map<string,string>();
@@ -329,6 +331,7 @@ function RunnerTable({receipts,trial,boring,access,panelSheet,installation,numbe
       {file&&file.group===options[article]&&file.keys.has(drawer)&&
         <div className="lc-runner-trial">
           <strong>Редакция {number}, {drawerCount(file.keys.size)} с направляющими</strong>
+          <ConnectionDetails value={connections} sha256={file.sha256}/>
           <AssemblyPreview onPreview={onPreview} showing={showing} sha256={file.sha256}/>
           <PanelMaterials value={panelSheet}/>
           <BoringDetails report={boring} retry={retry}/>
@@ -379,7 +382,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       if(result?.revisionId!==revisionId||!Array.isArray(result.receipts)||!result.receipts.every(receipt))throw Error();
       if(!signal.aborted)setData({receipts:result.receipts,trial:result.trial,joints:result.joints,
         hardware:result.hardware,boring:result.boring,access:result.access,panelSheet:result.panelSheet,
-        installation:result.installation});
+        installation:result.installation,connections:result.connections});
     }).catch(()=>{if(!signal.aborted)setError(true);});
     return ()=>controller.abort();
   },[open,itemId,jobId,revisionId,attempt,data]);

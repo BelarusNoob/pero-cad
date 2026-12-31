@@ -231,9 +231,14 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     onDrop:(layer:Layer,handler:()=>void)=>{dropHandlers.set(layer,handler);},
     get hasJoints(){return !!joined;},
     get hasHardware(){return !!surface;},
-    summary:()=>{
+    summary:(snapshot?:Snapshot)=>{
       const active=started.has('runners')?runner:wanted.has('runners')?stamp:undefined;
-      return {revisionId:selected?.revisionId??prior?.revisionId,layers:[...wanted],article:active?.article,maker:active?.maker};
+      // Список прежних назначений может относиться к другому варианту.
+      // Данные о связях всегда берём из текущей проверенной сборки.
+      const current=snapshot&&selected?.revisionId===snapshot.id?readPanels(snapshot,selected,accessState).summary:undefined;
+      const check=current?.connections?{state:current.state,sha256:current.sha256,connections:current.connections}:undefined;
+      return {revisionId:selected?.revisionId??prior?.revisionId,layers:[...wanted],article:active?.article,
+        maker:active?.maker,...(check&&{check})};
     },
     runners:(file:RunnerTrial,omit:Layer[])=>{runner=file;return finish('runners',file,omit);},
     joints:(file:JointTrial,omit:Layer[])=>{joint=file;return finish('joints',file,omit);},

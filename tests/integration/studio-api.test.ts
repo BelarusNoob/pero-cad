@@ -626,6 +626,9 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(body.hardware).toMatchObject({runner:{drawers:1},joints:{connections:1},axes:2});
       expect(body.hardware.items[0].id).toBe(i?'two':'one');
       expect(body.installation).toMatchObject({sha256:body.hardware.sha256});
+      expect(body.connections).toMatchObject({sha256:body.hardware.sha256,coverage:'checked',panels:10,linkedOwners:1});
+      expect(body.connections.groups.find((g:{kind:string})=>g.kind==='slide').components)
+        .toContainEqual([expect.objectContaining({sourceId:'face',holes:2})]);
       expect(body.installation.rows).toHaveLength(2);
       expect(body.installation.rows).toEqual(expect.arrayContaining([
         expect.objectContaining({article:'H-1',count:i?1:2,needs:[{title:'Проверить упоры',count:i?2:4,candidates:i?1:0}]}),
@@ -638,6 +641,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(view.sha256).toBe(body.hardware.sha256);
       expect(view.parts).toContainEqual(expect.objectContaining({sourceId:'face',color:'#44725d'}));
       expect(view).not.toHaveProperty('installation');
+      expect(view).not.toHaveProperty('connections');
       baseJobId=job;
       baseRevisionId=revision;
     }
@@ -651,7 +655,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const changes=await (await fetch(origin+url(itemId)+'/revisions/'+baseRevisionId+'/compare/'+initial)).json();
     expect(changes.changed).toMatchObject([{id:'face',fields:['material']}]);
     const publicData=await (await fetch(origin+url(itemId))).text();
-    expect(publicData).not.toMatch(/"receipts"|"layout"|originalSource|"placements"|"heldJobId"|"installation"|Проверить упоры/);
+    expect(publicData).not.toMatch(/"receipts"|"layout"|originalSource|"placements"|"heldJobId"|"installation"|"connections"|Проверить упоры/);
     expect(kernel).not.toHaveBeenCalled();
   });
 

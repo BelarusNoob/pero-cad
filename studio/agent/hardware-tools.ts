@@ -151,7 +151,7 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
         const supersededBy=replacements.get(p.id);
         return supersededBy?{...p,supersededBy}:p;
       });
-      return result({items,previous,assembly:memory?.summary(),installation:memory?.installation(space.current),total:current.length,
+      return result({items,previous,assembly:memory?.summary(space.current),installation:memory?.installation(space.current),total:current.length,
         next:offset+items.length<current.length?offset+items.length:undefined});
     },
   };
