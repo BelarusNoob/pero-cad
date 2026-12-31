@@ -118,13 +118,20 @@ test('Ретранслятор получает тот же запрос по н
     authorization: 'Bearer synthetic', 'content-type': 'application/json', 'x-pero-relay-key': 'relay-secret',
   });
 });
+test('Явно заданный прямой адрес отправляет запрос без секрета ретранслятора', async () => {
+  replies.push(json(completed));
+  await callApprovalProfile(openai, 'synthetic', call(), async () => { events.push('reserve'); }, undefined, { baseUrl: 'https://api.openai.com/v1' });
+  assert.deepEqual(events, ['reserve', responsesUrl]);
+  assert.deepEqual(Object.fromEntries(new Headers(sent[0].init.headers)), { authorization: 'Bearer synthetic', 'content-type': 'application/json' });
+});
 test('Небезопасный адрес или секрет ретранслятора исключает резервирование и отправку', async () => {
   const relay = { baseUrl: 'https://relay.example.test/v1', relayKey: 'relay-secret' };
   const invalid: unknown[] = [{ ...relay, relayKey: '' }, { ...relay, relayKey: ' ' }, { ...relay, relayKey: 'secret\nsecret' },
     { ...relay, relayKey: 1 }, { relayKey: 'relay-secret' }, { baseUrl: 'https://api.openai.com/v1', relayKey: 'relay-secret' },
-    ...['http://relay.example.test/v1', 'https://user:pass@relay.example.test/v1', 'https://relay.example.test/v1?x=1',
-      'https://relay.example.test/v1#x', 'https://relay.example.test', ' https://relay.example.test/v1', 'relay.example.test/v1']
-      .map(baseUrl => ({ ...relay, baseUrl }))];
+    ...['http://relay.example.test/v1', 'https://user:pass@relay.example.test/v1', 'https://@relay.example.test/v1', 'https://relay.example.test/v1?x=1',
+      'https://relay.example.test/v1?', 'https://relay.example.test/v1#x', 'https://relay.example.test', 'https://relay.example.test//',
+      ' https://relay.example.test/v1', 'relay.example.test/v1'].map(baseUrl => ({ ...relay, baseUrl })),
+    { baseUrl: 'https://api.openai.com./v1', relayKey: 'relay-secret' }];
   for (const endpoint of invalid) {
     await assert.rejects(callApprovalProfile(openai, 'synthetic', call(), async () => { events.push('reserve'); },
       undefined, endpoint as OpenAiEndpoint), providerFailure);

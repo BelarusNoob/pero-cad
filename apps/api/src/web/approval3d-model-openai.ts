@@ -18,26 +18,27 @@ export const directOpenAiUrl = 'https://api.openai.com/v1';
 // Адрес ретранслятора заменяет прямой только целиком: с прямым адресом секрет не нужен, с другим — обязателен.
 export type OpenAiEndpoint = { baseUrl: string; relayKey?: string };
 
-// Только HTTPS, без учётных данных, параметров и фрагмента. Путь версии обязателен, завершающие слэши отбрасываются.
+// Только печатные ASCII без учётных данных, параметров и фрагмента. Заглавные буквы, порт по умолчанию,
+// завершающие слэши и точка FQDN нормализуются, путь версии обязателен.
 export function openAiAddress(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !/^[\x21-\x7e]+$/.test(value)) return;
+  if (typeof value !== 'string' || !/^[\x21-\x7e]+$/.test(value) || /[@?#]/.test(value)) return;
   let url: URL;
   try { url = new URL(value); } catch { return; }
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname === '/') return;
-  return url.origin + url.pathname.replace(/\/+$/, '');
+  if (url.protocol !== 'https:') return;
+  url.hostname = url.hostname.replace(/\.+$/, '');
+  const path = url.pathname.replace(/\/+$/, '');
+  return path ? url.origin + path : undefined;
 }
 
 export function openAiEndpoint(baseUrl: unknown, relayKey?: unknown): OpenAiEndpoint | undefined {
   const base = openAiAddress(baseUrl);
   if (!base) return;
   const direct = new URL(base).hostname === 'api.openai.com';
-  if (direct ? !!relayKey : !relayKey || typeof relayKey !== 'string' || !/^[\x21-\x7e]+$/.test(relayKey)) return;
+  if (direct ? relayKey !== undefined : !relayKey || typeof relayKey !== 'string' || !/^[\x21-\x7e]+$/.test(relayKey)) return;
   return { baseUrl: base, ...(direct ? {} : { relayKey: relayKey as string }) };
 }
 
-export function responsesRequest(
-  profileId: ApprovalProfileId, messages: unknown[], effort: ReasoningEffort, endpoint: OpenAiEndpoint = { baseUrl: directOpenAiUrl },
-): ApprovalRequest {
+export function responsesRequest(profileId: ApprovalProfileId, messages: unknown[], effort: ReasoningEffort, endpoint: OpenAiEndpoint): ApprovalRequest {
   const { maxOutputTokens, efforts } = responsesLimit(profileId);
   check(efforts.includes(effort), 'PROVIDER_UNAVAILABLE');
   const model = profileId.split(':')[1];

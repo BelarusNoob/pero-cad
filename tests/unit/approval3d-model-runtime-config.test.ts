@@ -48,6 +48,20 @@ it('требует явный адрес OpenAI и передаёт секрет
   const { PERO_APPROVAL3D_OPENAI_BASE_URL: _url, ...missing } = settings;
   assert.throws(() => site(missing), /PERO_APPROVAL3D_OPENAI_BASE_URL/);
   assert.deepEqual(site(settings).approvalProfiles?.connection(owner, ai)?.endpoint, { baseUrl: 'https://api.openai.com/v1' });
+  // Заглавные буквы, порт по умолчанию, завершающие слэши и точка FQDN не делают адрес другим.
+  for (const [value, expected] of [
+    ['HTTPS://API.OPENAI.COM/v1/', 'https://api.openai.com/v1'], ['https://api.openai.com:443/v1', 'https://api.openai.com/v1'],
+    ['https://api.openai.com./v1', 'https://api.openai.com/v1'],
+  ] as const) {
+    assert.deepEqual(site({ ...settings, PERO_APPROVAL3D_OPENAI_BASE_URL: value }).approvalProfiles?.connection(owner, ai)?.endpoint,
+      { baseUrl: expected }, value);
+  }
+  for (const [value, expected] of [
+    ['HTTPS://RELAY.EXAMPLE.TEST:8443/v1//', 'https://relay.example.test:8443/v1'], ['https://relay.example.test./v1/', 'https://relay.example.test/v1'],
+  ] as const) {
+    assert.deepEqual(site({ ...settings, PERO_APPROVAL3D_OPENAI_BASE_URL: value, PERO_APPROVAL3D_OPENAI_RELAY_KEY: 'relay-secret' })
+      .approvalProfiles?.connection(owner, ai)?.endpoint, { baseUrl: expected, relayKey: 'relay-secret' }, value);
+  }
   const config = site({
     ...settings, PERO_APPROVAL3D_PROFILES: [ai, go].join(','), OPENCODE_GO_API_KEY: 'mock-go', PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY: '1',
     PERO_APPROVAL3D_OPENAI_BASE_URL: 'https://relay.example.test/v1/', PERO_APPROVAL3D_OPENAI_RELAY_KEY: 'relay-secret',
@@ -60,7 +74,8 @@ it('требует явный адрес OpenAI и передаёт секрет
 
 it('отклоняет небезопасный адрес OpenAI и секрет, не соответствующий адресу', () => {
   for (const PERO_APPROVAL3D_OPENAI_BASE_URL of ['', ' ', 'http://api.openai.com/v1', 'https://api.openai.com',
-    'https://api.openai.com/', 'https://user:pass@api.openai.com/v1', 'https://api.openai.com/v1?x=1', 'https://api.openai.com/v1#x',
+    'https://api.openai.com/', 'https://api.openai.com//', 'https://user:pass@api.openai.com/v1', 'https://@api.openai.com/v1',
+    'https://api.openai.com/v1?x=1', 'https://api.openai.com/v1?', 'https://api.openai.com/v1#x', 'https://релей.example.test/v1',
     'api.openai.com/v1', ' https://api.openai.com/v1', 'https://api.openai.com/v1 ']) {
     assert.throws(() => site({ ...settings, PERO_APPROVAL3D_OPENAI_BASE_URL }), /PERO_APPROVAL3D_OPENAI_BASE_URL/);
   }
@@ -70,6 +85,8 @@ it('отклоняет небезопасный адрес OpenAI и секре�
     [{ PERO_APPROVAL3D_OPENAI_BASE_URL: relay, PERO_APPROVAL3D_OPENAI_RELAY_KEY: '' }, /PERO_APPROVAL3D_OPENAI_RELAY_KEY/],
     [{ PERO_APPROVAL3D_OPENAI_BASE_URL: relay, PERO_APPROVAL3D_OPENAI_RELAY_KEY: 'secret\nsecret' }, /PERO_APPROVAL3D_OPENAI_RELAY_KEY/],
     [{ PERO_APPROVAL3D_OPENAI_RELAY_KEY: 'relay-secret' }, /PERO_APPROVAL3D_OPENAI_RELAY_KEY/],
+    [{ PERO_APPROVAL3D_OPENAI_RELAY_KEY: '' }, /PERO_APPROVAL3D_OPENAI_RELAY_KEY/],
+    [{ PERO_APPROVAL3D_OPENAI_BASE_URL: 'https://api.openai.com./v1', PERO_APPROVAL3D_OPENAI_RELAY_KEY: 'relay-secret' }, /PERO_APPROVAL3D_OPENAI_RELAY_KEY/],
   ] as const) {
     assert.throws(() => site({ ...settings, ...change }), error => error instanceof Error && message.test(error.message));
   }

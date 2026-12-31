@@ -151,7 +151,7 @@ try {
 | `PERO_APPROVAL3D_PROFILE_OWNERS` | Разрешённые идентификаторы из `BAZIS_WEB_INVITES` через запятую. Укажите точное написание без кода приглашения и префикса `employee:`. Маски запрещены. |
 | `PERO_APPROVAL3D_PROFILES` | Список разрешённых идентификаторов моделей через запятую. Для OpenAI доступны `openai:gpt-6.3-astra`, `openai:gpt-6.2-sol`, `openai:gpt-6.1-terra`, `openai:gpt-6-luna`. Для Go доступны `go:deepseek-v4.1-flash`, `go:glm-5.3-flash`. |
 | `PERO_APPROVAL3D_OPENAI_API_KEY` | Отдельный серверный ключ для профилей OpenAI. Общий `OPENAI_API_KEY` здесь не используется. |
-| `PERO_APPROVAL3D_OPENAI_BASE_URL` | Адрес API для профилей OpenAI с путём версии, например `https://api.openai.com/v1`. Только HTTPS, без учётных данных, параметров и фрагмента. Обязателен при включении OpenAI. |
+| `PERO_APPROVAL3D_OPENAI_BASE_URL` | Адрес API для профилей OpenAI с путём версии, например `https://api.openai.com/v1`. Только HTTPS и латиница: кириллический домен укажите в punycode. Без учётных данных, параметров и фрагмента. Обязателен при включении OpenAI. |
 | `PERO_APPROVAL3D_OPENAI_RELAY_KEY` | Секрет ретранслятора. Обязателен, если адрес не `api.openai.com`, и запрещён с прямым адресом. Приложение передаёт секрет в заголовке `X-Pero-Relay-Key` и не выводит его в интерфейс и журналы. |
 | `PERO_APPROVAL3D_OPENAI_MAX_CALLS` | При включении OpenAI укажите целое число от 1 до 1000 без ведущих нулей или точное значение `unlimited`. Число задаёт общий суточный предел попыток для всех сотрудников и моделей OpenAI в этом разделе. |
 | `OPENCODE_GO_API_KEY` | Серверный ключ подписки для профилей Go. Его могут использовать и другие разделы. |

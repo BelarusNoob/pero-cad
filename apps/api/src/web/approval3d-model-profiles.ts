@@ -2,7 +2,7 @@ import {
   approvalProfiles as profiles, checkedApprovalInference, type ApprovalInference, type ApprovalProfile, type ApprovalProfileId,
   deepSeekId, isReasoningEffort, type ReasoningEffort,
 } from '../../../../scripts/approval3d/model-profiles.js';
-import { openAiAddress, type OpenAiEndpoint } from './approval3d-model-openai.js';
+import { openAiAddress, openAiEndpoint, type OpenAiEndpoint } from './approval3d-model-openai.js';
 import { WebError } from './types.js';
 
 export { deepSeekId, isReasoningEffort };
@@ -81,14 +81,14 @@ export function approvalProfileConfig(
     else if (limit && /^(?:[1-9]\d{0,2}|1000)$/.test(limit)) dailyLimit = Number(limit);
     else invalid('PERO_APPROVAL3D_OPENAI_MAX_CALLS');
     // Адрес задаётся явно: без него включённый профиль OpenAI не запустится и прямого обращения не будет.
-    const baseUrl = openAiAddress(env.PERO_APPROVAL3D_OPENAI_BASE_URL);
-    if (!baseUrl) invalid('PERO_APPROVAL3D_OPENAI_BASE_URL');
-    const direct = new URL(baseUrl).hostname === 'api.openai.com';
-    const relayKey = env.PERO_APPROVAL3D_OPENAI_RELAY_KEY;
-    if (direct ? relayKey : !relayKey) invalid('PERO_APPROVAL3D_OPENAI_RELAY_KEY', direct
+    const address = openAiAddress(env.PERO_APPROVAL3D_OPENAI_BASE_URL);
+    if (!address) invalid('PERO_APPROVAL3D_OPENAI_BASE_URL');
+    // С прямым адресом секрет не нужен, с другим адресом обязателен. Проверка общая с транспортом.
+    const direct = new URL(address).hostname === 'api.openai.com';
+    endpoint = openAiEndpoint(address, env.PERO_APPROVAL3D_OPENAI_RELAY_KEY);
+    if (!endpoint) invalid('PERO_APPROVAL3D_OPENAI_RELAY_KEY', direct
       ? 'С адресом api.openai.com настройка PERO_APPROVAL3D_OPENAI_RELAY_KEY не используется.'
       : 'Для адреса ретранслятора нужна настройка PERO_APPROVAL3D_OPENAI_RELAY_KEY.');
-    endpoint = { baseUrl, ...(direct ? {} : { relayKey: key(relayKey, 'PERO_APPROVAL3D_OPENAI_RELAY_KEY') }) };
   }
   if (enabled.some(item => item.provider === 'go')) {
     if (env.PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY !== '1') invalid('PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY');
