@@ -28,6 +28,29 @@ function dimensions({ min, max }: { min: Point3; max: Point3 }) {
   return [0, 2, 1].map(i => format.format(max[i] - min[i])).join(' × ') + ' мм';
 }
 
+function SizeCaption({bounds,panelBounds}: Pick<LiveArtifact,'bounds'|'panelBounds'>) {
+  const full = dimensions(bounds);
+  // Сопоставляем с точностью подписи. Малые погрешности импорта не должны
+  // давать две одинаковые строки, а неполный старый ответ не мешает просмотру.
+  if (panelBounds && Array.isArray(panelBounds.min) && Array.isArray(panelBounds.max) &&
+      panelBounds.min.length === 3 && panelBounds.max.length === 3) {
+    const {min,max} = panelBounds;
+    const valid = [0,1,2].every(i => Number.isFinite(min[i]) && Number.isFinite(max[i]) &&
+      min[i] < max[i] && min[i] >= bounds.min[i] - .001 && max[i] <= bounds.max[i] + .001);
+    if (valid) {
+      const differences = [0,1,2].filter(i => format.format(max[i]-min[i]) !== format.format(bounds.max[i]-bounds.min[i]));
+      if (differences.length) {
+        const depthOnly = differences.length === 1 && differences[0] === 2;
+        return <span className="lc-sizes" aria-label="Габариты изделия" title={'Ширина × глубина × высота с выступами в закрытом положении — '+full}>
+          <span>{dimensions(panelBounds)} по панелям</span>
+          <span>{depthOnly ? 'С выступами глубина '+format.format(bounds.max[2]-bounds.min[2])+' мм' : full+' с выступами'}</span>
+        </span>;
+      }
+    }
+  }
+  return <span aria-label="Габариты изделия" title="Общие габариты, включая выступающие детали">{full}</span>;
+}
+
 function Versions({ revisions, revisionId, onRevision, active, toggle, compare }: {
   revisions: Revision[]; revisionId?: string; onRevision: CanvasProps['onRevision'];
   active: boolean; toggle: () => void; compare?: () => void;
@@ -235,11 +258,13 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   }
 
   return <>
-    <Suspense fallback={<div className="loading">Загружаем модель…</div>}>
-      <View artifact={artifact} dark={dark} opened={opened} selected={selected} capture={capture}
-        onSelect={select} xray={xray} grid={grid} dimensions={measure} camera={camera}
-        hiddenIds={hiddenIds} transparentIds={transparentIds} measuredIds={measuredIds} viewKey={itemId} />
-    </Suspense>
+    <div className="lc-viewport">
+      <Suspense fallback={<div className="loading">Загружаем модель…</div>}>
+        <View artifact={artifact} dark={dark} opened={opened} selected={selected} capture={capture}
+          onSelect={select} xray={xray} grid={grid} dimensions={measure} camera={camera}
+          hiddenIds={hiddenIds} transparentIds={transparentIds} measuredIds={measuredIds} viewKey={itemId} />
+      </Suspense>
+    </div>
     <div className="lc-side">
       <div className="lc-bar lc-stack" data-menu="">
         <Tool icon={Layers} label="Детали" active={menu === 'parts'} onClick={() => toggle('parts')} />
@@ -415,7 +440,7 @@ function ItemCanvas(props: CanvasProps) {
         {visible && <div className="lc-name">
           <h1 title={artifact.title}>{artifact.title}</h1>
           <div className="lc-info">
-            <span aria-label="Габариты изделия" title="Общие габариты, включая выступающие детали">{dimensions(artifact.bounds)}</span>
+            <SizeCaption bounds={artifact.bounds} panelBounds={artifact.panelBounds} />
             <button data-menu="" className={'lc-status'+(notice?' lc-notice':'')+(stage?' lc-stage':'')} aria-label="Сведения о модели"
               aria-description={notice ?? stage} aria-expanded={menu === 'details'} title={notice??'Сведения о модели'}
               onClick={() => toggle('details')}>

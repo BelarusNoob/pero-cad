@@ -8,6 +8,8 @@
   container: model / size;
   background: var(--stage);
 }
+.live-canvas:has(.lc-sizes) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+.lc-viewport { grid-row: 2; height: 100%; min-height: 0; min-width: 0; }
 .lc-top {
   position: absolute;
   inset: 25px 24px auto 30px;
@@ -44,6 +46,9 @@
   row-gap: 3px;
   line-height: 1.3;
 }
+.lc-sizes { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.lc-sizes > span:first-child { color: var(--text); font-weight: 500; }
+.lc-info:has(.lc-sizes) { align-items: baseline; column-gap: 12px; }
 .lc-status { gap: 5px; font-size: inherit; }
 .lc-status.lc-notice {
   font-weight: 600;
@@ -563,6 +568,15 @@
   .lc-info { position: absolute; left: 0; top: 100%; margin-top: 4px; }
   .lc-details { top: calc(100% + 28px); }
 }
+@container model (max-width: 610px) {
+  /* На узком экране обе строки и статус занимают общую ширину под названием.
+     Высота заголовка задаёт и положение всплывающих сведений о модели. */
+  .lc-top:has(.lc-sizes) { flex-wrap: wrap; row-gap: 4px; }
+  .lc-name:has(.lc-sizes) { display: contents; }
+  .lc-name:has(.lc-sizes) h1 { flex: 1 1 0; min-width: 0; }
+  .lc-info:has(.lc-sizes) { position: static; order: 1; flex: 0 0 100%; margin-top: 0; column-gap: 6px; }
+  .lc-name:has(.lc-sizes) .lc-details { top: calc(100% + 8px); }
+}
 @container model (max-width: 390px) {
   .lc-pin > span { display: none; }
 }
@@ -586,6 +600,11 @@
   .lc-menu { max-height: min(45cqh, 280px); }
   .lc-wait .lc-figure { height: 50px; width: 50px; }
   .lc-wait .lc-figure svg { width: 24px; height: 24px; }
+}
+@container model (max-height: 460px) {
+  /* На низком экране размерные линии рисуются ниже обеих строк заголовка.
+     Камера получает оставшуюся область целиком, вместе с полями для выносок. */
+  .lc-top:has(.lc-sizes) { position: relative; grid-row: 1; inset: auto; margin: 10px 13px 0; }
 }
 @container model (max-height: 345px) {
   .lc-side { flex-direction: row; top: 54%; }
