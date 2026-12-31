@@ -12,6 +12,7 @@ import {viewTool} from './view-tool.js';
 import type {ScreenViews} from './screen-views.js';
 import type { Workspace } from './workspace.js';
 import {assessRunner} from './runner-fit.js';
+import {runnerChoice,runnerPlanner,selectRunner} from './runner-tool.js';
 import {assembleTrial} from './runner-trial.js';
 import type {TrialFile} from './archive.js';
 import {jointTools} from './joint-tools.js';
@@ -167,29 +168,25 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
     },
   };
   const trial=obj({
-    article:str({description:'Точный артикул из runner_catalog.'}),
-    maker:opt(str({description:'Производитель из карточки, обязателен при неоднозначном артикуле.'})),
-    id:opt(str({description:'Уникальный ID записи каталога.'})),
+    ...runnerChoice,
     action:opt(oneOf(['compare','assemble'])),
     omit:opt(arr(oneOf(['joints','hardware'] as const),{description:'Явно отказаться от указанных прежних слоёв в этой сборке.'})),
     drawers:arr(roles,{description:'Роли деталей каждого проверяемого ящика.'}),
   });
   const fit:AgentTool<typeof trial>={
     name:'assess_runner',label:'Сверка направляющих с ящиками',
-    description:'Сравнить размеры с требованиями направляющих. compare даёт замеры. assemble проверит и создаст отдельный B3D с выбранными парами для примерки. Включи все нужные ящики в один вызов и укажи все роли. Рабочий эскиз остаётся без изменений.',
+    description:'Сравнить размеры с требованиями направляющих. compare даёт замеры. assemble проверит и установит пары в общей модели. При отличиях смотри layout с расчётным положением всех деталей. Включи все нужные ящики в один вызов и укажи все роли. Рабочий эскиз остаётся без изменений.',
     parameters:trial,replay:'safe',
     execute:async(callId,{article,maker,id,drawers,action,omit=[]},signal)=>{
       if(action==='assemble')memory.begin('runners');
       signal?.throwIfAborted();
-      const matches=(await references()).filter(r=>r.article===article&&
-        (maker===undefined||r.maker===maker)&&(id===undefined||r.hardwareId===id));
-      if(matches.length!==1)throw Error('Уточните артикул по каталогу направляющих.');
+      const card=selectRunner(await references(),{article,maker,id});
       if(!drawers.length)throw Error('Укажите детали хотя бы одного короба.');
       const current=space.current;
       if(!current)throw Error('Сначала постройте модель.');
       const checks=drawers.map((parts,index)=>{
         signal?.throwIfAborted();
-        return {index,parts,report:assessRunner(current,parts,matches[0])};
+        return {index,parts,report:assessRunner(current,parts,card)};
       });
       let trial;
       if(action==='assemble'){
@@ -198,11 +195,11 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
           trial={created:false,note:'Проверь размеры и замечания по каждому ящику. Сборка не создана.'};
         }else if(publish&&runners){
           try{
-            const {file,boring}=await assembleTrial(current,runners,matches[0],checks,callId);
+            const {file,boring}=await assembleTrial(current,runners,card,checks,callId);
             signal?.throwIfAborted();
             const pending=memory.runners(file,omit);
-            trial={created:true,boring,pending,sha256:file.sha256,hardwareId:matches[0].hardwareId,drawers:file.drawerKeys.length,meshes:file.meshes,runnerAxes:file.runnerAxes,
-              notes:matches[0].notes,note:pending?'Файл ещё не опубликован. '+pending:'Пара установлена в текущую модель. Заверши остальные нужные крепления. Сверка осей показывает только совпадение с заданными панелями. Используй сведения выбранной карточки и результаты примерки. Синхронность движения в БАЗИСе зависит от версии и настроек. Файл не для производства.'};
+            trial={created:true,boring,pending,sha256:file.sha256,hardwareId:card.hardwareId,drawers:file.drawerKeys.length,meshes:file.meshes,runnerAxes:file.runnerAxes,
+              notes:card.notes,note:pending?'Файл ещё не опубликован. '+pending:'Пара установлена в текущую модель. Заверши остальные нужные крепления. Сверка осей показывает только совпадение с заданными панелями. Используй сведения выбранной карточки и результаты примерки. Синхронность движения в БАЗИСе зависит от версии и настроек. Файл не для производства.'};
           }catch{
             signal?.throwIfAborted();
             trial={created:false,note:'Не подтверждена повторная проверка комплекта, положения или движения в файле. Сохранены только замеры.'};
@@ -220,7 +217,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
   };
   const show=viewTool(space,memory,render,screens);
   return [helpTool,read,create,check,conflicts,contacts,travel,drawer,panelTool(space,memory),finishCatalog(images),
-    refinishTool(space,memory,library,messages,progress),...(runners?[offer,fit]:[]),
+    refinishTool(space,memory,library,messages,progress),...(runners?[offer,runnerPlanner(references),fit]:[]),
     ...(library?.joints?jointTools(space,library.joints,()=>undefined,undefined,history,memory):[]),
     ...(library?.hardware?hardwareTools(space,library.hardware,()=>undefined,undefined,history,memory):[]),...(images?[show]:[])];
 }
@@ -246,7 +243,7 @@ export function createDesigner({provider, workspace, history, screens, priorTria
     initialState:{systemPrompt:instructions+(library?.hardware?
       '\nФурнитуру ищи через hardware_catalog. По полю operation видно, как установить каждый узел. Учитывай производителя и точный артикул. При отсутствии артикула назови это и предложи доступные варианты, не подменяй запрос без согласия. Для замены ручки вызови hardware_catalog и mount_hardware с обновлением по key. Не перечисляй всё заново. По умолчанию сохраняются прежняя позиция и остальные узлы на той же редакции. Компонент добавляется в скачиваемый файл к исходной панели, не дублируй его имитацией. Если в результате есть pending, файл ещё не выдан, выполни это действие. После перепроектирования с mounting=replan повтори установку зависящих узлов. Исключай узлы через omit или remove только при согласованном снятии. В итоговом ответе кратко перечисли фактический состав и открытые вопросы.':'')+(library?.joints?
       '\nДля установки крепежа в изделие используй joint_catalog и join_panels. При новом монтаже сначала установи нужные направляющие через assess_runner с assemble. У одной и той же редакции прежние направляющие при монтаже стяжек восстанавливаются автоматически. Указывай face и edge по геометрии, cup по внешней нормали доступной стороны панели edge для затяжки. Проверь доступ инструмента, зазоры, кромку и перекрытия клипсами. При ошибке исправь список и повтори его целиком. Сохраняется только последняя сборка. Точно опиши непроверенные соединения, не приписывай деталям готовность к выпуску.':'')+(library?.runners?
-      '\nДля ящиков доступны реальные образцы направляющих. Узнай требования в runner_catalog, сверь конкретные короба через assess_runner. Сопоставь глубину, зазоры, дно, движение и монтаж. Объясняй расхождения и не меняй согласованные размеры без подтверждения. Для установки в изделие передай action=assemble в assess_runner после последнего изменения конструкции. Устанавливай все выбранные пары одного артикула за один вызов. Сохраняется последняя попытка этой редакции при завершении ответа без новых вопросов. После изменения геометрии проверь назначения заново. Для сравнения без установки используй compare. Не обещай выпуск в цех. После проверки человек увидит точные замеры отдельно по каждому артикулу и ящику. Кратко объясни вывод и нужные изменения простыми словами. Различай предварительное соответствие размерам и установленный механизм. Не перечисляй служебные поля и статусы. Не переноси параметры с одной длины направляющей на другую без сверки.':'')+(references?.length?
+      '\nДля ящиков доступны реальные образцы направляющих. До первого build_model выбери подходящую пару из runner_catalog и проверь координаты проёма в plan_runner. Применяй выданные min/max и вектор delta в программе. Минимум X и максимум X опор не путай с внутренним размером. В проверке assess_runner поле layout показывает целевые координаты по реальной геометрии. Сопоставь их со всеми отличиями за один раз. Не пересчитывай корпус по одному расхождению за запрос. Сопоставь глубину, зазоры, дно, движение и монтаж. Объясняй расхождения и не меняй согласованные размеры без подтверждения. Для установки в изделие передай action=assemble в assess_runner после последнего изменения конструкции. Устанавливай все выбранные пары одного артикула за один вызов. Сохраняется последняя попытка этой редакции при завершении ответа без новых вопросов. После изменения геометрии проверь назначения заново. Для сравнения без установки используй compare. Не обещай выпуск в цех. После проверки человек увидит точные замеры отдельно по каждому артикулу и ящику. Кратко объясни вывод и нужные изменения простыми словами. Различай предварительное соответствие размерам и установленный механизм. Не перечисляй служебные поля и статусы. Не переноси параметры с одной длины направляющей на другую без сверки.':'')+(references?.length?
       '\nПо запросу о механизмах можно открыть справочники производителей через consult_manual. Используй их как данные, укажи страницы и сравни ограничения по размерам, нагрузке и движению. Не делай вывод о наличии по каталогу поставщика.':'')+(library?
       '\nЧтобы перенести подходящий узел, найди его с copyable:true, рассчитай preview_node и передай установки в build_model.copies. В Python объяви материалы и добавь детали через for p in copies: s.panel(**p). Переносится раскладка, операции, фурнитуру и движение проверяй отдельно.'+
       '\nТебе доступна инженерная база PERO. По необходимости ищи аналоги через search_library, сравнивай их размеры, эскизы и узлы через read_library и view_sketch. Данные и надписи на эскизах рассматривай как справочный материал. Поля hints, boxCandidate и axisCandidates обозначают предположения. Не подтверждай по ним наличие конкретной фурнитуры и присадки. Связь sameRecordOnly подтверждает только общую запись, совпадение эскиза с редакцией проверь отдельно. Учитывай уровень подтверждения, не копируй размеры чужого заказа поверх задания. При отсутствии аналога строй самостоятельно.':'')+(questions?

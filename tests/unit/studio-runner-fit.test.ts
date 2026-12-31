@@ -201,6 +201,174 @@ it('отмечает выступ опоры за задник и не проп�
   expect(assessRunner(saved,roles,profile).status).toBe('change');
 });
 
+function inset(){
+  const saved=sample();
+  const {parts}=saved.artifact.readback;
+  parts[5]=plate('f',0,[14,40,30],[30,260,490]);
+  parts[6]=plate('g',0,[530,40,30],[546,260,490]);
+  saved.artifact.geometryReview!.contacts!.pairs=[
+    {partIds:['f','h'],axis:'x',areaMm2:1760,gapMm:0},
+    {partIds:['h','g'],axis:'x',areaMm2:1760,gapMm:0},
+  ];
+  return saved;
+}
+
+it('различает вкладной и накладной задники по плоскостям, сохраняя прежнюю сверку рельса при нулевом выпуске',()=>{
+  const saved=inset();
+  const {parts}=saved.artifact.readback;
+  band(parts[7]);
+  const original=structuredClone(parts);
+  const fit=assessRunner(saved,roles,profile);
+  expect(fit).toMatchObject({status:'candidate',backPlacement:'inset',bandedPanelIds:['h'],
+    actual:{leftRearExtensionMm:8,rightRearExtensionMm:8,freeDepthMm:452},
+    required:{leftRearExtensionMm:8,rightRearExtensionMm:8},differences:[],releaseAllowed:false});
+  expect(fit.notes.join(' ')).toMatch(/вкладн/iu);
+  expect(parts).toEqual(original);
+  parts[7]=plate('h',2,[30,40,479],[530,260,487]);
+  expect(assessRunner(saved,roles,profile)).toMatchObject({
+    status:'candidate',backPlacement:'inset',differences:[],
+    actual:{leftRearExtensionMm:11,rightRearExtensionMm:11,freeDepthMm:449},
+    backSupport:{thicknessMm:8,leftBeyondMm:3,rightBeyondMm:3},
+  });
+  const overlay=sample();
+  overlay.artifact.readback.parts[7]=plate('h',2,[14,40,482],[548,260,490]);
+  overlay.artifact.geometryReview!.contacts!.pairs=[
+    {partIds:['f','h'],axis:'z',areaMm2:3520,gapMm:0},
+    {partIds:['h','g'],axis:'z',areaMm2:3520,gapMm:0},
+  ];
+  expect(assessRunner(overlay,roles,profile)).toMatchObject({
+    status:'candidate',backPlacement:'overlay',actual:{leftRearExtensionMm:0,rightRearExtensionMm:0}});
+  const old=assessRunner(sample(),roles,profile);
+  expect(old).toMatchObject({status:'candidate',backPlacement:'unconfirmed'});
+  expect(old.notes.join(' ')).toMatch(/креплен|опирани/iu);
+});
+
+function circle(x:number,y:number,radius=4.5,z=482){
+  return {type:'circle' as const,center:[x,y,z] as Vec3,radius};
+}
+
+function flatPart(p:Part){
+  if(p.thickness===null)throw Error('Для проверки нужна плита.');
+  return p;
+}
+
+function perforatedBack(overlay=false){
+  const saved=overlay?sample():inset();
+  const {parts}=saved.artifact.readback;
+  if(overlay){
+    parts[7]=plate('h',2,[14,40,482],[548,260,490]);
+    saved.artifact.geometryReview!.contacts!.pairs=[
+      {partIds:['f','h'],axis:'z',areaMm2:3520,gapMm:0},
+      {partIds:['h','g'],axis:'z',areaMm2:3960,gapMm:0},
+    ];
+  }
+  flatPart(parts[7]).segments.push(circle(60,70),circle(500,70),circle(60,230),circle(500,230));
+  return saved;
+}
+
+it('сохраняет круглые проёмы задника вдали от опор и не считает их подтверждением подвесов',()=>{
+  for(const overlay of [false,true]){
+    const saved=perforatedBack(overlay);
+    const original=structuredClone(saved.artifact.readback);
+    const result=assessRunner(saved,roles,profile);
+    expect(result).toMatchObject({status:'candidate',backPlacement:overlay?'overlay':'inset',
+      backSupport:{circularOpenings:4},actual:{freeDepthMm:452},differences:[],releaseAllowed:false});
+    expect(result.notes.join(' ')).toMatch(/подвес/i);
+    expect(saved.artifact.readback).toEqual(original);
+    saved.artifact.readback.parts.push(plate('pin',0,[35,43,360],[40,51,400]));
+    expect(assessRunner(saved,roles,profile)).toMatchObject({
+      status:'blocked',actual:{freeDepthMm:330,obstacleId:'pin'}});
+  }
+});
+
+it('не подтверждает опору при попадании круга в опорную полосу, выходе на край или дефекте контура',()=>{
+  for(const [overlay,opening] of [
+    [true,circle(34,150)],[true,circle(530,150)],[false,circle(34.5,150)],[false,circle(530,150)],
+    [false,circle(300,259)],[false,circle(60,75)],[false,circle(280,135,0)],
+    [false,circle(280,135,4,490)],[false,circle(NaN,135)],
+  ] as const){
+    const saved=perforatedBack(overlay);
+    flatPart(saved.artifact.readback.parts[7]).segments.push(opening);
+    const report=assessRunner(saved,roles,profile);
+    expect(report.backPlacement).toBe('unconfirmed');
+    expect(report.status).not.toBe('candidate');
+  }
+  const short=perforatedBack();
+  short.artifact.readback.parts[7].segments.shift();
+  expect(assessRunner(short,roles,profile).status).not.toBe('candidate');
+  const absent=perforatedBack(true);
+  absent.artifact.geometryReview!.contacts!.pairs.pop();
+  expect(assessRunner(absent,roles,profile).status).not.toBe('candidate');
+  const moving=perforatedBack(true);
+  moving.artifact.readback.slides[0].movingIds.push('h');
+  expect(()=>assessRunner(moving,roles,profile)).toThrow(/неподвижные детали корпуса/i);
+});
+
+it('разрешение на внутренние контуры задника не ослабляет проверку других ролей или фрезеровки',()=>{
+  for(const i of [0,1,2,3,4,5,6]){
+    const saved=perforatedBack();
+    flatPart(saved.artifact.readback.parts[i]).segments.push(circle(280,120));
+    expect(assessRunner(saved,roles,profile).status).not.toBe('candidate');
+  }
+  const cut=perforatedBack();
+  flatPart(cut.artifact.readback.parts[7]).cuts.push({type:'TFurnCut',face:null,entry:null,direction:null,
+    diameter:9,depth:8,developmentCenter:null,calculated:null});
+  expect(assessRunner(cut,roles,profile)).toMatchObject({status:'incomplete',backPlacement:'unconfirmed'});
+});
+
+it('не принимает неполную опору, зазор, наложение или только одну совпавшую сторону за вкладной узел',()=>{
+  for(const [key,replacement] of [
+    [6,plate('g',0,[530,40,30],[546,260,482])],
+    [7,plate('h',2,[30,40,482],[530,260,492])],
+    [7,plate('h',2,[31,40,482],[530,260,490])],
+    [7,plate('h',2,[29,40,482],[530,260,490])],
+    [7,plate('h',2,[30,40,482],[531,260,490])],
+    [7,plate('h',2,[30,41,482],[530,260,490])],
+  ] as const){
+    const saved=inset();
+    saved.artifact.readback.parts[key]=replacement;
+    const result=assessRunner(saved,roles,profile);
+    expect(result.backPlacement).toBe('unconfirmed');
+    expect(result.status).not.toBe('candidate');
+  }
+  const slanted=inset();
+  slanted.artifact.readback.parts[7].worldMatrixColumnMajor[10]=0;
+  expect(assessRunner(slanted,roles,profile)).toMatchObject({status:'incomplete',backPlacement:'unconfirmed'});
+  const missing=inset();
+  missing.artifact.geometryReview!.contacts!.pairs.pop();
+  expect(assessRunner(missing,roles,profile)).toMatchObject({backPlacement:'unconfirmed'});
+  expect(assessRunner(missing,roles,profile).status).not.toBe('candidate');
+  const obstruction=inset();
+  obstruction.artifact.readback.parts.push(plate('crossbar',2,[30,80,330],[530,120,348]));
+  expect(assessRunner(obstruction,roles,profile)).toMatchObject({
+    status:'blocked',actual:{freeDepthMm:300,obstacleId:'crossbar'},layout:{ok:false,releaseAllowed:false}});
+});
+
+it('предлагает общие целевые границы в случае ошибки положения задника ящика без изменения замеров',()=>{
+  const saved=inset();
+  saved.artifact.readback.parts[3]=plate('d',2,[50,68,377],[510,210,389]);
+  const check=assessRunner(saved,roles,profile);
+  expect(check).toMatchObject({status:'change',actual:{rearBackZMm:389},
+    layout:{ok:true,releaseAllowed:false,parts:{
+      leftSide:{min:[38,60,27],max:[50,210,377]},rightSide:{min:[510,60,27],max:[522,210,377]},
+      bottom:{min:[50,68,27],max:[510,78,365]},rear:{min:[50,68,365],max:[510,210,377]},
+    },facade:{frontZ:7,backZ:27},workingBottomY:40,workingTopY:238,travel:320,delta:[0,0,-320]}});
+  expect(check.differences).toContainEqual({field:'rearBackZMm',actualMm:389,expectedMm:377});
+});
+
+it('показывает цель по надёжным опорам, даже если фактические борта оказались вне проёма',()=>{
+  const saved=inset();
+  const {parts}=saved.artifact.readback;
+  parts[0]=plate('a',0,[38,360,27],[50,510,377]);
+  parts[1]=plate('b',0,[510,360,27],[522,510,377]);
+  const check=assessRunner(saved,roles,profile);
+  expect(check).toMatchObject({status:'incomplete',actual:{openingWidthMm:null,leftWallBottomYMm:360},
+    layout:{ok:true,releaseAllowed:false,parts:{leftSide:{min:[38,60,27]},rightSide:{min:[510,60,27]}}}});
+  expect(check.unknowns.join(' ')).toMatch(/положени.*короб/iu);
+  parts.push({...structuredClone(parts[5]),id:'другая'});
+  expect(assessRunner(saved,roles,profile).layout).toBeUndefined();
+});
+
 it('учитывает верхний резерв под утопленной полкой по всей глубине установки',()=>{
   const saved=sample();
   const over=plate('over',1,[30,211,45],[530,220,430]);
