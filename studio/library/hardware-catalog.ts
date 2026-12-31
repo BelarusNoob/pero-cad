@@ -71,13 +71,19 @@ export type HardwareDefinition=z.infer<typeof definition>;
 export type HardwarePart=HardwareDefinition['parts'][number];
 export type HardwareRecord=z.infer<typeof record>;
 export type HardwareHole=z.infer<typeof hole>;
+// Локальный кадр установки. Z направлена от пласти, Y вверх, начало на оси канала.
+const bearing=z.object({
+  startMm:mm.nonnegative(),endMm:size,heightMm:size,shoulderMm:mm.nonnegative(),
+}).strict().refine(b=>b.shoulderMm<=b.startMm&&b.startMm<b.endMm);
+export type BearingProfile=z.infer<typeof bearing>;
 const installation=z.object({
   datum:label.optional(),
+  bearing:bearing.optional(),
   needs:z.array(z.object({
     title:label,count:z.number().int().positive().safe().optional(),
     samePanel:z.array(id).min(1).max(4096).optional(),note:label.optional(),
   }).strict()).max(100),
-}).strict().refine(value=>value.datum!==undefined||value.needs.length>0);
+}).strict().refine(value=>value.datum!==undefined||value.bearing!==undefined||value.needs.length>0);
 export type HardwareInstallation=z.infer<typeof installation>;
 export type HardwareCard=Omit<HardwareDefinition,'parts'>&{
   meshes:number;axes:number;owners:number;travelStagesMm:number[];
@@ -240,8 +246,8 @@ function catalogParts(parts:HardwarePart[]){
 
 // O — пересечение внутренней плоскости стойки и внутренней пласти двери.
 // X направлен в проём, Z вглубь шкафа. Зазоры заданы в этих же осях.
-type PivotBody={part:HardwarePart;mesh:ReturnType<typeof readB3dMeshGeometry>};
-type Axis=0|2;
+type MountedBody={part:HardwarePart;mesh:ReturnType<typeof readB3dMeshGeometry>};
+type Axis=0|1|2;
 const pivotNoise=.00005; // Численный шум координат сеток, не припуск на обработку.
 
 function pivotChannel(fit:HardwarePivot,part:HardwarePart,target:z.infer<typeof role>,h:HardwareHole,
@@ -274,7 +280,7 @@ function clip(points:Vec3[],axis:Axis,boundary:number,sign:number){
   return inside;
 }
 
-function checkPivot(fit:HardwarePivot,channels:PivotChannel[],bodies:PivotBody[],min:Vec3,max:Vec3){
+function checkPivot(fit:HardwarePivot,channels:PivotChannel[],bodies:MountedBody[],min:Vec3,max:Vec3){
   const eps=pivotNoise;
   ensure(fit.doorEdgeXmm>=0||fit.supportFrontZmm>=0);
   const fixed=channels.filter(c=>c.target==='host'),moving=channels.filter(c=>c.target==='facade');
@@ -319,18 +325,71 @@ function checkPivot(fit:HardwarePivot,channels:PivotChannel[],bodies:PivotBody[]
   ensure(seated&&covered.size===channels.length);
 }
 
+// Рабочая образующая должна быть подтверждена и исходными рёбрами, и телом.
+// Огранка цилиндра может не иметь вершины вверху. В этом случае её радиус
+// восстанавливается по вершинам по обе стороны от линии касания.
+function checkBearing(profile:BearingProfile,{part,mesh}:MountedBody,entry:Vec3){
+  const {startMm:start,endMm:end,heightMm:height,shoulderMm:shoulder}=profile;
+  const eps=pivotNoise;
+  ensure(part.type===3001&&Math.hypot(...entry)<1e-6&&end-start>eps);
+  const [hole]=part.record.Holes;
+  ensure(hole.DrillMode===2);
+  const point=(p:Float32Array,i:number)=>framePoint(part,[p[i]*1000,p[i+1]*1000,p[i+2]*1000]);
+  function verify(source:'edges'|'mesh'){
+    const spans:[number,number][]=[];
+    let obstacle=0,inserted=false;
+    function inspect(face:Vec3[]){
+      if(face.some(p=>p[2]<-eps)){
+        inserted=true;
+        for(const [x,y,z]of clip(face,2,-eps,-1))
+          ensure(z>=-hole.Depth-eps&&Math.hypot(x,y)<=hole.Radius+eps);
+      }
+      // У откоса самая выступающая точка над полкой может лежать между
+      // вершинами. Учитываем её на сечении плоскостью низа полки.
+      if(face.some(v=>v[1]>height+eps))
+        for(const v of clip(face,1,height+eps,1))obstacle=Math.max(obstacle,v[2]);
+      const bearing=source==='edges'?face.every(([x,y])=>Math.abs(x)<eps&&Math.abs(y-height)<eps):
+        face.every(([,y])=>Math.abs(y-height)<eps)||
+        face.every(([x,y])=>y>0&&Math.abs(Math.hypot(x,y)-height)<eps);
+      if(!bearing||face.every(v=>v[2]<=eps))return;
+      const middle=clip(clip(face,0,-eps,1),0,eps,-1);
+      if(!middle.length)return;
+      const zs=middle.map(v=>v[2]);
+      const from=Math.max(0,Math.min(...zs)),to=Math.max(...zs);
+      if(to>from)spans.push([from,to]);
+    }
+    if(source==='edges'){
+      const e=mesh.edges;
+      for(let i=0;i<e.length;i+=6)inspect([point(e,i),point(e,i+3)]);
+    }else{
+      for(const {positions:p}of mesh.primitives)
+        for(let i=0;i<p.length;i+=9)inspect([point(p,i),point(p,i+3),point(p,i+6)]);
+    }
+    spans.sort((a,b)=>a[0]-b[0]);
+    ensure(inserted&&Math.abs(obstacle-shoulder)<eps&&spans.length&&Math.abs(spans[0][0]-start)<eps);
+    let covered=start;
+    for(const [from,to]of spans){
+      ensure(from<=covered+eps);
+      covered=Math.max(covered,to);
+    }
+    ensure(Math.abs(covered-end)<eps);
+  }
+  verify('edges');
+  verify('mesh');
+}
+
 function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,installation?:HardwareInstallation):HardwareCard{
   const budget=hardwareMeshBudget();
   const travel=new Set<number>();
   const {fit}=item;
   const coordinates:NonNullable<HardwareCard['coordinates']>=[];
-  const channels:PivotChannel[]=[],bodies:PivotBody[]=[];
+  const channels:PivotChannel[]=[],bodies:MountedBody[]=[];
   const min:Vec3=[Infinity,Infinity,Infinity],max:Vec3=[-Infinity,-Infinity,-Infinity];
   const finishes=new Map<string,HardwareAppearance>();
   let meshes=0,owners=0,axes=0,uncoloredMeshes=0;
   function geometry(p:Exclude<HardwarePart,{type:8100}>,mesh:ReturnType<typeof readB3dMeshGeometry>){
     meshes++;
-    if('pivot' in fit){
+    if('pivot' in fit||installation?.bearing){
       requireBodyVolume(mesh);
       bodies.push({part:p,mesh});
     }
@@ -392,6 +451,10 @@ function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,instal
   }
   ensure(owners||meshes);
   if('pivot' in fit)checkPivot(fit.pivot,channels,bodies,min,max);
+  if(installation?.bearing){
+    ensure('thicknessMm' in fit&&parts.length===1&&bodies.length===1&&coordinates.length===1);
+    checkBearing(installation.bearing,bodies[0],coordinates[0].entry);
+  }
   const components=catalogParts(parts);
   return freeze({...item,meshes,owners,axes,travelStagesMm:[...travel].sort((a,b)=>a-b),
     ...(components&&{catalogParts:components}),
