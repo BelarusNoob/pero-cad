@@ -5,6 +5,32 @@ import type { CaptureView, LiveArtifact } from '../live/types.js';
 export type CaptureSlot = { current: CaptureView | undefined };
 type Visibility = Pick<ArtifactViewProps, 'selected'|'grid'|'xray'|'dimensions'|'hiddenIds'|'transparentIds'>;
 
+type PartState = { hiddenIds: Set<string>; transparentIds: Set<string>; measuredIds: Set<string> };
+
+// Идентификаторы БАЗИСа локальны для файла. Установки и сетки без собственного
+// ID программы не должны наследовать видимость прежних деталей с тем же номером.
+export function transferPartState(before: LiveArtifact, after: LiveArtifact, state: PartState): PartState {
+  if (before.sha256 === after.sha256) return state;
+  function unique(parts: LiveArtifact['parts']) {
+    const nativeIds = new Set(parts.map(p => p.id));
+    const bySource = new Map<string, string | undefined>();
+    for (const { id, sourceId } of parts) {
+      const ambiguous = !sourceId || nativeIds.has(sourceId) || bySource.has(sourceId);
+      bySource.set(sourceId, ambiguous ? undefined : id);
+    }
+    return bySource;
+  }
+  const next = unique(after.parts);
+  const hiddenIds = new Set<string>(), transparentIds = new Set<string>();
+  for (const [source, oldId] of unique(before.parts)) {
+    const id = next.get(source);
+    if (!oldId || !id) continue;
+    if (state.hiddenIds.has(oldId)) hiddenIds.add(id);
+    if (state.transparentIds.has(oldId)) transparentIds.add(id);
+  }
+  return { hiddenIds, transparentIds, measuredIds: new Set<string>() };
+}
+
 // Включаем только ID объектов текущего файла. У фурнитуры есть собственный ID
 // в B3D, но может не быть устойчивого идентификатора в программе изделия.
 export function viewDetails(artifact: LiveArtifact, state: Visibility,

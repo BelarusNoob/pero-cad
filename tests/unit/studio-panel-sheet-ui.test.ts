@@ -78,7 +78,8 @@ it('отличает неполные данные от отсутствия о�
   for(const bad of [undefined,null,{panels:[panel]},{coverage:'checked',panels:[null]},
     {...sheet,panels:[{...panel,bands:[null]}]}]){
     const prior=details(bad);
-    expect(prior).toContain('Скачать B3D с крепежом');
+    expect(prior).toContain('Сборка с крепежом');
+    expect(prior).not.toContain('Скачать B3D');
     expect(prior).not.toContain('Материалы и кромка');
   }
 });

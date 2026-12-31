@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Blend, Box, Check, ChevronDown, ClipboardPenLine, Columns2, Download, Eye, EyeOff, Grid2X2, History, RotateCcw, TriangleAlert,
   Info, Layers, LoaderCircle, MessageSquare, Minus, PanelLeft, PanelLeftClose, Plus, Ruler, Scan, Search, X,
@@ -13,12 +13,16 @@ import { ReviewDetails, reviewNotice } from './GeometryReview';
 import { motionLabels, motionSummary } from './MotionChecks';
 import { PartContacts } from './PartContacts';
 import { PanelMaterials } from './PanelMaterials';
-import { sceneCapture } from '../scene/screen-capture';
+import { sceneCapture, transferPartState } from '../scene/screen-capture';
 import './canvas.css';
 
 const View = lazy(() => import('../scene/ArtifactView').then(m => ({ default: m.ArtifactView })));
 type Menu = 'details' | 'versions' | 'camera' | 'motions' | 'parts' | 'changes';
 const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
+const stages = {
+  shape: 'Собрана форма', runners: 'Добавлены направляющие',
+  joints: 'Добавлен крепёж', hardware: 'Добавлена фурнитура',
+} satisfies Record<NonNullable<CanvasProps['working']>['stage'], string>;
 
 function dimensions({ min, max }: { min: Point3; max: Point3 }) {
   return [0, 2, 1].map(i => format.format(max[i] - min[i])).join(' × ') + ' мм';
@@ -57,16 +61,18 @@ function Versions({ revisions, revisionId, onRevision, active, toggle, compare }
 }
 
 type Part = LiveArtifact['parts'][number];
-function Details({ artifact, onSelect, onPin, assembly, viewer }: {
+function Details({ artifact, onSelect, onPin, assembly, viewer, stage }: {
   artifact: LiveArtifact; onSelect: (part: Part) => void; onPin?: (part: Part) => void; assembly?: boolean; viewer?: boolean;
+  stage?: string;
 }) {
   return (
     <div className="lc-menu lc-details" data-menu="">
-      <h2>{assembly?'Сборка для примерки':artifact.sourceFormat?'Сведения о файле':'Эскиз для согласования'}</h2>
+      <h2>{stage ?? (viewer?'Сведения о файле':'Модель для согласования')}</h2>
       <PanelMaterials value={artifact.panelSheet} viewer={viewer}/>
       {artifact.geometryReview && <ReviewDetails review={artifact.geometryReview} parts={artifact.parts}
         motions={artifact.motions} onSelect={onSelect} onPin={onPin} />}
-      <p>{assembly?'Показан файл B3D из выбранного ответа. До изготовления проверьте монтаж, присадку и комплектность.':artifact.sourceFormat?'Файл открыт для просмотра. Исходная модель сохранена без изменений.':
+      <p>{stage?'Агент продолжает работу. Модель можно повернуть, открыть и обсудить в чате.':
+        assembly?'До изготовления проверьте монтаж, присадку и комплектность.':artifact.sourceFormat?'Файл открыт для просмотра. Исходная модель сохранена без изменений.':
         'Показаны габариты с выступающими деталями. Для изготовления ещё нужно проверить конструкцию, фурнитуру и присадку.'}</p>
       <p>Деталей в модели — {artifact.parts.length}. Подвижных групп — {artifact.motions.length}.</p>
       {artifact.issues.length > 0 && <ul>
@@ -152,33 +158,57 @@ function Waiting({ active, loading, missing, viewer }: {
   );
 }
 
-function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, canPin, viewer, capture,
+function useDisplaySettings() {
+  const [grid, setGrid] = useState(false);
+  const [xray, setXray] = useState(false);
+  const [measure, setMeasure] = useState(false);
+  const [pose, setPose] = useState<{revisionId: string; positions: Map<string, boolean>}>();
+  return { grid, setGrid, xray, setXray, measure, setMeasure, pose, setPose };
+}
+
+function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, canPin, viewer, capture, display,
   chatHidden, onToggleChat, requestedView, menu, toggle, dismiss }: {
   artifact: LiveArtifact; itemId: string; revisions: Revision[]; selected: string | null; pick: (sourceId: string | null) => void;
   dark: boolean; revisionId: string; onPin: CanvasProps['onPin']; viewer?: boolean; canPin?: CanvasProps['canPin'];
   chatHidden: boolean; onToggleChat: () => void; requestedView?: CanvasProps['requestedView'];
   capture?: CanvasProps['capture'];
+  display: ReturnType<typeof useDisplaySettings>;
   menu: Menu | null; toggle: (menu: Menu) => void; dismiss: () => void;
 }) {
-  const [opened, setOpened] = useState(() => new Set(artifact.motions.filter(m=>m.base===1).map(m=>m.id)));
+  // Между рабочим и итоговым кадрами загрузчик может ненадолго снять сцену.
+  // Сопоставляем механизмы только в пределах этой геометрической редакции.
+  const positions = display.pose?.revisionId === revisionId ? display.pose.positions : undefined;
+  const opened = useMemo(() => new Set(artifact.motions.filter(m =>
+    positions?.get(m.id) ?? m.base === 1).map(m => m.id)), [artifact.motions, positions]);
+  function setOpened(ids: Set<string>) {
+    display.setPose({revisionId, positions: new Map(artifact.motions.map(m => [m.id, ids.has(m.id)]))});
+  }
   const [hiddenIds, setHiddenIds] = useState(() => new Set<string>());
   const [transparentIds, setTransparentIds] = useState(() => new Set<string>());
   const [measuredIds, setMeasuredIds] = useState(() => new Set<string>());
-  // Выбор из сведений о модели, дерева или сравнения возвращает скрытую деталь на экран.
+  const previous = useRef(artifact);
   useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = artifact;
+    if (before.sha256 !== artifact.sha256) {
+      const next = transferPartState(before, artifact, {hiddenIds, transparentIds, measuredIds});
+      setHiddenIds(next.hiddenIds);
+      setTransparentIds(next.transparentIds);
+      setMeasuredIds(next.measuredIds);
+      return;
+    }
+    // Выбор из сведений о модели, дерева или сравнения возвращает скрытую деталь на экран.
     if (!selected || !hiddenIds.has(selected)) return;
     const shown = new Set(hiddenIds);
     shown.delete(selected);
     setHiddenIds(shown);
-  }, [selected, hiddenIds]);
+  }, [artifact, selected, hiddenIds, transparentIds, measuredIds]);
   function select(id: string | null) {
     const next = id ? artifact.parts.find(p => p.id === id) : undefined;
     if (!next) setMeasuredIds(new Set());
     pick(next?.sourceId ?? null);
   }
-  const [grid, setGrid] = useState(false);
-  const [xray, setXray] = useState(false);
-  const [measure, setMeasure] = useState(false);
+  const { grid, setGrid, xray, setXray, measure, setMeasure } = display;
   const [camera, setCamera] = useState<{mode: CameraAction; seq: number}>({mode:'home', seq:0});
   const move = useCallback((mode: CameraAction) => {
     dismiss();
@@ -198,12 +228,10 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   const next = allOpen ? 'Закрыть' : 'Открыть';
   const multi = motions.length > 1;
   function toggleMotion(id: string) {
-    setOpened(previous => {
-      const result = new Set(previous);
-      if (result.has(id)) result.delete(id);
-      else result.add(id);
-      return result;
-    });
+    const result = new Set(opened);
+    if (result.has(id)) result.delete(id);
+    else result.add(id);
+    setOpened(result);
   }
 
   return <>
@@ -271,7 +299,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
       </div>
       <Tool icon={X} label="Снять выбор" onClick={() => select(null)} />
       <div className="lc-measurement">
-        <Measure artifact={artifact} selected={selected} onChange={setMeasuredIds} compact={!!contacts} />
+        <Measure key={artifact.sha256} artifact={artifact} selected={selected} onChange={setMeasuredIds} compact={!!contacts} />
         {contacts && <PartContacts key={part.id} part={part} parts={artifact.parts} contacts={contacts} onSelect={select} />}
         <PanelMaterials key={'sheet/'+part.id} value={artifact.panelSheet} viewer={viewer}
           part={part} assembly={artifact.sourceFormat==='b3d'}/>
@@ -311,25 +339,35 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
 }
 
 export function Canvas(props: CanvasProps) {
-  return <ItemCanvas key={props.itemId+(props.assembly?.showing?'/'+props.assembly.ref.jobId:'')} {...props} />;
+  return <ItemCanvas key={props.itemId+(props.viewer?'/view':'')} {...props} />;
 }
 
 function ItemCanvas(props: CanvasProps) {
-  const { artifact, loading, active, revisions, revisionId, onRevision, chatHidden, onToggleChat, downloadUrl, viewer, assembly } = props;
+  const { artifact, loading, active, revisions, revisionId, onRevision, chatHidden, onToggleChat, downloadUrl, viewer, assembly, working } = props;
+  // Вид принадлежит изделию и переживает смену файлов и догрузку фурнитуры.
+  const display = useDisplaySettings();
+  const stage = working && stages[working.stage];
+  const saved = !working && revisions.some(v => v.id === revisionId);
   const [menu, setMenu] = useState<Menu | null>(null);
   const dismiss = useCallback(() => setMenu(null), []);
   const toggle = (id: Menu) => setMenu(previous => previous === id ? null : id);
   useDismiss(dismiss);
-  useEffect(dismiss, [revisionId, dismiss]);
+  useEffect(dismiss, [revisionId, working?.jobId, assembly?.ref.jobId, dismiss]);
 
   // Идентификаторы сцены БАЗИСа могут измениться при каждой записи файла.
-  const [sourceId, pick] = useState<string | null>(null);
+  const [choice, setChoice] = useState<{sourceId:string;file?:string}>();
+  const sourceId = choice?.file && choice.file !== artifact?.sha256 ? undefined : choice?.sourceId;
+  function pick(id: string | null) {
+    // У добавленных механизмов бывает только локальный ID. Он может
+    // указывать на другую деталь после следующего сохранения B3D.
+    setChoice(id ? {sourceId:id, file:artifact?.parts.some(p => p.id===id) ? artifact.sha256 : undefined} : undefined);
+  }
   const visible = artifact && revisionId && !loading;
   const screen = useMemo(() => {
     if (!props.capture || viewer || !visible || !artifact || assembly?.loading) return;
-    if (artifact.sourceFormat && !(artifact.sourceFormat === 'b3d' && assembly?.showing)) return;
+    if (artifact.sourceFormat && !(artifact.sourceFormat === 'b3d' && (assembly?.showing || working))) return;
     return sceneCapture(artifact);
-  }, [props.capture, viewer, visible, artifact, revisionId, assembly?.loading, assembly?.showing]);
+  }, [props.capture, viewer, visible, artifact, revisionId, assembly?.loading, assembly?.showing, working?.jobId, working?.checkpointSeq]);
   useLayoutEffect(() => {
     if (!screen || !props.capture) return;
     const release = screen.bind(props.capture);
@@ -356,11 +394,12 @@ function ItemCanvas(props: CanvasProps) {
     dismiss();
   }
   useEffect(() => {
-    if (visible && !selected && sourceId) pick(null);
-  }, [visible, selected, sourceId]);
+    if (visible && !selected && choice) setChoice(undefined);
+  }, [visible, selected, choice]);
   return (
     <section className="live-canvas" aria-label="3D-модель">
       {visible ? <Model key={revisionId} {...props} revisionId={revisionId} artifact={artifact} capture={screen} onPin={pin}
+        display={display} canPin={saved?props.canPin:()=>false}
         selected={selected} pick={pick} menu={menu} toggle={toggle} dismiss={dismiss} />
         : !viewer && !loading && !revisions.length && props.referenceUrls?.length
           ? <References urls={props.referenceUrls} active={active} waitingForReply={props.waitingForReply}
@@ -376,29 +415,19 @@ function ItemCanvas(props: CanvasProps) {
           <h1 title={artifact.title}>{artifact.title}</h1>
           <div className="lc-info">
             <span aria-label="Габариты изделия" title="Общие габариты, включая выступающие детали">{dimensions(artifact.bounds)}</span>
-            <button data-menu="" className={'lc-status'+(notice?' lc-notice':'')} aria-label="Сведения о модели"
-              aria-description={notice} aria-expanded={menu === 'details'} title={notice??'Сведения о модели'}
+            <button data-menu="" className={'lc-status'+(notice?' lc-notice':'')+(stage?' lc-stage':'')} aria-label="Сведения о модели"
+              aria-description={notice ?? stage} aria-expanded={menu === 'details'} title={notice??'Сведения о модели'}
               onClick={() => toggle('details')}>
-              {active && <LoaderCircle className="lc-spin" size={14} />}
-              {notice ? <TriangleAlert size={14} /> : !active && <Info size={14} />}
-              <span>{notice ?? (active ? 'Агент работает' : assembly?.showing?'Примерка':artifact.sourceFormat?.toUpperCase()??'Эскиз')}</span>
+              {notice ? <TriangleAlert size={14} /> : <Info size={14} />}
+              <span aria-live={stage?'polite':undefined}>{stage ?? notice ?? (active ? 'Агент работает' :
+                viewer && artifact.sourceFormat ? artifact.sourceFormat.toUpperCase() : 'Для согласования')}</span>
             </button>
           </div>
-          {menu === 'details' && <Details artifact={artifact} assembly={assembly?.showing} viewer={viewer} onSelect={show}
-            onPin={viewer||assembly?.showing ? undefined : part => {
+          {menu === 'details' && <Details artifact={artifact} assembly={assembly?.showing} viewer={viewer} stage={stage} onSelect={show}
+            onPin={viewer||!saved||assembly?.showing ? undefined : part => {
               show(part);
               pin({revisionId,partId:part.sourceId,name:part.name});
             }} />}
-        </div>}
-        {!viewer&&assembly&&<div className="lc-assembly-switch" role="group" aria-label="Вид редакции">
-          <button type="button" aria-pressed={!assembly.showing&&!assembly.loading} onClick={()=>assembly.change(false)}>
-            Эскиз
-          </button>
-          <button type="button" aria-pressed={assembly.showing||assembly.loading} aria-busy={assembly.loading}
-            onClick={()=>assembly.change(true)} title="Показать монтажную копию">
-            {assembly.loading&&<LoaderCircle className="lc-spin" size={13} aria-hidden="true"/>}
-            Сборка {assembly.label}
-          </button>
         </div>}
         {props.openFile && <div className="lc-file-choice">
           <button type="button" className="lc-save" onClick={props.openFile} disabled={props.importing}
@@ -409,11 +438,11 @@ function ItemCanvas(props: CanvasProps) {
             title="Вернуться к изделию" onClick={props.closingFile}><X size={16}/></button>}
         </div>}
         {revisions.length > 0 && <div className="lc-files">
-          <Versions revisions={revisions} revisionId={revisionId} onRevision={onRevision} active={menu === 'versions'}
+          <Versions revisions={revisions} revisionId={saved?revisionId:undefined} onRevision={onRevision} active={menu === 'versions'}
             toggle={() => toggle('versions')}
-            compare={visible && revisions.length > 1 ? () => toggle('changes') : undefined} />
-          {visible && downloadUrl && <a className="lc-save" href={downloadUrl} download
-            aria-label="Скачать B3D" title={assembly?.showing?'Скачать B3D выбранной сборки':'Скачать B3D эскиза'}>
+            compare={visible && saved && revisions.length > 1 ? () => toggle('changes') : undefined} />
+          {visible && saved && !assembly?.loading && downloadUrl && <a className="lc-save" href={downloadUrl} download
+            aria-label="Скачать B3D" title="Скачать B3D выбранной модели">
             <Download size={16} /><span>Скачать B3D</span>
           </a>}
         </div>}

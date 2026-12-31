@@ -9,9 +9,10 @@ import { SignIn } from './SignIn';
 import { leaveStudio } from './invitation';
 import { conversation } from './ChatThread';
 import { Canvas } from './Canvas';
-import { mergeUpdates, prepareSend } from './state';
-import {acceptPreview,assemblyBase,assemblyFor,assemblyLabel,assemblyUrl,editingTarget,followedEnd,sameAssembly,screenFor,
-  type AssemblyChoice,type AssemblyView} from './assembly';
+import {followMarker,mergeUpdates,prepareSend,recoverFollow} from './state';
+import {acceptCheckpoint,acceptPreview,activeCheckpoint,assemblyBase,assemblyFor,assemblyLabel,assemblyUrl,
+  checkpointUrl,editingTarget,followedEnd,itemFile,revisionUrl,revisionView,sameAssembly,screenFor,workingPreview,
+  type AssemblyChoice,type AssemblyView,type RevisionView,type WorkingView} from './assembly';
 import type {CaptureView} from './types';
 import type { AgentProfile, AssemblyRef, CanvasProps, EventRow, Input, ItemSummary, LiveArtifact, Pin, Revision } from './types';
 import './studio.css';
@@ -42,7 +43,7 @@ function storeSetting(k:string,value:string){try{localStorage.setItem('pero.live
 
 type Principal={userId:string;admin:boolean};
 type Directory={items:ItemSummary[];profiles:AgentProfile[];team:boolean;admin:boolean;principal?:Principal};
-type Selection={id:string;fresh:boolean;startRevision?:string;startJob?:string;startSketch?:boolean;instance:number};
+type Selection={id:string;fresh:boolean;startRevision?:string;startJob?:string;instance:number};
 function initialSelection(items:ItemSummary[]):Selection{
   const params=new URLSearchParams(location.search);
   const target=valid(params.get('item'));
@@ -50,7 +51,7 @@ function initialSelection(items:ItemSummary[]):Selection{
   const id=target??items.find(i=>i.id===last)?.id??items[0]?.id;
   const startRevision=target?valid(params.get('revision')):undefined;
   return {id:id??crypto.randomUUID(),fresh:!id,startRevision,startJob:startRevision?valid(params.get('assembly')):undefined,
-    startSketch:params.get('view')==='sketch',instance:0};
+    instance:0};
 }
 
 function Preview({item}:{item:ItemSummary}){
@@ -225,7 +226,7 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
     {!directory&&!err&&<div className="loading">Открываем студию…</div>}
     {directory&&opened&&<div className="work-pane" hidden={page==='Главная'}>
       <Work key={opened.id+'/'+opened.instance+'/'+initiallyReadOnly} id={opened.id} title={selected?.title}
-        startRevision={opened.startRevision} startJob={opened.startJob} startSketch={opened.startSketch}
+        startRevision={opened.startRevision} startJob={opened.startJob} userId={directory.principal?.userId}
         fresh={opened.fresh&&!selected} initiallyReadOnly={initiallyReadOnly}
         onReadOnly={setReadOnly} onSessionLost={expire} onAccessLost={refresh} dark={dark} viewer={page==='Просмотр'}
         onBrowse={browse} onCreate={create} profiles={profiles} profile={profile}
@@ -264,11 +265,11 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
 }
 
 type WorkProps={id:string;title?:string;dark:boolean;viewer:boolean;onBrowse:()=>void;onCreate:()=>void;
-  initiallyReadOnly:boolean;onReadOnly:(v:boolean)=>void;fresh:boolean;startRevision?:string;startJob?:string;startSketch?:boolean;
+  initiallyReadOnly:boolean;onReadOnly:(v:boolean)=>void;fresh:boolean;startRevision?:string;startJob?:string;userId?:string;
   onSessionLost:()=>void;onAccessLost:()=>void;
   openChat:()=>void;profiles:AgentProfile[];profile:string;changeProfile:(v:string)=>void};
 function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profiles,profile,changeProfile,
-  initiallyReadOnly,onReadOnly,fresh,startRevision,startJob,startSketch,onSessionLost,onAccessLost}:WorkProps){
+  initiallyReadOnly,onReadOnly,fresh,startRevision,startJob,userId,onSessionLost,onAccessLost}:WorkProps){
   const accessLost=useRef(false);
   const [submitted,setSubmitted]=useState(false);
   const [readOnly,setReadOnly]=useState(initiallyReadOnly);
@@ -317,19 +318,25 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   const [revisions,setRevisions]=useState<Revision[]>([]);
   const [chosen,setChosen]=useState(startRevision);
   const [assembly,setAssembly]=useState<AssemblyChoice>();
-  const [manualSketch,setManualSketch]=useState(!!startRevision&&!startJob);
+  const [manual,setManual]=useState(!!startRevision);
   const [loaded,setLoaded]=useState(false);
   const capture=useRef<CaptureView|undefined>(undefined);
   const [preview,setPreview]=useState<AssemblyView>();
-  const [previewError,setPreviewError]=useState('');
+  const [previewError,setPreviewError]=useState<{message:string;allowFile:boolean}>();
+  const [previewAttempt,retryPreview]=useState(0);
+  const [workImage,setWorkImage]=useState<WorkingView>();
+  const [workError,setWorkError]=useState('');
+  const [workAttempt,retryWork]=useState(0);
   const selection=useRef(0);
-  const [artifact,setArtifact]=useState<{id:string;value:LiveArtifact}>();
+  const [artifact,setArtifact]=useState<RevisionView>();
   const [error,setError]=useState('');
   const [syncError,setSyncError]=useState('');
   const [tick,refresh]=useState(0);
   const [loadKey,reload]=useState(0);
   const cursor=useRef<EventRow[]>([]);
   const follow=useRef<boolean|string>(false);
+  const [following,setFollowing]=useState<boolean|string>(false);
+  const followTo=useCallback((value:boolean|string)=>{follow.current=value;setFollowing(value);},[]);
   const labels=useRef(new Map<string,string>());
   const retry=useRef<ReturnType<typeof prepareSend>|undefined>(undefined);
   const [narrow,setNarrow]=useState(matchMedia('(max-width:760px)').matches);
@@ -343,10 +350,10 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     if(empty)return;
     const forgetChat=()=>{
       cursor.current=[];
-      follow.current=false;
+      followTo(false);
       retry.current=undefined;
       setEvents([]);setPins([]);setActive(false);setPaused(undefined);
-      setAssembly(undefined);setPreview(undefined);setPreviewError('');
+      setAssembly(undefined);setPreview(undefined);setPreviewError(undefined);setWorkImage(undefined);
     };
     let cancelled=false;
     const controller=new AbortController();
@@ -373,34 +380,29 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
         setRevisions(prev=>prev.length===data.revisions.length?prev:data.revisions);
         if(!after&&!limited&&selection.current===0){
           const rev=startRevision??data.revisions.at(-1)?.id;
-          const initial=assemblyFor(merged,data.revisions,rev,startJob);
-          if(initial&&(!startRevision||startJob))setAssembly({target:initial,show:!startSketch,automatic:!startJob});
-          else if(startJob&&!initial&&merged.length)setPreviewError('Выбранная сборка недоступна. Показываем эскиз.');
+          const initial=startJob&&rev?{revisionId:rev,jobId:startJob}:assemblyFor(merged,data.revisions,rev);
+          const resumed=recoverFollow(history.state,{itemId:id,userId,revisionId:startRevision,jobId:startJob},merged);
+          if(initial)setAssembly({target:initial,automatic:!!resumed||!startRevision});
+          if(resumed){followTo(resumed);setManual(false);}
+          else if(data.active&&!startRevision&&!history.state?.studioFollow)followTo(true);
         }
-        if(data.active){
-          delay=650;
-          if(!after&&selection.current===0&&!startRevision)follow.current=true;
-        }
-        if(data.events.length && follow.current && (!data.active || after>0)){
+        if(data.active)delay=650;
+        if(data.events.length && follow.current && (!data.active || after>0 || typeof follow.current==='string')){
           const queued=typeof follow.current==='string'?follow.current:undefined;
           const end=followedEnd(merged,data.events,queued);
           if(end?.revisionId && (end.status==='completed'||end.status==='questions'&&end.assemblyCleared)){
             setChosen(end.revisionId);
-            setManualSketch(false);
+            setManual(false);
             const source=end.hasAssembly?end.jobId:end.assemblyJobId;
             const next=source&&!limited?assemblyFor(merged,data.revisions,end.revisionId,source):undefined;
             setAssembly(prior=>{
               if(end.assemblyCleared)return;
-              if(next){
-                const same=!end.hasAssembly&&prior?.target.jobId===next.jobId;
-                return same?{...prior,automatic:true}:{target:next,show:true,automatic:true};
-              }
+              if(next)return {target:next,automatic:true};
               return prior?.target.revisionId===end.revisionId?prior:undefined;
             });
-            setPreviewError('');
             if(narrow&&end.status==='completed')setHidden(true);
           }
-          if((end&&queued)||!data.active)follow.current=false;
+          if((end&&queued)||!data.active)followTo(false);
         }else if(!after && !data.events.length)setHidden(false);
       }catch(e){
         if(cancelled)return;
@@ -417,44 +419,59 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     }
     void read();
     return ()=>{cancelled=true; controller.abort();window.clearTimeout(timer);};
-  },[base,tick,narrow,empty,startJob,startRevision,startSketch,onReadOnly,onSessionLost,onAccessLost]);
+  },[base,id,userId,tick,narrow,empty,startJob,startRevision,onReadOnly,onSessionLost,onAccessLost,followTo]);
   const revision=chosen??revisions.at(-1)?.id;
-  const current=revision&&artifact?.id===revision?artifact.value:null;
+  const current=revisionView(revision,viewer,artifact);
   const candidate=!viewer&&assembly?.target.revisionId===revision?assembly:undefined;
-  const alternative=useMemo(()=>!viewer&&revision
-    ?candidate?.target??assemblyFor(events,revisions,revision):undefined,[viewer,revision,candidate,events,revisions]);
-  const editing=editingTarget(candidate,alternative);
-  const requested=candidate?.show?candidate.target:undefined;
+  const editing=useMemo(()=>viewer?undefined:
+    editingTarget(candidate,assemblyFor(events,revisions,revision)),[viewer,revision,candidate,events,revisions]);
+  const requested=editing?.target;
   const previewJob=requested?.jobId;
   const previewSHA=requested?.sha256;
   const showing=requested&&acceptPreview(preview,requested)?preview:undefined;
-  const pending=!!requested&&!showing;
-  const label=alternative&&assemblyLabel(events,alternative);
+  const pending=!!requested&&!showing&&!previewError;
+  const label=requested&&assemblyLabel(events,requested);
   const mountedUrl=previewJob?assemblyUrl(id,previewJob):undefined;
-  const url=revision?base+'/revisions/'+revision:'';
+  const url=revision?revisionUrl(id,revision,viewer):'';
+  const checkpoint=useMemo(()=>activeCheckpoint(events,active&&!viewer,following),[events,active,viewer,following]);
+  const working=workingPreview(checkpoint,workImage);
+  const display={revisionId:revision,current,showing,candidate:editing,working};
+  const fromHistory=active&&manual&&!following;
+  const canDownload=!viewer&&(!active||fromHistory);
+  const file=itemFile(id,display,canDownload);
   useEffect(()=>{
-    if(!revision||!revisions.length)return;
+    if(!revision||!revisions.length||viewer&&imported)return;
     const controller=new AbortController();
     setError('');
-    void request<LiveArtifact>(url,{signal:controller.signal}).then(value=>{
+    void request<LiveArtifact>(url,{signal:controller.signal,cache:'no-store'}).then(value=>{
       if(controller.signal.aborted)return;
       for(const part of value.parts)labels.current.set(revision+'|'+part.sourceId,part.name);
-      setArtifact({id:revision,value});
-    }).catch(e=>{if(!controller.signal.aborted)setError(errorText(e));});
+      setArtifact({id:revision,value,viewer});
+    }).catch(e=>{
+      if(controller.signal.aborted)return;
+      setArtifact(undefined);
+      if(e instanceof RequestError&&e.status===401){onSessionLost();return;}
+      if(e instanceof RequestError&&[403,404].includes(e.status)&&!accessLost.current){
+        accessLost.current=true;
+        onAccessLost();
+      }
+      setError(errorText(e));
+    });
     return ()=>controller.abort();
-  },[revision,url,id,loadKey,!!revisions.length]);
+  },[revision,url,id,loadKey,!!revisions.length,viewer,imported,onSessionLost,onAccessLost]);
   useEffect(()=>{
-    if(!revision||!revisions.length)return;
-    const params=new URLSearchParams({item:id,revision});
-    if(candidate){
-      params.set('assembly',candidate.target.jobId);
-      if(!candidate.show)params.set('view','sketch');
-    }
-    history.replaceState(null,'','?'+params);
-  },[id,revision,candidate,!!revisions.length]);
+    if(!loaded&&!submitted)return;
+    const params=new URLSearchParams({item:id});
+    if(revision)params.set('revision',revision);
+    if(previewJob)params.set('assembly',previewJob);
+    const marker=followMarker({itemId:id,userId,revisionId:revision,jobId:previewJob},events,
+      !viewer&&active&&following);
+    history.replaceState(marker,'','?'+params);
+  },[id,userId,revision,previewJob,loaded,submitted,events,viewer,active,following]);
   useLayoutEffect(()=>{
     setPreview(undefined);
-    if(!mountedUrl||!previewJob||!revision)return;
+    setPreviewError(undefined);
+    if(!mountedUrl||!previewJob||!revision||!loaded)return;
     const controller=new AbortController();
     const {signal}=controller;
     const target={jobId:previewJob,revisionId:revision,sha256:previewSHA};
@@ -464,34 +481,50 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
       setPreview(data);
     }).catch(e=>{
       if(signal.aborted)return;
-      setAssembly(previous=>previous?.target.jobId===previewJob?{...previous,show:false}:previous);
       if(e instanceof RequestError&&e.status===401){onSessionLost();return;}
-      if(e instanceof RequestError&&[403,404].includes(e.status))onAccessLost();
-      setPreviewError('Не удалось показать сборку. Открыт эскиз. '+errorText(e));
+      if(e instanceof RequestError&&e.status===403)onAccessLost();
+      setPreviewError({message:errorText(e),allowFile:e instanceof RequestError&&e.status===422});
     });
     return ()=>controller.abort();
-  },[mountedUrl,previewJob,previewSHA,revision,onSessionLost,onAccessLost]);
+  },[mountedUrl,previewJob,previewSHA,revision,onSessionLost,onAccessLost,loaded,previewAttempt]);
 
-  function chooseAssembly(target:AssemblyRef,show=true,automatic=false){
-    if(viewer||!assemblyFor(cursor.current,revisions,target.revisionId,target.jobId))return;
-    if(target.revisionId!==revision)setPins([]);
+  // Пока следующий этап в пути, не снимаем с экрана уже открытый вид
+  // этого хода. При смене задания, выборе истории или завершении он гасится.
+  const workUrl=checkpoint&&checkpointUrl(id,checkpoint);
+  useEffect(()=>{
+    setWorkError('');
+    if(!workUrl||!checkpoint){setWorkImage(undefined);return;}
+    const controller=new AbortController();
+    const {signal}=controller;
+    const currentStep=()=>!signal.aborted&&activeCheckpoint(cursor.current,true,follow.current)?.checkpointSeq===checkpoint.checkpointSeq;
+    void request<unknown>(workUrl,{signal,cache:'no-store'}).then(data=>{
+      if(!currentStep())return;
+      if(!acceptCheckpoint(data,checkpoint))throw Error('Рабочая версия не соответствует текущему заданию.');
+      setWorkImage(data);
+    }).catch(e=>{
+      if(!currentStep()||e instanceof RequestError&&[404,409].includes(e.status))return;
+      if(e instanceof RequestError&&e.status===401){onSessionLost();return;}
+      setWorkError('Не удалось показать следующий этап работы.');
+    });
+    return ()=>controller.abort();
+  },[workUrl,workAttempt,onSessionLost]);
+
+  function select(rev:string,target?:AssemblyRef){
     selection.current++;
-    follow.current=false;
+    followTo(false);
+    setManual(true);
+    setWorkImage(undefined);
+    if(previewError)retryPreview(v=>v+1);
     retry.current=undefined;
-    setPreviewError('');
-    setChosen(target.revisionId);
-    setManualSketch(false);
-    setAssembly({target,show,automatic});
+    setChosen(rev);
+    const chosenFile=target??assemblyFor(cursor.current,revisions,rev);
+    setAssembly(chosenFile?{target:chosenFile,automatic:false}:undefined);
     setHidden(narrow||hidden);
+    if(rev!==revision)setPins([]);
   }
-  function select(rev:string){
-    selection.current++;
-    setManualSketch(true);
-    setAssembly(undefined);
-    setPreviewError('');
-    follow.current=false;
-    retry.current=undefined;
-    setChosen(rev);setHidden(narrow||hidden);setPins([]);
+  function chooseAssembly(target:AssemblyRef){
+    if(viewer||!assemblyFor(cursor.current,revisions,target.revisionId,target.jobId))return;
+    select(target.revisionId,target);
   }
   async function send(input:Input,mode:'now'|'queue'){
     if(sending)throw new Error('Сообщение уже отправляется.');
@@ -501,19 +534,20 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     try{
       const continuing=active&&(mode==='now'||!!follow.current);
       const envelope=prepareSend({input,mode,profile,resumeJobId:paused},
-        ()=>assemblyBase(revisions,revision,events,editing?.target,continuing,editing?.automatic,manualSketch),
+        ()=>assemblyBase(revisions,revision,events,editing?.target,continuing,editing?.automatic,manual,fromHistory),
         retry.current,()=>{
           if(!fresh&&!loaded)throw Error('Дождитесь загрузки изделия.');
-          return screenFor(events,{revisionId:revision,current,showing,candidate:editing,capture:capture.current});
+          return screenFor(events,{...display,capture:capture.current});
         });
       retry.current=envelope;
       await request(base+'/messages',{method:'POST',body:envelope.body});
       setSubmitted(true);
       retry.current=undefined;
       setPins([]);
-      if(initialSelection===selection.current)follow.current=active&&envelope.baseRevisionId?envelope.id:true;
+      if(initialSelection===selection.current)
+        followTo(working&&mode==='now'&&following?following:envelope.id);
       storeSetting('last',id);
-      if(!revision)history.replaceState(null,'','?item='+id);
+      // URL и привязка текущего задания обновляются вместе в эффекте навигации.
       setActive(true);
       refresh(k=>k+1);
     }catch(e){
@@ -530,8 +564,8 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   }
   const pinned=revision&&revisions.at(-1)?.id!==revision;
   const {activeImageId,waiting}=conversation(events);
-  const otherAssembly=(active||waiting!==undefined)&&(editing?!sameAssembly(events,editing.target):
-    !!revision&&manualSketch&&revisions.some(v=>v.id===revision)&&
+  const otherAssembly=fromHistory||!working&&(active||waiting!==undefined)&&(editing?!sameAssembly(events,editing.target):
+    !!revision&&manual&&revisions.some(v=>v.id===revision)&&
     !!assemblyBase(revisions,revision,events,undefined,true,false,true));
   const lastPhoto=activeImageId?events.find(e=>e.kind==='input' && e.id===activeImageId):undefined;
   const referenceUrls=lastPhoto?.input?.images?.map(img=>base+'/images/'+encodeURIComponent(lastPhoto.id!)+'/'+img.index);
@@ -540,8 +574,13 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     {(error||syncError)&&<div className="live-error" role="alert">
       {error||syncError}<button onClick={()=>{setError('');reload(k=>k+1);refresh(k=>k+1);}}>Обновить</button>
     </div>}
-    {!viewer&&previewError&&<div className="live-error" role="alert">
-      {previewError}<button type="button" onClick={()=>setPreviewError('')}>Закрыть</button>
+    {!working&&!viewer&&mountedUrl&&previewError&&<div className="live-error" role="alert">
+      {previewError.message}
+      <button type="button" onClick={()=>retryPreview(v=>v+1)}>Повторить загрузку</button>
+      {previewError.allowFile&&canDownload&&<a href={mountedUrl+'/b3d'} download>Скачать B3D</a>}
+    </div>}
+    {checkpoint&&workError&&<div className="live-error" role="alert">
+      {workError}<button type="button" onClick={()=>retryWork(v=>v+1)}>Повторить загрузку</button>
     </div>}
     <main className={'live-work'+(viewer||hidden?' hide-thread':'')}>
       {!readOnly&&!denied&&<aside className="live-panel" aria-label="Обсуждение" style={width?{width}:undefined}>
@@ -551,15 +590,15 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           <Tool icon={SquarePen} label="Новое изделие" onClick={onCreate}/>
           <Tool icon={X} label="Скрыть чат" onClick={()=>setHidden(true)}/>
         </div>
-        {editing&&label?<div className="live-parent" role="status">
-          {pending?'Загружаем сборку ':showing?'Правки к сборке ':'Показан эскиз. Для правок выбрана сборка '}
+        {working?null:editing&&label?<div className="live-parent" role="status">
+          {pending?'Загружаем сборку ':'Правки к сборке '}
           {label} редакции {revisions.findIndex(r=>r.id===revision)+1}
           {otherAssembly&&(active?'. Выполним после текущего задания.':'. Вопросы агента относятся к другой сборке.')}
         </div>:pinned&&<div className="live-parent">Изменения создадут вариант от редакции {revisions.findIndex(r=>r.id===revision)+1}</div>}
         <Chat itemId={id} events={events} active={active} paused={!!paused} sending={sending} pins={pins} profiles={profiles}
           profile={profile} onProfile={changeProfile} onRemovePin={pin=>setPins(p=>p.filter(v=>!equal(v,pin)))}
           onSend={send} onStop={()=>void stop()} imageUrl={(msg,i)=>base+'/images/'+encodeURIComponent(msg)+'/'+i}
-          onPreview={viewer?undefined:chooseAssembly} assemblyJobId={showing?.jobId} otherAssembly={otherAssembly}
+          onPreview={viewer?undefined:chooseAssembly} assemblyJobId={working?undefined:showing?.jobId} otherAssembly={otherAssembly}
           onRevision={select} onView={mode=>{setView({mode,seq:(view?.seq??0)+1});if(narrow)setHidden(true);}}
           version={revisions.findIndex(r=>r.id===revision)+1||undefined}
           partLabel={(part,rev)=>labels.current.get(rev+'|'+part)??'Выбранная деталь'}/>
@@ -587,16 +626,17 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           </div>}
         </>}
         <Canvas itemId={viewer&&imported?imported.sha256:id} capture={viewer?undefined:capture}
-          artifact={viewer&&imported?imported:requested?showing??null:current} dark={dark}
-          assembly={alternative&&label?{ref:alternative,label,showing:!!showing,loading:pending,
-            change:show=>chooseAssembly(alternative,show,candidate?.automatic)}:undefined}
-          canPin={showing?part=>!!current?.parts.some(p=>p.sourceId===part.sourceId&&p.id===part.id):undefined}
-          loading={pending||!requested&&!(viewer&&imported)&&!!revision&&!current&&!error} active={active&&!(viewer&&imported)}
-          revisions={viewer&&imported?[]:revisions} revisionId={viewer&&imported?imported.sha256:revision} onRevision={select}
+          artifact={viewer&&imported?imported:file.artifact} dark={dark}
+          assembly={!working&&requested&&label?{ref:requested,label,showing:!!showing,loading:pending}:undefined}
+          working={working&&{stage:working.stage,jobId:working.jobId,checkpointSeq:working.checkpointSeq}}
+          canPin={working?()=>false:showing?part=>!!current?.parts.some(p=>p.sourceId===part.sourceId&&p.id===part.id):undefined}
+          loading={!working&&(pending||!requested&&!(viewer&&imported)&&!!revision&&!current&&!error)}
+          active={active&&!(viewer&&imported)}
+          revisions={viewer&&imported?[]:revisions} revisionId={viewer&&imported?imported.sha256:file.revisionId} onRevision={select}
           openFile={viewer?()=>uploadInput.current?.click():undefined} importing={importing}
           closingFile={viewer&&imported?()=>{setImported(undefined);setImportError('');}:undefined}
           onPin={pin=>{setPins(old=>old.some(v=>equal(v,pin))?old:old.concat(pin));showChat();}}
-          downloadUrl={url&&!readOnly&&!denied?(mountedUrl??url)+'/b3d':undefined} requestedView={view} chatHidden={viewer||hidden}
+          downloadUrl={file.downloadUrl} requestedView={view} chatHidden={viewer||hidden}
           referenceUrls={referenceUrls} waitingForReply={events.at(-1)?.status==='questions'}
           viewer={viewer} onToggleChat={viewer?()=>{setImported(undefined);onBrowse();}:hidden?showChat:()=>setHidden(true)}/>
       </section>

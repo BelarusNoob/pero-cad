@@ -71,7 +71,7 @@ export function viewTool(space:Workspace,memory:MountMemory,render:typeof render
       // Открывание с экрана относится только к этому файлу. У нового
       // варианта даже на той же редакции может быть другая кинематика.
       const screenPose=shown?.revisionId===current.id&&shown.sha256===hash&&
-        shown.source===(file?'assembly':'sketch')&&open===undefined&&motions===undefined
+        (shown.source==='working'||shown.source===(file?'assembly':'sketch'))&&open===undefined&&motions===undefined
         ?shown.frame?.motions:undefined;
       const position=pose(scene,open??0,motions??screenPose??[]);
       signal?.throwIfAborted();

@@ -11,6 +11,7 @@ export type Question = {question:string; options?:string[]; imageIndex?:number; 
 export type Activity = {type:'turn'|'text'|'tool_start'|'tool_end'|'error';id?:string;tool?:string;
   label?:string;delta?:string;ok?:boolean;message?:string;durationMs?:number};
 export type EventRow = {seq:number;at:string;kind:'input'|'start'|'stop'|'end'|'progress'|'checkpoint';
+  stage?:import('../../agent/screen-types.js').WorkStage;
   id?:string;mode?:'now'|'queue';jobId?:string;revisionId?:string;status?:'questions'|'completed'|'failed'|'unknown'|'cancelled';
   discardPending?:boolean; join?:string|null;
   hasAssembly?:boolean;baseJobId?:string;assemblyJobId?:string;assemblyCleared?:boolean;
@@ -65,7 +66,8 @@ export type ChatProps={
 };
 export type CanvasProps={
   capture?:{current:CaptureView|undefined};
-  assembly?:{ref:AssemblyRef;label:string;showing:boolean;loading:boolean;change:(show:boolean)=>void};
+  assembly?:{ref:AssemblyRef;label:string;showing:boolean;loading:boolean};
+  working?:{jobId:string;checkpointSeq:number;stage:import('../../agent/screen-types.js').WorkStage};
   canPin?:(part:LiveArtifact['parts'][number])=>boolean;
   itemId:string;
   viewer?:boolean;

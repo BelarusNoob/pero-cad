@@ -142,6 +142,13 @@ export function Chat(chat:ChatProps) {
   const {events,active,sending,pins,profiles,profile}=chat;
   const selectedProfile=profiles.find(p=>p.id===profile);
   const {messages,versions,waiting:pendingQuestions}=useMemo(()=>conversation(events),[events]);
+  // Несколько ответов могут менять фурнитуру в одной и той же геометрии.
+  const variants=useMemo(()=>{
+    const counts=new Map<string,number>();
+    for(const event of events)if(event.kind==='end'&&event.status==='completed'&&event.hasAssembly&&event.revisionId)
+      counts.set(event.revisionId,(counts.get(event.revisionId)??0)+1);
+    return counts;
+  },[events]);
   const waiting=chat.otherAssembly?undefined:pendingQuestions;
   const queuedAssembly=active&&chat.otherAssembly;
   const [values,setValues]=useState<{seq?:number;answers:Answers}>({answers:{}});
@@ -244,6 +251,11 @@ export function Chat(chat:ChatProps) {
           const end=m.end;
           const content=end?.answer ?? (!end || end.status==='questions'?m.text:'');
           const rev=end?.revisionId && versions.get(end.revisionId);
+          const revisionId=end?.revisionId;
+          const jobId=end?.hasAssembly?m.jobId:end?.assemblyJobId;
+          const target=revisionId&&jobId&&chat.onPreview?{revisionId,jobId}:undefined;
+          const variant=target&&(variants.get(target.revisionId)??0)>1?assemblyLabel(events,target):undefined;
+          const openVersion=(id:string)=>target?chat.onPreview?.(target):chat.onRevision(id);
           const failure=end?.status && states[end.status];
           return <article className="lc-reply" key={m.seq} aria-label="Ответ агента">
             <Signature/>
@@ -254,14 +266,16 @@ export function Chat(chat:ChatProps) {
               showing={chat.assemblyJobId===m.jobId}
               onPreview={chat.onPreview?(sha256)=>chat.onPreview?.({revisionId:end.revisionId!,jobId:m.jobId,sha256}):undefined}
               key={chat.itemId+'/'+m.jobId+'/'+end.revisionId} itemId={chat.itemId} jobId={m.jobId}
-              revisionId={end.revisionId} number={rev} current={rev===chat.version} onRevision={chat.onRevision}/>}
+              revisionId={end.revisionId} number={rev} current={target?target.jobId===chat.assemblyJobId:rev===chat.version}
+              onRevision={openVersion}/>}
             {end?.questions && <Questions chat={chat} list={end.questions} interactive={waiting===end.seq}
               imageId={m.imageId} view={setPreview} values={answers}
               change={(index,answer)=>setValues({seq:end.seq,answers:{...answers,[index]:answer}})}/>}
             {failure && <p className="lc-failure">{end?.discardPending?'Очередь отменена. Сохранённые редакции доступны.':failure}</p>}
-            {rev && end?.status==='completed' && <button type="button" className="lc-version"
-              onClick={()=>chat.onRevision(end.revisionId!)}>
-              <Layers size={15}/>Редакция {rev}<ArrowUpRight size={15}/>
+            {rev && revisionId && end?.status==='completed' && <button type="button" className="lc-version"
+              aria-label={variant?'Открыть вариант '+variant+' редакции '+rev:undefined}
+              onClick={()=>openVersion(revisionId)}>
+              <Layers size={15}/>{variant?'Редакция '+rev+', вариант '+variant:'Редакция '+rev}<ArrowUpRight size={15}/>
             </button>}
           </article>;
         })}

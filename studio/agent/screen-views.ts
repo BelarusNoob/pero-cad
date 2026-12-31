@@ -24,6 +24,7 @@ export class ScreenViews {
       const content=typeof message.content==='string'?[{type:'text' as const,text:message.content}]:message.content;
       const description='Вид изделия у пользователя в момент этого сообщения. '+
         (snapshot?'Следующий кадр показывает окно модели. Он не входит в нумерацию фотографий задания. ':'')+
+        (screen.source==='working'?'На экране промежуточный вид текущего задания, работа над ним продолжается. ':'')+
         (screen.source==='sketch'&&screen.targetJobId?'Показан эскиз. Связанная фурнитура сохранена в сборке. ':'')+
         'Положение камеры, подсветка, видимость и раскрытие относятся к осмотру. Учитывай их при разборе замечания. '+
         'Если работа уже продолжилась, сравни с текущим состоянием. Данные вида '+JSON.stringify({...identity,...state});
