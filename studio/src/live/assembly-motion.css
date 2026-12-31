@@ -1,0 +1,38 @@
+.lc-hit-report {
+  margin-block: 10px;
+  padding: 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.lc-hit-report ol {list-style:none;padding:0;margin:6px 0 12px}
+.lc-hit-report dl {margin:6px 0 10px;color:var(--sub);font-size:12px}
+.lc-hit-report dl>div {display:flex;justify-content:space-between;gap:10px}
+.lc-hit-report dd {margin:0;color:var(--text)}
+.lc-hit-report li {display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding-block:7px}
+.lc-hit-report li+li {border-top:1px solid var(--line)}
+.lc-hit-report li>span {font-size:12px;color:var(--sub)}
+.lc-hit-report button {
+  justify-self:start;
+  display:flex;
+  align-items:center;
+  gap:6px;
+  padding:7px;
+  min-height:34px;
+  border-radius:7px;
+  background:var(--soft);
+  color:var(--text);
+  text-align:left;
+  white-space:normal;
+}
+.lc-hit-report button svg {flex:none}
+.lc-hit-report button:hover,.lc-hit-report button[aria-pressed=true] {
+  background:var(--active);
+  color:var(--accent);
+}
+.lc-hit-pair {display:grid;gap:4px;line-height:1.28}
+.lc-hit-pair>span {display:block;border-inline-start:3px solid #c65432;padding-inline-start:6px;color:var(--text)}
+.lc-hit-pair>span+span {border-inline-start-color:#008993}
+.lc-assembly-actions button:disabled {color:var(--sub);cursor:progress}

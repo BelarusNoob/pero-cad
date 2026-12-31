@@ -5,11 +5,14 @@ import {displayText} from './ChatText';
 import {PanelMaterials} from './PanelMaterials';
 import {InstallationNotes} from './InstallationNotes';
 import {ConnectionDetails} from './ConnectionDetails';
+import {AssemblyMotion} from './AssemblyMotion';
+import type {InspectionActions} from './types';
 
 type Props={
   itemId:string;jobId:string;revisionId:string;number:number;current:boolean;onRevision:(id:string)=>void;
   jointAssembly?:boolean;label?:string;
   onPreview?:(sha256:string)=>void;showing?:boolean;
+  inspection?:InspectionActions;
 };
 type Row={label:string;actualMm:number|null;requiredMm:number|null};
 type Receipt={
@@ -58,7 +61,9 @@ function trialGroup(data:unknown,articles:Map<string,Receipt[]>){
 
 type Results={receipts:Receipt[];trial?:unknown;joints?:unknown;hardware?:unknown;boring?:unknown;access?:unknown;
   panelSheet?:unknown;installation?:unknown;connections?:unknown};
-type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'|'showing'|'onPreview'>&Results&{retry?:()=>void};
+type MeasurementProps=Pick<Props,'itemId'|'jobId'|'number'|'showing'|'onPreview'|'inspection'>&Results&{
+  revisionId?:string;retry?:()=>void;
+};
 const issues={ambiguous:'Несколько панелей',outside:'Вне панели',unsupported:'Не удалось проверить'};
 type Bore={
   panel:string|null;panelId:number|null;side:'face'|'edge'|null;status:'matched'|keyof typeof issues;
@@ -358,14 +363,15 @@ function HardwareList({items}:{items:MountItem[]}){
   </>;
 }
 
-function AssemblyPreview({onPreview,showing,sha256}:
-    Pick<MeasurementProps,'onPreview'|'showing'>&{sha256:string}){
+function AssemblyPreview({data,sha256}:{data:MeasurementProps;sha256:string}){
+  const {itemId,jobId,revisionId,inspection,onPreview,showing}=data;
   if(!onPreview)return null;
-  return <div className="lc-assembly-actions">
-    <button type="button" aria-pressed={!!showing} onClick={()=>onPreview(sha256)}>
-      <Box size={15} aria-hidden="true"/>Показать в 3D
-    </button>
-  </div>;
+  const preview=<button type="button" aria-pressed={!!showing} onClick={()=>onPreview(sha256)}>
+    <Box size={15} aria-hidden="true"/>Показать в 3D
+  </button>;
+  if(!revisionId)return <div className="lc-assembly-actions">{preview}</div>;
+  return <AssemblyMotion key={JSON.stringify([itemId,jobId,revisionId,sha256])} itemId={itemId}
+    target={{jobId,revisionId,sha256}} inspection={showing?inspection:undefined}>{preview}</AssemblyMotion>;
 }
 
 export function Measurements(props:MeasurementProps){
@@ -384,7 +390,7 @@ export function Measurements(props:MeasurementProps){
           {' Пар деталей без результата проверки '+hardware.unverifiedPivotPairs}.</p>}
       {joints&&<p>Стыков {joints.connections}, креплений {joints.owners}, отверстий под них {joints.axes}.</p>}
       {runner&&<p>Пар направляющих {displayText(runner.maker)} {displayText(runner.article)} — {runner.drawers}.</p>}
-      <AssemblyPreview onPreview={props.onPreview} showing={props.showing} sha256={hardware?.sha256??standalone!.sha256}/>
+      <AssemblyPreview data={props} sha256={hardware?.sha256??standalone!.sha256}/>
       <PanelMaterials value={props.panelSheet}/>
       <BoringDetails report={boring} retry={retry}/>
       <InstallationNotes value={props.installation} sha256={hardware?.sha256??standalone!.sha256}/>
@@ -399,7 +405,8 @@ export function Measurements(props:MeasurementProps){
   </>;
 }
 
-function RunnerTable({receipts,trial,boring,access,panelSheet,installation,connections,number,retry,onPreview,showing}:MeasurementProps){
+function RunnerTable(props:MeasurementProps){
+  const {receipts,trial,boring,access,panelSheet,installation,connections,number,retry}=props;
   // Все артикулы используют один список ящиков. Порядок проверок может отличаться.
   const articles=new Map<string,Receipt[]>();
   const drawers=new Map<string,string>();
@@ -441,7 +448,7 @@ function RunnerTable({receipts,trial,boring,access,panelSheet,installation,conne
         <div className="lc-runner-trial">
           <strong>Редакция {number}, {drawerCount(file.keys.size)} с направляющими</strong>
           <ConnectionDetails value={connections} sha256={file.sha256}/>
-          <AssemblyPreview onPreview={onPreview} showing={showing} sha256={file.sha256}/>
+          <AssemblyPreview data={props} sha256={file.sha256}/>
           <PanelMaterials value={panelSheet}/>
           <BoringDetails report={boring} retry={retry}/>
           <InstallationNotes value={installation} sha256={file.sha256}/>
@@ -473,7 +480,7 @@ function Values({choice,children}:{choice:Receipt;children?:React.ReactNode}){
   </>;
 }
 
-export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRevision,jointAssembly,onPreview,showing,label}:Props){
+export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRevision,jointAssembly,onPreview,showing,label,inspection}:Props){
   const id=useId();
   const panel=useRef<HTMLDivElement>(null);
   const [open,setOpen]=useState(false);
@@ -519,7 +526,9 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       {error?<p role="alert">Не удалось загрузить замеры. <button type="button" onClick={()=>setAttempt(n=>n+1)}>Повторить</button></p>
         :!data?<p role="status">Загружаем замеры…</p>
         :!data.receipts.length&&!assembled(data.joints)&&!mounted(data.hardware)?<p role="status">Для этой редакции нет сохранённых результатов.</p>
-        :<Measurements {...data} onPreview={onPreview} showing={showing} retry={()=>{setData(undefined);setAttempt(n=>n+1);}} itemId={itemId} jobId={jobId} number={number}/>}
+        :<Measurements {...data} onPreview={onPreview} showing={showing} inspection={inspection}
+          retry={()=>{setData(undefined);setAttempt(n=>n+1);}} itemId={itemId} jobId={jobId}
+          revisionId={revisionId} number={number}/>}
     </div>
   </div>;
 }

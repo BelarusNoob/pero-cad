@@ -378,6 +378,31 @@
   white-space: nowrap;
   color: var(--sub);
 }
+.lc-hit-banner {
+  width: min(390px, 100cqw - 116px);
+  justify-content: space-between;
+  margin-bottom: 10px;
+  padding: 8px 6px 8px 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.lc-hit-banner > div { min-width: 0; flex: 1; }
+.lc-hit-banner strong { display: flex; gap: 4px; white-space: nowrap; }
+.lc-hit-banner strong span, .lc-hit-banner .lc-hit-pair span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.lc-hit-banner .lc-hit-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 5px;
+  font-size: 12px;
+}
+.lc-hit-banner .icon { flex: none; }
+@container model (max-width: 460px) and (min-height: 600px) {
+  .lc-hit-banner { width: calc(100cqw - 40px); }
+}
 .lc-dock {
   position: relative;
   width: max-content;

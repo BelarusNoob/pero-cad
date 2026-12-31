@@ -37,6 +37,7 @@ export type Artifact = {
 };
 
 export type ArtifactViewProps = {
+  inspection?: { positions: ReadonlyMap<string,number>; partIds: readonly [string,string] };
   hiddenIds?: ReadonlySet<string>;
   transparentIds?: ReadonlySet<string>;
   measuredIds?: ReadonlySet<string>;

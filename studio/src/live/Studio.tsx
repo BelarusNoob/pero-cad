@@ -13,7 +13,7 @@ import {followMarker,mergeUpdates,prepareSend,recoverFollow} from './state';
 import {acceptCheckpoint,acceptPreview,activeCheckpoint,assemblyBase,assemblyFor,assemblyLabel,assemblyUrl,
   checkpointUrl,editingTarget,followedEnd,itemFile,mountPending,revisionUrl,revisionView,sameAssembly,screenFor,workingPreview,
   type AssemblyChoice,type AssemblyView,type RevisionView,type WorkingView} from './assembly';
-import type {CaptureView} from './types';
+import type {CaptureView,Inspection} from './types';
 import type { AgentProfile, AssemblyRef, CanvasProps, EventRow, Input, ItemSummary, LiveArtifact, Pin, Revision } from './types';
 import './studio.css';
 import './viewer.css';
@@ -322,6 +322,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   const [loaded,setLoaded]=useState(false);
   const capture=useRef<CaptureView|undefined>(undefined);
   const [preview,setPreview]=useState<AssemblyView>();
+  const [pose,setPose]=useState<Inspection>();
   const [previewError,setPreviewError]=useState<{message:string;allowFile:boolean}>();
   const [previewAttempt,retryPreview]=useState(0);
   const [workImage,setWorkImage]=useState<WorkingView>();
@@ -440,6 +441,18 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   const fromHistory=active&&manual&&!following;
   const canDownload=!viewer&&(!active||fromHistory);
   const file=itemFile(id,display,canDownload);
+  // Отчёт может догрузиться после выбора другой редакции. Только явный выбор
+  // пары в отчёте действующей сборки устанавливает положение её механизмов.
+  const inspected=!viewer&&!working&&showing===file.artifact?showing:undefined;
+  const inspection=pose?.artifact===inspected?pose:undefined;
+  useLayoutEffect(()=>{
+    if(pose&&!inspection)setPose(undefined);
+  },[pose,inspection]);
+  function showPose(value:Inspection){
+    if(value.artifact!==inspected)return;
+    setPose(value);
+    if(narrow)setHidden(true);
+  }
   useEffect(()=>{
     if(!revision||!revisions.length||viewer&&imported)return;
     const controller=new AbortController();
@@ -512,6 +525,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
 
   function select(rev:string,target?:AssemblyRef){
     selection.current++;
+    setPose(undefined);
     followTo(false);
     setManual(true);
     setWorkImage(undefined);
@@ -601,6 +615,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           profile={profile} onProfile={changeProfile} onRemovePin={pin=>setPins(p=>p.filter(v=>!equal(v,pin)))}
           onSend={send} onStop={()=>void stop()} imageUrl={(msg,i)=>base+'/images/'+encodeURIComponent(msg)+'/'+i}
           onPreview={viewer?undefined:chooseAssembly} assemblyJobId={working?undefined:showing?.jobId} otherAssembly={otherAssembly}
+          inspection={inspected?{artifact:inspected,current:inspection,show:showPose}:undefined}
           onRevision={select} onView={mode=>{setView({mode,seq:(view?.seq??0)+1});if(narrow)setHidden(true);}}
           version={revisions.findIndex(r=>r.id===revision)+1||undefined}
           partLabel={(part,rev)=>labels.current.get(rev+'|'+part)??'Выбранная деталь'}/>
@@ -628,6 +643,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           </div>}
         </>}
         <Canvas itemId={viewer&&imported?imported.sha256:id} capture={viewer?undefined:capture}
+          inspection={inspection} onEndInspection={()=>setPose(undefined)}
           artifact={viewer&&imported?imported:file.artifact} dark={dark}
           assembly={!working&&requested&&label?{ref:requested,label,showing:!!showing,loading:pending}:undefined}
           working={working&&{stage:working.stage,jobId:working.jobId,checkpointSeq:working.checkpointSeq}}

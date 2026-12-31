@@ -89,6 +89,7 @@ export function paintModel(model: Model, nativeEdges: ReadonlyMap<Object3D, Buff
     }
     return {
       mesh, surface, original, id:part.id, hardware:hardware.has(owner.userData.role),
+      component:owner.userData.role==='component',
       // null означает гладкую сетку без авторских линий. При отсутствии
       // записи можно вычислить контур по углам между гранями.
       derive:positions===undefined,
@@ -98,8 +99,12 @@ export function paintModel(model: Model, nativeEdges: ReadonlyMap<Object3D, Buff
   });
 
   type PaintState = Pick<ArtifactViewProps,
-    'selected' | 'xray' | 'dark' | 'hiddenIds' | 'transparentIds' | 'measuredIds'>;
-  function update({ selected, xray, dark, hiddenIds, transparentIds, measuredIds }: PaintState) {
+    'selected' | 'xray' | 'dark' | 'hiddenIds' | 'transparentIds' | 'measuredIds' | 'inspection'>;
+  function update({ selected, xray, dark, hiddenIds, transparentIds, measuredIds, inspection }: PaintState) {
+    if (inspection) {
+      selected = inspection.partIds[0];
+      measuredIds = new Set([inspection.partIds[1]]);
+    }
     function showEdge(edge:Outline,id:string) {
       const picked = id===selected;
       const measured = measuredIds?.has(id);
@@ -126,7 +131,10 @@ export function paintModel(model: Model, nativeEdges: ReadonlyMap<Object3D, Buff
       const measured = measuredIds?.has(id) ?? false;
       const accent = picked || measured;
       const ghost = transparentIds?.has(id) ?? false;
-      const faded = xray && !picked && !item.hardware;
+      // В проверяемой паре петля может быть нативным компонентом, а фасад
+      // должен просвечивать независимо от порядка выделения двух деталей.
+      const opaqueSelection = inspection ? accent && item.component : picked;
+      const faded = xray && !item.hardware && !opaqueSelection;
       const transparent = faded || ghost || original.transparent;
       mesh.visible = !hiddenIds?.has(id);
       mesh.castShadow = mesh.receiveShadow = mesh.visible && !xray && !transparent;
@@ -146,7 +154,9 @@ export function paintModel(model: Model, nativeEdges: ReadonlyMap<Object3D, Buff
       if (item.regular) item.regular.visible = false;
       if (item.xray) item.xray.visible = false;
       if (!mesh.visible) continue;
-      if (xray && item.derive) {
+      // У гладкой фурнитуры авторские линии могут отсутствовать даже в GLB
+      // с разметкой. Для проверяемой пары временно обводим и саму геометрию.
+      if (xray && (item.derive || inspection && accent)) {
         item.xray ??= outline(mesh,new EdgesGeometry(mesh.geometry,26));
         showEdge(item.xray,id);
       } else if (!xray && (accent || ghost)) {
