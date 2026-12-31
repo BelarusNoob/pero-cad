@@ -22,6 +22,7 @@ import { PauseConflict, ScreenConflict } from '../agent/session.js';
 import type { ScreenContext } from '../agent/screen-types.js';
 import { SessionArchive, type TrialFile } from '../agent/archive.js';
 import { runnerReceipts, visibleTrial, visibleJoints, visibleHardware, inheritCalls } from './runner-receipts.js';
+import {bearingReceipt} from './bearing-receipts.js';
 import {mountHistory} from '../agent/finish-history.js';
 import { SessionJournal, type Entry, type SessionKey } from '../agent/journal.js';
 import { openItem, openStoredItem, type StudioBackend, type StudioStorage } from '../agent/service.js';
@@ -528,8 +529,9 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const receipts=runnerReceipts(records,calls,data.snapshot);
       const file=data.trial;
       const trial=file&&!('hardware' in file)&&!('joints' in file)?visibleTrial(records,calls,data.snapshot,file,receipts):undefined;
+      const bearing=file&&'hardware'in file?bearingReceipt(records,proof,data.snapshot,file):undefined;
       const hardware=file&&'hardware'in file?
-        visibleHardware(records,calls,jointCalls,mountCalls,data.snapshot,file,receipts):undefined;
+        visibleHardware(records,calls,jointCalls,mountCalls,data.snapshot,file,receipts,bearing?.report):undefined;
       const joints=file&&'joints' in file?visibleJoints(records,calls,jointCalls,data.snapshot,file,receipts):undefined;
       const base=file&&'hardware'in file?file.basis:file;
       const runner=base&&'joints'in base?base.runner:base;
@@ -537,7 +539,8 @@ export function registerApi(app:FastifyInstance, service:Service) {
       // Только у сотрудника с доступом к данным подтверждённой выдачи.
       const installation=file&&expected!==undefined&&data.installation?.sha256===file.sha256
         ?data.installation:undefined;
-      return {snapshot:data.snapshot,file,expected,receipts,trial,joints,hardware,installation};
+      const contacts=hardware&&bearing?.complete?bearing.report.rows:undefined;
+      return {snapshot:data.snapshot,file,expected,receipts,trial,joints,hardware,installation,contacts};
     }
 
     type RunnerRequest={Params:{id:string;job:string}};
@@ -595,8 +598,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
                 distanceMm:h.distanceMm,overlapMm:h.overlapMm,cup:h.cup,
               })),
             };
-          const contacts=hardware&&'hardware'in file?file.bearings?.rows:undefined;
-          const connections={sha256:file.sha256,...connectionReport(audit,snapshot,expected,contacts)};
+          const connections={sha256:file.sha256,...connectionReport(audit,snapshot,expected,proof.contacts)};
           return {...result,access,connections,boring:boringReport(audit,expected,snapshot),
             panelSheet:linkSheet(audit.panelSheet,snapshot.result.scene.panels,expected)};
         }finally{reply.raw.off('close',cancel);}
