@@ -639,6 +639,51 @@ it('явный возврат не включает пожелания из со
     .toEqual(['Полка','Окрась дно']);
 });
 
+it.each([
+  {issue:{kind:'unavailable',httpStatus:503},expected:'failed'},
+  {issue:{kind:'rate',httpStatus:429},expected:'failed'},
+  {issue:{kind:'network'},expected:'unknown'},
+  {issue:{kind:'ledger'},expected:'unknown'},
+  {issue:{kind:'access',message:'external-secret'},expected:'failed'},
+  {issue:{kind:'arbitrary-external-secret'},expected:'failed'},
+])('сохраняет безопасную причину ответа в конце только своего задания $issue.kind',async({issue,expected})=>{
+  const {provider,session,entries}=setup([]);
+  const api=session();
+  let unconfirmed=false;
+  provider.mockImplementationOnce(()=>({
+    model,issue,get unconfirmed(){return unconfirmed;},
+    streamFn:()=>{
+      const stream=new AssistantMessageEventStream();
+      unconfirmed=expected==='unknown';
+      const error:AssistantMessage={role:'assistant',content:[],provider:model.provider,model:model.id,api:model.api,
+        stopReason:'error',timestamp:0,errorMessage:'external-secret',
+        usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{...model.cost,total:0}}};
+      stream.push({type:'error',reason:'error',error});
+      stream.end();
+      return stream;
+    },
+  }));
+  await api.send(command('1','Собери тумбу'));
+  await api.work();
+  const end=entries.at(-1)!.event;
+  expect(end).toMatchObject({kind:'end',status:expected});
+  expect(end.issue).toEqual(JSON.stringify(issue).includes('external-secret')?undefined:issue);
+  expect(JSON.stringify(entries)).not.toContain('external-secret');
+  expect(entries.some(r=>r.event.kind!=='end'&&r.event.issue!==undefined)).toBe(false);
+  expect((await api.dispatchState()).paused===true).toBe(expected==='unknown');
+});
+
+it('при успешном завершении не оставляет прежнюю диагностику поставщика',async()=>{
+  const {session,entries,provider}=setup(['Проверил.']);
+  const initial=provider.getMockImplementation()!;
+  provider.mockImplementation(()=>({...initial(),issue:{kind:'access',httpStatus:403}}));
+  const owner=session();
+  await owner.send(command('1','Опиши'));
+  await owner.work();
+  expect(entries.at(-1)?.event).toMatchObject({kind:'end',status:'completed'});
+  expect(entries.at(-1)?.event).not.toHaveProperty('issue');
+});
+
 it.each(['обрыв ответа','сбой записи расхода','обрыв и сбой записи статуса','отказ до отправки','отказ поставщика'])(
   'различает ошибки в очереди платных ходов и приостанавливает только неопределённые, %s',async reason=>{
     const {createProvider}=await import('../../studio/provider/agent.js');

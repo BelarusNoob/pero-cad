@@ -285,7 +285,7 @@ export function createDesigner({provider, workspace, history, screens, priorTria
       }
       case 'message_end':
         if(event.message.role==='assistant' && event.message.stopReason==='error')
-          await onProgress({type:'error',message:'Ответ не получен. Последняя проверенная сборка сохранена.'});
+          await onProgress({type:'error',message:'Не удалось получить полный ответ модели.'});
         break;
     }
   });

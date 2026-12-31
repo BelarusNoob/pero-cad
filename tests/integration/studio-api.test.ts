@@ -392,6 +392,61 @@ describe.skipIf(!db)('Локальный API студии', () => {
     expect(changed.statusCode).toBe(409);
   });
 
+  it('передаёт причину отказа поставщика в истории без текста, идентификаторов и повторов',async()=>{
+    const itemId=randomUUID(),scope={workspaceId,itemId};
+    const payload=command('Сверь размеры изделия');
+    const before=fetchImpl.mock.calls.length;
+    fetchImpl.mockResolvedValueOnce(new Response(JSON.stringify({error:{message:privateMarker,type:privateMarker,
+      code:privateMarker},url:vendor}),{status:429,headers:{'content-type':'application/json','x-request-id':privateMarker}}));
+    const post=()=>app.inject({method:'POST',url:url(itemId)+'/messages',payload});
+    expect((await post()).statusCode).toBe(202);
+    await vi.waitFor(async()=>{
+      expect((await journal.read(scope)).at(-1)?.event).toMatchObject({kind:'end',status:'failed'});
+    },{timeout:5000});
+    const rows=await journal.read(scope),closed=rows.at(-1)!;
+    const issue={kind:'rate',httpStatus:429};
+    expect(closed.event.issue).toEqual(issue);
+    expect(JSON.stringify(rows)).not.toContain(privateMarker);
+    expect((await post()).statusCode).toBe(202);
+    expect(fetchImpl.mock.calls.length).toBe(before+1);
+    const fromStart=await app.inject({url:url(itemId)});
+    const tail=await app.inject({url:url(itemId)+'?after='+(closed.seq-1)});
+    for(const result of [fromStart,tail]){
+      expect(result.statusCode).toBe(200);
+      expect(result.json().events.at(-1)).toMatchObject({kind:'end',status:'failed',issue});
+      expect(result.json().active).toBe(false);
+      expect(result.body).not.toContain(privateMarker);
+      expect(result.body).not.toContain(vendor);
+    }
+    const records=await pool.query('SELECT a.status,a.amount FROM studio_usage_attempts a WHERE a.workspace_id=$1 AND a.job_id=$2',
+      [workspaceId,closed.event.jobId]);
+    expect(records.rows).toEqual([{status:'failed',amount:null}]);
+  });
+
+  it('отбрасывает нелегитимную диагностику, сохраняя события до обновления и неизвестный ответ',async()=>{
+    const id=randomUUID(),scope={workspaceId,itemId:id};
+    const unsafe=[
+      {kind:'rate',httpStatus:429,message:privateMarker},
+      {kind:privateMarker},{kind:'stream',httpStatus:208},{kind:'rate',httpStatus:privateMarker},
+    ];
+    let seq=0;
+    for(const issue of [undefined,...unsafe,{kind:'network'}]){
+      const jobId=randomUUID();
+      seq=(await journal.append(scope,seq,'start/'+jobId,{kind:'start',id:randomUUID(),jobId})).seq;
+      const status=issue?.kind==='network'?'unknown':'failed';
+      seq=(await journal.append(scope,seq,'error/'+jobId,{kind:'progress',jobId,
+        activity:{type:'error',message:privateMarker,delta:privateMarker,label:privateMarker}})).seq;
+      seq=(await journal.append(scope,seq,'end/'+jobId,{kind:'end',jobId,status,issue,
+        answer:privateMarker,questions:[{question:privateMarker}]})).seq;
+    }
+    const reply=await app.inject({url:url(id)});
+    expect(reply.statusCode).toBe(200);
+    expect(reply.body).not.toContain(privateMarker);
+    expect(reply.json().events.filter((e:{kind:string})=>e.kind==='end').map((e:{issue?:object})=>e.issue))
+      .toEqual([undefined,...unsafe.map(()=>undefined),{kind:'network'}]);
+    expect(reply.json().paused).toBe(true);
+  });
+
   it('исключает чужую область, отображает прежний формат сообщений и отказывает в доступе к чужим вложениям', async () => {
     const itemId = randomUUID(), foreign = randomUUID();
     const picture = await sharp({ create: { width: 4, height: 6, channels: 3, background: '#947236' } }).jpeg().toBuffer();
