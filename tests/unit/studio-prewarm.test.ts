@@ -233,3 +233,18 @@ it('перехватывает синхронный сбой запуска и �
   await slot.close();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it('поздний ответ не проходит до срабатывания задержанного планировщиком таймера', async () => {
+  const {slot, machines, close} = stand();
+  const a = machines[0];
+  a.ready();
+  const pending = slot.run(data);
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 101);
+  try {
+    a.complete(result);
+    await expect(pending).rejects.toMatchObject({name:'TimeoutError'});
+  } finally {
+    clock.mockRestore();
+    await close();
+  }
+});

@@ -82,12 +82,16 @@ export function createVmSlot(boot: Boot, timeoutMs: number) {
     // назначения current. До этого момента новую ВМ запускать нельзя.
     const start = async () => boot(ready, stop.signal);
     const done = start().then<Outcome, Outcome>(data => ({data}), error => ({error})).then(outcome => {
+      // Завершение процесса может попасть в очередь микрозадач до таймера,
+      // срок которого уже истёк во время синхронной обработки вывода.
+      const expired = requestDeadline !== undefined && performance.now() >= requestDeadline;
       finished = true;
       release();
       if ('error' in outcome && outcome.error instanceof AggregateError) fatal = outcome.error;
       current = !closed && !fatal && requestDeadline !== undefined ? launch() : undefined;
       if (fatal) return {error:fatal};
       if (stop.signal.aborted) return {error:stop.signal.reason};
+      if (expired) return {error:timedOut()};
       if ('data' in outcome && !sent) return {error:Error('ВМ завершила работу без задания')};
       return outcome;
     });

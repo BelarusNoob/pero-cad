@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter,once} from 'node:events';
 import {existsSync,readFileSync} from 'node:fs';
@@ -156,4 +157,35 @@ test('в образ вычислителя попадают оба модуля 
     assert(file.split(/\r?\n/).some(line=>line.startsWith('COPY ')&&line.includes('runtime/'+name)&&line.includes('/runtime/')));
     assert(ignore.split(/\r?\n/).includes('!runtime/'+name));
   }
+});
+
+test('родитель получает close реального процесса перед новым запуском', {timeout:8000},async t=>{
+  const uuid=randomUUID();
+  const path=process.platform==='win32'?'\\\\.\\pipe\\'+uuid:join(tmpdir(),uuid+'.sock');
+  const signals=new EventEmitter();
+  const children=[];
+  let live=0,maximum=0;
+  // Тестовый процесс поддерживает тот же обмен и остаётся жить до SIGKILL.
+  const worker=String.raw`
+    process.stdout.write('PERO_READY\n');
+    process.stdin.once('data',()=>process.stdout.write('PERO_RESULT {"ok":true}\nPERO_OK\n'));
+    setInterval(()=>{},1000);
+  `;
+  const {app,close}=serveCalculations(path,id,()=>{
+    const child=spawn(process.execPath,['-e',worker],{windowsHide:true});
+    children.push(child);
+    maximum=Math.max(maximum,++live);
+    child.once('close',()=>{live--;});
+    return child;
+  },signals);
+  t.after(close);
+  await once(app,'listening');
+  const reply=await runViaSocket(path,id,packet,4000,1024);
+  assert.deepEqual(reply,response);
+  assert.equal(children.length,2);
+  assert.equal(maximum,1);
+  signals.emit('SIGTERM');
+  await close();
+  assert.equal(live,0);
+  assert(children.every(c=>c.killed));
 });
