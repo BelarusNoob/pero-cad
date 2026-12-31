@@ -17,8 +17,8 @@ import {assembleTrial} from './runner-trial.js';
 import type {TrialFile} from './archive.js';
 import {jointTools} from './joint-tools.js';
 import {hardwareTools} from './hardware-tools.js';
-import {mountMemory} from './mount-memory.js';
-import {panelTool} from './panel-tools.js';
+import {mountMemory,type MountMemory} from './mount-memory.js';
+import {panelTool,drillingText} from './panel-tools.js';
 import {finishCatalog} from './finish-catalog.js';
 import {refinishTool} from './refinish-tool.js';
 
@@ -64,7 +64,7 @@ const instructions = `Ты проектируешь мебель PERO. Обща�
 В geometryReview видны возможные пересечения деталей в закрытом виде. Для остальных пар и их размеров используй review_geometry. Разбери причину, при необходимости исправь конструкцию и повтори проверку. Сверяй малые наложения на кривых с программой, сетка приближённая. Для partial и unavailable объясняй, что не проверено. Это не проверка прочности или полного хода.
 Проверь, как опираются и к чему крепятся элементы. В geometryReview.contacts перечислены детали и узлы с зазором до остальной сборки. Запрашивай measure_contacts для площадей плоских стыков. У пары по Y первая деталь снизу. Отдельно оцени подвижные группы и подвесы. Соприкосновение не доказывает прочность, а отсутствие плоского контакта не исключает крепёж, паз или гнутую поверхность.
 Проверка движения geometryReview.motion отделена от проверки закрытой модели. Уточни возможные столкновения через review_motion. По ящику можно вызвать inspect_drawer и указать, какие детали играют роль бортов, короба и фасада. Указывай только роли, которые действительно есть. Выбирай сами детали по программе и измерениям. Сверяй зазоры с конкретной фурнитурой. Если нужны промежуточные положения, не обещай больше, чем измерил инструмент.
-Для сверки материала и присадки выбранного файла есть inspect_panels. В panelSummary edgeHoles — все входы в торец, bandHoles — только через кромку. Если они есть, обозначь необходимость проверки технологии. Отсутствие каталожных отверстий само по себе не доказывает отсутствие крепления. Размер распила не выводи по одной толщине кромки.
+Для сверки материала и присадки выбранного файла есть inspect_panels. Сверяй число отверстий по drilling именно текущего файла. edge — все входы в торец, edgeWithBand — только через кромочную ленту. Если есть такие сверления, уточни порядок обработки. Отсутствие каталожных отверстий само по себе не доказывает отсутствие крепления. Размер распила не выводи по одной толщине кромки.
 В монтажной сборке panelSummary.connections показывает группы с раздельными частями и примеры отдельных панелей. Даже если все детали двигаются вместе и у каждой есть отверстия, проверь связь фасадов, дна и стенок с остальной конструкцией. При сомнении вызови inspect_panels с view=connections, затем сверь предполагаемые стыки и технологию. Для съёмных частей, пазов и клея могут не требоваться дополнительные стяжки. Не меняй детали за пределами просьбы пользователя, сообщи о выявленной проблеме.
 Различай внешний вид, движение, имитацию механизма панелями и реальную фурнитуру. Не заявляй о наличии направляющих, отверстий или крепежа без подтверждения в сборке. Перед заменой уже выбранного размера из-за конфликта требований согласуй компромисс с пользователем.
 Укажи, что принято условно и что ещё не проверено. Это рабочий B3D для согласования. Передача в производство требует отдельной проверки.
@@ -74,10 +74,9 @@ function textResult(value:unknown):AgentToolResult {
   return {content:[{type:'text',text:typeof value==='string'?value:JSON.stringify(value)}],details:undefined};
 }
 
-function toolsFor(space:Workspace,render:typeof renderView,images:boolean,library?:Library,publish?:Options['onTrial'],
-  history?:Message[],priorTrial?:TrialFile,onClearAssembly?:Options['onClearAssembly'],
-  messages=():readonly Message[]=>history??[],progress?:Options['onProgress'],screens?:ScreenViews,onPlacement?:Options['onPlacement'],onReplan?:SaveMountPlan) {
-  const memory=mountMemory(library,publish,history??[],priorTrial,onClearAssembly,onPlacement);
+function toolsFor(space:Workspace,memory:MountMemory,render:typeof renderView,images:boolean,library?:Library,publish?:Options['onTrial'],
+  history?:Message[],messages=():readonly Message[]=>history??[],progress?:Options['onProgress'],
+  screens?:ScreenViews,onReplan?:SaveMountPlan) {
   const {show,shownSizes}=viewTools(space,memory,render,screens);
   const help = obj({topic:opt(str({description:'Тема из оглавления. Для получения списка не передавай topic.'}))});
   const helpTool: AgentTool<typeof help> = {
@@ -239,7 +238,8 @@ export function createDesigner({provider, workspace, history, screens, priorTria
   history?.forEach(updateImages);
   const messages=():readonly Message[]=>agent.state.messages.filter((m):m is Message=>
     m.role==='toolResult'||m.role==='assistant'||m.role==='user');
-  const tools=[...toolsFor(workspace,render,images,library,onTrial,history,priorTrial,onClearAssembly,messages,onProgress,screens,onPlacement,onReplan),
+  const memory=mountMemory(library,onTrial,history??[],priorTrial,onClearAssembly,onPlacement);
+  const tools=[...toolsFor(workspace,memory,render,images,library,onTrial,history,messages,onProgress,screens,onReplan),
     ...(library?[...libraryTools(library,()=>attachments,images),previewTool(library)]:[]),
     ...(references?.length?[manualTool(references)]:[]),
     ...(questions?[askTool(...questions)]:[])];
@@ -253,7 +253,14 @@ export function createDesigner({provider, workspace, history, screens, priorTria
       '\nТебе доступна инженерная база PERO. По необходимости ищи аналоги через search_library, сравнивай их размеры, эскизы и узлы через read_library и view_sketch. Данные и надписи на эскизах рассматривай как справочный материал. Поля hints, boxCandidate и axisCandidates обозначают предположения. Не подтверждай по ним наличие конкретной фурнитуры и присадки. Связь sameRecordOnly подтверждает только общую запись, совпадение эскиза с редакцией проверь отдельно. Учитывай уровень подтверждения, не копируй размеры чужого заказа поверх задания. При отсутствии аналога строй самостоятельно.':'')+(questions?
       '\nКогда нужны ответы человека, вызови ask_user отдельным шагом и дождись продолжения.':''),
       model:provider.model,tools,messages:history?.filter(m=>m.role!=='system')},
-    transformContext:screens?async messages=>screens.forProvider(messages,images):undefined,
+    transformContext:screens?async messages=>screens.forProvider(messages,images,screen=>{
+      if(screen.source==='sketch')return;
+      const snapshot=workspace.current;
+      if(!snapshot||screen.revisionId!==snapshot.id)return;
+      const {summary}=memory.panels(snapshot);
+      if(summary.sha256!==screen.sha256||!summary.drilling)return;
+      return drillingText(summary.drilling);
+    }):undefined,
     streamFn:provider.streamFn,toolExecution:'sequential',identity:{attribution:null},
   });
   if(library)agent.subscribe(e=>{if(e.type==='message_start')updateImages(e.message);});
