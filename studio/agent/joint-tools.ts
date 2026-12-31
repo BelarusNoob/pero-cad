@@ -166,7 +166,7 @@ export function jointTools(space:Workspace,catalog:JointCatalog,currentRunner:()
           bores:h.bores.map(b=>[b.panel,b.diameter,b.depth,b.drillMode]),
         })),
       }));
-      return response({templates,previous:saved(),assembly:memory?.summary(),revision:snapshot?.id,
+      return response({templates,previous:saved(),assembly:memory?.summary(snapshot),revision:snapshot?.id,
         ...memory?.access(snapshot),contacts:contacts.slice(offset,offset+limit),
         total:contacts.length,next:offset+limit<contacts.length?offset+limit:undefined,
         note:'Список стыков справочный. spanMm по габаритам, byThickness только по толщине. Отверстия в порядке панель, диаметр, глубина, режим (1 сквозное, 2 глухое). Нет геометрии головок. Учитывай материал, доступ инструмента, зацепы и кромки.'});

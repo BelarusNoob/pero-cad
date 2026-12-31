@@ -3,17 +3,42 @@ import type {AgentTool} from '@earendil-works/pi-agent-core';
 import {int,obj,oneOf,opt,str} from '@earendil-works/pi-schema';
 import {panelSheet,type PanelCard,type PanelSheet} from '../kernel/panel-sheet.js';
 import {linkSheet} from '../kernel/panel-identity.js';
+import {auditBoring,type BoringAudit} from '../kernel/boring-audit.js';
+import {connectionReport,type ConnectionReport} from '../kernel/connection-report.js';
 import type {Snapshot,Workspace} from './workspace.js';
 import type {TrialFile} from './archive.js';
 import type {MountMemory} from './mount-memory.js';
 
 type State='pending'|'ready'|'saved';
+type Connections={
+  coverage:ConnectionReport['coverage'];linkedOwners:number;unknownHoles:number;crossGroupOwners:number;
+  separateGroups:number|null;isolatedCount:number|null;isolatedIds?:string[];
+};
+
+function summarize(report:ConnectionReport,notes:string[]):Connections{
+  const {coverage,linkedOwners,unknownHoles,crossGroupOwners}=report;
+  const counts={coverage,linkedOwners,unknownHoles,crossGroupOwners};
+  if(coverage==='unavailable'){
+    notes.push('Не удалось сверить связи по присадке. Учитывай неопределённость.');
+    return {...counts,separateGroups:null,isolatedCount:null};
+  }
+  const split=report.groups.filter(g=>g.components.length>1);
+  const isolated=split.flatMap(g=>g.components.filter(c=>c.length===1).map(c=>c[0].sourceId));
+  if(coverage==='partial')notes.push('Связи сверены только по подтверждённым адресам сверлений.');
+  if(split.length)notes.push('Не все части связаны по присадке. Проверь inspect_panels с view=connections. Оси ручки или механизма на одной плите сами по себе не связывают её с другими. Сверь иной способ крепления или добавь недостающие стыки, учитывай съёмные детали.');
+  // Сначала показываем отдельные детали подвижных узлов. Полный состав доступен по страницам.
+  const first=split.filter(g=>g.kind!=='fixed').flatMap(g=>g.components.filter(c=>c.length===1).map(c=>c[0].sourceId));
+  return {...counts,separateGroups:split.length,isolatedCount:isolated.length,
+    ...(isolated.length&&{isolatedIds:Array.from(new Set([...first,...isolated])).slice(0,8)})};
+}
+
 type Summary={
+  connections?:Connections;
   state:State|'sketch'|'invalid'|'empty';revisionId?:string;sha256?:string;coverage:PanelSheet['coverage'];
   panelCount:number|null;catalogHoles:number|null;edgeHoles:number|null;bandHoles:number|null;
   withoutCatalog:number|null;withoutCatalogIds?:string[];bandHoleIds?:string[];notes:string[];
 };
-type Reading={summary:Summary;panels:PanelCard[]};
+type Reading={summary:Summary;panels:PanelCard[];connections?:ConnectionReport};
 const sha=(data:Buffer)=>createHash('sha256').update(data).digest('hex');
 
 function unavailable(note:string,revisionId?:string):Reading{
@@ -31,7 +56,7 @@ function expected(file:TrialFile){
 // В памяти храним одну распакованную ведомость. Перед каждой страницей заново
 // сверяем байты и редакцию, даже если агент уже читал этот файл в текущем ходе.
 export function panelReader(){
-  let cached:{sha256:string;sheet:PanelSheet}|undefined;
+  let cached:{sha256:string;sheet:PanelSheet;audit:BoringAudit}|undefined;
   return (snapshot?:Snapshot,selected?:TrialFile,state:State='ready'):Reading=>{
     if(!snapshot)return unavailable('Пока нет изделия. Сначала построй модель.');
     const {id,artifact}=snapshot;
@@ -42,7 +67,10 @@ export function panelReader(){
        file&&(file.sourceSha!==artifact.hashes.b3d||!Buffer.isBuffer(file.b3d)||sha(file.b3d)!==file.sha256||
          'hardware'in file&&file.basis&&(file.basis.sourceSha!==file.sourceSha||file.basis.revisionId!==id)))
       return unavailable('Не подтверждена связь файла с эскизом или контрольная сумма. Проверь редакцию.',id);
-    if(cached?.sha256!==sha256)cached={sha256,sheet:panelSheet(bytes)};
+    if(cached?.sha256!==sha256){
+      const audit=auditBoring(bytes);
+      cached={sha256,audit,sheet:panelSheet(bytes,audit)};
+    }
     if(cached.sheet.coverage==='unavailable')return unavailable('В этом файле не удалось подтвердить состав и поля плит.',id);
     const sheet=linkSheet(cached.sheet,snapshot.result.scene.panels,file?expected(file):undefined);
     if(sheet.coverage==='unavailable')
@@ -60,16 +88,18 @@ export function panelReader(){
     if(!checked)notes.push('Не подтверждены все адреса отверстий или их привязка к кромкам. Неизвестные значения отмечены null.');
     if(file&&checked&&unbound.length)notes.push('Проверь панели без каталожных осей через inspect_panels с view=withoutCatalog. Возможны другие способы крепления.');
     if(bandHoles)notes.push('Примерка. Для входов через кромку подтверди технологию и порядок обработки. Адреса в inspect_panels с view=bandHoles.');
+    const connections=file?connectionReport(cached.audit,snapshot,expected(file)):undefined;
     const summary:Summary={revisionId:id,sha256,state:file?state:'sketch',coverage:sheet.coverage,
+      ...(connections&&{connections:summarize(connections,notes)}),
       panelCount:panels.length,catalogHoles,edgeHoles,bandHoles,withoutCatalog:checked?unbound.length:null,
       withoutCatalogIds:file&&checked&&unbound.length?sample(unbound):undefined,
       bandHoleIds:bandHoles?sample(panels.filter(p=>p.bands.some(b=>b.holes))):undefined,notes};
-    return {summary,panels};
+    return {summary,panels,connections};
   };
 }
 
 const input=obj({
-  view:opt(oneOf(['summary','panels','sizes','bands','bandHoles','withoutCatalog'])),
+  view:opt(oneOf(['summary','panels','sizes','bands','bandHoles','withoutCatalog','connections'])),
   sourceId:opt(str({description:'ID панели в программе'})),panelId:opt(int({minimum:1,description:'Номер панели в файле'})),
   offset:opt(int({minimum:0})),limit:opt(int({minimum:1,maximum:30})),
   sha256:opt(str({description:'Для следующей страницы передай хеш предыдущего ответа'})),
@@ -78,9 +108,9 @@ const input=obj({
 export function panelTool(space:Workspace,memory:MountMemory):AgentTool<typeof input>{
   return {
     name:'inspect_panels',label:'Проверка панелей и кромок',replay:'safe',parameters:input,
-    description:'Ведомость выбранного файла. Без аргументов сводка. panels — материал, толщина, направление текстуры и отверстия. sizes — локальный контур, готовый размер и условный расчёт заготовки с учётом обработки торцов. bands — участки кромки, segment с нуля. bandHoles — входы через кромку. withoutCatalog — панели без каталожных осей. По sourceId или panelId можно сузить список. Для продолжения передай next как offset и тот же sha256.',
+    description:'Ведомость выбранного файла. Без аргументов сводка. panels — материал, толщина, направление текстуры и отверстия. sizes — локальный контур, готовый размер и условный расчёт заготовки с учётом обработки торцов. bands — участки кромки, segment с нуля. bandHoles — входы через кромку. withoutCatalog — панели без каталожных осей. connections — связи деталей по осям в B3D. У связанных панелей одинаковый component. inComponent и inGroup — число плит в связанной части и во всей группе. По sourceId или panelId можно сузить список. Для продолжения передай next как offset и тот же sha256.',
     execute:async(_id,{sourceId,panelId,view,sha256,offset=0,limit=12})=>{
-      const {summary,panels}=memory.panels(space.current);
+      const {summary,panels,connections}=memory.panels(space.current);
       if(sha256!==undefined&&sha256!==summary.sha256)throw Error('Файл изменился. Запроси сводку и начни чтение заново.');
       const mode=view??(sourceId!==undefined||panelId!==undefined?'panels':'summary');
       const result=(data:unknown)=>({content:[{type:'text' as const,text:JSON.stringify(data)}],details:undefined});
@@ -91,6 +121,25 @@ export function panelTool(space:Workspace,memory:MountMemory):AgentTool<typeof i
       const size=Math.max(1,Math.min(30,limit));
       const rows:unknown[]=[];
       let total=0;
+      if(mode==='connections'){
+        if(!connections||connections.coverage==='unavailable')return result({...summary,view:mode,rows,total:null});
+        const chosen=new Map(candidates.map(p=>[p.sourceId,p.panelId]));
+        let component=0;
+        for(const group of connections.groups){
+          const {moduleId,moduleName,kind,groupId,name:groupName}=group;
+          const inGroup=group.components.reduce((n,part)=>n+part.length,0);
+          for(const members of group.components){
+            component++;
+            for(const p of members){
+              if(!chosen.has(p.sourceId))continue;
+              if(total++>=offset&&rows.length<size)rows.push({...p,panelId:chosen.get(p.sourceId),moduleId,
+                moduleName,kind,groupId,groupName,component,inComponent:members.length,inGroup});
+            }
+          }
+        }
+        return result({...summary,notes:[...summary.notes,...connections.notes],view:mode,rows,total,
+          next:offset+rows.length<total?offset+rows.length:undefined});
+      }
       for(const row of candidates){
         const {bands,sizes,...panel}=row;
         if(mode==='sizes'){
