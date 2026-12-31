@@ -9,6 +9,7 @@ import { userMessage } from '../agent/dialog.js';
 import { compare } from '../agent/compare.js';
 import { GeometryQueue, BoringQueue } from './geometry-queue.js';
 import {boringReport} from './boring-report.js';
+import {connectionReport} from '../kernel/connection-report.js';
 import {linkSheet} from '../kernel/panel-identity.js';
 import {explainAccess} from '../kernel/access-details.js';
 import { sourceMotionIds } from '../kernel/motion-review.js';
@@ -567,7 +568,8 @@ export function registerApi(app:FastifyInstance, service:Service) {
                 distanceMm:h.distanceMm,overlapMm:h.overlapMm,cup:h.cup,
               })),
             };
-          return {...result,access,boring:boringReport(audit,expected,snapshot),
+          const connections={sha256:file.sha256,...connectionReport(audit,snapshot,expected)};
+          return {...result,access,connections,boring:boringReport(audit,expected,snapshot),
             panelSheet:linkSheet(audit.panelSheet,snapshot.result.scene.panels,expected)};
         }finally{reply.raw.off('close',cancel);}
       }

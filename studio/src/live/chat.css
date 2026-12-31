@@ -182,6 +182,19 @@
 .lc-install-list li>div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 6px;font-weight:500}
 .lc-install-list .lc-install-qty {font-size:12px;font-weight:600;align-self:center}
 .lc-install-list .lc-install-alert {color:var(--accent)}
+.lc-connections {margin:8px 0;overflow-wrap:anywhere}
+.lc-connections-review {border-inline-start:3px solid var(--accent)}
+.lc-connections summary {display:grid;grid-template-columns:minmax(0,1fr) auto auto;padding:7px 0;row-gap:3px}
+.lc-connections summary small {grid-column:1/-1;color:var(--text);font-size:13px;font-weight:500}
+.lc-connection-list {max-height:min(350px,46dvh);overflow:auto;scrollbar-width:thin;padding:0 6px 0 0;margin-bottom:6px}
+.lc-connection-list:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+.lc-connection-list section {padding:8px 0;border-top:1px solid var(--line)}
+.lc-connection-part {border-inline-start:2px solid var(--line);margin-top:5px;padding-inline-start:8px}
+.lc-connection-part>div,.lc-connection-part li span+span {font-size:12px;color:var(--sub)}
+.lc-connection-part ul {list-style:none;padding:0;margin:0}
+.lc-connection-part li {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 6px}
+.lc-connection-part li+li {margin-top:4px}
+.lc-connection-part li span+span {font-variant-numeric:tabular-nums}
 .lc-runner table {
   width:100%;table-layout:fixed;border-collapse:collapse;line-height:1.35;
   font-variant-numeric:tabular-nums;
@@ -193,6 +206,8 @@
 .lc-runner p {font-size:12px;color:var(--sub);margin:5px 0 6px}
 .lc-messages:has(.lc-runner-toggle[aria-expanded=true]) + .lc-latest {margin:2px auto 0}
 @container(max-width:325px){
+  .lc-connections summary {grid-template-columns:minmax(0,1fr) auto}
+  .lc-connections summary span {grid-row:2;grid-column:1/-1;margin-left:0;white-space:normal}
   .lc-runner-selects {grid-template-columns:minmax(0,1fr)}
   .lc-runner table {font-size:12px}
   .lc-runner > div {padding:0 9px 10px}
