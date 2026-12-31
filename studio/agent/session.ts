@@ -24,6 +24,7 @@ type Posted = Omit<Command,'input'|'screen'> & {kind:'input'; digest:string; ref
 type Run = {kind:'start';jobId:string;id:string;cancelled?:boolean};
 type End = {kind:'end';jobId:string;status:'cancelled'|'unknown'|'completed'|'questions'|'failed';
   answer?:string; hasAssembly?:boolean; assemblyCleared?:boolean; carriedJobId?:string; heldJobId?:string;
+  mountPlanRef?:string;mountPending?:boolean;
   revisionId?:string; parentId?:string|null; ref?:string; questions?:Questions; discardPending?:boolean};
 type Checkpoint = {kind:'checkpoint';jobId:string;ref:string;revisionId:string;stage?:WorkStage};
 type Event = Posted | Run | End | Checkpoint | {kind:'stop';jobId:string} | {kind:'progress';jobId:string;activity:Progress};
@@ -261,7 +262,7 @@ export class DesignSession {
   async events(after=0) {
     const rows=await this.services.journal.read(this.scope,after);
     return rows.map(({seq,at,event})=>{
-      const {ref,digest,carriedJobId,heldJobId,...visible}=event;
+      const {ref,digest,carriedJobId,heldJobId,mountPlanRef,...visible}=event;
       return {seq,at,...visible,...(visible.kind==='end'&&!visible.hasAssembly&&carriedJobId?{assemblyJobId:carriedJobId}:{})};
     });
   }
@@ -412,7 +413,7 @@ export class DesignSession {
     // за выбранной ветвью, даже если на той же редакции были другие варианты.
     const previousEnd=baseJob?start.completed.get(baseJob):base?start.completed.get(revision(start,base).jobId):start.latest;
     let sourceJob=prior.trial?previousEnd?.jobId:previousEnd?.carriedJobId;
-    if(!sourceJob&&prior.snapshot&&!previousEnd?.hasAssembly&&!previousEnd?.assemblyCleared){
+    if(!sourceJob&&!previousEnd?.mountPending&&prior.snapshot&&!previousEnd?.hasAssembly&&!previousEnd?.assemblyCleared){
       // Архив до появления ссылок на варианты. Используем только явно
       // сохранённый результат монтажа из выбранной ветви переписки.
       for(const row of [...prior.history].reverse()){
@@ -431,6 +432,14 @@ export class DesignSession {
       }
     }
     let priorTrial=prior.trial;
+    // Изменяя раскладку, можно запросить уточнение. Для продолжения хранится
+    // ссылка на проверенный источник назначений в том же изделии. Чужой
+    // монтаж не выдаётся за файл только что пересчитанной геометрии.
+    const retained=previousEnd?.mountPending?previousEnd.mountPlanRef:undefined;
+    const plan=retained?await this.services.archive.load(this.scope,retained):undefined;
+    if(previousEnd?.mountPending&&(!plan?.trial||!prior.snapshot||plan.trial.revisionId===prior.snapshot.id||
+       prior.trial||sourceJob))throw new Error('Не удалось восстановить назначения фурнитуры.');
+    let replan:{snapshot:Snapshot;trial:TrialFile}|undefined;
     if(!priorTrial&&sourceJob&&prior.snapshot){
       const inherited=await this.restoreFrom(start,prior.snapshot.id,sourceJob);
       if(inherited.trial?.sourceSha===prior.snapshot.artifact.hashes.b3d)priorTrial=inherited.trial;
@@ -467,7 +476,8 @@ export class DesignSession {
     const held=previousEnd?.status==='questions'?previousEnd.heldJobId:undefined;
     let attempted=false;
     let cleared=previousEnd?.assemblyCleared?previousEnd.revisionId:undefined;
-    const agent=createDesigner({provider,workspace,history:prior.history,priorTrial,library:this.services.library,screens,
+    const agent=createDesigner({provider,workspace,history:prior.history,priorTrial:priorTrial??plan?.trial,library:this.services.library,screens,
+      onReplan:(snapshot,trial)=>{replan={snapshot,trial};},
       onPlacement:file=>{progressFile=file;},
       onTrial:file=>{attempted=true;trial=file;if(file)cleared=undefined;else progressFile=undefined;},
       onClearAssembly:revisionId=>{attempted=true;cleared=revisionId;trial=progressFile=undefined;removed=true;},
@@ -579,6 +589,10 @@ export class DesignSession {
           const attachment=trial&&trial.revisionId===snapshot?.id?trial:keep;
           done.ref=await this.services.archive.save(this.scope,{snapshot,history,...(attachment&&{trial:attachment})});
           if(attachment&&!waiting)done.hasAssembly=true;
+          if(snapshot&&!attachment&&snapshot.id!==cleared&&(replan||retained)){
+            done.mountPlanRef=replan?await this.services.archive.save(this.scope,{history:[],...replan}):retained;
+            done.mountPending=true;
+          }
           if(keep){
             done.heldJobId=held;
             done.carriedJobId=previousEnd?.carriedJobId;

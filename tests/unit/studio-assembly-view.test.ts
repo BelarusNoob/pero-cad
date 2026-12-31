@@ -3,7 +3,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
 import {Measurements} from '../../studio/src/live/RunnerMeasurements.js';
 import {Chat} from '../../studio/src/live/Chat.js';
-import {assemblyBase,assemblyFor,acceptPreview,assemblyUrl,assemblyLabel,followedEnd,editingTarget,screenFor,
+import {assemblyBase,assemblyFor,acceptPreview,assemblyUrl,assemblyLabel,followedEnd,editingTarget,screenFor,mountPending,sameAssembly,
   activeCheckpoint,acceptCheckpoint,workingPreview,itemFile,checkpointUrl,revisionView,revisionUrl,type AssemblyView} from '../../studio/src/live/assembly.js';
 import {prepareSend} from '../../studio/src/live/state.js';
 import type {EventRow,Revision} from '../../studio/src/live/types.js';
@@ -69,6 +69,52 @@ const step:EventRow={seq:5,at:'',kind:'checkpoint',jobId:'live',revisionId:'draf
 const nextStep:EventRow={...step,seq:7,stage:'hardware'};
 const live={...mounted,jobId:'live',revisionId:'draft',checkpointSeq:5,stage:'shape' as const};
 const history=[...rows,start,step,{...step,kind:'progress' as const,seq:6}];
+
+it('после перепроектирования показывает геометрию без ссылки до завершения монтажа',()=>{
+  const pending={...end(4,'replan','two'),mountPending:true,hasAssembly:false};
+  const update=[...rows,pending,{...end(5,'consult','two'),hasAssembly:false}];
+  const display={revisionId:'two',current,mountPending:mountPending(update,'two')};
+  expect(display.mountPending).toBe(true);
+  expect(assemblyFor(update,versions,'two')).toBeUndefined();
+  expect(assemblyFor(update,versions,'two','replan')).toBeUndefined();
+  expect(itemFile('item',display,true)).toMatchObject({artifact:current,mountPending:true});
+  expect(itemFile('item',display,true).downloadUrl).toBeUndefined();
+  expect(screenFor(update,display)).toMatchObject({source:'sketch',revisionId:'two',sha256:current.sha256});
+  expect(mountPending(update,'one')).toBe(false);
+  expect(mountPending([{...end(6,'ordinary','two'),hasAssembly:false}],'two')).toBe(false);
+  expect(itemFile('item',{revisionId:'two',current},true).downloadUrl).toBe('studio-api/items/item/revisions/two/b3d');
+});
+
+it('снимает предупреждение только после подтверждения нужной редакции или явного снятия монтажа',()=>{
+  const update=[...rows,{...end(4,'pending','two'),mountPending:true,hasAssembly:false}];
+  const carried={...end(5,'carried','two'),hasAssembly:undefined,assemblyJobId:'second'};
+  const cleared={...end(5,'clear','two'),hasAssembly:undefined,assemblyCleared:true};
+  for(const signal of [end(5,'complete','two'),carried,cleared,{...carried,status:'questions' as const}]){
+    expect(mountPending([...update,signal],'two')).toBe(false);
+  }
+  for(const signal of [end(5,'complete','one'),{...carried,assemblyJobId:'old'},{...carried,assemblyJobId:'missing'},
+    {...cleared,status:'failed' as const},{...end(5,'failed','two'),status:'cancelled' as const}]){
+    expect(mountPending([...update,signal],'two')).toBe(true);
+  }
+  expect(assemblyFor([...update,carried],versions,'two')).toEqual(selected);
+  expect(assemblyFor([...update,cleared],versions,'two')).toBeUndefined();
+});
+
+it('не блокирует выбранный готовый вариант и не подменяет промежуточный кадр старым предупреждением',()=>{
+  const display={revisionId:'two',current,mountPending:true};
+  const ready={...display,candidate:{target:selected,automatic:false},showing:mounted};
+  const chosen=itemFile('item',ready,true);
+  expect(chosen.downloadUrl).toBe('studio-api/items/item/jobs/second/runners/b3d');
+  expect(chosen.mountPending).not.toBe(true);
+  expect(itemFile('item',ready,false).downloadUrl).toBeUndefined();
+  const work=itemFile('item',{...display,working:live},true);
+  expect(work.artifact).toBe(live);
+  expect(work.mountPending).not.toBe(true);
+  expect(work.downloadUrl).toBeUndefined();
+  expect(itemFile('item',{...display,current:null},true).mountPending).not.toBe(true);
+  const update=[...rows,{...end(4,'pending','two'),mountPending:true,hasAssembly:false}];
+  expect(assemblyFor(update,versions,'two','second')).toEqual(selected);
+});
 
 it('отслеживает только рабочие версии текущего хода и не уводит с открытой истории или с задания в очереди',()=>{
   const target={jobId:'live',revisionId:'draft',checkpointSeq:5,stage:'shape'};
@@ -226,6 +272,19 @@ it('уточняет только активную сборку и сохран�
     .toEqual(link);
   expect(assemblyBase(versions,'two',[...rows,{...working[3],baseJobId:undefined,baseRevisionId:undefined},
     working[4]],selected,true)).toBeUndefined();
+});
+
+it('вопрос о новом неопубликованном монтаже остаётся в ветке его исходной сборки',()=>{
+  const question:EventRow={...end(6,'active','draft'),status:'questions',hasAssembly:undefined,mountPending:true,
+    questions:[{question:'Выбрать другой механизм?'}]};
+  const asked=[...working,question];
+  expect(sameAssembly(asked,first)).toBe(true);
+  expect(assemblyBase(versions,'two',asked,first,false)).toBeUndefined();
+  expect(sameAssembly(asked,selected)).toBe(false);
+  expect(assemblyBase(versions,'two',asked,selected,false)).toEqual({baseRevisionId:'two',baseJobId:'second'});
+  expect(mountPending(asked,'two')).toBe(false);
+  expect(sameAssembly([...working,{...question,revisionId:'one'}],first)).toBe(false);
+  expect(sameAssembly([...working,{...question,status:'completed'}],first)).toBe(false);
 });
 
 it('не уводит ответы с выбранной сборки на неопубликованную редакцию после промежуточного расчёта',()=>{
