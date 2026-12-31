@@ -147,7 +147,8 @@
 .lc-assembly-actions button {display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:4px 10px;
   border-radius:9px;border:1px solid var(--line);font-size:13px;font-weight:600;background:var(--page)}
 .lc-assembly-actions button:hover,.lc-assembly-actions button[aria-pressed=true] {color:var(--accent);border-color:currentColor}
-.lc-hardware {list-style:none;padding:0;margin:6px 0;max-height:min(260px,35dvh);overflow:auto;overflow-wrap:anywhere}
+.lc-hardware {list-style:none;padding:0;margin:6px 0;overflow-wrap:anywhere}
+.lc-hardware:has(>li:nth-child(4)) {max-height:min(400px,52dvh);overflow:auto}
 .lc-hardware li {display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:end;padding:6px 0}
 .lc-hardware li+li {border-top:1px solid var(--line)}
 .lc-hardware li>strong, .lc-hardware li>span:first-of-type {grid-column:1/-1}
@@ -163,6 +164,12 @@
 .lc-catalog-parts dt {min-width:0;flex:1 1 100px}
 .lc-catalog-parts dd {margin:0;white-space:nowrap;font-variant-numeric:tabular-nums}
 .lc-catalog-parts small {display:inline-block;font-size:inherit;color:var(--sub);margin-inline-start:5px}
+.lc-pivot {grid-column:1/-1;margin:4px 0 0;font-size:12px}
+.lc-pivot>div {display:flex;justify-content:space-between;align-items:baseline;gap:0 10px;flex-wrap:wrap}
+.lc-pivot>div+div {margin-top:3px}
+.lc-pivot dt {color:var(--sub)}
+.lc-pivot dd {margin:0 0 0 auto;font-variant-numeric:tabular-nums;text-align:right}
+.lc-runner .lc-pivot-note {padding-inline-start:8px;border-inline-start:2px solid var(--accent);color:var(--text)}
 .lc-access>p {border-left:2px solid var(--accent);padding-left:8px}
 .lc-access summary {cursor:pointer;font-weight:600;padding:5px 0}
 .lc-access ul {margin:6px 0;padding:0 6px 0 0;list-style:none;max-height:min(300px,38dvh);overflow:auto;overflow-wrap:anywhere}

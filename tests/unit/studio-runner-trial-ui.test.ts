@@ -4,6 +4,51 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
 import {Measurements} from '../../studio/src/live/RunnerMeasurements';
 
+function pivotView(sites:unknown[],unverifiedPivotPairs?:number){
+  const items=sites.map((pivot,i)=>({key:'slot-private-'+i,id:'part-private',maker:'Поставщик',article:'S-1',
+    title:'Монтажный узел',panel:'Дверца',axes:5,pivot}));
+  const hardware={items,axes:items.length*5,sha256:'c'.repeat(64),unverifiedPivotPairs};
+  return renderToStaticMarkup(createElement(Measurements,{receipts:[],hardware,itemId:'a',jobId:'b',number:1}));
+}
+
+const pivot={support:'Левая стойка',edge:'left',fromTopMm:620,plateArticle:'PLAN-0',kinematicsProven:false};
+
+it('показывает петли одной стороны вместе, от верха фасада вниз, и отмечает условность хода',()=>{
+  const html=pivotView([pivot,{...pivot,fromTopMm:95.5}]);
+  expect(html.match(/Монтажный узел/gu)).toHaveLength(1);
+  for(const s of ['Дверца, 2 шт.','Отверстий 10','Слева','Левая стойка','От верха фасада','95,5 и 620 мм',
+    'Ответная планка','PLAN-0','Поворот показан условно','Работа рычагов не подтверждена'])expect(html).toContain(s);
+  expect(html).not.toMatch(/slot-private|part-private|kinematicsProven|fromTopMm|[·•]/u);
+});
+
+it('отмечает неполную проверку корпусов и не объявляет столкновение по одному совпадению габаритов',()=>{
+  const sites=[pivot,{...pivot,fromTopMm:91}];
+  const html=pivotView(sites,2);
+  expect(html).toContain('Не удалось проверить, задевают ли петли друг друга');
+  expect(html).toContain('Пар деталей без результата проверки 2');
+  expect(html).not.toContain('Обнаружено пересечение');
+  for(const n of [undefined,0,-1])expect(pivotView(sites,n)).not.toContain('Пар деталей без результата проверки');
+});
+
+it('различает петли на разных стойках, сторонах и планках даже с одинаковыми именами',()=>{
+  const html=pivotView([pivot,{...pivot,edge:'right'},{...pivot,support:'Стойка <другая>'},
+    {...pivot,plateArticle:'PLAN-2'},{...pivot,plateArticle:undefined},undefined]);
+  expect(html.match(/Монтажный узел/gu)).toHaveLength(6);
+  expect(html.match(/Ответная планка/gu)).toHaveLength(4);
+  expect(html.match(/Поворот показан условно/gu)).toHaveLength(1);
+  expect(html).toContain('Справа');
+  expect(html).toContain('PLAN-2');
+  expect(html).toContain('Стойка &lt;другая&gt;');
+  expect(html).not.toMatch(/<другая>|undefined|null|[·•]/u);
+});
+
+it('не приписывает ручке или непроверенной позиции сведения о петле',()=>{
+  const html=pivotView([undefined,undefined,null,{...pivot,kinematicsProven:true},{...pivot,edge:'top'},
+    {...pivot,support:' '},{...pivot,fromTopMm:-5},{...pivot,fromTopMm:NaN},{...pivot,plateArticle:42}]);
+  expect(html).toContain('Дверца, 2 шт.');
+  expect(html).not.toMatch(/От верха фасада|Левая стойка|Поворот показан условно|PLAN-0|NaN|undefined/u);
+});
+
 it('считает комплект каждой установленной позиции без удвоения отверстий и без копирования исходного имени в разметку',()=>{
   const item={maker:'Поставщик',article:'A-1',title:'Монтажный узел',panel:'Фасад',key:'one',axes:2,
     catalogParts:[{name:'Лицевая часть',count:1,axes:0,mesh:true},

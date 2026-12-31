@@ -1,5 +1,6 @@
 import type {Message} from '@earendil-works/pi-ai';
 import {z} from 'zod';
+import {storedPlacements} from '../agent/hardware-request.js';
 const runnerLabel=z.string().min(1).max(256).refine(v=>v.trim()===v&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(v));
 import type {Snapshot} from '../agent/workspace.js';
 import type {RunnerTrial,JointTrial,HardwareTrial,TrialFile} from '../agent/archive.js';
@@ -217,12 +218,29 @@ export function visibleHardware(history:readonly Message[],runnerCalls:ReadonlyS
   });
   if(!schema.safeParse(result).success)return;
   const parts=new Map(snapshot.result.scene.panels.map(p=>[p.id,p.name]));
-  if(!hardware.items.every(item=>parts.has(item.panel)))return;
-  const items=hardware.items.map(({key,id,panel,maker,article,title,axes,catalogParts})=>({
-    key,id,panel:parts.get(panel)!,maker,article,title,axes,
+  if(hardware.items.some(item=>item.pivot)){
+    try{storedPlacements(file,result);}catch{return;}
+  }
+  if(!hardware.items.every(item=>parts.has(item.panel)&&(!item.pivot||
+    parts.has(item.pivot.support)&&item.pivot.support!==item.panel)))return;
+  // Разные двери могут иметь одно имя. Для пары стоек под одинаковыми
+  // названиями нужны разные подписи, иначе интерфейс объединит две навески.
+  const numbers=new Map<string,number>(),labels=new Map<string,string>();
+  for(const name of parts.values())numbers.set(name,(numbers.get(name)??0)+1);
+  const position=new Map<string,number>();
+  for(const [id,name] of parts){
+    const n=(position.get(name)??0)+1;
+    position.set(name,n);
+    labels.set(id,numbers.get(name)!>1?name+' №'+n:name);
+  }
+  const items=hardware.items.map(({key,id,panel,maker,article,title,axes,catalogParts,pivot})=>({
+    key,id,panel:(pivot?labels:parts).get(panel)!,maker,article,title,axes,
     ...(catalogParts&&{catalogParts:catalogParts.map(({name,count,axes,mesh})=>({name,count,axes,mesh}))}),
+    ...(pivot&&{pivot:{support:labels.get(pivot.support)!,edge:pivot.edge,fromTopMm:pivot.fromTopMm,
+      kinematicsProven:pivot.kinematicsProven,...(pivot.plateArticle&&{plateArticle:pivot.plateArticle})}}),
   }));
-  const mounted={items,axes:hardware.axes,sha256};
+  const mounted={items,axes:hardware.axes,sha256,
+    ...(file.unverifiedPivotPairs&&{unverifiedPivotPairs:file.unverifiedPivotPairs})};
   if(!basis)return mounted;
   if('joints' in basis){
     const checked=visibleJoints(history,runnerCalls,jointCalls,snapshot,basis,receipts);
