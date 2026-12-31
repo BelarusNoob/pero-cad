@@ -101,36 +101,49 @@ async function httpKind(response:Response,signal?:AbortSignal):Promise<Kind|unde
 }
 
 // SDK перехватывает event: error и объект с полем error до onProviderStreamEvent.
-// Наблюдаем только служебные строки SSE, оставляем исходные байты и границы чанков.
-// Не накапливаем поток или сообщения и не меняем исход операции по этой подсказке.
+// Смотрим только одно ограниченное событие SSE, не меняя полученных байтов,
+// границ чанков и статуса расхода. Большое событие пропускаем целиком.
 function watchErrors(response:Response,record:(kind:Kind)=>void){
   if(!response.body)return response;
-  const line=new Uint8Array(8192),decoder=new TextDecoder();
-  let length=0,skip=false,named=false,cr=false;
+  const frame=new Uint8Array(8192),decoder=new TextDecoder();
+  let length=0,skip=false,cr=false,lineStart=true;
   function inspect(){
-    if(!length){named=false;return;}
-    const field=decoder.decode(line.subarray(0,Math.min(length,6)));
-    if(field==='event:'){named=decoder.decode(line.subarray(6,length)).trim()==='error';return;}
-    if(!field.startsWith('data:'))return;
+    if(skip||!length)return;
+    const dataLines:string[]=[];
+    let named=false;
+    for(const line of decoder.decode(frame.subarray(0,length)).split('\n')){
+      const colon=line.indexOf(':');
+      const field=colon===-1?line:line.slice(0,colon);
+      if(field!=='event'&&field!=='data')continue;
+      const value=colon===-1?'':line.slice(colon+(line[colon+1]===' '?2:1));
+      if(field==='event')named=value==='error';
+      else dataLines.push(value);
+    }
+    if(!dataLines.length)return;
     try{
-      // Порядок полей JSON свободный. Вложенные данные в choices и текст дельт не исследуем.
-      const data=object(JSON.parse(decoder.decode(line.subarray(5,length))));
+      const data=object(JSON.parse(dataLines.join('\n')));
       if(data&&(named||data.error))record(structured(data.error??data)??'unavailable');
-    }catch{ /* Повреждённую строку не считаем подтверждённым отказом. */ }
+    }catch{ /* Неполные данные не подтверждают отказ. */ }
   }
   const watched=response.body.pipeThrough(new TransformStream<Uint8Array,Uint8Array>({
     transform(chunk,controller){
       for(const byte of chunk){
         if(byte===10&&cr){cr=false;continue;}
         cr=byte===13;
-        if(cr||byte===10){
-          if(!skip)inspect();
+        const newline=cr||byte===10;
+        if(newline&&lineStart){
+          inspect();
           length=0;skip=false;
-        }else if(length<line.length)line[length++]=byte;
+          continue;
+        }
+        lineStart=newline;
+        if(length<frame.length)frame[length++]=newline?10:byte;
         else skip=true;
       }
       controller.enqueue(chunk);
     },
+    // Как и SDK, обрабатываем последнее событие, даже если нет завершающей пустой строки.
+    flush:inspect,
   }));
   return new Response(watched,{headers:response.headers,status:response.status});
 }

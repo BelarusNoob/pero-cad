@@ -156,6 +156,9 @@ it('распознаёт закрытый SDK кадр ошибки после �
   for(const payload of [
     'data: '+JSON.stringify({id:'c',model,error:{message:secret,code:'insufficient_quota'}}),
     'event: error\r\ndata: '+JSON.stringify({message:secret,code:'insufficient_quota'}),
+    'data: {"error":\ndata: {"code":"insufficient_quota"}}',
+    'data: '+JSON.stringify({code:'insufficient_quota',message:secret})+'\r\n: комментарий\r\nevent: error',
+    'data: {"error":\r\n: служебная строка\r\ndata: {"code":"insufficient_quota"}}',
   ]){
     const {provider,request,run,finish}=setup();
     const bytes=Buffer.from('data: '+JSON.stringify(chunk())+'\r\n\r\n'+payload+'\r\n\r\n');
@@ -165,6 +168,24 @@ it('распознаёт закрытый SDK кадр ошибки после �
     }),{headers:{'Content-Type':'text/event-stream'}}));
     await run();
     expect(provider.issue).toStrictEqual({kind:'quota'});
+    expect(provider.unconfirmed).toBe(true);
+    expect(finish.mock.calls[0][2]).toStrictEqual({status:'unknown',actualModel:model,usage:null});
+    expect(request).toHaveBeenCalledOnce();
+  }
+});
+
+it('ограничивает диагностику целым событием SSE и не теряет следующий кадр после большого',async()=>{
+  const large=':'+('x'.repeat(8192))+'\n';
+  const failure='data: {"error":{"code":"insufficient_quota"}}';
+  for(const [end,kind]of [
+    [large+failure+'\n\n','stream'],
+    [large+'\ndata: {"error":\ndata: {"code":"insufficient_quota"}}','quota'],
+  ]as const){
+    const {provider,request,run,finish}=setup();
+    request.mockResolvedValueOnce(new Response('data: '+JSON.stringify(chunk())+'\n\n'+end,
+      {headers:{'content-type':'text/event-stream'}}));
+    await run();
+    expect(provider.issue).toStrictEqual({kind});
     expect(provider.unconfirmed).toBe(true);
     expect(finish.mock.calls[0][2]).toStrictEqual({status:'unknown',actualModel:model,usage:null});
     expect(request).toHaveBeenCalledOnce();
