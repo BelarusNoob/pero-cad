@@ -18,6 +18,7 @@ import type { StudioBackend } from '../../studio/agent/service.js';
 import type { Snapshot } from '../../studio/agent/workspace.js';
 import { deliverArtifact } from '../../studio/kernel/delivery.js';
 import {bodyDefinition} from '../unit/studio-hardware-body-fixture.js';
+import {pivotDefinition} from '../unit/studio-pivot-fixture.js';
 import type { KernelScene } from '../../studio/kernel/runtime/result.js';
 import { registerApi } from '../../studio/server/api.js';
 import {loadHardwareCatalog,type HardwareDefinition} from '../../studio/library/hardware-catalog.js';
@@ -1077,7 +1078,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
     return tri;
   }
 
-  async function buttonFixture(separateBody=false){
+  async function buttonFixture(separateBody=false,pivot=false){
     const itemId=randomUUID(),revisionId=randomUUID(),scope={workspaceId:'surface-mount',itemId};
     const scene:KernelScene={
       name:'Фасад',units:'mm',modules:[{id:'m',name:'Секция'}],materials:[{id:'oak',name:'Дуб',color:'#AB8060'}],
@@ -1088,9 +1089,13 @@ describe.skipIf(!db)('Локальный API студии', () => {
         contours:[[{type:'line',start:[0,0],end:[300,0]},{type:'line',start:[300,0],end:[300,450]},
           {type:'line',start:[300,450],end:[0,450]},{type:'line',start:[0,450],end:[0,0]}]]}],
     };
+    if(pivot)scene.panels.push({id:'side',moduleId:'m',name:'Стойка',materialId:'oak',plane:'yz',
+      min:[-3,0,20],max:[15,450,420],edges:[],holes:[],
+      contours:[[{type:'line',start:[0,0],end:[450,0]},{type:'line',start:[450,0],end:[450,400]},
+        {type:'line',start:[450,400],end:[0,400]},{type:'line',start:[0,400],end:[0,0]}]]});
     const artifact=await deliverArtifact(scene,exporter);
     const snapshot:Snapshot={id:revisionId,parentId:null,program:{source:privateMarker,params:{}},artifact,
-      result:{scene,status:'calculated',info:{partCount:1},proof:{
+      result:{scene,status:'calculated',info:{partCount:scene.panels.length},proof:{
         protocol:1,runtime:'vm',image:privateMarker,inputHash:'in',sceneHash:'out',elapsedMs:1}}};
     const tri=buttonTriangles();
     const kit=await mkdtemp(join(directory,'test-kit-'));
@@ -1103,21 +1108,27 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const hash=(v:string|Buffer)=>createHash('sha256').update(v).digest('hex');
     if(separateBody)definition.parts=bodyDefinition().parts;
     const json=JSON.stringify(definition),file=id+'.json';
+    const extra=pivotDefinition(),hinge=JSON.stringify({...extra,notes:[privateMarker]}),other=extra.id+'.json';
+    if(pivot)await writeFile(join(kit,other),hinge,{mode:0o600});
     const index=JSON.stringify({kind:'pero-hardware',version:1,releaseAllowed:false,
-      items:[{id,file,bytes:Buffer.byteLength(json),sha256:hash(json)}]});
+      items:[{id,file,bytes:Buffer.byteLength(json),sha256:hash(json)},
+        ...(pivot?[{id:extra.id,file:other,bytes:Buffer.byteLength(hinge),sha256:hash(hinge)}]:[])]});
     await writeFile(join(kit,file),json,{mode:0o600});
     await writeFile(join(kit,'index.json'),index,{mode:0o600});
     const catalog=await loadHardwareCatalog(kit,hash(index));
     const callId='install',jobId=randomUUID(),failedId=randomUUID();
-    const trial=await makeHardwareTrial(snapshot,catalog,[{id,key:'pull',panel:'leaf',side:'front',uMm:80,vMm:10}],callId);
-    const text=JSON.stringify({created:true,releaseAllowed:false,revisionId,sha256:trial.sha256,baseCall:null,count:1,axes:separateBody?2:1});
+    const placements=[{id,key:'pull',panel:'leaf',side:'front' as const,uMm:80,vMm:10},
+      ...(pivot?[90,360].map((fromTopMm,i)=>({key:'swing'+i,id:extra.id,panel:'leaf',support:'side',edge:'left' as const,fromTopMm})):[])];
+    const trial=await makeHardwareTrial(snapshot,catalog,placements,callId);
+    const text=JSON.stringify({created:true,releaseAllowed:false,revisionId,sha256:trial.sha256,baseCall:null,
+      count:trial.hardware.items.length,axes:trial.hardware.axes,...(pivot&&{placements})});
     const ref=await new SessionArchive(directory).save(scope,{snapshot,trial,
       history:[{role:'toolResult',toolName:'mount_hardware',toolCallId:callId,isError:false,timestamp:1,content:[{type:'text',text}]}]});
     return {itemId,revisionId,scope,snapshot,artifact,ref,trial,callId,jobId,failedId,id,maker,title,article,hash};
   }
 
-  async function sharedButton(separateBody=false){
-    const seed=await buttonFixture(separateBody);
+  async function sharedButton(separateBody=false,pivot=false){
+    const seed=await buttonFixture(separateBody,pivot);
     const {scope,snapshot,trial}=seed;
     const archive=new SessionArchive(directory);
     const shape=await archive.save(scope,{snapshot,history:[]});
@@ -1143,6 +1154,34 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect((await post('/access',{userId:'employee:'+member,role})).status).toBe(200);
     return {...seed,shape,mounted,append,get,post,server};
   }
+
+  it.skipIf(!hasB3dExporter)('сверяет сохранённые позиции петель и состав для сотрудника при одной модели у зрителя',async()=>{
+    const {append,jobId,callId,revisionId,get,server,ref,trial}=await sharedButton(true,true);
+    try{
+      await append({kind:'start',id:'seed',jobId,profile:profile.id});
+      await append({kind:'progress',jobId,activity:{type:'tool_end',tool:'mount_hardware',id:callId,ok:true}});
+      await append({kind:'end',jobId,revisionId,ref,status:'completed',parentId:null,hasAssembly:true});
+      const path='/jobs/'+jobId+'/runners';
+      const response=await get(path,'editor');
+      expect(response.status).toBe(200);
+      const detail=await response.json();
+      expect(detail.hardware).toMatchObject({sha256:trial.sha256,axes:12,items:[
+        {key:'pull',axes:2},...[90,360].map(fromTopMm=>({panel:'Фасад левый',axes:5,pivot:{
+          support:'Стойка',edge:'left',fromTopMm,kinematicsProven:false,plateArticle:'P1'}}))]});
+      expect(JSON.stringify(detail)).not.toContain(privateMarker);
+      expect(detail.boring).toMatchObject({coverage:'checked',matched:12,expected:12});
+      expect(Buffer.from(await (await get(path+'/b3d','editor')).arrayBuffer())).toEqual(trial.b3d);
+      expect((await get(path,'guest')).status).toBe(403);
+      const visible=await get('/revisions/'+revisionId+'/display','guest');
+      expect(visible.status).toBe(200);
+      const view=await visible.json();
+      expect(view.sha256).toBe(trial.sha256);
+      expect(view.parts).toHaveLength(7);
+      expect(view.motions).toHaveLength(1);
+      expect(view.motions[0].tracks.flatMap((t:{partIds:string[]})=>t.partIds)).toHaveLength(4);
+      expect(JSON.stringify(view)).not.toMatch(/plateArticle|kinematicsProven|fromTopMm|catalogParts|pivot-overlay/u);
+    }finally{await server.close();}
+  });
 
   it.skipIf(!hasB3dExporter)('сохраняет отдельные позиции корпуса и винтов только в отчёте выбранного B3D',async()=>{
     const {append,jobId,callId,revisionId,get,server,ref,trial}=await sharedButton(true);

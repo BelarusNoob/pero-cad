@@ -14,22 +14,23 @@ import {readHardware,type HardwareCatalog} from '../library/hardware-catalog.js'
 import type {Snapshot,Workspace} from './workspace.js';
 import type {MountMemory} from './mount-memory.js';
 import {panelReader} from './panel-tools.js';
+import {pivotPlanner} from './pivot-tool.js';
+import {hingeEdges,sides,request,pivotLimits,storedPlacements,type Placement,type Surface} from './hardware-request.js';
+import {pivotPlacement} from '../kernel/pivot-placement.js';
+import {verifyPivotClearance} from '../kernel/pivot-clearance.js';
 import {installationReport} from './installation-report.js';
 import {trialAccess} from './joint-tools.js';
 import type {BaseTrial,HardwareTrial,MountItem} from './archive.js';
+export {storedPlacements} from './hardware-request.js';
 
-const sides=['front','back','left','right','top','bottom','n+','n-'] as const;
-const request=z.object({key:z.string().min(1),id:z.string().min(1),panel:z.string().min(1),side:z.enum(sides),
-  uMm:z.number().finite().optional(),vMm:z.number().finite().optional(),angleDeg:z.number().finite().optional()}).strict();
-type Placement=z.infer<typeof request>;
 const digest=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 const result=(data:unknown)=>({content:[{type:'text' as const,text:JSON.stringify(data)}],details:undefined});
 class PlacementError extends Error{}
 
 // Выбор стороны задаётся относительно изделия, включая отражение X в нативном файле.
 // Для наклонной панели доступны обе стороны относительно её собственной нормали.
-export function mountingFace(center:Vec3,normal:Vec3,thickness:number,p:Placement):Frame{
-  const side:Record<Placement['side'],Vec3>={front:[0,0,-1],back:[0,0,1],left:[1,0,0],right:[-1,0,0],
+export function mountingFace(center:Vec3,normal:Vec3,thickness:number,p:Surface):Frame{
+  const side:Record<Surface['side'],Vec3>={front:[0,0,-1],back:[0,0,1],left:[1,0,0],right:[-1,0,0],
     top:[0,1,0],bottom:[0,-1,0],'n+':normal,'n-':normal.map(t=>-t) as Vec3};
   const n=new Vector3(...normal).normalize();
   const alignment=n.dot(new Vector3(...side[p.side]));
@@ -43,19 +44,6 @@ export function mountingFace(center:Vec3,normal:Vec3,thickness:number,p:Placemen
   return {origin:origin.toArray(),rotation:rotation.toArray()};
 }
 
-export function storedPlacements(file:HardwareTrial,raw:unknown):Placement[]{
-  const {revisionId,sha256,hardware,basis}=file;
-  const data=z.object({
-    revisionId:z.literal(revisionId),created:z.literal(true),releaseAllowed:z.literal(false),
-    sha256:z.literal(sha256),baseCall:z.literal(basis?.callId??null),count:z.literal(hardware.items.length),
-    placements:z.array(request).length(hardware.items.length),axes:z.literal(hardware.axes),
-  }).parse(raw);
-  if(!data.placements.every(({id,key,panel},i)=>{
-    const item=hardware.items[i];
-    return item.id===id&&item.key===key&&item.panel===panel;
-  }))throw Error();
-  return data.placements;
-}
 
 function priorSettings(history:readonly Message[],revision?:string):Placement[]{
   if(!revision)return [];
@@ -78,7 +66,8 @@ export async function makeHardwareTrial(snapshot:Snapshot,catalog:HardwareCatalo
     throw new PlacementError('Изменилась редакция. Повторите подбор на текущем изделии.');
   const base=parent?.b3d??(artifact.readback.rotations.length?explicitRotation(artifact.b3d):artifact.b3d);
   const {model,furnitureList}=readNativePreviewModel(base);
-  const {panels}=readJointLayout(model,furnitureList!);
+  const layout=readJointLayout(model,furnitureList!);
+  const {panels}=layout;
   const originals=new Map(artifact.readback.parts.map(part=>[part.id,part]));
   const items:MountItem[]=[];
   const cache=new Map<string,Awaited<ReturnType<typeof readHardware>>>();
@@ -92,19 +81,31 @@ export async function makeHardwareTrial(snapshot:Snapshot,catalog:HardwareCatalo
     if(!part||!source||source.bend||source.turned)
       throw new PlacementError('У позиции '+p.key+' не определена монтажная пласть. Выберите плоскую панель.');
     const card=catalog.templates.find(t=>t.id===p.id);
-    if(!card||!('thicknessMm'in card.fit))
-      throw new PlacementError('У позиции '+p.key+' нужен артикул с установкой на одну панель из hardware_catalog.');
+    if(!card||'box'in card.fit)
+      throw new PlacementError('У позиции '+p.key+' нужна карта установки из hardware_catalog. Для направляющих есть assess_runner.');
+    const definition=cache.get(p.id)??await readHardware(catalog,p.id);
+    cache.set(p.id,definition);
+    const item={key:p.key,id:p.id,panel:p.panel,title:card.title,maker:card.maker,article:card.article,
+      axes:card.axes,...(card.catalogParts&&{catalogParts:card.catalogParts})};
+    if('pivot'in card.fit){
+      if(!('support'in p))
+        throw new PlacementError('У позиции '+p.key+' укажите panel, support, edge и fromTopMm по plan_pivot.');
+      plan.push(pivotPlacement(layout,definition,p,plan.length));
+      const {plateArticle}=card.fit.pivot;
+      items.push({...item,pivot:{support:p.support,edge:p.edge,fromTopMm:p.fromTopMm,kinematicsProven:false,
+        ...(plateArticle&&{plateArticle})}});
+      continue;
+    }
+    if(!('side'in p))
+      throw new PlacementError('У позиции '+p.key+' нужна сторона панели side.');
     const thickness=Number(nativeValue(part.node,'Thick'));
     if(!Number.isFinite(thickness)||Math.abs(card.fit.thicknessMm-thickness)>1e-6)
       throw new PlacementError('У позиции '+p.key+' фактически '+thickness+' мм. Образец проверен на '+card.fit.thicknessMm+' мм.');
     const center=source.bounds.min.map((v,k)=>(v+source.bounds.max[k])/2) as Vec3;
     center[0]=mirror-center[0];
     const surface=mountingFace(center,vector(part.world.rotation,[0,0,1]),thickness,p);
-    const definition=cache.get(p.id)??await readHardware(catalog,p.id);
-    cache.set(p.id,definition);
     plan.push({definition,bindings:{host:p.panel},anchors:{surface}});
-    items.push({key:p.key,id:p.id,panel:p.panel,title:card.title,maker:card.maker,article:card.article,
-      axes:card.axes,...(card.catalogParts&&{catalogParts:card.catalogParts})});
+    items.push(item);
   }
   const {b3d,meshes,axes,installations}=installHardware(base,plan);
   const {scene,nativeMeshes}=importB3dWithNativeMeshes(b3d,'Установка');
@@ -113,15 +114,31 @@ export async function makeHardwareTrial(snapshot:Snapshot,catalog:HardwareCatalo
     scene.estimatedMotionIds?.length||scene.importWarnings?.length||
     (scene.motions?.length??0)!==artifact.readback.slides.length+artifact.readback.rotations.length)throw Error();
   for(const [index,groups] of installations.entries()){
-    const uid=panels.get(items[index].panel)!.uid;
-    const owner=scene.motions?.find(m=>m.tracks.some(t=>t.partIds.includes('b3d-'+uid)));
-    for(const id of groups.flatMap(g=>g.meshIds)){
-      const members=scene.motions?.filter(m=>m.tracks.some(t=>t.partIds.includes('b3d-'+id)))??[];
-      if(members.length!==Number(!!owner)||members[0]!==owner)throw Error();
+    const item=items[index];
+    const main=panels.get(item.panel)!;
+    const fixed=item.pivot?panels.get(item.pivot.support):undefined;
+    // У петли монтажная планка остаётся на опоре. Чашка движется вместе
+    // с фасадом. Привязка проверяется для каждой ветви именно выданного B3D.
+    const hostId=(p:typeof main)=>nativeValue((p.motion??p.module).node,'ID');
+    const hosts=new Map([main,...(fixed?[fixed]:[])].map(p=>[hostId(p),p]));
+    if(groups.length!==hosts.size||new Set(groups.map(g=>g.host)).size!==hosts.size)throw Error();
+    for(const g of groups){
+      const target=hosts.get(g.host);
+      if(!target)throw Error();
+      const members=(id:number)=>scene.motions?.filter(m=>m.tracks.some(t=>t.partIds.includes('b3d-'+id)))??[];
+      const motions=members(target.uid);
+      if(motions.length!==Number(!!target.motion))throw Error();
+      for(const id of g.meshIds){
+        const owned=members(id);
+        if(owned.length!==motions.length||owned[0]!==motions[0])throw Error();
+      }
     }
   }
+  const pivots=installations.flatMap((groups,index)=>items[index].pivot?
+    [{index,meshIds:groups.flatMap(g=>g.meshIds)}]:[]);
+  const unverifiedPivotPairs=verifyPivotClearance(nativeMeshes,pivots);
   const basis=parent&&(({b3d:_,...stamp})=>stamp)(parent);
-  return {revisionId:snapshot.id,sourceSha:artifact.hashes.b3d,sha256:digest(b3d),callId,b3d,basis,hardware:{items,axes}};
+  return {revisionId:snapshot.id,sourceSha:artifact.hashes.b3d,sha256:digest(b3d),callId,b3d,basis,...(unverifiedPivotPairs?{unverifiedPivotPairs}:{}),hardware:{items,axes}};
 }
 
 export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>BaseTrial|undefined,
@@ -139,7 +156,7 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
   const browse=obj({offset:opt(int({minimum:0})),limit:opt(int({minimum:1}))});
   const list:AgentTool<typeof browse>={
     name:'hardware_catalog',label:'Библиотека фурнитуры',parameters:browse,replay:'safe',
-    description:'Действующие карточки, установочные базы, размеры в мм и прежние назначения. appearances описывает покрытия, estimated означает приблизительный цвет. У uncoloredMeshes нет явного покрытия. В previous исходный id сохраняется, supersededBy указывает актуальное исполнение. Для явного обновления передай в mount_hardware прежний key и новый id. В карточке installation.datum задаёт базу установки. В отчёте installation.rows потребность needs уже суммарная. candidates — позиции на той же панели, совпадение не доказывает посадку. При ambiguous принадлежность спорна. В catalogParts показан состав одного узла БАЗИСа. count — количество, axes — сверления на штуку, mesh — собственная геометрия. Сверяй исполнение и источник по notes. Не меняй выбранную фурнитуру без согласования.',
+    description:'Действующие карточки, установочные базы, размеры в мм и прежние назначения. appearances описывает покрытия, estimated означает приблизительный цвет. У uncoloredMeshes нет явного покрытия. В previous исходный id сохраняется, supersededBy указывает актуальное исполнение. Для явного обновления передай в mount_hardware прежний key и новый id. В карточке installation.datum задаёт базу установки. В отчёте installation.rows потребность needs уже суммарная. candidates — позиции на той же панели, совпадение не доказывает посадку. При ambiguous принадлежность спорна. В fit.pivot даны положения двух опор и демонстрационная ось. plan_pivot рассчитывает привязку. В catalogParts показан состав одного узла БАЗИСа. count — количество, axes — сверления на штуку, mesh — собственная геометрия. Сверяй исполнение и источник по notes. Не меняй выбранную фурнитуру без согласования.',
     execute:async(_id,{offset=0,limit=20})=>{
       try{await catalog.recheck();}catch{throw Error('Не удалось подтвердить библиотеку фурнитуры.');}
       const current=catalog.templates.filter(t=>!t.supersededBy);
@@ -157,13 +174,16 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
     },
   };
   const entry=obj({key:str({description:'Устойчивое имя установки, например pull1'}),id:opt(str({description:'ID из hardware_catalog'})),
-    panel:opt(str({description:'ID панели'})),side:opt(oneOf([...sides])),uMm:opt(num()),vMm:opt(num()),angleDeg:opt(num())});
+    panel:opt(str({description:'ID панели или распашного фасада'})),
+    support:opt(str({description:'У поворотного узла ID неподвижной опоры'})),
+    edge:opt(oneOf([...hingeEdges])),fromTopMm:opt(num({description:'От верха фасада до оси чашки'})),
+    side:opt(oneOf([...sides])),uMm:opt(num()),vMm:opt(num()),angleDeg:opt(num())});
   const params=obj({mode:opt(oneOf(['replace','update'])),placements:arr(entry),
     remove:opt(arr(str(),{description:'Ключи снимаемых установок. В update сохраняются все остальные.'})),
     omit:opt(arr(oneOf(['runners','joints'] as const),{description:'Явно отказаться от указанных частей прежней сборки.'}))});
   const attach:AgentTool<typeof params>={
     name:'mount_hardware',label:'Установка фурнитуры на панели',parameters:params,replay:'never',
-    description:'Установить компоненты на пласти в общей копии B3D. Сверь access с учётом новой фурнитуры. При помехах выбери другую схему через joint_catalog и join_panels, затем повтори монтаж. Прежние стяжки и направляющие на этой редакции восстанавливаются автоматически. От центра габаритов панели uMm вправо и vMm вверх при взгляде на выбранную сторону, для горизонтальной панели vMm в глубину корпуса. Поворот angleDeg против часовой стрелки. Ноль по умолчанию. Стороны n+/n- в осях нативной плиты. По умолчанию update сохраняет другие ключи и незаданные поля прежней установки. Чтобы заменить только артикул, достаточно key и id. У новой позиции укажи key,id,panel,side. Для снятия последней установки передай её ключ в remove, placements=[] и при необходимости omit. При pending заверши указанное действие. В replace список установок на пластях полностью заменяется. Прежние имитации удаляй из программы перед монтажом.',
+    description:'Установить компоненты на пласти в общей копии B3D. Сверь access с учётом новой фурнитуры. При помехах выбери другую схему через joint_catalog и join_panels, затем повтори монтаж. Прежние стяжки и направляющие на этой редакции восстанавливаются автоматически. От центра габаритов панели uMm вправо и vMm вверх при взгляде на выбранную сторону, для горизонтальной панели vMm в глубину корпуса. Поворот angleDeg против часовой стрелки. Ноль по умолчанию. Стороны n+/n- в осях нативной плиты. По умолчанию update сохраняет другие ключи и незаданные поля прежней установки. Чтобы заменить только артикул, достаточно key и id. Поверхностная установка требует key,id,panel,side. Для каждой петли с fit.pivot передай key,id, panel фасада, support стойки, edge (left/right спереди) и fromTopMm от верха до чашки. Один ключ на петлю, с ручкой можно вместе. Проверяй через plan_pivot. Траектория рычагов не подтверждена. Для снятия последней установки передай её ключ в remove, placements=[] и при необходимости omit. При pending заверши указанное действие. В replace список установок на пластях полностью заменяется. Прежние имитации удаляй из программы перед монтажом.',
     execute:async(callId,{placements,mode='update',remove=[],omit=[]},signal)=>{
       if(memory)memory.begin('hardware');
       else publish?.(undefined);
@@ -177,7 +197,7 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
       for(const key of remove)if(!selected.delete(key))throw Error('Неизвестный ключ снятия. Сверьте список в hardware_catalog.');
       for(const change of placements){
         const full=request.safeParse({...selected.get(change.key),...change});
-        if(!full.success)throw Error('Для новой установки нужны key, id, panel и side. Для замены используйте прежний key.');
+        if(!full.success)throw Error('Нужны key, id, panel и side для пласти или support, edge, fromTopMm для петли. Для замены используйте прежний key.');
         selected.set(change.key,full.data);
       }
       const effective=Array.from(selected.values());
@@ -201,7 +221,7 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
         const contents=file.hardware.items.flatMap(item=>item.catalogParts?
           [{key:item.key,id:item.id,panel:item.panel,catalogParts:item.catalogParts}]:[]);
         return result({created:true,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...diagnostics,panelSummary,
-          ...(contents.length&&{contents}),
+          ...(contents.length&&{contents}),...pivotLimits(file),
           installation:installationReport(current,file,catalog),
           restored:base.restored??false,baseSha256:base.file?.sha256,
           placements:effective,baseCall:file.basis?.callId??null,count:file.hardware.items.length,axes:file.hardware.axes,
@@ -215,5 +235,5 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
       }
     },
   };
-  return [list,attach];
+  return [list,attach,...(catalog.templates.some(t=>'pivot'in t.fit)?[pivotPlanner(space,catalog)]:[])];
 }

@@ -41,7 +41,8 @@ export function installationReport(snapshot?:Snapshot,file?:TrialFile,catalog?:H
   if('hardware' in file){
     for(const item of file.hardware.items){
       const card=cards.get(item.id);
-      if(!card||!('thicknessMm' in card.fit)||card.maker!==item.maker||card.article!==item.article||
+      if(!card||'box'in card.fit||('pivot'in card.fit)!==!!item.pivot||
+          item.pivot&&!names.has(item.pivot.support)||card.maker!==item.maker||card.article!==item.article||
           card.title!==item.title||card.axes!==item.axes||!names.has(item.panel))continue;
       let sheet=byPanel.get(item.panel);
       if(!sheet){sheet=new Map();byPanel.set(item.panel,sheet);}

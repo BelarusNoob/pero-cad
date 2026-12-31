@@ -20,10 +20,12 @@ export type JointTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sha25
 };
 export type BaseTrial=RunnerTrial|JointTrial;
 type CatalogPart={name:string;count:number;axes:number;mesh:boolean};
+export type PivotMount={support:string;edge:'left'|'right';fromTopMm:number;kinematicsProven:false;plateArticle?:string};
 export type MountItem={key:string;id:string;panel:string;maker:string;article:string;title:string;axes:number;
-  catalogParts?:CatalogPart[]};
+  catalogParts?:CatalogPart[];pivot?:PivotMount};
 export type HardwareTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sha256'|'b3d'> & {
   hardware:{items:MountItem[];axes:number};
+  unverifiedPivotPairs?:number;
   basis?:Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>;
 };
 export type TrialFile=BaseTrial|HardwareTrial;
@@ -59,6 +61,13 @@ function checkArtifact({b3d,glb,scene,hashes}:Snapshot['artifact']) {
 // Для одного установленного узла, до суммирования по панели. Собственное
 // тело без каналов допустимо, если оно имеет проверенную геометрию.
 function verifyContents(item:MountItem){
+  if(item.pivot!==undefined){
+    const p=item.pivot;
+    check(p&&typeof p.support==='string'&&p.support.trim().length>0&&p.support!==item.panel&&
+      (p.edge==='left'||p.edge==='right')&&Number.isFinite(p.fromTopMm)&&p.fromTopMm>0&&p.kinematicsProven===false&&
+      (p.plateArticle===undefined||typeof p.plateArticle==='string'&&p.plateArticle.trim().length>0&&
+        p.plateArticle.length<=256&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(p.plateArticle)));
+  }
   const parts=item.catalogParts;
   if(parts===undefined)return;
   check(Array.isArray(parts)&&parts.length>0&&parts.length<=5000);
@@ -86,6 +95,8 @@ export function verifyTrial(trial:TrialFile,snapshot:Snapshot|undefined) {
       items.every(i=>i.key&&i.id&&i.panel&&i.maker&&i.article&&i.title&&Number.isSafeInteger(i.axes)&&i.axes>=0)&&
       items.reduce((sum,i)=>sum+i.axes,0)===axes);
     for(const item of items)verifyContents(item);
+    if(trial.unverifiedPivotPairs!==undefined)
+      check(Number.isSafeInteger(trial.unverifiedPivotPairs)&&trial.unverifiedPivotPairs>0&&items.filter(i=>i.pivot).length>1);
     const parent=trial.basis;
     if(parent){
       check(parent.callId!==trial.callId&&parent.revisionId===trial.revisionId&&parent.sourceSha===trial.sourceSha&&

@@ -5,6 +5,7 @@ import type {Library} from '../library/tools.js';
 import type {BaseTrial,RunnerTrial,TrialFile} from './archive.js';
 import {mountResponse,invalidMount} from './mount-response.js';
 import {makeHardwareTrial,storedPlacements} from './hardware-tools.js';
+import {pivotLimits} from './hardware-request.js';
 import {makeJointTrial,storedLayout} from './joint-tools.js';
 import {assessRunner} from './runner-fit.js';
 import {assembleTrial,restoreRunnerPlan} from './runner-trial.js';
@@ -159,7 +160,7 @@ async function rebuild(resize:boolean,before:Snapshot,after:Snapshot,trial:Trial
     const file=await adaptStage(resize,()=>makeHardwareTrial(after,library.hardware!,placements,id,basis),
       i=>placements[i]?'Позиция «'+mountLabel(placements[i].key)+'» на панели «'+mountLabel(placements[i].panel)+'»':'Фурнитура на панели');
     check(isDeepStrictEqual(file.hardware,surface.hardware));
-    record('mount_hardware',start,id,{created:true,revisionId:after.id,sha256:file.sha256,placements,
+    record('mount_hardware',start,id,{...pivotLimits(file),created:true,revisionId:after.id,sha256:file.sha256,placements,
       count:file.hardware.items.length,axes:file.hardware.axes,baseCall:basis?.callId??null,baseSha256:basis?.sha256});
     return {file,receipts};
   }

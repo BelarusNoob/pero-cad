@@ -258,9 +258,10 @@ function AccessReview({value,hasJoints=false}:{value:unknown;hasJoints?:boolean}
 type Joints={connections:number;owners:number;axes:number};
 type Runner={maker:string;article:string;drawers:number;notes?:string[]};
 type CatalogPart={name:string;count:number;axes:number;mesh:boolean};
+type Pivot={support:string;edge:'left'|'right';fromTopMm:number;kinematicsProven:false;plateArticle?:string};
 type MountItem={key:string;id?:string;maker:string;article:string;title:string;panel:string;axes:number;
-  catalogParts?:CatalogPart[]};
-type Hardware={items:MountItem[];axes:number;sha256:string;joints?:Joints;runner?:Runner};
+  catalogParts?:CatalogPart[];pivot?:Pivot};
+type Hardware={items:MountItem[];axes:number;sha256:string;joints?:Joints;unverifiedPivotPairs?:number;runner?:Runner};
 type JointOutcome=Joints&{sha256:string;runner?:Runner};
 
 const label=(v:unknown)=>typeof v==='string'&&v.trim().length>0;
@@ -309,25 +310,52 @@ function CatalogParts({parts,count}:{parts:CatalogPart[];count:number}){
   </div>;
 }
 
+function validPivot(p?:Pivot):p is Pivot{
+  return !!p&&label(p.support)&&(p.edge==='left'||p.edge==='right')&&p.kinematicsProven===false&&
+    Number.isFinite(p.fromTopMm)&&p.fromTopMm>0&&(p.plateArticle===undefined||label(p.plateArticle));
+}
+
+const positions=new Intl.ListFormat('ru-RU',{type:'conjunction'});
+function PivotDetails({pivot,heights}:{pivot:Pivot;heights:number[]}){
+  return <dl className="lc-pivot">
+    <div><dt>Сторона петель</dt><dd>{pivot.edge==='left'?'Слева':'Справа'}</dd></div>
+    <div><dt>Опора</dt><dd>{displayText(pivot.support)}</dd></div>
+    <div><dt>От верха фасада</dt><dd>{positions.format([...heights].sort((a,b)=>a-b).map(size))} мм</dd></div>
+    {pivot.plateArticle&&<div><dt>Ответная планка</dt><dd>{displayText(pivot.plateArticle)}</dd></div>}
+  </dl>;
+}
+
 function HardwareList({items}:{items:MountItem[]}){
-  const groups=new Map<string,{item:MountItem;count:number;parts?:CatalogPart[]}>();
+  const groups=new Map<string,{item:MountItem;count:number;parts?:CatalogPart[];pivot?:Pivot;heights:number[]}>();
+  let hasPivot=false;
   for(const item of items){
     const parts=catalogParts(item);
     const composition=parts?.map(p=>[p.name,p.count,p.axes,p.mesh]);
-    const key=JSON.stringify([item.id,item.panel,item.maker,item.article,item.title,item.axes,composition]);
-    const entry=groups.get(key);
-    if(entry)entry.count++;
-    else groups.set(key,{item,count:1,parts});
+    const pivot=validPivot(item.pivot)?item.pivot:undefined;
+    // У одинаковых петель различаются высоты. Не объединяем неполную запись с другой фурнитурой.
+    const site=pivot?[pivot.support,pivot.edge,pivot.plateArticle]:item.pivot===undefined?null:item.key;
+    const key=JSON.stringify([item.id,item.panel,item.maker,item.article,item.title,item.axes,composition,site]);
+    const entry=groups.get(key)??{item,count:0,parts,pivot,heights:[]};
+    entry.count++;
+    if(pivot){
+      entry.heights.push(pivot.fromTopMm);
+      hasPivot=true;
+    }
+    groups.set(key,entry);
   }
-  return <ul className="lc-hardware" aria-label="Фурнитура по панелям">
-    {Array.from(groups,([key,{item,count,parts}])=><li key={key}>
-      <strong>{displayText(item.title)}</strong>
-      <span>{displayText(item.maker)} {displayText(item.article)}</span>
-      <span>{displayText(item.panel)}, {count} шт.</span>
-      <span>Отверстий {item.axes*count}</span>
-      {parts&&<CatalogParts parts={parts} count={count}/>}
-    </li>)}
-  </ul>;
+  return <>
+    <ul className="lc-hardware" aria-label="Фурнитура по панелям">
+      {Array.from(groups,([key,{item,count,parts,pivot,heights}])=><li key={key}>
+        <strong>{displayText(item.title)}</strong>
+        <span>{displayText(item.maker)} {displayText(item.article)}</span>
+        <span>{displayText(item.panel)}, {count} шт.</span>
+        <span>Отверстий {item.axes*count}</span>
+        {pivot&&<PivotDetails pivot={pivot} heights={heights}/>}
+        {parts&&<CatalogParts parts={parts} count={count}/>}
+      </li>)}
+    </ul>
+    {hasPivot&&<p className="lc-pivot-note">Поворот показан условно. Работа рычагов не подтверждена.</p>}
+  </>;
 }
 
 function AssemblyPreview({onPreview,showing,sha256}:
@@ -351,6 +379,9 @@ export function Measurements(props:MeasurementProps){
       <strong>{hardware?'Сборка с фурнитурой':'Сборка с крепежом'}, редакция {number}</strong>
       <ConnectionDetails value={props.connections} sha256={hardware?.sha256??standalone!.sha256}/>
       {hardware&&<HardwareList items={hardware.items}/>}
+      {hardware?.unverifiedPivotPairs!==undefined&&positive(hardware.unverifiedPivotPairs)&&
+        <p className="lc-pivot-note">Не удалось проверить, задевают ли петли друг друга в закрытом положении.
+          {' Пар деталей без результата проверки '+hardware.unverifiedPivotPairs}.</p>}
       {joints&&<p>Стыков {joints.connections}, креплений {joints.owners}, отверстий под них {joints.axes}.</p>}
       {runner&&<p>Пар направляющих {displayText(runner.maker)} {displayText(runner.article)} — {runner.drawers}.</p>}
       <AssemblyPreview onPreview={props.onPreview} showing={props.showing} sha256={hardware?.sha256??standalone!.sha256}/>
