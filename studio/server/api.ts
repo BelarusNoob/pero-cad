@@ -10,6 +10,7 @@ import { compare } from '../agent/compare.js';
 import { GeometryQueue, BoringQueue } from './geometry-queue.js';
 import {boringReport} from './boring-report.js';
 import {connectionReport} from '../kernel/connection-report.js';
+import {panelBounds} from '../kernel/dimensions.js';
 import {linkSheet} from '../kernel/panel-identity.js';
 import {explainAccess} from '../kernel/access-details.js';
 import { sourceMotionIds } from '../kernel/motion-review.js';
@@ -160,7 +161,7 @@ function shapePreview({artifact}:Snapshot) {
       ? {type:t.type,partIds:t.partIds,offset:t.offset}
       : {type:t.type,partIds:t.partIds,pivot:t.pivot,axis:t.axis,angleDegrees:t.angleDegrees}),
   }));
-  return {title:scene.name,bounds:scene.bounds,parts,motions,issues:[],
+  return {title:scene.name,bounds:scene.bounds,panelBounds:panelBounds(scene),parts,motions,issues:[],
     glb:glb.toString('base64'),b3d:'',sha256:hashes.b3d};
 }
 
@@ -169,7 +170,8 @@ async function displayModel(snapshot:Snapshot,file:TrialFile|undefined,signal:Ab
   const view=await convertFile(file.b3d,'b3d','assembly.b3d',undefined,signal);
   if(view.sha256!==file.sha256)throw Error('Не удалось подтвердить файл сборки.');
   const {sourceFormat,referenceView,bounds,parts,motions,glb,sha256}=view;
-  return {title:snapshot.result.scene.name,sourceFormat,referenceView,bounds,parts,motions,glb,sha256,b3d:'',issues:[]};
+  return {title:snapshot.result.scene.name,sourceFormat,referenceView,bounds,panelBounds:view.panelBounds,
+    parts,motions,glb,sha256,b3d:'',issues:[]};
 }
 
 async function preview(snapshot:Snapshot,queue:GeometryQueue,signal:AbortSignal) {

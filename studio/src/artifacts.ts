@@ -17,6 +17,7 @@ export type Artifact = {
   sourceFormat?: 'b3d' | 'skp';
   referenceView?: { direction: Point3; flipDepth: boolean; perspectiveOnly?: true };
   bounds: { min: Point3; max: Point3 };
+  panelBounds?: { min: Point3; max: Point3 };
   parts: {
     id: string;
     name: string;

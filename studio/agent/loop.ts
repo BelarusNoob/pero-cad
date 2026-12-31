@@ -8,7 +8,7 @@ import type { createProvider } from '../provider/agent.js';
 import { handbook } from './handbook.js';
 import { askTool } from './dialog.js';
 import { renderView } from './render.js';
-import {viewTool} from './view-tool.js';
+import {viewTools} from './view-tool.js';
 import type {ScreenViews} from './screen-views.js';
 import type { Workspace } from './workspace.js';
 import {assessRunner} from './runner-fit.js';
@@ -56,6 +56,7 @@ const instructions = `Ты проектируешь мебель PERO. Обща�
 Пиши программу параметрически, давай деталям устойчивые id и ясные названия. Оси в мм, Y вверх, Z от наблюдателя вглубь. Для поворота используй Hinge, для выдвижения Slide. Смотри темы hinge и slide.
 Проектируй одно законченное изделие. По умолчанию включай необходимые крепления, присадку, механизмы, кромку и отделку в этом же задании, без отдельной просьбы поставить фурнитуру. Состав и способ установки выбирай по конструкции, реальным данным и пожеланиям человека. Если он просил только обсудить или проверить, не меняй изделие. После первого построения человек уже видит форму. Продолжай проверять и дополнять её. Если компонент не подтверждён, назови конкретное недостающее решение, не выдавай имитацию за установленный узел. Итоговый B3D скачивается одной кнопкой над моделью.
 При правке изучи действующую модель. Сохрани незатронутые детали, их обозначения, отделку и привязки. Применяй все изменения из сообщения.
+Если глубина корпусной мебели дана без уточнений, за основу возьми глубину по панелям с фасадом. Выступ ручки учти отдельно и обозначь это допущение. Явное пожелание пользователя важнее. Для ниши или ограничения по внешнему габариту сверь весь узел с выступами. При сомнении уточни, какие поверхности измеряются. Перед ответом о габаритах смотри в measure или read_program поле shown.closedSizeMm закрытого файла, либо closedSizeMm в render_view. panels — по плитам, overall — весь показанный объём. Если отличаются, назови оба. Не приписывай любой выступ ручке.
 При изменении габаритов сохрани ID деталей и вызови build_model с новыми параметрами. Прежние монтажные операции пересчитаются автоматически. Если в результате mounting=adapt, проверь изменения, доступ и новые требования. Повторять монтаж вручную не нужно. Если установка не подходит, изучи причину и исправь конструкцию или используй mounting=replan с указанным prepared для установки узлов заново. Не заменяй согласованные детали только ради прохождения проверки.
 Для изменения только отделки используй finish_panels, если задание выполнимо этим способом. Нужные ID и текущее покрытие доступны в inspect_panels, получать всю программу для этого необязательно. Успешная правка переносит и сверяет прежнюю сборку автоматически. В read_program поле finishes хранит назначения поверх программы. При изменении конструкции учитывай их, они сохраняются у неизменённых деталей.
 После построения измерь результат, проверь вид и состав по задаче, исправляй расхождения. Выборки и движения сверяй с данными, а не только с видом.
@@ -77,6 +78,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
   history?:Message[],priorTrial?:TrialFile,onClearAssembly?:Options['onClearAssembly'],
   messages=():readonly Message[]=>history??[],progress?:Options['onProgress'],screens?:ScreenViews,onPlacement?:Options['onPlacement'],onReplan?:SaveMountPlan) {
   const memory=mountMemory(library,publish,history??[],priorTrial,onClearAssembly,onPlacement);
+  const {show,shownSizes}=viewTools(space,memory,render,screens);
   const help = obj({topic:opt(str({description:'Тема из оглавления. Для получения списка не передавай topic.'}))});
   const helpTool: AgentTool<typeof help> = {
     name:'geometry_help',label:'Справочник геометрии',description:'Получить точные сигнатуры Python и правила применения. Темы build, material, panel, contour, machining, bend, oriented, turned, slide, hinge, check.',
@@ -88,7 +90,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
     parameters:nothing,replay:'safe',execute:async()=>{
       const current=space.current;
       return textResult({model:space.inspect(),program:current?.program,finishes:current?.finishes,
-        assembly:memory.summary(current),placements:current?.copies?.map(c=>c.request)});
+        shown:shownSizes(current),assembly:memory.summary(current),placements:current?.copies?.map(c=>c.request)});
     },
   };
   const create=buildTool(space,memory,library,messages,progress,onReplan);
@@ -214,10 +216,10 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
   const measure=obj({ids:opt(arr(str()))});
   const check:AgentTool<typeof measure> = {
     name:'measure',label:'Измерение деталей',
-    description:'Проверить размеры и положение деталей по B3D в мм. Укажи id из сборки. Без списка получишь все детали.',
-    parameters:measure,replay:'safe',execute:async(_id,{ids})=>textResult(space.measure(ids)),
+    description:'Проверить размеры и положение деталей по B3D в мм. Укажи id из сборки. Без списка получишь все детали. Общий габарит с выступами и размер по плитам закрытого файла переданы в shown.closedSizeMm.',
+    parameters:measure,replay:'safe',execute:async(_id,{ids})=>
+      textResult({...space.measure(ids),shown:shownSizes(space.current)}),
   };
-  const show=viewTool(space,memory,render,screens);
   return [helpTool,read,create,check,conflicts,contacts,travel,drawer,panelTool(space,memory),finishCatalog(images),
     refinishTool(space,memory,library,messages,progress),...(runners?[offer,runnerPlanner(references),fit]:[]),
     ...(library?.joints?jointTools(space,library.joints,()=>undefined,undefined,history,memory):[]),

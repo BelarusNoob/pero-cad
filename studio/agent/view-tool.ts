@@ -7,7 +7,8 @@ import type {Scene} from '../../packages/web-model/src/spec.js';
 import type {TrialFile} from './archive.js';
 import type {MountMemory} from './mount-memory.js';
 import type {renderView} from './render.js';
-import type {Workspace} from './workspace.js';
+import type {Snapshot,Workspace} from './workspace.js';
+import {measuredSizes} from '../kernel/dimensions.js';
 import type {ScreenViews} from './screen-views.js';
 
 const fraction=num({minimum:0,maximum:1});
@@ -24,7 +25,9 @@ function assembly(file:TrialFile){
   // в системе БАЗИСа до самой проекции, включая позы промежуточных звеньев.
   try{
     const {scene,nativeMeshes}=importB3dWithNativeMeshes(file.b3d,'assembly.b3d');
-    return {scene,glb:makeGlb(scene,undefined,nativeMeshes),sha256:file.sha256};
+    // Для запроса только размеров формировать GLB не требуется.
+    let bytes:ReturnType<typeof makeGlb>|undefined;
+    return {scene,get glb(){return bytes??=makeGlb(scene,undefined,nativeMeshes);},sha256:file.sha256};
   }catch{
     throw Error('Не удалось показать выбранный B3D. Для просмотра эскиза запросите source=sketch.');
   }
@@ -47,27 +50,33 @@ function pose(scene:Scene,open:number,overrides:readonly {id:string;open:number}
   return {motion,motions};
 }
 
-/** Для каждого агента сохраняется только одна подготовленная сцена. */
-export function viewTool(space:Workspace,memory:MountMemory,render:typeof renderView,screens?:ScreenViews):AgentTool<typeof parameters>{
+/** Одна проверенная сцена для измерений и показа. Позу применяем только к изображению. */
+export function viewTools(space:Workspace,memory:MountMemory,render:typeof renderView,screens?:ScreenViews){
   let cache:ReturnType<typeof assembly>|undefined;
-  return {name:'render_view',label:'Просмотр модели',parameters,replay:'safe',
+  function select(current:Snapshot,source?:'assembly'|'sketch',sha256?:string){
+    const shown=screens?.latest;
+    const retained=source==='sketch'?undefined:memory.preview(current);
+    const useSketch=source===undefined&&shown?.source==='sketch'&&shown.revisionId===current.id&&
+      shown.sha256===current.artifact.hashes.b3d&&retained?.state==='saved';
+    const selected=useSketch?undefined:retained;
+    if(source==='assembly'&&!selected)throw Error('В текущей редакции пока нет выбранной монтажной сборки.');
+    const file=selected?.file;
+    const hash=file?.sha256??current.artifact.hashes.b3d;
+    if(sha256!==undefined&&hash!==sha256)throw Error('Файл изменился. Уточните редакцию перед сравнением.');
+    // Выбор и целостность файла проверяются и при повторном обращении к кэшу.
+    if(file&&cache?.sha256!==hash)cache=assembly(file);
+    const artifact=file?cache!:current.artifact;
+    const facts={revisionId:current.id,sha256:hash,source:file?'assembly':'sketch',
+      state:selected?.state??'sketch',closedSizeMm:artifact.scene?.bounds?measuredSizes(artifact.scene):undefined};
+    return {shown,selected,file,hash,artifact,facts};
+  }
+  const show:AgentTool<typeof parameters>={name:'render_view',label:'Просмотр модели',parameters,replay:'safe',
     description:'Посмотреть текущий вариант. По умолчанию показанный пользователю вариант. После правок текущая сборка или эскиз. source=assembly требует сборку, sketch показывает эскиз отдельно. Ракурсы front, top, corner, side, below (снизу). open от 0 до 1 для всех движений сразу, по умолчанию раскрытие с экрана или 0. Для отдельных механизмов передай motions с id из предыдущего вида и долей open.',
     execute:async(_id,{view,source,open,motions,sha256},signal)=>{
       signal?.throwIfAborted();
       const current=space.current;
       if(!current)throw Error('Сначала постройте модель.');
-      const shown=screens?.latest;
-      const retained=source==='sketch'?undefined:memory.preview(current);
-      const useSketch=source===undefined&&shown?.source==='sketch'&&shown.revisionId===current.id&&
-        shown.sha256===current.artifact.hashes.b3d&&retained?.state==='saved';
-      const selected=useSketch?undefined:retained;
-      if(source==='assembly'&&!selected)throw Error('В текущей редакции пока нет выбранной монтажной сборки.');
-      const file=selected?.file;
-      const hash=file?.sha256??current.artifact.hashes.b3d;
-      if(sha256!==undefined&&hash!==sha256)throw Error('Файл изменился. Уточните редакцию перед сравнением.');
-      // Выбор и целостность файла проверяются и при повторном обращении к кэшу.
-      if(file&&cache?.sha256!==hash)cache=assembly(file);
-      const {scene,glb}=file?cache!:current.artifact;
+      const {shown,selected,file,hash,artifact:{scene,glb},facts}=select(current,source,sha256);
       // Открывание с экрана относится только к этому файлу. У нового
       // варианта даже на той же редакции может быть другая кинематика.
       const screenPose=shown?.revisionId===current.id&&shown.sha256===hash&&
@@ -84,8 +93,7 @@ export function viewTool(space:Workspace,memory:MountMemory,render:typeof render
       }
       signal?.throwIfAborted();
       const meshes=scene.previewParts?.length??0;
-      const info={revisionId:current.id,sha256:hash,source:file?'assembly':'sketch',
-        state:selected?.state??'sketch',view,motions:position.motions,
+      const info={...facts,view,motions:position.motions,
         parts:scene.panels.length+(scene.solids?.length??0)+meshes,meshes,
         unresolvedFasteners:scene.unresolvedB3dFasteners??0,
         estimatedMaterials:scene.materials.some(m=>m.appearanceEstimate),
@@ -96,4 +104,5 @@ export function viewTool(space:Workspace,memory:MountMemory,render:typeof render
         {type:'image',data:data.toString('base64'),mimeType:'image/png'}],details:undefined};
     },
   };
+  return {show,shownSizes:(current?:Snapshot)=>current?select(current).facts:undefined};
 }

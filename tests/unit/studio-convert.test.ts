@@ -28,6 +28,7 @@ it.skipIf(!hasB3dExporter)('из отдельного процесса возв�
   const bytes=exportB3dBytesForTest(scene as unknown as Scene);
   const a=await convertFile(bytes,'b3d','Фасады.b3d');
   expect(a).toMatchObject({sourceFormat:'b3d',referenceView:{flipDepth:true},sha256:digest(bytes),b3d:''});
+  expect(a.panelBounds).toEqual({min:[30,10,7],max:[480,310,25]});
   expect(Buffer.from(a.glb,'base64').subarray(0,4).toString()).toBe('glTF');
   expect(a.parts).toHaveLength(2);
   const door=a.parts.find(p=>p.sourceId==='door')!;
@@ -47,6 +48,7 @@ it.skipIf(!existsSync(skp))('открывает контрольный файл 
   const result=await convertFile(bytes,'skp','Проверка.skp',skp);
   expect(result).toMatchObject({sourceFormat:'skp',referenceView:{flipDepth:false},sha256:digest(bytes),b3d:'',motions:[]});
   expect(result.parts.length).toBeGreaterThan(0);
+  expect(result).not.toHaveProperty('panelBounds');
   expect(result.bounds.max.some((v,i)=>v>result.bounds.min[i])).toBe(true);
   expect(Buffer.from(result.glb,'base64').subarray(0,4).toString()).toBe('glTF');
 },20_000);
@@ -64,6 +66,28 @@ function preview():Scene{
     estimatedMotionIds:['slide'],
   };
 }
+it('передаёт габарит плит B3D с фасадом отдельно от общей глубины с ручкой',async()=>{
+  const scene=preview();
+  delete scene.unresolvedB3dBendThickness;
+  scene.bounds={min:[-30,10,-42.25],max:[470,310,504]};
+  scene.panels=[
+    {id:'front',moduleId:'m',name:'Фасад',materialId:'metal',plane:'xy',role:'front',edges:[],holes:[],
+      min:[-30,15,-16],max:[470,305,2]},
+    {id:'wall',moduleId:'m',name:'Боковина',materialId:'metal',plane:'yz',role:'loose',edges:[],holes:[],
+      min:[-29,10,4],max:[-11,310,504]},
+  ];
+  scene.previewParts![0]={...scene.previewParts![0],name:'Ручка',min:[110,110,-42.25],max:[150,130,-16]};
+  const mock=vi.fn<processAdapter.CadImportConvert>(async()=>({scene,glb:Buffer.from('glTF')}));
+  vi.spyOn(processAdapter,'createCadImportConverter').mockReturnValue(mock);
+  const read=(format:'b3d'|'skp')=>convertFile(Buffer.from('sample'),format,'Узел');
+  const model=await read('b3d');
+  expect(model.bounds).toEqual(scene.bounds);
+  expect(model.panelBounds).toEqual({min:[-30,10,-16],max:[470,310,504]});
+  expect(await read('skp')).not.toHaveProperty('panelBounds');
+  scene.unresolvedB3dBendThickness=1;
+  expect(await read('b3d')).not.toHaveProperty('panelBounds');
+});
+
 it('отмечает приблизительный цвет только у соответствующей детали на экране',async()=>{
   const scene=preview();
   scene.materials.push({...scene.materials[0],id:'dark',name:'Чёрный матовый',color:'#1E1E1E',appearanceEstimate:true});
@@ -80,6 +104,7 @@ it('показывает компоненты просмотра и предуп
   const mock=vi.fn<processAdapter.CadImportConvert>(async()=>({scene:preview(),glb:Buffer.from('glTF')}));
   vi.spyOn(processAdapter,'createCadImportConverter').mockReturnValue(mock);
   const a=await convertFile(Buffer.from('sample'),'b3d','private-folder/Узел.b3d');
+  expect(a).not.toHaveProperty('panelBounds');
   expect(a.title).not.toContain('private-folder');
   expect(mock.mock.calls[0][0].sourceName).not.toContain('private-folder');
   expect(a.parts[0]).toMatchObject({id:'p',sourceId:'p',name:'Направляющая',material:'Сталь'});
