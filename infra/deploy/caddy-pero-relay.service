@@ -10,8 +10,8 @@ Group=pero-relay
 # Служебные файлы Caddy лежат в закрытом временном каталоге службы.
 Environment=XDG_DATA_HOME=/tmp/pero-relay-data
 Environment=XDG_CONFIG_HOME=/tmp/pero-relay-config
-# Без правила для пользователя pero-relay трафик ушёл бы напрямую, поэтому служба не запускается.
-ExecStartPre=/bin/sh -c 'ip rule | grep -q "uidrange [0-9]*-[0-9]* lookup 358"'
+# Без правила для самого пользователя pero-relay трафик ушёл бы напрямую, поэтому служба не запускается.
+ExecStartPre=/bin/sh -c 'ip rule | grep -q "uidrange $$(id -u)-$$(id -u) lookup 358"'
 ExecStart=/usr/bin/caddy run --config /etc/caddy/pero-relay/inner.Caddyfile --adapter caddyfile
 Restart=on-failure
 RestartSec=5s

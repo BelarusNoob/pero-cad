@@ -2,9 +2,9 @@
 # Основа — конфиг клиента Windscribe (Config Generator, WireGuard, Amsterdam). Отличия от файла кабинета:
 # 1. Строка DNS удалена: резолвер VPS не меняется.
 # 2. Table = off: маршрут по умолчанию, wg0 и NetBird остаются как были.
-# 3. PostUp и PostDown добавляют и снимают в таблице 358 маршрут по умолчанию через туннель. Саму таблицу
-#    с blackhole и правило «пользователь pero-relay ходит через таблицу 358» держит pero-relay-guard.service:
-#    без туннеля трафик ретранслятора глохнет, а не уходит напрямую.
+# 3. PostUp добавляет в таблицу 358 маршрут по умолчанию через туннель; при остановке ядро снимает его
+#    вместе с устройством. Саму таблицу с blackhole и правило «пользователь pero-relay ходит через таблицу
+#    358» держит pero-relay-guard.service: без туннеля трафик ретранслятора глохнет, а не уходит напрямую.
 # 4. PersistentKeepalive = 25: пакеты поддержания сессии не дают ей устареть за простой. Без них первый
 #    запрос после паузы ждёт новый хендшейк и обрывается по таймауту соединения.
 [Interface]
@@ -12,7 +12,6 @@ PrivateKey = <PrivateKey из конфига Windscribe>
 Address = <IPv4-адрес из конфига Windscribe>/32
 Table = off
 PostUp = ip route replace default dev %i metric 100 table 358
-PostDown = ip route del default dev %i metric 100 table 358
 
 [Peer]
 PublicKey = <PublicKey из конфига Windscribe>
