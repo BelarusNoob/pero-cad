@@ -1,0 +1,13 @@
+[Unit]
+Description=Маршрут ретранслятора OpenAI: трафик пользователя pero-relay только через туннель
+After=network-online.target
+Before=caddy-pero-relay.service wg-quick@pero-relay.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/pero-relay-guard add
+ExecStop=/usr/local/sbin/pero-relay-guard del
+
+[Install]
+WantedBy=multi-user.target

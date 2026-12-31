@@ -10,7 +10,7 @@ Backend обращается к GLM-5.3-Flash напрямую через OpenCo
 
 Контейнер использует Ubuntu 24.04, 4 ядра, 6 ГиБ памяти и 40 ГиБ на `local-zfs`. На Proxmox включены `nesting` и `keyctl` для непривилегированного LXC. Сервисный адрес — `10.203.0.115/24` на `vmbr1`, шлюз — `10.203.0.1`. На VPS маршрут `10.203.0.115/32` включён в AllowedIPs существующего WireGuard-пира. Сетевые правила PVE разрешают Caddy с `10.200.200.1` подключаться к порту 8787 этого контейнера и обеспечивают исходящие DNS и HTTP(S) для самого CT.
 
-На VPS основной Caddyfile подключает `import /etc/caddy/pero-cad/site.caddy`. Содержимое этого файла хранится в [edge.Caddyfile](edge.Caddyfile). При первоначальной приёмке импортируемый `acceptance-gate.caddy` требует заголовок `X-Pero-Release-Probe` с одноразово созданным значением. Его копия для приёмочного клиента хранится в `/opt/pero-cad/secrets/probe` с режимом 0600. После успешной проверки конфигурация этого шлюза заменяется комментарием и проходит `caddy validate` перед reload. Сайт отделяет приглашения сотрудников от приёмочной учётной записи. При восстановлении VPS восстановить также этот import, оба файла vhost и маршрут WireGuard.
+На VPS основной Caddyfile подключает `import /etc/caddy/pero-cad/site.caddy`. Содержимое этого файла хранится в [edge.Caddyfile](edge.Caddyfile). При первоначальной приёмке импортируемый `acceptance-gate.caddy` требует заголовок `X-Pero-Release-Probe` с одноразово созданным значением. Его копия для приёмочного клиента хранится в `/opt/pero-cad/secrets/probe` с режимом 0600. После успешной проверки конфигурация этого шлюза заменяется комментарием и проходит `caddy validate` перед reload. Сайт отделяет приглашения сотрудников от приёмочной учётной записи. При восстановлении VPS восстановить также этот import, оба файла vhost, маршрут WireGuard и файлы ретранслятора OpenAI из раздела [«Ретранслятор OpenAI»](#ретранслятор-openai).
 
 ## Выпуск
 
@@ -143,3 +143,69 @@ journalctl -u pero-cad-staging-watch.service -n 30
 запуска watcher возвращает последнюю рабочую пару и оставляет дамп для
 восстановления. После устранения причины повторите запуск командой
 `/opt/pero-cad-staging/runtime/node-v22.23.5/bin/node /opt/pero-cad-staging/deploy/staging-watch.mjs --force-retry`.
+
+## Ретранслятор OpenAI
+
+OpenAI отклоняет запросы из Беларуси по региону. Ретранслятор на VPS принимает запросы профилей OpenAI от стенда, рабочего сайта и локальной разработки и передаёт их в `api.openai.com` через туннель Windscribe (Нидерланды). Ключ OpenAI остаётся в `secrets/web.env` своего стенда. Настройки приложения описаны в разделе [«Модели в разделе „Мебель по фото“»](../../docs/local-site.md#модели-в-разделе-мебель-по-фото).
+
+Службы на VPS `edge.peromebel.by`:
+
+- `wg-quick@pero-relay` держит туннель Windscribe по `/etc/wireguard/pero-relay.conf` из шаблона [pero-relay.conf.example](pero-relay.conf.example). Без строки DNS и с `Table = off`: маршрут по умолчанию, `wg0` и NetBird остаются как были. `PersistentKeepalive = 25` не даёт сессии устареть за простой: без него первый запрос после паузы ждёт новый хендшейк и обрывается. Drop-in [wg-quick@pero-relay.restart.conf](wg-quick@pero-relay.restart.conf) перезапускает туннель после сбоя при загрузке: штатный `wg-quick@.service` этого не делает.
+- `pero-relay-guard` по скрипту [pero-relay-guard.sh](pero-relay-guard.sh) разрешает пользователю `pero-relay` выбирать маршрут только по таблице 358, где всегда лежит blackhole. Туннель добавляет в таблицу маршрут по умолчанию. Без туннеля трафик ретранслятора глохнет, а не уходит напрямую. IPv6 для этого пользователя закрыт. Скрипт запускает только служба: вручную `add` и `del` вызывайте при остановленном `caddy-pero-relay` — пока правила нет, сокеты пользователя идут напрямую.
+- `caddy-pero-relay` запускает второй экземпляр Caddy от пользователя `pero-relay` по [openai-relay-inner.Caddyfile](openai-relay-inner.Caddyfile) и слушает `127.0.0.1:18080`. Соединение с OpenAI ждёт до 20 с вместо стандартных 3 с: так запрос переживает возобновление хендшейка туннеля, а не получает 502.
+- Основной Caddy подключает `/etc/caddy/pero-relay/site.caddy` из [openai-relay.Caddyfile](openai-relay.Caddyfile): пропускает `/v1/*` только с заголовком `X-Pero-Relay-Key`, снимает заголовок до передачи и отвечает 404 всем остальным. Журналирование доступа выключено. Ошибки недоступного внутреннего экземпляра сайт отвечает своим обработчиком `handle_errors`: без него Caddy записывает ошибку 5xx в журнал вместе со всеми заголовками запроса. Поэтому для основного Caddy не включайте уровень debug и журнал доступа.
+
+### Установка на VPS
+
+1. Пользователь и файлы из каталога `infra/deploy`:
+
+   ```sh
+   useradd --system --user-group --no-create-home --shell /usr/sbin/nologin pero-relay
+   install -d -m 755 /etc/caddy/pero-relay
+   install -m 640 -o root -g caddy openai-relay.Caddyfile /etc/caddy/pero-relay/site.caddy
+   install -m 640 -o root -g pero-relay openai-relay-inner.Caddyfile /etc/caddy/pero-relay/inner.Caddyfile
+   install -m 755 pero-relay-guard.sh /usr/local/sbin/pero-relay-guard
+   install -m 644 pero-relay-guard.service caddy-pero-relay.service /etc/systemd/system/
+   install -d /etc/systemd/system/wg-quick@pero-relay.service.d
+   install -m 644 wg-quick@pero-relay.restart.conf /etc/systemd/system/wg-quick@pero-relay.service.d/restart.conf
+   ```
+
+2. Туннель. В кабинете Windscribe (Config Generator, WireGuard, Amsterdam) скачайте конфиг и перенесите `PrivateKey`, `Address`, `PublicKey`, `PresharedKey` и `Endpoint` в шаблон. Сохраните результат как `/etc/wireguard/pero-relay.conf` с владельцем `root` и режимом `0600`.
+3. Секреты. Три значения командой `openssl rand -hex 32`: для стенда, рабочего сайта и локальной разработки. Запишите их в `/etc/caddy/pero-relay/keys.caddy` по образцу [openai-relay-keys.caddy.example](openai-relay-keys.caddy.example), владелец `root:caddy`, режим `0640`. Секрет своего стенда добавьте в `secrets/web.env` как `PERO_APPROVAL3D_OPENAI_RELAY_KEY`, локальный — в `.env.local`.
+4. DNS. A-запись `relay.peromebel.by` с адресом `edge.peromebel.by`: без неё Caddy не получит сертификат.
+5. Основной Caddy. Добавьте в `/etc/caddy/Caddyfile` строку `import /etc/caddy/pero-relay/site.caddy`, затем выполните `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile` и `systemctl reload caddy`.
+5. Запуск служб:
+
+   ```sh
+   systemctl daemon-reload
+   systemctl enable --now pero-relay-guard wg-quick@pero-relay caddy-pero-relay
+   ```
+
+### Проверка ретранслятора
+
+С VPS:
+
+```sh
+runuser -u pero-relay -- curl -s https://ipinfo.io/json   # Нидерланды, адрес Windscribe
+curl -s https://ipinfo.io/json                             # Беларусь: остальной трафик VPS не изменился
+runuser -u pero-relay -- ip route get 1.1.1.1              # dev pero-relay, table 358
+ip rule show                                               # uidrange … lookup 358 раньше правил wg0 и NetBird
+curl -s -o /dev/null -w '%{http_code}\n' https://relay.peromebel.by/v1/models   # 404 без секрета
+systemctl stop wg-quick@pero-relay
+runuser -u pero-relay -- curl -sS -m 10 -o /dev/null -w '%{http_code}\n' https://ipinfo.io/json   # ошибка сети и код 000, а не 200
+systemctl start wg-quick@pero-relay
+```
+
+Со стенда после включения профилей OpenAI. Заголовки уходят в curl из временного файла, чтобы ключ не попадал в список процессов:
+
+```sh
+( set -a; . /opt/pero-cad-staging/secrets/web.env; set +a
+  umask 077; d=$(mktemp -d)
+  printf 'Authorization: Bearer %s\nX-Pero-Relay-Key: %s\n' "$PERO_APPROVAL3D_OPENAI_API_KEY" "$PERO_APPROVAL3D_OPENAI_RELAY_KEY" > "$d/headers"
+  curl -s -o /dev/null -w '%{http_code}\n' -H @"$d/headers" https://relay.peromebel.by/v1/models   # 200
+  rm -rf "$d" )
+```
+
+Тот же запрос после паузы в несколько минут тоже возвращает 200: туннель поддерживается в рабочем состоянии.
+
+`systemctl stop wg-quick@pero-relay` останавливает только туннель: профили OpenAI отвечают «поставщик недоступен», профили Go работают как раньше. Для отзыва секрета удалите его из `keys.caddy` и выполните `systemctl reload caddy`. Новый конфиг Windscribe переносят в `/etc/wireguard/pero-relay.conf` тем же способом и выполняют `systemctl restart wg-quick@pero-relay`.
