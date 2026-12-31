@@ -513,7 +513,10 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const base=file&&'hardware'in file?file.basis:file;
       const runner=base&&'joints'in base?base.runner:base;
       const expected=trial||joints||hardware?(runner?.runnerAxes??0)+(base&&'joints'in base?base.joints.axes:0)+(hardware?.axes??0):undefined;
-      return {snapshot:data.snapshot,file,expected,receipts,trial,joints,hardware};
+      // Только у сотрудника с доступом к данным подтверждённой выдачи.
+      const installation=file&&expected!==undefined&&data.installation?.sha256===file.sha256
+        ?data.installation:undefined;
+      return {snapshot:data.snapshot,file,expected,receipts,trial,joints,hardware,installation};
     }
 
     type RunnerRequest={Params:{id:string;job:string}};
@@ -545,7 +548,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
         }finally{reply.raw.off('close',abort);}
       }
       if(action==='detail'){
-        const result={revisionId,receipts,trial,joints,hardware};
+        const result={revisionId,receipts,trial,joints,hardware,installation:proof.installation};
         if(expected===undefined||!file)return result;
         if(reply.raw.destroyed)return;
         const controller=new AbortController();

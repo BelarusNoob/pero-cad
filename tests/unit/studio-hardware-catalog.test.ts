@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {chmod,link,mkdtemp,rename,rm,writeFile} from 'node:fs/promises';
+import {chmod,link,mkdtemp,readFile,rename,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,expect,it} from 'vitest';
@@ -91,6 +91,78 @@ it('читает произвольные артикулы, число част�
   expect(await readHardware(catalog,data[1].id)).toEqual(data[1]);
   await expect(readHardware({...catalog},data[1].id)).rejects.toThrow(failure);
   await expect(readHardware(catalog,'unknown')).rejects.toThrow(failure);
+});
+
+function mounting(installation:unknown,id='custom-8'){
+  return (text:string)=>{
+    const index=JSON.parse(text) as {items:{id:string;installation?:unknown}[]};
+    index.items.find(row=>row.id===id)!.installation=installation;
+    return JSON.stringify(index);
+  };
+}
+
+it('показывает в hardware_catalog привязку и недостающие позиции только своего паспорта, без изменения геометрии',async()=>{
+  const support=example(),runner=moving(),stop={...example(),id:'stop'};
+  const installation={datum:'У нижней кромки боковины.',needs:[
+    {title:'Упоры',count:2,samePanel:[stop.id],note:'На один ящик.'},
+    {title:'Винты по фактической толщине'},
+  ]};
+  const rails={needs:[{title:'Шурупы к боковинам',count:4}]};
+  const {root,pin}=await setup([support,runner,stop],undefined,s=>mounting(rails)(mounting(installation,support.id)(s)));
+  const catalog=await loadHardwareCatalog(root,pin);
+  expect(catalog.templates[0].installation).toEqual(installation);
+  expect(Object.isFrozen(catalog.templates[0].installation?.needs[0].samePanel)).toBe(true);
+  expect(catalog.templates[2]).not.toHaveProperty('installation');
+  expect(await readHardware(catalog,support.id)).toEqual(support);
+  expect(await readHardware(catalog,runner.id)).toEqual(runner);
+  const [browse]=hardwareTools({} as Workspace,catalog,()=>undefined);
+  const page=(await browse.execute('c',{} as never)).content[0];
+  if(page.type!=='text')throw Error();
+  expect(JSON.parse(page.text)).toMatchObject({items:[
+    {id:support.id,operation:'mount_hardware',installation},{id:runner.id,operation:'assess_runner',installation:rails},{id:stop.id},
+  ]});
+  expect(page.text).not.toMatch(/triData|\.json|Holes|targets|Закрытая марка/u);
+});
+
+it('сохраняет кандидата без известного количества, отвергает подмену условий вне проверенного индекса',async()=>{
+  const source=example(),other={...example(),id:'other'};
+  const installation={needs:[{title:'Крепление',samePanel:[other.id]}]};
+  const {root,pin}=await setup([source,other],undefined,mounting(installation,source.id));
+  const catalog=await loadHardwareCatalog(root,pin);
+  expect(catalog.templates[0].installation).toStrictEqual(installation);
+  const index=join(root,'index.json');
+  const changed=(await readFile(index,'utf8')).replace('Крепление','Крепления');
+  await writeFile(index,changed);
+  await expect(catalog.recheck()).rejects.toThrow(failure);
+  await expect(loadHardwareCatalog(root,pin)).rejects.toThrow(failure);
+  const fresh=await loadHardwareCatalog(root,digest(changed));
+  await writeFile(join(root,'_mounting.json'),JSON.stringify({version:1,items:[]}),{mode:0o600});
+  await expect(fresh.recheck()).rejects.toThrow(failure);
+  await expect(loadHardwareCatalog(root,digest(changed))).rejects.toThrow(failure);
+});
+
+it('не связывает комплект направляющих с одной панелью без указания конкретной опоры',async()=>{
+  const runner=moving(),clip=example();
+  const {root,pin}=await setup([runner,clip],undefined,mounting({needs:[{title:'Клипса',samePanel:[clip.id]}]}));
+  await expect(loadHardwareCatalog(root,pin)).rejects.toThrow(failure);
+});
+
+it('проверяет условия установки и исключает повторное использование одного кандидата в нескольких позициях',async()=>{
+  const source=example(),runner=moving(),other={...example(),id:'other'};
+  const need={title:'Крепление',samePanel:[other.id]};
+  const invalid=[
+    {datum:' примечание',needs:[]},{datum:'первый\nвторой',needs:[]},{needs:[]},{datum:'Край'},
+    {needs:[need],article:'лишнее поле'},{needs:[need,{...need,title:'Упор'}]},
+    ...[0,-1,.1,1e30,'2'].map(count=>({needs:[{...need,count}]})),
+    ...[[],[source.id],['unknown'],[runner.id],[other.id,other.id]].map(samePanel=>({needs:[{...need,samePanel}]})),
+    ...[{title:''},{title:'Я'.repeat(257)},{note:'Винт\u200b'},{auto:true}].map(fields=>({needs:[{...need,...fields}]})),
+  ];
+  for(const entry of invalid){
+    const {root,pin}=await setup([source,runner,other],undefined,mounting(entry,source.id));
+    await expect(loadHardwareCatalog(root,pin)).rejects.toThrow(failure);
+  }
+  const embedded=await setup([source],s=>s.replace('"fit":','"installation":{"needs":[{"title":"Винты"}]},"fit":'));
+  await expect(loadHardwareCatalog(embedded.root,embedded.pin)).rejects.toThrow(failure);
 });
 
 const silver={name:'Металлик',color:'#AACCFF',quality:'estimated'} as const;

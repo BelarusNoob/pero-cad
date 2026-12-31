@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import type { Message } from '@earendil-works/pi-ai';
 import type { ScreenContext } from './screen-types.js';
 import type { Snapshot } from './workspace.js';
+import { readInstallation, type InstallationReport } from './installation-report.js';
 
 type Scope = {workspaceId: string; itemId: string};
 // Выдача принадлежит конкретной сверке. Она не попадает в историю модели или в следующую сборку.
@@ -24,10 +25,11 @@ export type HardwareTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sh
   basis?:Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>;
 };
 export type TrialFile=BaseTrial|HardwareTrial;
-type Data = {history: Message[]; snapshot?: Snapshot; trial?:TrialFile; screen?:ScreenContext};
+type Data = {history: Message[]; snapshot?: Snapshot; trial?:TrialFile; screen?:ScreenContext; installation?:InstallationReport};
 type Meta = {
   version: 1;
   screen?:ScreenContext;
+  installation?:InstallationReport;
   trial?:(Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>|Omit<HardwareTrial,'b3d'>) & {b3d:string};
   history: Message[];
   snapshot?: Omit<Snapshot,'artifact'> & {
@@ -94,7 +96,7 @@ function verifyStamp(trial:RunnerStamp){
 // Файлы редакции остаются в исходном формате. Старые читатели пропускают
 // необязательную примерку в заголовке и могут открыть исходный B3D и GLB.
 // Все байты копируются до первого await, пока вызывающий код не изменил состояние.
-function encode({history,snapshot,trial,screen}:Data) {
+function encode({history,snapshot,trial,screen,installation}:Data) {
   check(Array.isArray(history));
   const meta:Meta={version:1,history};
   // Кадр существует только у входящего сообщения, отдельно от его фотографий.
@@ -105,6 +107,8 @@ function encode({history,snapshot,trial,screen}:Data) {
   if(trial){
     verifyTrial(trial,snapshot);
     meta.trial={...trial,b3d:trial.b3d.toString('base64')};
+    const verified=readInstallation(installation,trial.sha256);
+    if(verified)meta.installation=verified;
   }
   if(!snapshot) return Buffer.from(JSON.stringify(meta)+'\n');
   checkArtifact(snapshot.artifact);
@@ -116,7 +120,7 @@ function encode({history,snapshot,trial,screen}:Data) {
 function decode(bytes:Buffer):Data {
   const end=bytes.indexOf(10);
   check(end>0);
-  const {version,history,snapshot,trial,screen}=JSON.parse(bytes.toString('utf8',0,end)) as Meta;
+  const {version,history,snapshot,trial,screen,installation}=JSON.parse(bytes.toString('utf8',0,end)) as Meta;
   check(version===1 && Array.isArray(history));
   if(screen!==undefined)check(screen && !snapshot && !trial && history.length===1 && history[0].role==='user');
   if(!snapshot) {
@@ -137,6 +141,8 @@ function decode(bytes:Buffer):Data {
     check(mounted.write(trial.b3d,'base64')===mounted.length);
     data.trial={...trial,b3d:mounted};
     verifyTrial(data.trial,data.snapshot);
+    const verified=readInstallation(installation,data.trial.sha256);
+    if(verified)data.installation=verified;
   }
   return data;
 }

@@ -170,6 +170,18 @@
 .lc-boring-scroll thead {position:sticky;top:0;background:var(--surface)}
 .lc-boring-scroll tbody span {display:block;font-size:12px;color:var(--sub)}
 .lc-boring-scroll:focus-visible, .lc-boring summary:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+.lc-install-list {
+  max-height:min(350px,46dvh);overflow:auto;overflow-wrap:anywhere;scrollbar-width:thin;
+  padding:0 6px 0 0;margin:8px 0;font-variant-numeric:tabular-nums;
+}
+.lc-install-list:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+.lc-install-list section+section {margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.lc-install-list section>div,.lc-install-list li>span {display:block;color:var(--sub);font-size:12px}
+.lc-install-list ul {padding:0 0 0 9px;margin:6px 0 0;list-style:none;border-left:2px solid var(--line)}
+.lc-install-list li+li {margin-top:8px}
+.lc-install-list li>div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 6px;font-weight:500}
+.lc-install-list .lc-install-qty {font-size:12px;font-weight:600;align-self:center}
+.lc-install-list .lc-install-alert {color:var(--accent)}
 .lc-runner table {
   width:100%;table-layout:fixed;border-collapse:collapse;line-height:1.35;
   font-variant-numeric:tabular-nums;

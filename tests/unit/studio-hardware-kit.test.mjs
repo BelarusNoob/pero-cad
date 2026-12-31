@@ -56,6 +56,69 @@ test('новая локальная версия принимается штат
     assert.equal((await stat(path)).mode&0o077,0);
 });
 
+test('публикует условия монтажа только в проверяемой строке индекса и сохраняет десять файлов побайтно',async t=>{
+  const ids=Array.from({length:10},(_,i)=>'part-'+i);
+  const {source,out,root}=await setup(t,ids);
+  const old=await buildHardwareKit(source,out);
+  // Отпечаток синтетического набора, собранного прежней версией без условий монтажа.
+  assert.equal(old.sha256,'d6f455467bf1b870827742150217cc073572634d7da134fc42be395a8f52e221');
+  const first=join(out,'hardware-kit');
+  const index=JSON.parse(await readFile(join(first,'index.json'),'utf8'));
+  const installation={datum:'От нижнего края панели.',needs:[
+    {title:'Винты',count:2,samePanel:['part-4','part-1']},{title:'Шайбы',note:'По месту.'},
+  ]};
+  const items=[{id:'part-8',installation},{id:'part-2',installation:{datum:'На пласти.',needs:[]}}];
+  await writeFile(join(source,'_mounting.json'),JSON.stringify({version:1,items}));
+  const revision=join(root,'Версия с монтажом');
+  const {count,sha256}=await buildHardwareKit(source,revision);
+  assert.equal(count,10);
+  assert.notEqual(sha256,old.sha256);
+  const ready=join(revision,'hardware-kit');
+  assert.deepEqual((await readdir(ready)).sort(),(await readdir(first)).sort());
+  for(const id of ids)assert.deepEqual(await readFile(join(ready,id+'.json')),await readFile(join(first,id+'.json')));
+  for(const item of items)index.items.find(row=>row.id===item.id).installation=item.installation;
+  assert.deepEqual(JSON.parse(await readFile(join(ready,'index.json'),'utf8')),index);
+  const loaded=await loadHardwareCatalog(ready,sha256);
+  assert.deepEqual(loaded.templates[8].installation,installation);
+  assert.deepEqual(await readHardware(loaded,'part-8'),fixture('part-8'));
+  await assert.rejects(loadHardwareCatalog(ready,old.sha256));
+  await writeFile(join(source,'_mounting.json'),JSON.stringify({version:1,items:items.reverse()},null,4));
+  assert.deepEqual(await buildHardwareKit(source,join(root,'Повтор')),{count,sha256});
+});
+
+test('отклоняет чужие и повторные требования, дубли полей, ссылки и слишком большой лист до публикации',async t=>{
+  const {root,source,out}=await setup(t);
+  const file=join(source,'_mounting.json');
+  const row={id:'point',installation:{needs:[{title:'Проверить опору'}]}};
+  const page={version:1,items:[row]};
+  const raw=JSON.stringify(page);
+  for(const payload of [
+    {...page,version:2},{...page,items:[]},{...page,items:[row,row]},{...page,items:[{...row,id:'unknown'}]},
+    {...page,releaseAllowed:true},{...page,items:[{...row,file:'extra.json'}]},
+    raw.replace('"title":','"\\u0074itle":"лишнее","title":'),
+    raw.padEnd(1024*1024+1),Buffer.from([0xff,0xff]),
+  ]){
+    await writeFile(file,typeof payload==='string'||Buffer.isBuffer(payload)?payload:JSON.stringify(payload));
+    await assert.rejects(buildHardwareKit(source,out));
+    await absent(out);
+  }
+  await writeFile(file,raw);
+  await link(file,join(root,'alias.json'));
+  await assert.rejects(buildHardwareKit(source,out));
+  await absent(out);
+});
+
+test('отклоняет индекс сверх 1 МиБ, даже когда сам лист ещё укладывается в лимит',async t=>{
+  const ids=Array.from({length:19},(_,i)=>'item-'+i);
+  const {source,out}=await setup(t,ids);
+  const needs=Array.from({length:100},(_,i)=>({title:'a'.repeat(250)+i,note:'b'.repeat(256)}));
+  const text=JSON.stringify({version:1,items:ids.map(id=>({id,installation:{needs}}))});
+  assert(Buffer.byteLength(text)<1024*1024);
+  await writeFile(join(source,'_mounting.json'),text);
+  await assert.rejects(buildHardwareKit(source,out),/Индекс фурнитуры .* превышает 1 МиБ/);
+  await absent(out);
+});
+
 test('индекс не опережает проверку паспорта, неподходящие источники не меняют комплект',async t=>{
   const {source,out,root}=await setup(t,[]);
   await assert.rejects(buildHardwareKit(source,out));

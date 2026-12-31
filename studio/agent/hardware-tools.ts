@@ -14,6 +14,7 @@ import {readHardware,type HardwareCatalog} from '../library/hardware-catalog.js'
 import type {Snapshot,Workspace} from './workspace.js';
 import type {MountMemory} from './mount-memory.js';
 import {panelReader} from './panel-tools.js';
+import {installationReport} from './installation-report.js';
 import {trialAccess} from './joint-tools.js';
 import type {BaseTrial,HardwareTrial,MountItem} from './archive.js';
 
@@ -137,7 +138,7 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
   const browse=obj({offset:opt(int({minimum:0})),limit:opt(int({minimum:1}))});
   const list:AgentTool<typeof browse>={
     name:'hardware_catalog',label:'Библиотека фурнитуры',parameters:browse,replay:'safe',
-    description:'Действующие карточки, установочные базы, размеры в мм и прежние назначения. appearances описывает покрытия, estimated означает приблизительный цвет. У uncoloredMeshes нет явного покрытия. В previous исходный id сохраняется, supersededBy указывает актуальное исполнение. Для явного обновления передай в mount_hardware прежний key и новый id. Не меняй выбранную фурнитуру без согласования.',
+    description:'Действующие карточки, установочные базы, размеры в мм и прежние назначения. appearances описывает покрытия, estimated означает приблизительный цвет. У uncoloredMeshes нет явного покрытия. В previous исходный id сохраняется, supersededBy указывает актуальное исполнение. Для явного обновления передай в mount_hardware прежний key и новый id. В карточке installation.datum задаёт базу установки. В отчёте installation.rows потребность needs уже суммарная. candidates — позиции на той же панели, совпадение не доказывает посадку. При ambiguous принадлежность спорна. Не меняй выбранную фурнитуру без согласования.',
     execute:async(_id,{offset=0,limit=20})=>{
       try{await catalog.recheck();}catch{throw Error('Не удалось подтвердить библиотеку фурнитуры.');}
       const current=catalog.templates.filter(t=>!t.supersededBy);
@@ -150,7 +151,7 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
         const supersededBy=replacements.get(p.id);
         return supersededBy?{...p,supersededBy}:p;
       });
-      return result({items,previous,assembly:memory?.summary(),total:current.length,
+      return result({items,previous,assembly:memory?.summary(),installation:memory?.installation(space.current),total:current.length,
         next:offset+items.length<current.length?offset+items.length:undefined});
     },
   };
@@ -197,6 +198,7 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
         const diagnostics=memory?memory.access(current):{...trialAccess(file,current),accessState:'ready'};
         const {summary:panelSummary}=memory?memory.panels(current):panelReader()(current,file);
         return result({created:true,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...diagnostics,panelSummary,
+          installation:installationReport(current,file,catalog),
           restored:base.restored??false,baseSha256:base.file?.sha256,
           placements:effective,baseCall:file.basis?.callId??null,count:file.hardware.items.length,axes:file.hardware.axes,
           note:'Фурнитура включена в единый B3D. Подтверждены только записанные установки и привязка осей. Сверь доступ, пересечения с другими деталями, монтажные условия и недостающие операции. Не для цеха.'});

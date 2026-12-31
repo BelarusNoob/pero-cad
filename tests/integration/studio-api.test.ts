@@ -548,7 +548,10 @@ describe.skipIf(!db)('Локальный API студии', () => {
   it.skipIf(!hasB3dExporter).each(['сразу','после подтверждения','с повторной правкой','с двумя уточнениями'])(
     'сохраняет правку отделки с фурнитурой и следующую замену ручки — %s',async flow=>{
     const itemId=randomUUID(),scope={workspaceId,itemId},initial=randomUUID(),firstJob=randomUUID();
-    const {snapshot,library}=await mountSetup();
+    const {snapshot,library}=await mountSetup({
+      one:{needs:[{title:'Проверить упоры',count:2,samePanel:['two']}]},
+      rail:{needs:[{title:'Проверить фиксаторы',note:'Уточнить крепление к коробу.'}]},
+    });
     snapshot.id=initial;
     const seed=mountTurn(snapshot,library);
     await seed.run('assess_runner','r',rails);
@@ -622,22 +625,33 @@ describe.skipIf(!db)('Локальный API студии', () => {
       const body=await info.json();
       expect(body.hardware).toMatchObject({runner:{drawers:1},joints:{connections:1},axes:2});
       expect(body.hardware.items[0].id).toBe(i?'two':'one');
+      expect(body.installation).toMatchObject({sha256:body.hardware.sha256});
+      expect(body.installation.rows).toHaveLength(2);
+      expect(body.installation.rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({article:'H-1',count:i?1:2,needs:[{title:'Проверить упоры',count:i?2:4,candidates:i?1:0}]}),
+        expect.objectContaining({article:'ED-25',count:1,needs:[{title:'Проверить фиксаторы',note:'Уточнить крепление к коробу.'}]}),
+      ]));
       expect(body.panelSheet.panels).toContainEqual(expect.objectContaining({sourceId:'face',material:'Матовая эмаль'}));
       const bytes=Buffer.from(await (await fetch(path+'/b3d')).arrayBuffer());
       expect(createHash('sha256').update(bytes).digest('hex')).toBe(body.hardware.sha256);
       const view=await (await fetch(path+'/preview')).json();
       expect(view.sha256).toBe(body.hardware.sha256);
       expect(view.parts).toContainEqual(expect.objectContaining({sourceId:'face',color:'#44725d'}));
+      expect(view).not.toHaveProperty('installation');
       baseJobId=job;
       baseRevisionId=revision;
     }
     const original=await fetch(origin+url(itemId)+'/jobs/'+firstJob+'/runners/b3d');
     expect(Buffer.from(await original.arrayBuffer())).toEqual(seed.file!.b3d);
-    expect((await (await fetch(paths[0])).json()).hardware.items[0].id).toBe('one');
+    const earlier=await (await fetch(paths[0])).json();
+    expect(earlier.hardware.items[0].id).toBe('one');
+    expect(earlier.installation.rows).toContainEqual(expect.objectContaining({
+      article:'H-1',count:2,needs:[{title:'Проверить упоры',count:4,candidates:0}],
+    }));
     const changes=await (await fetch(origin+url(itemId)+'/revisions/'+baseRevisionId+'/compare/'+initial)).json();
     expect(changes.changed).toMatchObject([{id:'face',fields:['material']}]);
     const publicData=await (await fetch(origin+url(itemId))).text();
-    expect(publicData).not.toMatch(/"receipts"|"layout"|originalSource|"placements"|"heldJobId"/);
+    expect(publicData).not.toMatch(/"receipts"|"layout"|originalSource|"placements"|"heldJobId"|"installation"|Проверить упоры/);
     expect(kernel).not.toHaveBeenCalled();
   });
 
