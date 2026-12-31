@@ -17,6 +17,7 @@ import { SessionJournal, type Entry } from '../../studio/agent/journal.js';
 import type { StudioBackend } from '../../studio/agent/service.js';
 import type { Snapshot } from '../../studio/agent/workspace.js';
 import { deliverArtifact } from '../../studio/kernel/delivery.js';
+import {bodyDefinition} from '../unit/studio-hardware-body-fixture.js';
 import type { KernelScene } from '../../studio/kernel/runtime/result.js';
 import { registerApi } from '../../studio/server/api.js';
 import {loadHardwareCatalog,type HardwareDefinition} from '../../studio/library/hardware-catalog.js';
@@ -1076,7 +1077,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
     return tri;
   }
 
-  async function buttonFixture(){
+  async function buttonFixture(separateBody=false){
     const itemId=randomUUID(),revisionId=randomUUID(),scope={workspaceId:'surface-mount',itemId};
     const scene:KernelScene={
       name:'Фасад',units:'mm',modules:[{id:'m',name:'Секция'}],materials:[{id:'oak',name:'Дуб',color:'#AB8060'}],
@@ -1100,6 +1101,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
           TriData:tri.toString('base64'),Edges:Buffer.alloc(4).toString('base64'),RotTriIndex:1,RotHoleIndex:1,RotEdgeIndex:0,
           Holes:[{X:0,Y:0,Z:0,DirX:0,DirY:0,DirZ:-1,Radius:2,Depth:18,DrillMode:1}]}}]};
     const hash=(v:string|Buffer)=>createHash('sha256').update(v).digest('hex');
+    if(separateBody)definition.parts=bodyDefinition().parts;
     const json=JSON.stringify(definition),file=id+'.json';
     const index=JSON.stringify({kind:'pero-hardware',version:1,releaseAllowed:false,
       items:[{id,file,bytes:Buffer.byteLength(json),sha256:hash(json)}]});
@@ -1108,14 +1110,14 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const catalog=await loadHardwareCatalog(kit,hash(index));
     const callId='install',jobId=randomUUID(),failedId=randomUUID();
     const trial=await makeHardwareTrial(snapshot,catalog,[{id,key:'pull',panel:'leaf',side:'front',uMm:80,vMm:10}],callId);
-    const text=JSON.stringify({created:true,releaseAllowed:false,revisionId,sha256:trial.sha256,baseCall:null,count:1,axes:1});
+    const text=JSON.stringify({created:true,releaseAllowed:false,revisionId,sha256:trial.sha256,baseCall:null,count:1,axes:separateBody?2:1});
     const ref=await new SessionArchive(directory).save(scope,{snapshot,trial,
       history:[{role:'toolResult',toolName:'mount_hardware',toolCallId:callId,isError:false,timestamp:1,content:[{type:'text',text}]}]});
     return {itemId,revisionId,scope,snapshot,artifact,ref,trial,callId,jobId,failedId,id,maker,title,article,hash};
   }
 
-  async function sharedButton(){
-    const seed=await buttonFixture();
+  async function sharedButton(separateBody=false){
+    const seed=await buttonFixture(separateBody);
     const {scope,snapshot,trial}=seed;
     const archive=new SessionArchive(directory);
     const shape=await archive.save(scope,{snapshot,history:[]});
@@ -1141,6 +1143,38 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect((await post('/access',{userId:'employee:'+member,role})).status).toBe(200);
     return {...seed,shape,mounted,append,get,post,server};
   }
+
+  it.skipIf(!hasB3dExporter)('сохраняет отдельные позиции корпуса и винтов только в отчёте выбранного B3D',async()=>{
+    const {append,jobId,callId,revisionId,get,server,ref,trial}=await sharedButton(true);
+    try{
+      await append({kind:'start',id:'seed',jobId,profile:profile.id});
+      await append({kind:'progress',jobId,activity:{type:'tool_end',tool:'mount_hardware',id:callId,ok:true}});
+      await append({kind:'end',jobId,revisionId,ref,status:'completed',parentId:null,hasAssembly:true});
+      const path='/jobs/'+jobId+'/runners';
+      const response=await get(path);
+      expect(response.status).toBe(200);
+      const detail=await response.json();
+      expect(detail.hardware).toMatchObject({sha256:trial.sha256,axes:2,items:[{key:'pull',axes:2,
+        catalogParts:[{name:'Корпус Учебный',mesh:true,count:1,axes:0},
+          {name:'Винт учебный',mesh:false,count:2,axes:1}]}]});
+      expect(JSON.stringify(detail)).not.toMatch(/TriData|RotEdgeIndex|"Holes"|"FastID"/u);
+      expect(detail.boring).toMatchObject({coverage:'checked',matched:2,expected:2,
+        summary:{coverage:'checked',through:2,face:2,edge:0,unknown:0}});
+      expect(detail.connections).toMatchObject({coverage:'checked',panels:1,linkedOwners:0});
+      const file=await get(path+'/b3d');
+      expect(Buffer.from(await file.arrayBuffer())).toEqual(trial.b3d);
+      expect((await get(path,'guest')).status).toBe(403);
+      const publicScene=await get('/revisions/'+revisionId+'/display','guest');
+      expect(publicScene.status).toBe(200);
+      const data=await publicScene.json();
+      expect(data.parts).toHaveLength(2);
+      expect(data.sha256).toBe(trial.sha256);
+      expect(data).not.toHaveProperty('hardware');
+      expect(data).not.toHaveProperty('boring');
+      expect(JSON.stringify(data)).not.toContain('catalogParts');
+      expect(data.motions[0].tracks.flatMap((t:{partIds:string[]})=>t.partIds)).toHaveLength(2);
+    }finally{await server.close();}
+  });
 
   it.skipIf(!hasB3dExporter)('выдаёт только последнюю рабочую точку активного хода сотрудникам с правом изменения',async()=>{
     const {jobId,scope,revisionId,get,post,server,append,shape,mounted,callId,artifact,trial,ref}=await sharedButton();

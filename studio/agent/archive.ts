@@ -19,7 +19,9 @@ export type JointTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sha25
   runner?:RunnerStamp;
 };
 export type BaseTrial=RunnerTrial|JointTrial;
-export type MountItem={key:string;id:string;panel:string;maker:string;article:string;title:string;axes:number};
+type CatalogPart={name:string;count:number;axes:number;mesh:boolean};
+export type MountItem={key:string;id:string;panel:string;maker:string;article:string;title:string;axes:number;
+  catalogParts?:CatalogPart[]};
 export type HardwareTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sha256'|'b3d'> & {
   hardware:{items:MountItem[];axes:number};
   basis?:Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>;
@@ -54,6 +56,25 @@ function checkArtifact({b3d,glb,scene,hashes}:Snapshot['artifact']) {
     && hashes.glb===sha(glb) && hashes.scene===sha(JSON.stringify(scene)));
 }
 
+// Для одного установленного узла, до суммирования по панели. Собственное
+// тело без каналов допустимо, если оно имеет проверенную геометрию.
+function verifyContents(item:MountItem){
+  const parts=item.catalogParts;
+  if(parts===undefined)return;
+  check(Array.isArray(parts)&&parts.length>0&&parts.length<=5000);
+  let count=0,axes=0,body=false;
+  for(const p of parts){
+    check(p&&typeof p.name==='string'&&p.name.length>0&&p.name.length<=256&&p.name.trim()===p.name&&
+      !/[\p{C}\p{Zl}\p{Zp}]/u.test(p.name)&&typeof p.mesh==='boolean'&&
+      Number.isSafeInteger(p.count)&&p.count>0&&Number.isSafeInteger(p.axes)&&p.axes>=0&&p.axes<=1024&&
+      (p.axes>0||p.mesh));
+    if(p.mesh&&!p.axes)body=true;
+    count+=p.count;
+    axes+=p.count*p.axes;
+  }
+  check(body&&count<=5000&&axes===item.axes);
+}
+
 export function verifyTrial(trial:TrialFile,snapshot:Snapshot|undefined) {
   check(snapshot && trial.revisionId===snapshot.id && trial.sourceSha===snapshot.artifact.hashes.b3d);
   check(Buffer.isBuffer(trial.b3d) && trial.b3d.length>4 && trial.b3d.length<=32*1024*1024 &&
@@ -64,6 +85,7 @@ export function verifyTrial(trial:TrialFile,snapshot:Snapshot|undefined) {
     check(items.length>0&&new Set(items.map(i=>i.key)).size===items.length&&
       items.every(i=>i.key&&i.id&&i.panel&&i.maker&&i.article&&i.title&&Number.isSafeInteger(i.axes)&&i.axes>=0)&&
       items.reduce((sum,i)=>sum+i.axes,0)===axes);
+    for(const item of items)verifyContents(item);
     const parent=trial.basis;
     if(parent){
       check(parent.callId!==trial.callId&&parent.revisionId===trial.revisionId&&parent.sourceSha===trial.sourceSha&&
