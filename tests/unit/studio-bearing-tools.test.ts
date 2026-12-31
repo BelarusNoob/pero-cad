@@ -27,6 +27,9 @@ test('сверяет уже выданные произвольные назна
   const check=await agent.run('plan_support','read',{panel:'deck'});
   expect(check).toMatchObject({revisionId:snap.id,sha256:old.sha256,releaseAllowed:false});
   expect(check.measured.rows).toHaveLength(4);
+  expect(check.measuredKeys).toEqual(['one','two','three','four']);
+  const part=await agent.run('plan_support','two-only',{panel:'deck',keys:['one','three']});
+  expect(part.measuredKeys).toEqual(['one','three']);
   for(const row of check.measured.rows){
     expect(row.seated).toBe(false);
     expect(row.gapMm).toBeCloseTo(.974479,5);
