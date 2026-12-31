@@ -517,12 +517,13 @@ export class DesignSession {
         // Проверка уже показанных байтов не меняет ни картинку, ни адрес
         // кадра, к которому сотрудник может прямо сейчас писать уточнение.
         const stage=stageOf(display);
-        const sha256=display?.sha256??snapshot.artifact.hashes.b3d;
-        if(lastView?.revisionId===snapshot.id&&lastView.stage===stage&&lastView.sha256===sha256)return;
+        // Новую форму или явное снятие показываем всегда. Пропускаем
+        // только повторное подтверждение одной и той же монтажной точки.
+        if(display&&lastView?.revisionId===snapshot.id&&lastView.stage===stage&&lastView.sha256===display.sha256)return;
         const ref=await this.services.archive.save(this.scope,{history:[],snapshot,...(display&&{trial:display})});
         await this.update(s=>valid(s)?{key:'snapshot/'+randomUUID(),
           event:{kind:'checkpoint',jobId,ref,revisionId:snapshot.id,stage}}:undefined);
-        lastView={revisionId:snapshot.id,stage,sha256};
+        lastView=display?{revisionId:snapshot.id,stage,sha256:display.sha256}:undefined;
       },
     });
     const abort=()=>agent.abort();
