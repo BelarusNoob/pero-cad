@@ -11,6 +11,8 @@ import { Changes } from './Changes';
 import { Measure } from './Measure';
 import { ReviewDetails, reviewNotice } from './GeometryReview';
 import { motionLabels, motionSummary } from './MotionChecks';
+import { positionLabel } from './assembly-motion';
+import { displayText } from './ChatText';
 import { PartContacts } from './PartContacts';
 import { PanelMaterials } from './PanelMaterials';
 import { sceneCapture, transferPartState } from '../scene/screen-capture';
@@ -190,11 +192,12 @@ function useDisplaySettings() {
 }
 
 function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, canPin, viewer, capture, display,
-  chatHidden, onToggleChat, requestedView, menu, toggle, dismiss }: {
+  chatHidden, onToggleChat, requestedView, menu, toggle, dismiss, inspection, onEndInspection }: {
   artifact: LiveArtifact; itemId: string; revisions: Revision[]; selected: string | null; pick: (sourceId: string | null) => void;
   dark: boolean; revisionId: string; onPin: CanvasProps['onPin']; viewer?: boolean; canPin?: CanvasProps['canPin'];
   chatHidden: boolean; onToggleChat: () => void; requestedView?: CanvasProps['requestedView'];
   capture?: CanvasProps['capture'];
+  inspection?: CanvasProps['inspection']; onEndInspection?: CanvasProps['onEndInspection'];
   display: ReturnType<typeof useDisplaySettings>;
   menu: Menu | null; toggle: (menu: Menu) => void; dismiss: () => void;
 }) {
@@ -202,13 +205,21 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   // Сопоставляем механизмы только в пределах этой геометрической редакции.
   const positions = display.pose?.revisionId === revisionId ? display.pose.positions : undefined;
   const opened = useMemo(() => new Set(artifact.motions.filter(m =>
-    positions?.get(m.id) ?? m.base === 1).map(m => m.id)), [artifact.motions, positions]);
+    inspection ? inspection.positions.get(m.id) === 1 : positions?.get(m.id) ?? m.base === 1)
+    .map(m => m.id)), [artifact.motions, positions, inspection]);
   function setOpened(ids: Set<string>) {
+    if (inspection) onEndInspection?.();
     display.setPose({revisionId, positions: new Map(artifact.motions.map(m => [m.id, ids.has(m.id)]))});
   }
   const [hiddenIds, setHiddenIds] = useState(() => new Set<string>());
   const [transparentIds, setTransparentIds] = useState(() => new Set<string>());
   const [measuredIds, setMeasuredIds] = useState(() => new Set<string>());
+  // При проверке обе детали видны. По выходе возвращаем выбор, скрытые
+  // детали, прозрачность и замеры в состояние до проверки.
+  function showPair(ids: Set<string>) {
+    return inspection && ids.size ? new Set([...ids].filter(id => !inspection.partIds.includes(id))) : ids;
+  }
+  const hidden = showPair(hiddenIds), transparent = showPair(transparentIds);
   const previous = useRef(artifact);
   useLayoutEffect(() => {
     const before = previous.current;
@@ -243,6 +254,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   }, [mode, requestedView?.seq, move]);
 
   const { motions } = artifact;
+  const caption = inspection && positionLabel(inspection.finding, motions.find(m => m.id === inspection.finding.motionId));
   const labels = motionLabels(motions);
   const part = artifact.parts.find(p => p.id === selected);
   const contacts = artifact.geometryReview?.contacts;
@@ -260,16 +272,17 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   return <>
     <div className="lc-viewport">
       <Suspense fallback={<div className="loading">Загружаем модель…</div>}>
-        <View artifact={artifact} dark={dark} opened={opened} selected={selected} capture={capture}
+        <View artifact={artifact} dark={dark} opened={opened} selected={inspection?.partIds[0] ?? selected}
+          inspection={inspection} capture={capture}
           onSelect={select} xray={xray} grid={grid} dimensions={measure} camera={camera}
-          hiddenIds={hiddenIds} transparentIds={transparentIds} measuredIds={measuredIds} viewKey={itemId} />
+          hiddenIds={hidden} transparentIds={transparent} measuredIds={measuredIds} viewKey={itemId} />
       </Suspense>
     </div>
     <div className="lc-side">
       <div className="lc-bar lc-stack" data-menu="">
         <Tool icon={Layers} label="Детали" active={menu === 'parts'} onClick={() => toggle('parts')} />
         {menu === 'parts' && <PartList artifact={artifact} selected={selected}
-          hiddenIds={hiddenIds} transparentIds={transparentIds} pick={id => {
+          hiddenIds={hidden} transparentIds={transparent} pick={id => {
             select(id);
             dismiss();
           }} />}
@@ -290,7 +303,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
     </div>
     {menu === 'changes' && <Changes itemId={itemId} revisionId={revisionId} revisions={revisions}
       onSelect={sourceId => select(artifact.parts.find(p => p.sourceId === sourceId)?.id ?? null)} onClose={dismiss} />}
-    {part && <div className="lc-part lc-bar" role="group" aria-label="Выбранная деталь" hidden={!!menu}>
+    {part && <div className="lc-part lc-bar" role="group" aria-label="Выбранная деталь" hidden={!!menu || !!inspection}>
       <div className="lc-part-text">
         <strong title={part.name}>{part.name}</strong>
         <div className="lc-material">
@@ -332,6 +345,18 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
       </div>
     </div>}
     <div className="lc-bottom">
+      {inspection && caption && !menu && <div className="lc-bar lc-hit-banner" role="group" aria-label="Проверяемое положение">
+        <div>
+          <strong title={caption.full}>
+            {caption.name && <span>{caption.name}</span>}{caption.amount}
+          </strong>
+          <div className="lc-hit-pair">{inspection.partIds.map(id => {
+            const name = displayText(artifact.parts.find(p => p.id === id)!.name);
+            return <span key={id} title={name}>{name}</span>;
+          })}</div>
+        </div>
+        <Tool icon={X} label="Выйти из проверки открывания" onClick={() => onEndInspection?.()} />
+      </div>}
       <div className="lc-bar lc-dock" data-menu="">
         <button className="lc-view" onClick={() => toggle('camera')} aria-label="Ракурс" aria-expanded={menu === 'camera'}>
           <Box size={17} /><span>Ракурс</span><ChevronDown size={14} />
@@ -372,18 +397,22 @@ function ItemCanvas(props: CanvasProps) {
   const { artifact, loading, active, revisions, revisionId, onRevision, chatHidden, onToggleChat, downloadUrl, viewer, assembly, working } = props;
   // Вид принадлежит изделию и переживает смену файлов и догрузку фурнитуры.
   const display = useDisplaySettings();
+  const inspection = !viewer && !working && assembly?.showing && !assembly.loading &&
+    props.inspection && artifact === props.inspection.artifact && assembly.ref.jobId === props.inspection.artifact.jobId &&
+    revisionId === props.inspection.artifact.revisionId ? props.inspection : undefined;
   const stage = working && stages[working.stage];
   const saved = !working && revisions.some(v => v.id === revisionId);
   const [menu, setMenu] = useState<Menu | null>(null);
   const dismiss = useCallback(() => setMenu(null), []);
   const toggle = (id: Menu) => setMenu(previous => previous === id ? null : id);
   useDismiss(dismiss);
-  useEffect(dismiss, [revisionId, working?.jobId, assembly?.ref.jobId, dismiss]);
+  useEffect(dismiss, [revisionId, working?.jobId, assembly?.ref.jobId, inspection, dismiss]);
 
   // Идентификаторы сцены БАЗИСа могут измениться при каждой записи файла.
   const [choice, setChoice] = useState<{sourceId:string;file?:string}>();
   const sourceId = choice?.file && choice.file !== artifact?.sha256 ? undefined : choice?.sourceId;
   function pick(id: string | null) {
+    if (inspection) props.onEndInspection?.();
     // У добавленных механизмов бывает только локальный ID. Он может
     // указывать на другую деталь после следующего сохранения B3D.
     setChoice(id ? {sourceId:id, file:artifact?.parts.some(p => p.id===id) ? artifact.sha256 : undefined} : undefined);
@@ -425,7 +454,7 @@ function ItemCanvas(props: CanvasProps) {
   return (
     <section className="live-canvas" aria-label="3D-модель">
       {visible ? <Model key={revisionId} {...props} revisionId={revisionId} artifact={artifact} capture={screen} onPin={pin}
-        display={display} canPin={saved?props.canPin:()=>false}
+        inspection={inspection} display={display} canPin={saved?props.canPin:()=>false}
         selected={selected} pick={pick} menu={menu} toggle={toggle} dismiss={dismiss} />
         : !viewer && !loading && !revisions.length && props.referenceUrls?.length
           ? <References urls={props.referenceUrls} active={active} waitingForReply={props.waitingForReply}

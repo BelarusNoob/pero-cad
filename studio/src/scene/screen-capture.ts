@@ -3,7 +3,7 @@ import type { ArtifactViewProps } from '../artifacts.js';
 import type { CaptureView, LiveArtifact } from '../live/types.js';
 
 export type CaptureSlot = { current: CaptureView | undefined };
-type Visibility = Pick<ArtifactViewProps, 'selected'|'grid'|'xray'|'dimensions'|'hiddenIds'|'transparentIds'>;
+type Visibility = Pick<ArtifactViewProps, 'selected'|'inspection'|'grid'|'xray'|'dimensions'|'hiddenIds'|'transparentIds'>;
 
 type PartState = { hiddenIds: Set<string>; transparentIds: Set<string>; measuredIds: Set<string> };
 
@@ -44,6 +44,9 @@ export function viewDetails(artifact: LiveArtifact, state: Visibility,
     if (sourceId && sourceId !== id && !artifact.parts.some(p => p !== part && p.sourceId === sourceId))
       frame.selected.sourceId = sourceId;
   }
+  const pair=state.inspection?.partIds;
+  if(pair&&pair[0]===frame.selected?.id&&pair[0]!==pair[1]&&
+     pair.every(id=>artifact.parts.filter(p=>p.id===id).length===1))frame.inspectionPair=[...pair];
   const visibleIds = (ids?: ReadonlySet<string>) => ids?.size
     ? artifact.parts.filter(p => ids.has(p.id)).map(p => p.id) : [];
   const hidden = visibleIds(state.hiddenIds), transparent = visibleIds(state.transparentIds);

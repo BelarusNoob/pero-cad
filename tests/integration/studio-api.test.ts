@@ -165,7 +165,8 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const raster=(width:number,height:number)=>sharp({create:{width,height,channels:3,background:'#643211'}});
     const photo=await raster(4,5).png().toBuffer();
     const jpeg=(await raster(1280,2).jpeg().toBuffer()).toString('base64');
-    const frame={jpeg,xray:false,grid:true,dimensions:true};
+    const frame={jpeg,xray:false,grid:true,dimensions:true,selected:{id:'b3d-101',name:'Плита'},
+      inspectionPair:['b3d-101','b3d-102'] as [string,string]};
     const screen:ScreenContext={revisionId,jobId,targetJobId:jobId,source:'assembly',turnSeq:seq+1,
       sha256:seed.file!.sha256,frame};
     const image={type:'image',mimeType:'image/png',data:photo.toString('base64')};
@@ -203,6 +204,8 @@ describe.skipIf(!db)('Локальный API студии', () => {
           {jpeg:image.data},{jpeg:'AAAA'},{jpeg:tall},{jpeg:'A'.repeat(1_400_004)},
           {jpeg:jpeg.slice(0,-16)},{xray:'yes'},{nested:1},{motions:[{id:'motion',open:2}]},
           {selected:{id:'b3d-101',name:'Плита',secret:1}},
+          {inspectionPair:['a']},{inspectionPair:['a','a']},{inspectionPair:['b3d-101','a','b']},
+          {inspectionPair:['b3d-101','b3d-101']},{inspectionPair:['b3d-102','b3d-101']},
         ].map(value=>({...screen,frame:{...frame,...value}})),
       ])expect((await send({...assembly,screen:invalid})).statusCode).toBe(400);
       expect((await send({...assembly,screen:undefined,input:{text:'Не вложение',screen}})).statusCode).toBe(400);
@@ -1172,6 +1175,20 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(detail.boring).toMatchObject({coverage:'checked',matched:12,expected:12});
       expect(Buffer.from(await (await get(path+'/b3d','editor')).arrayBuffer())).toEqual(trial.b3d);
       expect((await get(path,'guest')).status).toBe(403);
+      for(const actor of ['designer','editor']){
+        const result=await get(path+'/motion',actor);
+        expect(result.status).toBe(200);
+        const info=await result.json();
+        expect(info).toMatchObject({revisionId,sha256:trial.sha256,jobId,coverage:'partial',
+          motions:[expect.objectContaining({kind:'door'})]});
+        expect(info.notes.join(' ')).toMatch(/рычаг/iu);
+        expect(info.notes.join(' ')).toMatch(/без.*геометр|без.*сетк/iu);
+        expect(JSON.stringify(info)).not.toMatch(/TriData|PERO_MOUNT_ID|PERO_MOUNT_SPEC|sourceSha|stepLabel|program|\.b3d|fastId/iu);
+        expect(JSON.stringify(info)).not.toContain(privateMarker);
+      }
+      expect((await get(path+'/motion','guest')).status).toBe(403);
+      expect((await get(path+'/motion','outsider')).status).toBe(404);
+      expect((await get('/jobs/'+randomUUID()+'/runners/motion','designer')).status).toBe(404);
       const visible=await get('/revisions/'+revisionId+'/display','guest');
       expect(visible.status).toBe(200);
       const view=await visible.json();

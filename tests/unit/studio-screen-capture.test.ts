@@ -14,6 +14,19 @@ function sample():LiveArtifact {
 const state={xray:true,grid:false,dimensions:true,selected:'b3d-1',
   hiddenIds:new Set(['b3d-2','foreign']),transparentIds:new Set(['b3d-3'])};
 
+it('связывает обе подсвеченные детали с положением и не переносит устаревшие номера',()=>{
+  const artifact=sample(),positions=new Map([['door',.421875]]);
+  const partIds=['b3d-1','b3d-3'] as [string,string];
+  const inspection={partIds,positions};
+  const frame=viewDetails(artifact,{...state,inspection},positions);
+  expect(frame).toMatchObject({inspectionPair:['b3d-1','b3d-3'],motions:[{id:'door',open:.421875}]});
+  partIds[1]='unknown';
+  expect(viewDetails(artifact,{...state,inspection},positions)).not.toHaveProperty('inspectionPair');
+  expect(frame.inspectionPair).toEqual(['b3d-1','b3d-3']);
+  partIds[1]='b3d-1';
+  expect(viewDetails(artifact,{...state,inspection},positions)).not.toHaveProperty('inspectionPair');
+});
+
 it('передаёт видимые признаки и фактическую промежуточную позу лишь этой сцены',()=>{
   const artifact=sample();
   const result=viewDetails(artifact,state,new Map([['door',.375],['foreign',1]]));

@@ -29,5 +29,9 @@ try{
     chunks.push(chunk);
   }
   const bytes=Buffer.concat(chunks);
-  process.stdout.write(JSON.stringify(process.argv[2]==='boring'?assembly(bytes):reviewFile(bytes)));
+  const mode=process.argv[2];
+  const report=mode==='motion'
+    ? (await import('../kernel/mounted-motion.js')).reviewMountedFile(bytes)
+    : mode==='boring'?assembly(bytes):reviewFile(bytes);
+  process.stdout.write(JSON.stringify(report));
 }catch{process.exitCode=1;}

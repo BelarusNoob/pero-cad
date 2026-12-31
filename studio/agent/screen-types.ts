@@ -6,6 +6,7 @@ export type ViewFrame={
   grid:boolean;
   dimensions:boolean;
   selected?:{id:string;sourceId?:string;name:string};
+  inspectionPair?:[string,string];
   hidden?:string[];
   transparent?:string[];
   motions?:{id:string;open:number}[];

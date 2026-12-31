@@ -264,6 +264,7 @@ export function Chat(chat:ChatProps) {
             {(m.runnerMeasurements||m.jointAssembly||end?.hasAssembly) && rev && end?.revisionId && !end.assemblyCleared &&
               <RunnerMeasurements jointAssembly={m.jointAssembly} label={assemblyLabel(events,{revisionId:end.revisionId,jobId:m.jobId})}
               showing={chat.assemblyJobId===m.jobId}
+              inspection={chat.assemblyJobId===m.jobId?chat.inspection:undefined}
               onPreview={chat.onPreview?(sha256)=>chat.onPreview?.({revisionId:end.revisionId!,jobId:m.jobId,sha256}):undefined}
               key={chat.itemId+'/'+m.jobId+'/'+end.revisionId} itemId={chat.itemId} jobId={m.jobId}
               revisionId={end.revisionId} number={rev} current={target?target.jobId===chat.assemblyJobId:rev===chat.version}

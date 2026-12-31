@@ -7,7 +7,7 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { userMessage } from '../agent/dialog.js';
 import { compare } from '../agent/compare.js';
-import { GeometryQueue, BoringQueue } from './geometry-queue.js';
+import { GeometryQueue, BoringQueue, MotionQueue } from './geometry-queue.js';
 import {boringReport} from './boring-report.js';
 import {connectionReport} from '../kernel/connection-report.js';
 import {panelBounds} from '../kernel/dimensions.js';
@@ -56,6 +56,7 @@ const frame=z.object({
   selected:z.object({
     id:screenId,sourceId:screenId.optional(),name:z.string().regex(/\S/u),
   }).strict().optional(),
+  inspectionPair:z.tuple([screenId,screenId]).optional(),
   hidden:z.array(screenId).optional(),transparent:z.array(screenId).optional(),
   motions:z.array(z.object({id:screenId,open:z.number().min(0).max(1)}).strict()).optional(),
 }).strict();
@@ -65,6 +66,8 @@ const screen:z.ZodType<ScreenContext>=z.object({
   checkpointSeq:z.number().int().safe().positive().optional(),
   frame:frame.optional(),
 }).strict().refine(value=>{
+  const pair=value.frame?.inspectionPair;
+  if(pair&&(value.source!=='assembly'||pair[0]===pair[1]||value.frame?.selected?.id!==pair[0]))return false;
   if(value.source==='working')
     return value.checkpointSeq!==undefined && value.jobId!==undefined && value.targetJobId===undefined;
   return value.checkpointSeq===undefined && (value.source==='assembly'
@@ -136,6 +139,20 @@ const visibleMotion=measurement.extend({
   motions:z.array(z.object({id:z.string(),label:z.string(),kind:z.string(),tested:z.number().int().safe().nonnegative()})),
   findings:z.array(z.object({motionId:z.string(),partIds:z.tuple([z.string(),z.string()]),
     fraction:z.number().min(0).max(1),volumeMm3:z.number().finite().positive()})),
+});
+// Сотруднику передаём только результаты замера и ссылки на видимые части этой сборки.
+const visibleMountedMotion=measurement.extend({
+  tested:measurement.shape.examined,unverified:measurement.shape.examined,
+  parts:z.array(z.object({
+    id:z.string(),name:z.string(),sourceId:z.string().optional(),kind:z.enum(['panel','solid','hardware']),
+  })),
+  motions:z.array(visibleMotion.shape.motions.element.extend({requiresOpen:z.array(z.string())})),
+  findings:z.array(z.object({
+    kind:z.enum(['travel','closed','seat','mechanism']),motionId:z.string().optional(),
+    partIds:z.tuple([z.string(),z.string()]),fraction:z.number().min(0).max(1),
+    intersection:z.enum(['volume','crossing']),volumeMm3:z.number().finite().positive().optional(),
+    beforeDrilling:z.literal(true).optional(),
+  })),
 });
 const visibleReview=measurement.extend({
   findings:z.array(z.object({
@@ -274,6 +291,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
   const thumbnails=new Thumbnails();
   const geometry=new GeometryQueue();
   const boringQueue=new BoringQueue();
+  const motionQueue=new MotionQueue();
   const profiles=service.profiles.map(({id,title,reasoning})=>({id,title,reasoning}));
   const titles=new Map<string,string>();
   const archive=new SessionArchive(backend.privateArchive);
@@ -313,12 +331,12 @@ export function registerApi(app:FastifyInstance, service:Service) {
       }
       if(route.endsWith('/:id/access') && access!=='owner' && access!=='admin')return forbidden(reply);
       if(access==='viewer' && (request.method==='POST' || route.endsWith('/b3d') || route.includes('/checkpoints/') ||
-        route.includes('/images/') || route.endsWith('/runners') || route.endsWith('/runners/preview')))return forbidden(reply);
+        route.includes('/images/') || route.endsWith('/runners') || route.includes('/runners/')))return forbidden(reply);
       roles.set(request,access);
     });
     registerViewer(routes,{root:join(backend.privateArchive,'incoming',directory),skpConverter:service.skpConverter});
     if(service.origin)registerExpenses(routes,{authorize,pool:backend.pool,origin:service.origin});
-    routes.addHook('preClose',async()=>{await Promise.all([geometry.close(),boringQueue.close()]);});
+    routes.addHook('preClose',async()=>{await Promise.all([geometry.close(),boringQueue.close(),motionQueue.close()]);});
     routes.addHook('onClose',async()=>{await Promise.allSettled([...workers]);});
     routes.setErrorHandler((error,_,reply)=>{
       if(error instanceof PauseConflict || error instanceof ScreenConflict)return reply.code(409).send({error:error.message});
@@ -523,20 +541,25 @@ export function registerApi(app:FastifyInstance, service:Service) {
     }
 
     type RunnerRequest={Params:{id:string;job:string}};
-    async function runners(request:FastifyRequest<RunnerRequest>,reply:FastifyReply,action:'detail'|'file'|'preview'){
+    async function runners(request:FastifyRequest<RunnerRequest>,reply:FastifyReply,action:'detail'|'file'|'preview'|'motion'){
       const scope={workspaceId,itemId:uuid.parse(request.params.id)};
       const jobId=uuid.parse(request.params.job);
       const proof=await assemblyProof(scope,jobId,await journal.read(scope));
       if(!proof)return missing(reply);
       const {snapshot,file,expected,receipts,trial,joints,hardware}=proof;
       const revisionId=snapshot.id;
-      if(action==='preview'){
+      if(action==='preview'||action==='motion'){
         if(!file||expected===undefined)return missing(reply);
         if(reply.raw.destroyed)return;
         const stop=new AbortController();
         const abort=()=>stop.abort();
         reply.raw.once('close',abort);
         try{
+          if(action==='motion'){
+            const report=await motionQueue.get(file,stop.signal);
+            if(stop.signal.aborted)return;
+            return {sha256:file.sha256,revisionId,jobId,...visibleMountedMotion.parse(report)};
+          }
           const [view,audit]=await Promise.all([
             convertFile(file.b3d,'b3d','assembly.b3d',undefined,stop.signal),
             boringQueue.get(file,stop.signal),
@@ -546,8 +569,10 @@ export function registerApi(app:FastifyInstance, service:Service) {
           return {...view,title:snapshot.result.scene.name,revisionId,jobId,
             panelSheet:linkSheet(audit.panelSheet,snapshot.result.scene.panels,expected)};
         }catch{
-          if(!stop.signal.aborted)return reply.code(422).send({error:'Не удалось проверить 3D сборки. Можно скачать файл из этого ответа.'});
-          return;
+          if(stop.signal.aborted)return;
+          const error=action==='motion'?'Не удалось подтвердить результаты проверки открывания.'
+            :'Не удалось проверить 3D сборки. Можно скачать файл из этого ответа.';
+          return reply.code(422).send({error});
         }finally{reply.raw.off('close',abort);}
       }
       if(action==='detail'){
@@ -582,6 +607,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
     routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners',(req,rep)=>runners(req,rep,'detail'));
     routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners/b3d',(req,rep)=>runners(req,rep,'file'));
     routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners/preview',(req,rep)=>runners(req,rep,'preview'));
+    routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners/motion',(req,rep)=>runners(req,rep,'motion'));
 
     type DisplaySource={snapshot:Snapshot;file?:TrialFile};
     const closedFor=(log:Entry[],revision:string)=>

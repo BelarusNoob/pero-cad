@@ -48,8 +48,25 @@ export type LiveArtifact = Omit<Artifact,'b3d'|'parts'> & {
   panelSheet?:PanelSheet;
 };
 export type AssemblyRef={revisionId:string;jobId:string;sha256?:string};
+export type MotionTarget={jobId:string;revisionId:string;sha256:string};
+export type MountFinding={
+  partIds:[string,string];kind:'travel'|'closed'|'seat'|'mechanism';motionId?:string;
+  fraction:number;volumeMm3?:number;intersection:'volume'|'crossing';
+  beforeDrilling?:true;
+};
+export type MountReport=MotionTarget&{
+  coverage:'checked'|'partial'|'unavailable';examined:number;tested:number;unverified:number;notes:string[];
+  parts:{id:string;name:string;sourceId?:string;kind:'panel'|'solid'|'hardware'}[];
+  motions:{id:string;label:string;kind:string;tested:number;requiresOpen:string[]}[];
+  findings:MountFinding[];
+};
+export type Inspection={
+  artifact:LiveArtifact&AssemblyRef;finding:MountFinding;positions:ReadonlyMap<string,number>;partIds:[string,string];
+};
+export type InspectionActions={artifact:LiveArtifact&AssemblyRef;current?:Inspection;show:(value:Inspection)=>void};
 export type CaptureView=(artifact:LiveArtifact)=>ViewFrame|undefined;
 export type ChatProps={
+  inspection?:InspectionActions;
   onPreview?:(ref:AssemblyRef)=>void;
   assemblyJobId?:string;otherAssembly?:boolean;
   itemId:string;
@@ -65,6 +82,8 @@ export type ChatProps={
   partLabel?:(id:string,revisionId:string)=>string;
 };
 export type CanvasProps={
+  inspection?:Inspection;
+  onEndInspection?:()=>void;
   capture?:{current:CaptureView|undefined};
   assembly?:{ref:AssemblyRef;label:string;showing:boolean;loading:boolean};
   working?:{jobId:string;checkpointSeq:number;stage:import('../../agent/screen-types.js').WorkStage};

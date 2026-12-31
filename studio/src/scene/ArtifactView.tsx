@@ -18,6 +18,10 @@ import type { CaptureView } from '../live/types.js';
 
 const lastOrbit = new OrbitMemory();
 
+export function openingAt(state:Pick<ArtifactViewProps,'opened'|'inspection'>,id:string) {
+  return state.inspection?.positions.get(id) ?? Number(state.opened.has(id));
+}
+
 async function readScene(base64: string, signal: AbortSignal) {
   const manager = new LoadingManager();
   manager.setURLModifier(path => {
@@ -105,7 +109,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   let pending = 0;
   const fractions = new Map<string, number>();
   const animations = artifact.motions.map(({ id }) => {
-    const value = Number(initial.opened.has(id));
+    const value = openingAt(initial,id);
     fractions.set(id, value);
     return { id, from: value, to: value, start: 0 };
   });
@@ -182,13 +186,23 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   function update(next: ArtifactViewProps) {
     if (state.camera.seq !== next.camera.seq) view(next.camera.mode);
     state = next;
+    let snapped = false;
     for (const motion of animations) {
-      const next = Number(state.opened.has(motion.id));
+      const next = openingAt(state,motion.id);
+      // Не интерполируем проверенную позу. Даже кадр, отправленный сразу
+      // после нажатия, должен совпадать с расчётом, включая зависимые двери.
+      if (state.inspection) {
+        if (fractions.get(motion.id) !== next) snapped = true;
+        motion.from = motion.to = next;
+        fractions.set(motion.id, next);
+        continue;
+      }
       if (motion.to === next) continue;
       motion.from = fractions.get(motion.id)!;
       motion.to = next;
       motion.start = performance.now();
     }
+    if (snapped) model.pose(fractions);
     grid.visible = state.grid;
     // Скрытая опора не должна оставлять пятно, запечённое в общей текстуре пола.
     shadow.visible = !state.xray && !feet.some(({ id }) =>
@@ -294,7 +308,7 @@ export function ArtifactView(props: ArtifactViewProps & { capture?: CaptureSlot 
     const read: CaptureView = source => {
       if (capture.current !== read || source !== artifact || latest.current.artifact !== source) return;
       const shot = instance.current?.capture();
-      const frame = viewDetails(source, latest.current, shot?.fractions);
+      const frame = viewDetails(source, latest.current, shot?.fractions ?? latest.current.inspection?.positions);
       if (shot?.jpeg) frame.jpeg = shot.jpeg;
       return frame;
     };
