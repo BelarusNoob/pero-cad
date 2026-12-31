@@ -11,6 +11,8 @@ import {readB3dCatalogMeshGeometry,readB3dMeshGeometry,type B3dMeshBudget} from 
 import {nativeContour,type NativeNode} from '../../packages/web-model/src/native-artifact.js';
 import {framePoint,identity} from '../../packages/web-model/src/frames.js';
 import type {Frame,Vec3} from '../../packages/web-model/src/spec.js';
+import {clipProfile,verifyClipProfile} from '../kernel/clip-sites.js';
+import {railProfile,verifyRailProfile} from '../kernel/rail-sites.js';
 
 const digest=z.string().regex(/^[a-f0-9]{64}$/u);
 const id=z.string().min(1).max(96).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u);
@@ -91,12 +93,15 @@ const installation=z.object({
   datum:label.optional(),
   bearing:bearing.optional(),
   through:through.optional(),
+  clips:clipProfile.optional(),
+  rails:railProfile.optional(),
   needs:z.array(z.object({
     title:label,count:z.number().int().positive().safe().optional(),
     samePanel:z.array(id).min(1).max(4096).optional(),note:label.optional(),referenceOnly:z.literal(true).optional(),
   }).strict()).max(100),
-}).strict().refine(({datum,bearing,through,needs})=>{
-  if(bearing&&through||!datum&&!bearing&&!through&&!needs.length)return false;
+}).strict().refine(({datum,bearing,through,clips,rails,needs})=>{
+  if(bearing&&through||(clips||rails)&&(bearing||through))return false;
+  if(!datum&&!bearing&&!through&&!clips&&!rails&&!needs.length)return false;
   const refs=needs.filter(n=>n.referenceOnly);
   return !refs.length||through?.mode==='separate'&&refs.length===1&&!!refs[0].count&&!refs[0].samePanel;
 });
@@ -539,6 +544,12 @@ function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,instal
     ensure('thicknessMm' in fit&&bodies.length===1);
     checkThrough(installation.through,parts,bodies[0],coordinates);
     for(const need of installation.needs)if(need.referenceOnly)ensure(need.count===coordinates.length);
+  }
+  if(installation?.clips||installation?.rails){
+    ensure('box'in fit);
+    const definition={...item,parts};
+    if(installation.clips)verifyClipProfile(definition,installation.clips);
+    if(installation.rails)verifyRailProfile(definition,installation.rails);
   }
   const components=catalogParts(parts);
   return freeze({...item,meshes,owners,axes,travelStagesMm:[...travel].sort((a,b)=>a-b),
