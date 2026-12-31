@@ -5,6 +5,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {checkDirectory,verifiedFile} from '../../apps/api/src/web/catalog-files.js';
 import {catalogEdges10} from '../../packages/web-model/src/b3d-mount-edges.js';
+import {readCatalogBody} from '../../packages/web-model/src/b3d-catalog-body.js';
 import {readFastenerCatalogEntry} from '../../packages/web-model/src/b3d-fastener-catalog.js';
 import {readB3dCatalogMeshGeometry,readB3dMeshGeometry,type B3dMeshBudget} from '../../packages/web-model/src/b3d-triangle-mesh.js';
 import {nativeContour,type NativeNode} from '../../packages/web-model/src/native-artifact.js';
@@ -35,7 +36,7 @@ const record=z.object({
   Name:z.string().min(1).max(256).refine(s=>s.split('\r').length<=2&&s.split('\r').every(v=>label.safeParse(v).success)),
   DatumMode:byte,ParamType:byte.optional(),ParamOffset:mm,Color:z.number().int().min(0).max(0xffffff).optional(),
   MinX:mm,MinY:mm,MinZ:mm,MaxX:mm,MaxY:mm,MaxZ:mm,Symmetrize:z.literal(false).optional(),
-  Holes:z.array(hole).min(1).max(1024),TriData:payload.optional(),Edges:payload.optional(),
+  Holes:z.array(hole).max(1024),TriData:payload.optional(),Edges:payload.optional(),
   RotTriIndex:indexValue.optional(),RotHoleIndex:indexValue,RotEdgeIndex:indexValue,
 }).strict();
 const base={name:label,anchor:z.enum(['surface','left','right']),bind:z.enum(['host','fixed','moving']),
@@ -73,6 +74,7 @@ const installation=z.object({
 export type HardwareInstallation=z.infer<typeof installation>;
 export type HardwareCard=Omit<HardwareDefinition,'parts'>&{
   meshes:number;axes:number;owners:number;travelStagesMm:number[];
+  catalogParts?:{name:string;count:number;axes:number;mesh:boolean}[];
   installation?:HardwareInstallation;
   supersededBy?:string;appearances?:HardwareAppearance[];uncoloredMeshes?:number;
   coordinates?:{entry:Vec3;diameterMm:number;depthMm:number}[];
@@ -141,13 +143,25 @@ function binary(text:string){
 const scalar=(name:string,value:NativeNode['value']):NativeNode=>({name,value,children:[]});
 const node=(name:string,children:NativeNode[]):NativeNode=>({name,value:undefined,children});
 const origin:Frame={rotation:identity,origin:[0,0,0]};
+const fields=(obj:Record<string,string|number|boolean>)=>Object.entries(obj).map(([k,v])=>scalar(k,v));
+export const hardwareMeshBudget=():B3dMeshBudget=>({triangles:800000,edgeSegments:120000,bytes:88*1024*1024});
+
+// Сверяем исходные рёбра до пересчёта их заголовка при записи. Та же проверка
+// нужна для прямого монтажа, когда запись передали без загрузчика библиотеки.
+export function readHardwareBody(source:HardwareRecord,budget:B3dMeshBudget){
+  const {Holes,RotHoleIndex,TriData,Edges,...meta}=record.parse(source);
+  ensure(!Holes.length&&RotHoleIndex===-1&&TriData&&Edges);
+  const body=node('F1',[scalar('FastID',1),...fields(meta),
+    scalar('TriData',binary(TriData)),scalar('Edges',binary(Edges))]);
+  return readCatalogBody(readFastenerCatalogEntry(body,1),budget,'10.13');
+}
 
 // Используем общий декодер B3D, чтобы не расходиться в трактовке ссылок,
 // нумерации отверстий, индексов поворота и рёбер разных версий каталога.
 function readRecord(source:HardwareRecord,budget:B3dMeshBudget){
   const {Holes,TriData,Edges,...meta}=source;
+  if(!Holes.length)return readHardwareBody(source,budget);
   ensure(Boolean(TriData)===Boolean(Edges));
-  const fields=(obj:Record<string,string|number|boolean>)=>Object.entries(obj).map(([k,v])=>scalar(k,v));
   const record=node('F1',[
     scalar('FastID',1),...fields(meta),node('Holes',Holes.map(h=>node('Hole',fields(h)))),
     ...(TriData&&Edges?[scalar('TriData',binary(TriData)),scalar('Edges',catalogEdges10(binary(Edges)))]:[]),
@@ -202,8 +216,22 @@ function replacements(items:Map<string,HardwareDefinition>){
   return latest;
 }
 
+function catalogParts(parts:HardwarePart[]){
+  if(!parts.some(p=>p.type===3001&&!p.record.Holes.length))return;
+  const rows=new Map<string,NonNullable<HardwareCard['catalogParts']>[number]>();
+  for(const p of parts){
+    if(p.type!==3001)continue;
+    // Как и FastID при записи, объединяем по всей карте. Положение экземпляра
+    // не меняет артикул, а одно имя не доказывает совпадение двух исполнений.
+    const r=p.record,key=JSON.stringify(r),prior=rows.get(key);
+    if(prior)prior.count++;
+    else rows.set(key,{name:r.Name.replace(/\s+/gu,' '),count:1,axes:r.Holes.length,mesh:!!r.TriData});
+  }
+  return [...rows.values()];
+}
+
 function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,installation?:HardwareInstallation):HardwareCard{
-  const budget={triangles:800000,edgeSegments:120000,bytes:88*1024*1024};
+  const budget=hardwareMeshBudget();
   const travel=new Set<number>();
   const {fit}=item;
   const coordinates:NonNullable<HardwareCard['coordinates']>=[];
@@ -246,7 +274,7 @@ function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,instal
       const mesh=readRecord(p.record,budget);
       ensure(!p.appearance||mesh);
       if(mesh)geometry(p,mesh);
-      owners++;
+      if(p.record.Holes.length)owners++;
       axes+=p.targets.length;
       ensure(p.targets.length===p.record.Holes.length);
       for(const [k,h] of p.record.Holes.entries()){
@@ -266,7 +294,9 @@ function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,instal
     }
   }
   ensure(owners||meshes);
+  const components=catalogParts(parts);
   return freeze({...item,meshes,owners,axes,travelStagesMm:[...travel].sort((a,b)=>a-b),
+    ...(components&&{catalogParts:components}),
     ...(supersededBy&&{supersededBy}),
     ...(installation&&{installation}),
     ...(finishes.size>0&&{appearances:[...finishes.values()]}),

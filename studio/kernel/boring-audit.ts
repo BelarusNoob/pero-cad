@@ -2,6 +2,7 @@ import type {Frame,Segment,Vec2,Vec3} from '../../packages/web-model/src/spec.js
 import {nativeChild as child,nativeContour,nativeFrame,nativeProperties,nativeValue as value,readNativePreviewModel,
   type NativeNode} from '../../packages/web-model/src/native-artifact.js';
 import {createFastenerCatalog,readFastenerCatalogReference} from '../../packages/web-model/src/b3d-fastener-catalog.js';
+import {readCatalogBody} from '../../packages/web-model/src/b3d-catalog-body.js';
 import {readPanelGeometry,type GeometryBudget} from '../../packages/web-model/src/b3d-import-geometry.js';
 import {framePoint,identity,multiplyRotation,unitQuaternion} from '../../packages/web-model/src/frames.js';
 import {inLoop,projectedRange,sampleAtSag} from '../../packages/web-model/src/contours.js';
@@ -20,6 +21,9 @@ export type BoringHole=Axis&({status:'matched'}&Target|
   {status:'ambiguous'|'outside'|'unsupported'}&{[K in keyof Target]:null});
 export type BoringAudit={
   coverage:'checked'|'partial'|'unavailable';owners:number;panels:number;
+  // Самостоятельное тело из каталога, для которого предусмотренные крепления
+  // имеют собственные UID. Наличие тела не доказывает наличие этих креплений.
+  catalogBodies?:{ownerId:number;fastId:number}[];
   matched:number;through:number;banded:number;notes:string[];holes:BoringHole[];
 };
 function empty(note:string):BoringAudit{
@@ -199,7 +203,9 @@ function inspect(b3d:Buffer):BoringAudit{
   for(const n of model.children)visit(n,{origin,rotation:identity});
   const holes:BoringHole[]=[];
   const catalog=furnitureList?createFastenerCatalog(furnitureList):undefined;
-  if(!owners.length)notes.add('В файле нет владельцев каталожной присадки.');
+  const catalogBodies:NonNullable<BoringAudit['catalogBodies']>=[];
+  const shapes=new Map<number,boolean>();
+  const meshBudget={triangles:800000,edgeSegments:120000,bytes:88*1024*1024};
   if(!panels.length)notes.add('Нет доступных панелей для проверки присадки.');
   for(const {node,frame,id,parentType} of owners){
     let fastId:number;
@@ -208,6 +214,19 @@ function inspect(b3d:Buffer):BoringAudit{
       fastId=readFastenerCatalogReference(node,parentType);
       const entry=catalog?.(fastId);
       items=child(entry?.node,'Holes')?.children??[];
+      if(entry?.hasMesh&&!items.length){
+        // Не принимаем голую запись без отверстий за допустимое тело.
+        // Проверяем геометрию один раз на FastID. У каждого размещения свой UID.
+        if(!shapes.has(fastId)){
+          shapes.set(fastId,false);
+          readCatalogBody(entry,meshBudget,profile);
+          shapes.set(fastId,true);
+        }
+        if(shapes.get(fastId)){
+          catalogBodies.push({ownerId:id,fastId});
+          continue;
+        }
+      }
     }catch{
       notes.add('Не удалось сопоставить часть крепежа с каталогом B3D.');
       continue;
@@ -227,7 +246,10 @@ function inspect(b3d:Buffer):BoringAudit{
   }
   const matched=holes.filter(h=>h.status==='matched');
   if(matched.length!==holes.length)notes.add('Для части осей не подтверждены однозначная панель, вход или глубина.');
-  return {coverage:!holes.length?'unavailable':notes.size?'partial':'checked',panels:panels.length,owners:owners.length,
+  const drillingOwners=owners.length-catalogBodies.length;
+  if(!drillingOwners)notes.add('В файле нет владельцев каталожной присадки.');
+  return {coverage:!holes.length?'unavailable':notes.size?'partial':'checked',panels:panels.length,owners:drillingOwners,
+    ...(catalogBodies.length>0&&{catalogBodies}),
     matched:matched.length,through:matched.filter(h=>h.through).length,banded:matched.filter(h=>h.edgeBand).length,
     notes:[...notes],holes};
 }

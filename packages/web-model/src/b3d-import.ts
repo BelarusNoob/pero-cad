@@ -9,6 +9,7 @@ import { readLinearAnimations } from './b3d-linear-import.js';
 import { readEdgeColors } from './b3d-edge-colors.js';
 import { RunnerBranches } from './b3d-runner-import.js';
 import { mountedCatalogMesh } from './b3d-mount-edges.js';
+import { readCatalogBody } from './b3d-catalog-body.js';
 import { readNativeB3dMotions } from './b3d-native-motion.js';
 import { readB3dReferenceCurves } from './b3d-reference-objects.js';
 import { readB3dCatalogMeshGeometry, readB3dMeshGeometry, type B3dMeshBudget } from './b3d-triangle-mesh.js';
@@ -665,8 +666,10 @@ function assembleB3dImport({ model, profile, furnitureList, camera }: ReturnType
   function catalogMesh(entry: B3dCatalogEntry, instance: NativeNode) {
     let saved = catalogMeshes.get(entry.fastId);
     if (!saved) {
-      const node = runners.mounts.fasteners.has(entry.fastId) ? mountedCatalogMesh(entry.node) : entry.node;
-      const geometry = readB3dCatalogMeshGeometry(node, budget, profile);
+      const mounted = runners.mounts.fasteners.has(entry.fastId);
+      const geometry = mounted && !nativeChild(entry.node, 'Holes')?.children.length
+        ? readCatalogBody(entry, budget, profile)
+        : readB3dCatalogMeshGeometry(mounted ? mountedCatalogMesh(entry.node) : entry.node, budget, profile);
       saved = { geometry, variants: new Map(),
         triangles: geometry.primitives.reduce((sum, primitive) => sum + primitive.positions.length / 9, 0) };
       catalogMeshes.set(entry.fastId, saved);

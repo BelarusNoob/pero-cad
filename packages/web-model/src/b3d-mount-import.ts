@@ -69,8 +69,8 @@ function record(entry:B3dCatalogEntry,tags:ApprovalImportTags){
   const optional=(k:string)=>child(n,k)?[k]:[];
   const ints=['Color','RotTriIndex','RotHoleIndex','RotEdgeIndex'];
   const names=['Name','FastID','DatumMode',...optional('ParamType'),'ParamOffset',...optional('Color'),
-    'MinX','MinY','MinZ','MaxX','MaxY','MaxZ',...optional('Symmetrize'),'Holes',
-    ...optional('TriData'),...optional('Edges'),...optional('RotTriIndex'),'RotHoleIndex','RotEdgeIndex'];
+    'MinX','MinY','MinZ','MaxX','MaxY','MaxZ',...optional('Symmetrize'),...optional('Holes'),
+    ...optional('TriData'),...optional('Edges'),...optional('RotTriIndex'),...optional('RotHoleIndex'),'RotEdgeIndex'];
   const types=new Map([['Name',6],['FastID',4],['DatumMode',3],['ParamType',3],['Symmetrize',2],['Holes',0],
     ['TriData',7],['Edges',7]]);
   fields(n,tags,names,names.map(k=>{
@@ -78,8 +78,10 @@ function record(entry:B3dCatalogEntry,tags:ApprovalImportTags){
     const v=Number(value(n,k));
     return v>=0&&v<=255?3:4;
   }));
-  const holes=child(n,'Holes')!.children;
-  check(holes.length>0);
+  const holes=child(n,'Holes')?.children??[];
+  // У тела без каналов оси хранятся на других экземплярах 3001.
+  // Сама сетка и её индексы будут проверены при декодировании геометрии.
+  check(holes.length?child(n,'RotHoleIndex'):entry.hasMesh);
   for(const hole of holes)
     fields(hole,tags,['X','Y','Z','DirX','DirY','DirZ','Radius','Depth','DrillMode'],[5,5,5,5,5,5,5,5,3]);
 }
@@ -167,7 +169,7 @@ export class MountBranches {
     if(!this.fasteners.has(key))record(entry,tags);
     this.fasteners.add(key);
     if(entry.hasMesh)this.meshes.set(n,entry);
-    return [id,type,key,child(entry.node,'Holes')!.children.length,Number(entry.hasMesh)];
+    return [id,type,key,child(entry.node,'Holes')?.children.length??0,Number(entry.hasMesh)];
   }
 
   take(n:NativeNode,parent:NativeNode,tags:ApprovalImportTags){

@@ -4,7 +4,7 @@ import {encodeTree,fileView,readTree,type Tags} from '../../packages/web-model/s
 import {nativeChild,nativeValue,type NativeNode} from '../../packages/web-model/src/native-artifact.js';
 import {framePoint,identity,multiplyRotation,unitQuaternion} from '../../packages/web-model/src/frames.js';
 import type {Frame,Vec3} from '../../packages/web-model/src/spec.js';
-import {hardwareAppearance,type HardwareAppearance,type HardwareDefinition,type HardwarePart}
+import {hardwareAppearance,hardwareMeshBudget,readHardwareBody,type HardwareAppearance,type HardwareDefinition,type HardwarePart}
   from '../library/hardware-catalog.js';
 import {readJointLayout,inverse,minus,vector} from './joint-native-layout.js';
 import {verifyJointBores,type ExpectedOwner} from './joint-native-audit.js';
@@ -49,13 +49,14 @@ function writer(tags:Tags){
     if(r.Color!==undefined)fields.push(int('Color',r.Color));
     for(const k of ['MinX','MinY','MinZ','MaxX','MaxY','MaxZ'] as const)fields.push(number(k,r[k]));
     if(r.Symmetrize===false)fields.push(node('Symmetrize',2,false));
-    fields.push(group('Holes',...r.Holes.map(h=>group('Hole',
+    if(r.Holes.length)fields.push(group('Holes',...r.Holes.map(h=>group('Hole',
       ...(['X','Y','Z','DirX','DirY','DirZ','Radius','Depth'] as const).map(k=>number(k,h[k])),
       int('DrillMode',h.DrillMode)))));
     if(r.TriData)fields.push(binary('TriData',r.TriData));
-    if(r.Edges)fields.push(node('Edges',7,catalogPathEdges(Buffer.from(r.Edges,'base64'))));
+    if(r.Edges)fields.push(node('Edges',7,catalogPathEdges(Buffer.from(r.Edges,'base64'),r.Holes.length?undefined:r.RotEdgeIndex)));
     if(r.RotTriIndex!==undefined)fields.push(int('RotTriIndex',r.RotTriIndex));
-    fields.push(int('RotHoleIndex',r.RotHoleIndex),int('RotEdgeIndex',r.RotEdgeIndex));
+    if(r.Holes.length)fields.push(int('RotHoleIndex',r.RotHoleIndex));
+    fields.push(int('RotEdgeIndex',r.RotEdgeIndex));
     return group('F'+key,...fields);
   }
   function leaf(id:number,part:HardwarePart,frame:Frame,fastId:number){
@@ -114,6 +115,7 @@ export function installHardware(base:Buffer,placements:readonly HardwarePlacemen
   const layout=readJointLayout(model,list);
   const {record,leaf,branch}=writer(tree.tags);
   const keys=new Map<string,number>(),expected=new Map<number,ExpectedOwner>();
+  const budget=hardwareMeshBudget();
   let next=layout.max,meshes=0,bytes=0;
   function allocate(){ensure(next<0x7fff_ffff);return ++next;}
   const installations=placements.map(({definition,anchors,bindings},index)=>{
@@ -147,20 +149,21 @@ export function installHardware(base:Buffer,placements:readonly HardwarePlacemen
         const hash=createHash('sha256').update(JSON.stringify(r)).digest('hex');
         fastId=keys.get(hash)??0;
         if(!fastId){
+          if(!r.Holes.length)readHardwareBody(r,budget);
           fastId=allocate();
           keys.set(hash,fastId);
           list.children.push(record(fastId,r));
           bytes+=(r.TriData?.length??0)+(r.Edges?.length??0);
         }
         count=r.Holes.length;
-        ensure(count===part.targets.length&&!delta);
+        ensure(count===part.targets.length&&(!count||!delta));
         const holes=r.Holes.map((h,k)=>{
           const target=panel(part.targets[k]);
           ensure(hostPanel.motion===target.motion);
           return {entry:framePoint(world,[h.X,h.Y,h.Z]),direction:vector(world.rotation,[h.DirX,h.DirY,h.DirZ]),
             depth:h.Depth,diameter:2*h.Radius,mode:h.DrillMode,sourceId:bindings[part.targets[k]]};
         });
-        expected.set(id,{index,fastId,holes});
+        if(count)expected.set(id,{index,fastId,holes});
       }
       if(part.type===10000)bytes+=part.triData.length+part.edges.length;
       if(part.type===8100)bytes+=part.contour.length;
