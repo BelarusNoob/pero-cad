@@ -6,6 +6,7 @@ import type { Attempt } from '../usage/types.js';
 import { parseProfile, resolveConnection } from './profile.js';
 import { piModel, startTransport } from './transport.js';
 import type { Profile, SecretResolver } from './types.js';
+import type {ProviderIssue} from './issue.js';
 
 type Settings = {
   profile: Profile;
@@ -48,19 +49,25 @@ export function createProvider({profile: input, task: source, ledger, resolver, 
   // Пока после отправки нет записи об исходе, повтор этого хода может обойтись
   // пользователю во второй платный запрос. Новый ход получит свой экземпляр.
   let unconfirmed=false;
+  let issue:ProviderIssue|undefined;
 
   function streamFn(target:Model<Api>, context:Context, options?:{signal?:AbortSignal}) {
     const signal=options?.signal;
     const output=new AssistantMessageEventStream();
-    const fail=(message:string)=>output.push(failure(model,message,!!signal?.aborted));
+    let stage:ProviderIssue['kind']='configuration';
+    const fail=(message:string,cause?:ProviderIssue)=>{
+      issue=signal?.aborted?undefined:cause;
+      output.push(failure(model,message,!!signal?.aborted));
+    };
     async function run() {
       signal?.throwIfAborted();
-      if(unconfirmed)return fail(messages.unknown);
+      if(unconfirmed)return fail(messages.unknown,issue);
+      issue=undefined;
       if(target.api!==model.api || target.provider!==model.provider ||
           target.id!==model.id || target.baseUrl!==model.baseUrl) {
-        return fail('Выбранная модель не совпадает с подключением.');
+        return fail('Выбранная модель не совпадает с подключением.',{kind:'configuration'});
       }
-      if(!profile.images && hasImage(context)) return fail('Для этого задания выберите модель с поддержкой изображений.');
+      if(!profile.images && hasImage(context)) return fail('Для этого задания выберите модель с поддержкой изображений.',{kind:'configuration'});
       const connection = await resolveConnection(profile,resolver);
       if(profile.provider==='opencode-go'){
         connection.headers={...connection.headers,'x-opencode-session':task.jobId,'user-agent':'pero-cad-studio/1'};
@@ -69,9 +76,13 @@ export function createProvider({profile: input, task: source, ledger, resolver, 
         profileVersion:profile.version,tariff:tariffAtCall?.(new Date())??profile.tariff,model:profile.model};
 
       // Pi может начать выполнять инструмент сразу после done. Сначала фиксируем исход в PostgreSQL.
+      stage='ledger';
+      let diagnosis:ProviderIssue|undefined;
       const {value,expense}=await measuredCall(ledger,attempt,async()=>{
         unconfirmed=true;
-        const {stream,outcome}=startTransport(profile,connection,context,signal,fetchImpl);
+        stage='invalid';
+        const transport=startTransport(profile,connection,context,signal,fetchImpl);
+        const {stream}=transport;
         for await(const event of stream) {
           if(event.type==='done' || event.type==='error') break;
           if(signal?.aborted) continue;
@@ -81,21 +92,26 @@ export function createProvider({profile: input, task: source, ledger, resolver, 
           output.push({...event,partial:{...partial,content:partial.content.map(block=>({...block}))}});
         }
         const value:AssistantMessage=await stream.result();
-        return {value,outcome:await outcome};
+        const outcome=await transport.outcome;
+        diagnosis=transport.issue;
+        stage='ledger';
+        return {value,outcome};
       },signal);
       unconfirmed=expense.status==='unknown' || expense.status==='started';
-      if(expense.status!=='answered') return fail(messages[expense.status]);
+      if(expense.status!=='answered')return fail(messages[expense.status],diagnosis);
       signal?.throwIfAborted();
       const reason=value.stopReason;
-      if(reason!=='stop' && reason!=='toolUse') return fail(messages.invalid);
+      if(reason!=='stop' && reason!=='toolUse') return fail(messages.invalid,{kind:'invalid'});
+      issue=undefined;
       output.push({type:'done',reason,message:value});
     }
-    void run().catch(()=>fail('Не удалось завершить запрос и подтвердить расход. Проверьте журнал попыток.'))
+    void run().catch(()=>fail('Не удалось завершить запрос и подтвердить расход. Проверьте журнал попыток.',{kind:stage}))
       .finally(()=>output.end());
     return output;
   }
-  const provider:{model:Model<Api>;streamFn:typeof streamFn;readonly unconfirmed?:boolean}={
+  const provider:{model:Model<Api>;streamFn:typeof streamFn;readonly unconfirmed?:boolean;readonly issue?:ProviderIssue}={
     model:structuredClone(model),streamFn,get unconfirmed(){return unconfirmed;},
+    get issue(){return issue&&{...issue};},
   };
   return provider;
 }

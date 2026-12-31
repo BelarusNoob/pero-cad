@@ -12,6 +12,7 @@ import type { Snapshot, Workspace } from './workspace.js';
 import type { Library } from '../library/tools.js';
 import type { Reference } from '../library/references.js';
 import type { createProvider } from '../provider/agent.js';
+import {readProviderIssue,type ProviderIssue} from '../provider/issue.js';
 
 export class PauseConflict extends Error {
   constructor(){super('Очередь изменилась. Обновите историю изделия.');}
@@ -26,6 +27,7 @@ type Posted = Omit<Command,'input'|'screen'> & {kind:'input'; digest:string; ref
 type Run = {kind:'start';jobId:string;id:string;cancelled?:boolean};
 type End = {kind:'end';jobId:string;status:'cancelled'|'unknown'|'completed'|'questions'|'failed';
   answer?:string; hasAssembly?:boolean; assemblyCleared?:boolean; carriedJobId?:string; heldJobId?:string;
+  issue?:ProviderIssue;
   mountPlanRef?:string;mountPending?:boolean;
   revisionId?:string; parentId?:string|null; ref?:string; questions?:Questions; discardPending?:boolean};
 type Checkpoint = {kind:'checkpoint';jobId:string;ref:string;revisionId:string;stage?:WorkStage};
@@ -44,6 +46,14 @@ type Services = {
   references?:readonly Reference[];
 } & (Executor | {provider?:never;workspace?:never});
 const controllers=new Map<string,()=>void>();
+
+// Диагностика относится к конкретному вызову модели. Исключения самого
+// исполнителя и пользовательская отмена не превращаются в отказ поставщика.
+function failedEnd(jobId:string,provider?:Execution['provider'],cancelled=false):End{
+  if(cancelled)return {kind:'end',jobId,status:'cancelled'};
+  const issue=readProviderIssue(provider?.issue);
+  return {kind:'end',jobId,status:provider?.unconfirmed?'unknown':'failed',...(issue&&{issue})};
+}
 
 function stageOf(trial?:TrialFile):WorkStage{
   return !trial?'shape':'hardware' in trial?'hardware':'joints' in trial?'joints':'runners';
@@ -367,9 +377,9 @@ export class DesignSession {
       catch {
         if(signal?.aborted)return;
         // Повтор записи в журнал после сбоя не делает исход отправки известным.
-        const status=execution.provider?.unconfirmed?'unknown':'failed';
+        const provider=execution.provider;
         await this.update(s=>!signal?.aborted && s.active?.jobId===claimed.jobId ?
-          {key:'end/'+claimed.jobId,event:{kind:'end',jobId:claimed.jobId,status:s.stop?'cancelled':status}}:undefined);
+          {key:'end/'+claimed.jobId,event:failedEnd(claimed.jobId,provider,s.stop)}:undefined);
         return;
       } finally {controllers.delete(claimed.jobId);}
     }
@@ -575,7 +585,7 @@ export class DesignSession {
         if(signal?.aborted || current.active?.jobId!==jobId)return;
         if(current.stop || provider.unconfirmed) {
           await this.update(s=>!signal?.aborted && s.active?.jobId===jobId?
-            {key:'end/'+jobId,event:{kind:'end',jobId,status:s.stop?'cancelled':'unknown'}}:undefined);
+            {key:'end/'+jobId,event:failedEnd(jobId,provider,s.stop)}:undefined);
           return;
         }
         // Охватываем уточнения, пришедшие между завершением Pi и фиксацией редакции.
@@ -590,7 +600,7 @@ export class DesignSession {
         const last=history.at(-1);
         const success=waiting ? last?.role==='toolResult' && !last.isError :
           last?.role==='assistant' && last.stopReason==='stop';
-        const done:End={kind:'end',jobId,status:'failed'};
+        const done:End=success?{kind:'end',jobId,status:'completed'}:failedEnd(jobId,provider);
         if(success){
           const snapshot=workspace.current;
           // Вопросы не публикуют B3D, но следующая правка должна работать

@@ -12,12 +12,50 @@ const views = { front:'Фасад', top:'Вид сверху', corner:'Общи�
 const levels:Record<string,string> = {
   minimal:'Минимальный', low:'Низкий', medium:'Средний', high:'Высокий', xhigh:'Очень высокий', max:'Максимальный',
 };
-const states = {
-  unknown:'Связь прервалась. Исход запроса неизвестен, повторно он не отправлялся.',
-  cancelled:'Работа остановлена. Последняя сохранённая редакция доступна.',
-  failed:'Не удалось завершить задание. Вы можете продолжить с последней сохранённой редакции.',
-  questions:'', completed:'',
+const reasons:Record<NonNullable<EventRow['issue']>['kind'],string>={
+  authentication:'Сервис ИИ не принял данные для подключения. Попросите администратора проверить доступ.',
+  access:'Сервис ИИ отказал студии в доступе к модели.',
+  region:'Сервис ИИ недоступен в этом регионе.',
+  quota:'Лимит использования сервиса ИИ исчерпан. Обратитесь к администратору.',
+  rate:'Сервис ИИ получил слишком много запросов. Подождите немного.',
+  context:'Объём данных превысил предел выбранной модели ИИ.',
+  output:'Ответ ИИ достиг ограничения по длине и прервался.',
+  request:'Сервис ИИ отклонил запрос студии.',
+  unavailable:'Сервис ИИ сейчас недоступен.',
+  timeout:'Истекло время ожидания ответа ИИ.',
+  stream:'Передача ответа ИИ прервалась.',
+  network:'Прервалась связь с сервисом ИИ.',
+  invalid:'Студия не смогла проверить ответ ИИ.',
+  configuration:'Подключение к ИИ не настроено. Попросите администратора проверить настройки.',
+  ledger:'Студия не смогла учесть расходы на ИИ. Обратитесь к администратору.',
 };
+
+function Failure({end,saved}:{end:EventRow;saved:boolean}){
+  if(end.status==='cancelled'){
+    const text=end.discardPending?'Очередь отменена.'+(saved?' Сохранённые редакции доступны.':''):
+      'Работа остановлена.'+(saved?' Последняя сохранённая редакция доступна.':'');
+    return <p className="lc-failure">{text}</p>;
+  }
+  const unknown=end.status==='unknown';
+  const hint=unknown?'Исход запроса неизвестен, повторно он не отправлялся.':
+    saved?'Вы можете продолжить с последней сохранённой редакции.':'';
+  // В диагностике нет текста ответа, адреса сервиса и служебных заголовков.
+  const {issue}=end,code=issue?.httpStatus;
+  if(!issue||typeof issue.kind!=='string'||!Object.hasOwn(reasons,issue.kind)||
+     Object.keys(issue).some(k=>k!=='kind'&&k!=='httpStatus')||
+     code!==undefined&&(!Number.isInteger(code)||code<400||code>599)){
+    const text=unknown?'Связь прервалась.':'Не удалось завершить задание.';
+    return <p className="lc-failure">{text}{hint&&' '+hint}</p>;
+  }
+  return <div role="alert" className="lc-provider-issue">
+    <TriangleAlert size={17} aria-hidden="true"/>
+    <div>
+      <strong>{reasons[issue.kind]}</strong>
+      {hint&&<p>{hint}</p>}
+      {code!==undefined&&<small>HTTP {code}</small>}
+    </div>
+  </div>;
+}
 const pinKey = (pin: Pin) => JSON.stringify([pin.revisionId,pin.partId]);
 const formats = ['image/jpeg','image/png','image/webp'];
 const source = (image:ImageData) => 'data:'+image.mimeType+';base64,'+image.data;
@@ -142,6 +180,7 @@ export function Chat(chat:ChatProps) {
   const {events,active,sending,pins,profiles,profile}=chat;
   const selectedProfile=profiles.find(p=>p.id===profile);
   const {messages,versions,waiting:pendingQuestions,runnerInspections}=useMemo(()=>conversation(events),[events]);
+  const firstVersion=events.find(e=>e.kind==='end'&&e.status==='completed'&&e.revisionId)?.seq;
   // Несколько ответов могут менять фурнитуру в одной и той же геометрии.
   const variants=useMemo(()=>{
     const counts=new Map<string,number>();
@@ -235,6 +274,8 @@ export function Chat(chat:ChatProps) {
   }
   const action=queuedAssembly?'В очередь для выбранной сборки':active?'Отправить уточнение':questions?'Отправить ответы':'Отправить';
   const empty=!events.length && !active;
+  const failedStart=firstVersion===undefined&&entry?.kind==='end'&&
+    (entry.status==='failed'||entry.status==='unknown'||entry.status==='cancelled');
   return (
     <div className="live-chat" onDragOver={e=>{
       if(e.dataTransfer.types.includes('Files')){e.preventDefault();setDrag(true);}
@@ -249,7 +290,8 @@ export function Chat(chat:ChatProps) {
         {messages.map(m=>{
           if(m.kind==='user')return <UserMessage key={m.seq} chat={chat} versions={versions} event={m.event} view={setPreview} queued={m.queued}/>;
           const end=m.end;
-          const content=end?.answer ?? (!end || end.status==='questions'?m.text:'');
+          const failure=end?.status==='failed'||end?.status==='unknown'||end?.status==='cancelled';
+          const content=failure?'':end?.answer ?? (!end || end.status==='questions'?m.text:'');
           const rev=end?.revisionId && versions.get(end.revisionId);
           const revisionId=end?.revisionId;
           const jobId=end?.hasAssembly?m.jobId:end?.assemblyJobId;
@@ -257,7 +299,6 @@ export function Chat(chat:ChatProps) {
           const target=revisionId&&jobId&&chat.onPreview?{revisionId,jobId}:undefined;
           const variant=target&&(variants.get(target.revisionId)??0)>1?assemblyLabel(events,target):undefined;
           const openVersion=(id:string)=>target?chat.onPreview?.(target):chat.onRevision(id);
-          const failure=end?.status && states[end.status];
           return <article className="lc-reply" key={m.seq} aria-label="Ответ агента">
             <Signature/>
             <Actions reply={m}/>
@@ -270,10 +311,10 @@ export function Chat(chat:ChatProps) {
               key={chat.itemId+'/'+reportJob+'/'+end.revisionId} itemId={chat.itemId} jobId={reportJob}
               revisionId={end.revisionId} number={rev} current={target?target.jobId===chat.assemblyJobId:rev===chat.version}
               onRevision={openVersion}/>}
-            {end?.questions && <Questions chat={chat} list={end.questions} interactive={waiting===end.seq}
+            {!failure&&end?.questions && <Questions chat={chat} list={end.questions} interactive={waiting===end.seq}
               imageId={m.imageId} view={setPreview} values={answers}
               change={(index,answer)=>setValues({seq:end.seq,answers:{...answers,[index]:answer}})}/>}
-            {failure && <p className="lc-failure">{end?.discardPending?'Очередь отменена. Сохранённые редакции доступны.':failure}</p>}
+            {failure&&<Failure end={end} saved={firstVersion!==undefined&&firstVersion<end.seq}/>}
             {rev && revisionId && end?.status==='completed' && <button type="button" className="lc-version"
               aria-label={variant?'Открыть вариант '+variant+' редакции '+rev:undefined}
               onClick={()=>openVersion(revisionId)}>
@@ -287,8 +328,11 @@ export function Chat(chat:ChatProps) {
       </button>}
       {chat.paused&&<div className="live-paused" role="status">
         <strong>Работа приостановлена</strong>
-        <span>Следующее сообщение возобновит работу с учётом прежних запросов. Чтобы начать с последней сохранённой редакции, отмените очередь.</span>
-        <button type="button" disabled={sending} onClick={chat.onStop}>Отменить очередь</button>
+        <span>Следующее сообщение возобновит работу с учётом прежних запросов. {firstVersion===undefined?
+          'Если начнёте заново, очередь запросов будет отменена.':'Чтобы начать с последней сохранённой редакции, отмените очередь.'}</span>
+        <button type="button" disabled={sending} onClick={chat.onStop}>
+          {firstVersion===undefined?'Начать заново':'Отменить очередь'}
+        </button>
       </div>}
       <form className="lc-compose" onSubmit={e=>{e.preventDefault();void send('now');}}>
         {pins.length>0 && <div className="lc-pins" aria-label="Пометки">
@@ -318,7 +362,8 @@ export function Chat(chat:ChatProps) {
         <textarea aria-label="Сообщение агенту" ref={compose} rows={2} disabled={sending}
           value={body} onChange={e=>setBody(e.target.value)}
           placeholder={pins.length?'Общие пожелания к деталям…':chat.otherAssembly?'Что изменить в выбранной сборке?':
-            active?'Добавьте уточнение…':empty?'Опишите изделие…':questions?'Ответьте своими словами…':'Что изменить в изделии?'}
+            active?'Добавьте уточнение…':empty?'Опишите изделие…':questions?'Ответьте своими словами…':
+              failedStart?'Напишите сообщение…':'Что изменить в изделии?'}
           onPaste={e=>{
             const files=Array.from(e.clipboardData.files);
             if(files.length){e.preventDefault();void attach(files);}

@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { registerViewer } from './viewer.js';
 import {convertFile} from './convert.js';
 import { PauseConflict, ScreenConflict } from '../agent/session.js';
+import {providerIssue,readProviderIssue} from '../provider/issue.js';
 import type { ScreenContext } from '../agent/screen-types.js';
 import { SessionArchive, type TrialFile } from '../agent/archive.js';
 import { runnerReceipts, visibleTrial, visibleJoints, visibleHardware, inheritCalls } from './runner-receipts.js';
@@ -99,6 +100,7 @@ const eventRow = z.object({
   mode:z.enum(['now','queue']).optional(), status:z.string().optional(), answer:z.string().optional(),
   revisionId:z.string().optional(), parentId:z.string().nullable().optional(), baseRevisionId:z.string().optional(),
   discardPending:z.boolean().optional(),
+  issue:providerIssue.optional(),
   baseJobId:uuid.optional(),hasAssembly:z.boolean().optional(),mountPending:z.boolean().optional(),
   assemblyJobId:uuid.optional(),assemblyCleared:z.boolean().optional(),
   join:z.string().nullable().optional(),
@@ -422,7 +424,15 @@ export function registerApi(app:FastifyInstance, service:Service) {
           row.input={text:row.text,images};
         }
         const assemblyJobId=row.kind==='end'&&!row.hasAssembly?row.carriedJobId:undefined;
-        events.push(eventRow.parse({...row,seq,at,assemblyJobId,stage:row.kind==='checkpoint'?row.stage:undefined}));
+        const issue=row.kind==='end'&&(row.status==='failed'||row.status==='unknown')
+          ?readProviderIssue(row.issue):undefined;
+        // Не показываем содержимое ошибки и неподтверждённый ответ
+        // даже при чтении ранних форматов журнала.
+        const failed=row.kind==='end'&&['failed','unknown','cancelled'].includes(String(row.status));
+        const error=row.kind==='progress'&&row.activity!==null&&typeof row.activity==='object'&&
+          'type'in row.activity&&row.activity.type==='error';
+        events.push(eventRow.parse({...row,seq,at,assemblyJobId,issue,stage:row.kind==='checkpoint'?row.stage:undefined,
+          ...(failed&&{answer:undefined,questions:undefined}),...(error&&{activity:{type:'error'}})}));
       }
       return {events,revisions,active:!!active||queued,pausedJobId,paused:paused||undefined,access:service.team?access:undefined};
     });
