@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { runContainer } from '../../studio/kernel/runtime/container.js';
+import { runContainer, runPreparedVm } from '../../studio/kernel/runtime/container.js';
 
 const cli = vi.hoisted(() => ({ execFile: vi.fn(), spawn: vi.fn() }));
 vi.mock('node:child_process', () => cli);
@@ -206,4 +206,72 @@ it('не удаляет неизвестный контейнер при нео�
     .mockImplementation((_file, _args, _options, done) => done(null, id + '\n' + unrelated));
   await expect(runContainer(config, input)).rejects.toThrow(/by\.peromebel\.kernel\.job=/);
   expect(operations().some(args => args.includes('rm'))).toBe(false);
+});
+
+it('передаёт буфер готовой ВМ ровно при назначении, а не при загрузке', async () => {
+  let submit: ((data:Buffer)=>void) | undefined;
+  run=()=>session.stdout.write('Linux\r\nPERO_READY\r\n');
+  const stop = new AbortController();
+  const result = runPreparedVm({image,maxOutputBytes:1024}, send=>{submit=send;}, stop.signal);
+  await vi.waitFor(()=>expect(submit).toBeTypeOf('function'));
+  expect(session.stdin.read()).toBeNull();
+  submit!(input);
+  expect(session.stdin.read().toString()).toBe(input.toString()+'\n');
+  expect(()=>submit!(Buffer.from('повтор'))).toThrow();
+  expect(session.stdin.read()).toBeNull();
+  session.stdout.write('PERO_RESULT {}\r\nPERO_OK\r\n');
+  await expect(result).resolves.toEqual(Buffer.from('{}'));
+  expect(()=>submit!(input)).toThrow();
+  expect(operations().filter(a=>a.includes('create'))).toHaveLength(1);
+  removed();
+});
+
+it.each(['PERO_RESULT {}\nPERO_OK\n','PERO_READY\n','PERO_OK\n'])(
+  'отклоняет ответ пустой ожидающей ВМ до поступления пакета %j',async line=>{
+    let submit: ((data:Buffer)=>void) | undefined;
+    run=()=>session.stdout.write('PERO_READY\n'+line);
+    await expect(runPreparedVm({image},send=>{submit=send;},AbortSignal.timeout(2_000))).rejects.toThrow(/протокол/);
+    expect(()=>submit!(input)).toThrow();
+    expect(session.stdin.read()).toBeNull();
+    removed();
+  });
+
+it('после отмены прогрева не передаёт опоздавшие данные, очищает именно данную машину',async()=>{
+  const controller=new AbortController();
+  let submit: ((data:Buffer)=>void) | undefined;
+  run=()=>{session.stdout.write('PERO_READY\n');controller.abort();};
+  await expect(runPreparedVm({image},send=>{submit=send;},controller.signal)).rejects.toMatchObject({name:'AbortError'});
+  expect(submit).toBeTypeOf('function');
+  expect(()=>submit!(input)).toThrow();
+  expect(session.stdin.read()).toBeNull();
+  removed();
+});
+
+it('дожидается подтверждения автоудаления при временной занятости rm и сохраняет успешный ответ',async()=>{
+  let lookups=0;
+  cli.execFile.mockImplementation((_file,args,_opts,done)=>{
+    if(args.includes('create'))return done(null,id);
+    if(args.includes('rm'))return done(new Error('удаление в процессе'));
+    if(args.includes('ls'))return done(null,++lookups<=2?id:'');
+    throw Error('неожиданная команда');
+  });
+  const result=await runContainer(config,input);
+  expect(result.toString()).toBe('{"ok":true}');
+  expect(operations().filter(a=>a.includes('rm'))).toHaveLength(2);
+  expect(lookups).toBe(3);
+  const label=operations()[0].find(s=>s.startsWith('--label='))!.slice(8);
+  expect(operations().filter(a=>a.includes('ls')).every(a=>a.includes('--filter=label='+label))).toBe(true);
+});
+
+it('не принимает смену ID во время автоматического удаления за подтверждение очистки',async()=>{
+  const other='9'.repeat(64);
+  let lookups=0;
+  cli.execFile.mockImplementation((_file,args,_opts,done)=>{
+    if(args.includes('create'))return done(null,id);
+    if(args.includes('rm'))return done(new Error('удаление в процессе'));
+    if(args.includes('ls'))return done(null,++lookups<3?id:other);
+  });
+  await expect(runContainer(config,input)).rejects.toThrow(/очистить/);
+  expect(operations().some(a=>a.includes(other))).toBe(false);
+  expect(lookups).toBe(3);
 });

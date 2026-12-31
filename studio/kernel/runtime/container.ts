@@ -89,7 +89,18 @@ async function removeJob(cli: Client, label: string, id: string) {
       // Docker мог завершить автоматическое удаление одновременно с адресным rm.
       const remaining = await findJob(cli, label);
       if (!remaining) return;
-      if (remaining !== target || attempt === 1) throw error;
+      if (remaining !== target) throw error;
+      if (attempt === 1) {
+        // Между die и destroy Docker может ещё показывать завершающийся --rm.
+        // Больше не удаляем. Проверяем исчезновение только нашей пары метки и ID.
+        for (const delay of [200, 400, 800, 1200]) {
+          await pause(delay);
+          const pending = await findJob(cli, label, 2000);
+          if (!pending) return;
+          if (pending !== target) break;
+        }
+        throw error;
+      }
       await pause(200);
     }
   }
@@ -99,9 +110,12 @@ function cancellation(stop: AbortSignal): DOMException {
   return stop.reason?.name === 'TimeoutError' ? stop.reason : new DOMException('Расчёт отменён', 'AbortError');
 }
 
-export function exchange(child: ChildProcessWithoutNullStreams, input: Buffer, vm: boolean, limit: number, stop: AbortSignal): Promise<Buffer> {
+type Ready = (submit: (request: Buffer) => void) => void;
+
+export function exchange(child: ChildProcessWithoutNullStreams, input: Buffer | Ready, vm: boolean, limit: number, stop: AbortSignal): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     let ready = false;
+    let sent = false;
     let done = false;
     let result: Buffer | undefined;
     let outputBytes = 0;
@@ -120,24 +134,34 @@ export function exchange(child: ChildProcessWithoutNullStreams, input: Buffer, v
       else if (!result?.length) reject(new Error('Расчёт не вернул результат'));
       else resolve(Buffer.from(result));
     }
-    function send() {
-      ready = true;
-      child.stdin.write(input);
-      if (input.at(-1) !== 10) child.stdin.write('\n');
+    function send(packet: Buffer) {
+      if (!ready || sent || done || stop.aborted) throw new Error('Вычислитель уже использован или остановлен');
+      sent = true;
+      child.stdin.write(packet);
+      if (packet.at(-1) !== 10) child.stdin.write('\n');
       if (!vm) child.stdin.end();
+    }
+    function available() {
+      ready = true;
+      try {
+        if (typeof input === 'function') input(send);
+        else send(input);
+      } catch {
+        fail('Не удалось передать задание вычислителю');
+      }
     }
     function line(bytes: Buffer) {
       if (bytes.at(-1) === 13) bytes = bytes.subarray(0, -1);
       const invalid = () => fail('Нарушен протокол результата расчёта');
       if (vm) {
         const marker = bytes.toString('latin1', 0, 12);
-        if (marker === 'PERO_READY') return ready ? invalid() : send();
+        if (marker === 'PERO_READY') return ready ? invalid() : available();
         if (marker === 'PERO_OK') return result ? finish() : invalid();
         // Консоль Linux до загрузки и при выключении также пишет в этот канал.
         if (marker !== 'PERO_RESULT ') return;
         bytes = bytes.subarray(12);
       }
-      if (!ready || result || !bytes.length) return invalid();
+      if (!sent || result || !bytes.length) return invalid();
       if (bytes.length > limit) return fail('Превышен размер результата');
       result = bytes;
     }
@@ -165,19 +189,30 @@ export function exchange(child: ChildProcessWithoutNullStreams, input: Buffer, v
     });
     stop.addEventListener('abort', aborted, { once: true });
     if (stop.aborted) aborted();
-    else if (!vm) send();
+    else if (!vm) available();
   });
 }
 
 export async function runContainer(config: Config, input: Buffer, signal?: AbortSignal): Promise<Buffer> {
+  if (!Buffer.isBuffer(input)) throw new Error('Нужен пакет задания');
+  return executeContainer(config,input,signal);
+}
+
+/** Таймеры загрузки и запроса живут у владельца слота. Пустая готовая ВМ может ждать. */
+export async function runPreparedVm(config: Pick<Config, 'image' | 'maxOutputBytes'>, ready: Ready, signal: AbortSignal) {
+  if (typeof ready !== 'function' || !signal) throw new Error('Не настроена подготовка машины');
+  return executeContainer({image:config.image, maxOutputBytes:config.maxOutputBytes, runtime:'vm'},ready,signal);
+}
+
+async function executeContainer(config: Config, input: Buffer | Ready, signal?: AbortSignal): Promise<Buffer> {
   const { image, runtime, timeoutMs = 120_000, maxOutputBytes = 8 * MiB } = config;
   if (typeof image !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(image) ||
-      !['runsc', 'vm', 'fixture'].includes(runtime) || !Buffer.isBuffer(input) ||
+      !['runsc', 'vm', 'fixture'].includes(runtime) ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600_000 ||
       !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > 32 * MiB)
     throw new Error('Некорректная конфигурация изолированного расчёта');
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const timeout = typeof input === 'function' ? undefined : AbortSignal.timeout(timeoutMs);
+  const stop = signal && timeout ? AbortSignal.any([signal, timeout]) : (signal ?? timeout!);
   if (stop.aborted) throw cancellation(stop);
   const label = 'by.peromebel.kernel.job=' + randomUUID();
   const dir = mkdtempSync(join(tmpdir(), 'pero-kernel-'));
