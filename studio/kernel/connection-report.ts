@@ -1,7 +1,7 @@
 import type {Snapshot} from '../agent/workspace.js';
 import type {BoringAudit} from './boring-audit.js';
 
-export type ConnectionPanel={sourceId:string;name:string;holes:number};
+export type ConnectionPanel={sourceId:string;name:string;holes:number;bearingContacts?:number};
 export type ConnectionGroup={
   moduleId:string;moduleName:string;groupId:string|null;name:string;
   kind:'fixed'|'slide'|'rotation';components:ConnectionPanel[][];
@@ -132,7 +132,8 @@ function components(vertices:Vertex[]){
 
 type Owner={fastId:number;indices:Set<number>;first:Map<ConnectionGroup,Vertex>;linked:boolean};
 
-export function connectionReport(audit:BoringAudit,snapshot:ConnectionSnapshot,expected:number):ConnectionReport{
+export function connectionReport(audit:BoringAudit,snapshot:ConnectionSnapshot,expected:number,
+  seats?:readonly {key:string;panel:string;host:string;seated:boolean}[]):ConnectionReport{
   const invalid='Не удалось сверить номера отверстий и панелей с выбранной сборкой.';
   if(!audit||audit.coverage==='unavailable'||!expected)
     return unavailable('Нет подтверждённых данных о присадке для проверки связей.');
@@ -175,6 +176,18 @@ export function connectionReport(audit:BoringAudit,snapshot:ConnectionSnapshot,e
     if(owner.first.size>1)crossGroupOwners++;
   }
   const partial=audit.coverage!=='checked'||unknownHoles>0||owners.size!==audit.owners||!snapshot.artifact.readback.complete;
+  // Опирание не добавляет ребра жёсткого крепления. Метка относится к
+  // конкретной плите той же проверенной группы, независимо от её имени.
+  if(!partial&&seats?.length){
+    const unique=new Set(seats.map(s=>s.key));
+    if(unique.size===seats.length&&seats.every(s=>s.seated&&s.host!==s.panel&&parts.lookup.has(s.panel)&&
+        parts.lookup.get(s.host)?.group===parts.lookup.get(s.panel)?.group)){
+      for(const row of seats){
+        const panel=parts.lookup.get(row.panel)!.panel;
+        panel.bearingContacts=(panel.bearingContacts??0)+1;
+      }
+    }
+  }
   const notes:string[]=[];
   if(partial)notes.push('Проверка неполная. Учтены только отверстия с подтверждённой привязкой к панели.');
   if(crossGroupOwners)notes.push('Крепления между разными группами или модулями учтены отдельно.');

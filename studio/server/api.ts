@@ -595,7 +595,8 @@ export function registerApi(app:FastifyInstance, service:Service) {
                 distanceMm:h.distanceMm,overlapMm:h.overlapMm,cup:h.cup,
               })),
             };
-          const connections={sha256:file.sha256,...connectionReport(audit,snapshot,expected)};
+          const contacts=hardware&&'hardware'in file?file.bearings?.rows:undefined;
+          const connections={sha256:file.sha256,...connectionReport(audit,snapshot,expected,contacts)};
           return {...result,access,connections,boring:boringReport(audit,expected,snapshot),
             panelSheet:linkSheet(audit.panelSheet,snapshot.result.scene.panels,expected)};
         }finally{reply.raw.off('close',cancel);}
