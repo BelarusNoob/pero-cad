@@ -582,8 +582,8 @@ export function registerApi(app:FastifyInstance, service:Service) {
         }finally{reply.raw.off('close',abort);}
       }
       if(action==='detail'){
-        const runnerSites=proof.runnerSites??(file&&expected!==undefined
-          ?await laterRunnerInspection(archive,scope,log,jobId,file):undefined);
+        const runnerSites=file&&expected!==undefined
+          ?(await laterRunnerInspection(archive,scope,log,jobId,file))??proof.runnerSites:undefined;
         const result={revisionId,receipts,trial,joints,hardware,installation:proof.installation,runnerSites};
         if(expected===undefined||!file)return result;
         if(reply.raw.destroyed)return;

@@ -31,13 +31,17 @@ function valid(d:Drawer,total:number){
     Array.isArray(d.hooks)&&d.hooks.every(h=>hole(h)&&[h.sideMm,h.bottomMm].every(Number.isFinite));
 }
 
-const decimal=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
-const fine=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:6});
-const mm=(v:number)=>Math.abs(v)<.01&&v!==0?fine.format(v):decimal.format(v);
+const decimal=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:3});
+const alignment=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:4});
+function mm(v:number,offset=false){
+  const scale=offset ? .0001 : .001,format=offset?alignment:decimal;
+  if(v!==0&&Math.abs(v)<scale)return (v<0?'>−':'<')+format.format(scale);
+  return format.format(v||0);
+}
 const drill=(h:Hole)=>'Ø'+mm(h.diameterMm)+' × '+mm(h.depthMm)+' мм';
 const rail=(r:RailReading)=>['Отверстие '+drill(r)+'.','Толщина опоры '+mm(r.panelMm)+' мм.',
   r.markDiameterMm?'Метка в металле Ø'+mm(r.markDiameterMm)+' мм.':'Размер метки неизвестен.',
-  'Смещение осей '+mm(r.axisOffsetMm)+' мм.'];
+  'Смещение осей '+mm(r.axisOffsetMm,true)+' мм.'];
 const clip=(r:ClipReading)=>['Просвет '+mm(r.apertureMm)+' мм.','Стенка клипсы '+mm(r.wallMm)+' мм.',
   (r.gapMm<0?'Выше низа дна на '+mm(-r.gapMm):'Зазор до дна '+mm(r.gapMm))+' мм.'];
 const plural=new Intl.PluralRules('ru');
@@ -84,13 +88,24 @@ function Readings({drawer:d}:{drawer:Drawer}){
   </>;
 }
 
-export function RunnerSites({value,sha256,article,drawers}:Props){
-  const [index,select]=useState(0);
+export function readSites({value,sha256,article,drawers}:Props){
   const report=value as Report|undefined;
   if(!report||report.sha256!==sha256||report.article!==article||report.releaseAllowed!==false||
       !Array.isArray(report.drawers)||!drawers||report.drawers.length!==drawers||
       !report.drawers.every(d=>valid(d,drawers))||new Set(report.drawers.map(d=>d.index)).size!==drawers||
-      !Array.isArray(report.notes)||!report.notes.every(n=>typeof n==='string'&&n.trim()))return null;
+      !Array.isArray(report.notes)||!report.notes.every(n=>typeof n==='string'&&n.trim()))return;
+  // У каждой установленной пары одна и та же карта. Проверяем полноту
+  // текущего ответа, не подмешивая отозванные замеры прежней версии.
+  const first=report.drawers[0];
+  if(report.drawers.some(d=>d.clips.length!==first.clips.length||
+      d.hooks.length!==first.hooks.length||d.rails.length!==first.rails.length))return;
+  return report;
+}
+
+export function RunnerSites(props:Props){
+  const [index,select]=useState(0);
+  const {article,drawers}=props,report=readSites(props);
+  if(!report)return null;
   const list=[...report.drawers].sort((a,b)=>a.index-b.index);
   const holes=list.flatMap(d=>[...d.rails,...d.hooks]);
   const matched=holes.filter(h=>h.matched).length;
@@ -116,8 +131,8 @@ export function RunnerSites({value,sha256,article,drawers}:Props){
       </select>}
     </div>
     <div key={current.index} className="lc-connection-list" tabIndex={0} role="region" aria-label="Координаты креплений">
-      {current.clips.length>0&&<p>В дне нет сверлений, назначенных этой картой. Просвет в клипсе не задаёт диаметр сверла.
-        Сверьте совместимость и артикул саморезов отдельно.</p>}
+      {current.clips.length>0&&<p>Точки в клипсах показывают проходы в самих фиксаторах.
+        Присадку дна и крепёж нужно сверить отдельно.</p>}
       <Readings drawer={current}/>
       {report.notes.map((note,i)=><p key={i}>{displayText(note)}</p>)}
     </div>

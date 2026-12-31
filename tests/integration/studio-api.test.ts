@@ -1162,14 +1162,17 @@ describe.skipIf(!db)('Локальный API студии', () => {
     return {...seed,shape,mounted,append,get,post,server};
   }
 
-  it.skipIf(!hasB3dExporter).each(['при выдаче','после осмотра'])(
+  it.skipIf(!hasB3dExporter).each(['при выдаче','после осмотра','при дополнении карты'])(
     'возвращает крепление направляющих для исходного B3D %s',async mode=>{
       const {scope,jobId,revisionId,get,server,append}=await sharedButton();
       try{
         const legacy=mode==='после осмотра';
         const kit=await runnerSiteCatalog(await mkdtemp(join(directory,'runner-map-')));
+        const partial=mode==='при дополнении карты';
+        const clips=await runnerSiteCatalog(await mkdtemp(join(directory,'runner-half-')),
+          {definition:kit.definition,installation:{clips:kit.installation!.clips,needs:[]}});
         const source=legacy?await runnerSiteCatalog(await mkdtemp(join(directory,'runner-old-')),
-          {definition:kit.definition}):kit;
+          {definition:kit.definition}):partial?clips:kit;
         const library=({hardware,runners}:typeof kit)=>({snapshot:{data:{}},hardware,runners}) as unknown as Parameters<typeof mountTurn>[1];
         const snapshot={...await section(kit.card,exporter,500,140,18),id:revisionId};
         const archive=new SessionArchive(directory);
@@ -1181,10 +1184,10 @@ describe.skipIf(!db)('Локальный API студии', () => {
         const sha256=createHash('sha256').update(trial.b3d).digest('hex');
         expect(trial.sha256).toBe(sha256);
         const path='/jobs/'+jobId+'/runners';
-        const inspect=async()=>{
+        const inspect=async(catalog=kit)=>{
           const id=randomUUID(),name='inspect_runner_mounts';
           const agent=createDesigner({workspace:new Workspace(async()=>snapshot.result,exporter,snapshot),
-            priorTrial:trial,history:[...issue.history],library:library(kit),
+            priorTrial:trial,history:[...issue.history],library:library(catalog),
             provider:{model:testModel,streamFn:()=>{throw Error('Осмотр не требует обращения к ИИ.');}}});
           const tool=agent.state.tools!.find(t=>t.name===name);
           expect(tool).toBeDefined();
@@ -1195,8 +1198,9 @@ describe.skipIf(!db)('Локальный API студии', () => {
           expect(value).toMatchObject({sha256,releaseAllowed:false,runnerSites:{sha256,article:kit.card.article}});
           return {id,name,response,value};
         };
-        const ref=await archive.save(scope,{snapshot,trial,history:issue.history,
-          ...(!legacy&&{runnerSites:(await inspect()).value.runnerSites})});
+        const initial=legacy?undefined:(await inspect(source)).value.runnerSites;
+        if(partial)expect(initial.drawers[0].rails).toHaveLength(0);
+        const ref=await archive.save(scope,{snapshot,trial,history:issue.history,runnerSites:initial});
         await append({kind:'start',id:'seed',jobId,profile:profile.id});
         await append({kind:'progress',jobId,activity:{type:'tool_end',tool:'assess_runner',id:'install',ok:true}});
         await append({kind:'end',jobId,revisionId,ref,status:'completed',parentId:null,hasAssembly:true});
@@ -1207,11 +1211,12 @@ describe.skipIf(!db)('Локальный API студии', () => {
           expect(body).toMatchObject({revisionId,trial:{sha256,runnerAxes:6},boring:{matched:6}});
           return body.runnerSites;
         }
-        if(legacy){
-          expect(await read()).toBeUndefined();
+        if(legacy||partial){
+          expect(await read()).toEqual(initial);
           expect(Buffer.from(await (await get(path+'/b3d')).arrayBuffer())).toEqual(trial.b3d);
-          for(const change of ['чужой хеш','подмена названия','без изменений']){
-            const {id,name,response,value}=await inspect();
+          for(const change of ['чужой хеш','подмена названия','частичный','полный']){
+            const {id,name,response,value}=await inspect(change==='частичный'?clips:kit);
+            const modified=change==='чужой хеш'||change==='подмена названия';
             const checkJob=randomUUID();
             if(change==='чужой хеш')value.runnerSites.sha256=snapshot.artifact.hashes.b3d;
             if(change==='подмена названия')value.runnerSites.drawers[0].name='Подмена';
@@ -1221,14 +1226,15 @@ describe.skipIf(!db)('Локальный API студии', () => {
               stopReason:'toolUse',content:[{type:'toolCall',id,name,arguments:{}}]};
             const saved=await archive.save(scope,{snapshot,history:[...issue.history,message,
               {role:'toolResult',toolName:name,toolCallId:id,isError:false,timestamp:2,details:response.details,
-                content:change==='без изменений'?response.content:[{type:'text',text:JSON.stringify(value)}]}]});
+                content:modified?[{type:'text',text:JSON.stringify(value)}]:response.content}]});
             await append({kind:'input',id:checkJob,profile:profile.id,userId:'employee:designer',
               baseRevisionId:revisionId,baseJobId:jobId,input:{text:'Проверь крепления.'}});
             await append({kind:'start',jobId:checkJob,id:checkJob,profile:profile.id});
             await append({kind:'progress',jobId:checkJob,activity:{type:'tool_end',tool:name,id,ok:true}});
             await append({kind:'end',jobId:checkJob,revisionId,ref:saved,carriedJobId:jobId,parentId:null,status:'completed'});
             expect((await get('/jobs/'+checkJob+'/runners/b3d')).status).toBe(404);
-            if(change!=='без изменений')expect(await read()).toBeUndefined();
+            if(modified)expect(await read()).toEqual(initial);
+            else expect(await read()).toEqual(value.runnerSites);
           }
         }
         const report=await read();

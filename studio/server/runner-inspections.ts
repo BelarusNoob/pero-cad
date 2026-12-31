@@ -4,12 +4,13 @@ import {fittedRunner,inspectedSites} from '../agent/runner-proof.js';
 
 // Редакцию, выданную до подключения карт замеров, можно осмотреть позже.
 // В журнале нужен завершённый ответ по этой выдаче без нового монтажа.
-// Возвращаем первый подтверждённый замер. Ничего не дописываем в старый
+// Возвращаем последний подтверждённый замер. Ничего не дописываем в старый
 // архив, не создаём права на скачивание и не переносим данные по revisionId.
 export async function laterRunnerInspection(archive:Pick<SessionArchive,'load'>,scope:SessionKey,
   log:readonly Entry[],jobId:string,file:TrialFile){
   if(!fittedRunner(file))return;
   let issued=false;
+  const reports:{ref:string;ids:string[]}[]=[];
   const calls=new Map<string,Set<string>>();
   for(const {event:e} of log){
     if(!issued){
@@ -32,7 +33,12 @@ export async function laterRunnerInspection(archive:Pick<SessionArchive,'load'>,
     calls.delete(job);
     if(!ids.size||e.status!=='completed'||e.revisionId!==file.revisionId||e.carriedJobId!==jobId||
        e.hasAssembly||e.mountPending||e.assemblyCleared||typeof e.ref!=='string')continue;
-    const data=await archive.load(scope,e.ref).catch(()=>undefined);
+    reports.push({ref:e.ref,ids:[...ids].reverse()});
+  }
+  // Новый паспорт может дополнить частичный осмотр прежнего B3D.
+  // Не читаем все архивы, если подходит самая свежая квитанция.
+  for(const {ref,ids} of reports.reverse()){
+    const data=await archive.load(scope,ref).catch(()=>undefined);
     if(!data?.snapshot||data.trial||data.snapshot.id!==file.revisionId||data.snapshot.artifact.hashes.b3d!==file.sourceSha)continue;
     for(const id of ids){
       const sites=inspectedSites(data.history,id,file);

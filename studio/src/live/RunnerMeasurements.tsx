@@ -5,7 +5,7 @@ import {displayText} from './ChatText';
 import {PanelMaterials} from './PanelMaterials';
 import {InstallationNotes} from './InstallationNotes';
 import {ConnectionDetails} from './ConnectionDetails';
-import {RunnerSites} from './RunnerSites';
+import {readSites,RunnerSites} from './RunnerSites';
 import {BearingDetails,readBearings} from './BearingDetails';
 import {AssemblyMotion} from './AssemblyMotion';
 import type {InspectionActions} from './types';
@@ -549,7 +549,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
   const [error,setError]=useState(false);
   const [attempt,setAttempt]=useState(0);
   useEffect(()=>{
-    if(!open||data&&(!inspectionSeq||data.inspectionSeq===inspectionSeq||data.runnerSites))return;
+    if(!open||data&&(!inspectionSeq||data.inspectionSeq===inspectionSeq))return;
     const source=data&&runnerSource(data);
     if(data&&!source)return;
     const controller=new AbortController();
@@ -563,11 +563,10 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
       if(data&&source){
         // При повторном осмотре меняется только измерение. Не заменяем
         // открытый файл, выбранный ящик или ракурс другим вариантом.
-        const next=runnerSource(result),sites=result.runnerSites;
-        const same=next?.sha256===source.sha256&&next.article===source.article&&next.drawers===source.drawers&&
-          sites?.sha256===source.sha256&&sites.article===source.article&&sites.releaseAllowed===false&&
-          Array.isArray(sites.drawers)&&sites.drawers.length===source.drawers;
-        setData({...data,inspectionSeq,...(same&&{runnerSites:sites})});
+        const next=runnerSource(result);
+        const sites=next?.sha256===source.sha256&&next.article===source.article&&next.drawers===source.drawers&&
+          readSites({...source,value:result.runnerSites});
+        setData({...data,inspectionSeq,...(sites&&{runnerSites:sites})});
         return;
       }
       setData({inspectionSeq,receipts:result.receipts,trial:result.trial,joints:result.joints,

@@ -2,6 +2,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
 import {Measurements} from '../../studio/src/live/RunnerMeasurements';
+import {readSites} from '../../studio/src/live/RunnerSites';
 
 const sha256='d'.repeat(64),article='R-7';
 const runner={maker:'Фабрика',article,drawers:1};
@@ -25,6 +26,20 @@ function render(value:unknown,base:Record<string,unknown>={hardware}){
 const text=(html:string)=>html.replace(/<[^>]*>/gu,' ').replace(/\s+/gu,' ').trim();
 const summary=(html:string)=>text(html.match(/<summary[^>]*>Крепление направляющих[\s\S]*?<\/summary>/u)?.[0]??'');
 
+it('отображает последнюю карту и при дополнении, и при снятии замера. Чужой отчёт не принимается',()=>{
+  const source={sha256,article,drawers:2};
+  const next={...report,drawers:[box,{...box,index:1}]};
+  const previous={...report,drawers:next.drawers.map(d=>({...d,rails:[]}))};
+  expect(readSites({...source,value:next})).toEqual(next);
+  expect(readSites({...source,value:previous})).toEqual(previous);
+  // При отзыве части прежней карты сотруднику нужны те же данные, что и агенту.
+  expect([previous,next,previous].map(value=>readSites({...source,value})?.drawers[0].rails.length)).toEqual([0,4,0]);
+  for(const bad of [{...next,sha256:'f'.repeat(64)},{...next,article:'other'},report,undefined,
+    {...next,drawers:[box,{...box,index:1,clips:[]}]},
+    {...next,drawers:[box,{...box,index:1,rails:[null]}]}])
+    expect(readSites({...source,value:bad})).toBeUndefined();
+});
+
 it('отделяет отверстия в плитах от точек в клипсах и диаметра разметки в металле',()=>{
   const html=render(report);
   const title=summary(html);
@@ -32,11 +47,11 @@ it('отделяет отверстия в плитах от точек в кл�
   expect(title).toContain('Точек на клипсах 6');
   expect(html).not.toMatch(/<details[^>]* open/u);
   const body=text(html);
-  for(const s of ['Верхний &lt;ящик&gt;','Слева','Справа','Ø3 × 8','Ø6 × 10','Ø6,2','4,7','0,14','15,13',
+  for(const s of ['Верхний &lt;ящик&gt;','Слева','Справа','Ø3 × 8','Ø6 × 10','Ø6,2','4,7','0,14','15,126',
     'Сверьте исполнение механизма.'])expect(body).toContain(s);
-  expect(body).toMatch(/в дне.*нет|дно не просверлено/iu);
-  expect(body).toMatch(/артикул саморезов/iu);
-  expect(body).toMatch(/совместим/iu);
+  expect(body).toContain('Точки в клипсах показывают проходы в самих фиксаторах.');
+  expect(body).toContain('Присадку дна и крепёж нужно сверить отдельно.');
+  expect(body).not.toMatch(/в дне.*нет|дно не просверлено/iu);
   expect(body).not.toMatch(/Ø4,7|отверстий в плитах 12|готово к выпуску|private-|axisOffsetMm|[·•]/iu);
   expect(html).not.toContain('<ящик>');
   expect(html.match(/<table/gu)).toHaveLength(3);
@@ -60,7 +75,7 @@ it('показывает раскладку 4 и 2, уточняет источ�
   expect(body).toContain('Боковины корпуса, 4 отверстия');
   expect(body).toContain('Задняя стенка ящика, 2 отверстия');
   expect(body).toContain('Толщина дна 12,5 мм');
-  expect(body).toMatch(/в дне нет сверлений, назначенных этой картой/iu);
+  expect(body).toContain('Присадку дна и крепёж нужно сверить отдельно.');
   expect(body).toContain('0,31 мм');
   expect(body).toContain('0,14 мм');
   expect(body.match(/Метка в металле Ø6,2/gu)).toHaveLength(1);
@@ -72,11 +87,21 @@ it('различает совпадения, точки вне плиты, от�
   const html=render({...report,drawers:[partial]});
   expect(summary(html)).toContain('Отверстий в плитах 1 из 2');
   const body=text(html);
-  for(const s of ['Ящик 1','Нет данных','Вне материала','Не совпадает','0,13'])expect(body).toContain(s);
+  for(const s of ['Ящик 1','Нет данных','Вне материала','Не совпадает','0,125'])expect(body).toContain(s);
   expect(body).not.toMatch(/Ø0|совпали все|разрешён выпуск/iu);
   const empty=render({...report,drawers:[{...box,rails:[],hooks:[],clips:[]}]});
   expect(summary(empty)).toMatch(/нет данных/iu);
   expect(summary(empty)).not.toContain('0 из 0');
+});
+
+it('показывает координаты и зазор до тысячных, смещение разметки до десятитысячных, сохраняя знак малых величин',()=>{
+  const drawer={...box,
+    rails:box.rails.map((r,i)=>({...r,axisOffsetMm:i===0 ? .0167 : .000092})),
+    clips:box.clips.map((c,i)=>({...c,sideMm:7.175395,frontMm:6.99768,gapMm:i===0 ? .432527 : -.000305}))};
+  const body=text(render({...report,drawers:[drawer]}));
+  for(const part of ['7,175','6,998','Зазор до дна 0,433 мм','Смещение осей 0,0167 мм',
+    'Смещение осей &lt;0,0001 мм','Выше низа дна на &lt;0,001 мм'])expect(body).toContain(part);
+  expect(body).not.toMatch(/0,02 мм|0,000305|на 0 мм|ось 0 мм/iu);
 });
 
 it('разделяет одноимённые ящики по номеру, не принимает повреждённый отчёт и сохраняет остальную сводку',()=>{
