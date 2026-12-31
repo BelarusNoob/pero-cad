@@ -21,7 +21,8 @@ const redoSurface='Завершите сборку через mount_hardware. Д
 type Publication=(trial:TrialFile|undefined)=>void;
 
 export function mountMemory(library:Library|undefined,publish:Publication|undefined,
-  history:readonly Message[],prior?:TrialFile,onClearAssembly?:(revisionId:string)=>void,onPlacement?:(file:TrialFile)=>void){
+  history:readonly Message[],prior?:TrialFile,onClearAssembly?:(revisionId:string)=>void,onPlacement?:(file:TrialFile)=>void,
+  current?:()=>Snapshot|undefined){
   function layersOf(file?:TrialFile){
     const surface=file&&'hardware'in file?file:undefined;
     const base=file&&'hardware'in file?file.basis:file;
@@ -46,20 +47,43 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
   // попытке замены. До окончания новой установки она не является выдачей.
   let confirmed=prior;
   const readPanels=panelReader();
-  let accessState:'saved'|'pending'|'ready'='saved';
+  type View={file:TrialFile;state:'saved'|'pending'|'ready'};
+  // На экране остаётся последний показанный файл. Внутренний selected может
+  // уже содержать неполный пересчёт или быть сброшен после неудачной попытки.
+  let shown:View|undefined=prior?{file:prior,state:'saved'}:undefined;
+  let accessState:View['state']='saved';
   let measured:ReturnType<typeof trialAccess>|undefined;
-  function preview(snapshot:Snapshot):{file:TrialFile;state:typeof accessState}|undefined{
-    if(!selected||selected.revisionId!==snapshot.id)return;
+  const invalidView='Не удалось подтвердить сборку и её связь с текущим эскизом. Повторите проверку монтажа.';
+  function verifyView(file:TrialFile,snapshot:Snapshot|undefined){
     try{
-      // Доверие к предыдущей проверке не переносится на новый запрос кадров.
-      // Визуализатор получает свою копию и байтов, и вложенных данных монтажа.
-      verifyTrial(selected,snapshot);
-      if(!Buffer.isBuffer(snapshot.artifact.b3d)||hash(snapshot.artifact.b3d)!==selected.sourceSha)throw Error();
-      const {b3d,...metadata}=selected;
-      return {file:{...structuredClone(metadata),b3d:Buffer.from(b3d)},state:accessState};
+      verifyTrial(file,snapshot);
+      if(!snapshot||!Buffer.isBuffer(snapshot.artifact.b3d)||hash(snapshot.artifact.b3d)!==file.sourceSha)throw Error();
     }catch{
-      throw Error('Не удалось подтвердить сборку и её связь с текущим эскизом. Повторите проверку монтажа.');
+      throw Error(invalidView);
     }
+  }
+  function frame(snapshot:Snapshot,view?:View):View|undefined{
+    if(!view||view.file.revisionId!==snapshot.id)return;
+    // Проверяем каждое чтение и отдаём независимую копию, включая метаданные.
+    verifyView(view.file,snapshot);
+    const {b3d,...metadata}=view.file;
+    return {file:{...structuredClone(metadata),b3d:Buffer.from(b3d)},state:view.state};
+  }
+  function preview(snapshot:Snapshot){
+    return frame(snapshot,selected&&{file:selected,state:accessState});
+  }
+  function display(snapshot:Snapshot){
+    return frame(snapshot,shown);
+  }
+  function displayPanels(snapshot?:Snapshot):ReturnType<typeof readPanels>{
+    if(!snapshot||!shown||shown.file.revisionId!==snapshot.id)return readPanels(snapshot);
+    try{
+      verifyView(shown.file,snapshot);
+    }catch{
+      const {summary}=readPanels();
+      return {panels:[],summary:{...summary,state:'invalid',revisionId:snapshot.id,notes:[invalidView]}};
+    }
+    return readPanels(snapshot,shown.file,shown.state);
   }
   function access(snapshot?:Snapshot){
     const file=selected;
@@ -101,6 +125,7 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     }
     if(!onClearAssembly)throw Error('Сохранение снятия сейчас недоступно.');
     onClearAssembly(snapshot.id);
+    shown=undefined;
     confirmed=selected=measured=undefined;
     for(const layer of layers)drop(layer);
   }
@@ -115,17 +140,26 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     if(layer!=='hardware')joint=undefined;
   }
   function finish(layer:Layer,trial:TrialFile,omit:readonly Layer[]=[]){
+    if(current)verifyView(trial,current());
+    if('hardware'in trial)activeSurface=trial;
+    else if('joints'in trial)joint=trial;
+    else runner=trial;
     for(const key of omit)drop(key);
     if(!wanted.has('runners'))runner=undefined;
     if(!wanted.has('joints'))joint=undefined;
     const pending=layer==='runners'&&wanted.has('joints')?redoJoints:
       layer!=='hardware'&&wanted.has('hardware')?redoSurface:undefined;
+    selected=trial;
+    accessState=pending?'pending':'ready';
+    // Скрываем только неполную замену уже собранного варианта той же геометрии.
+    // После replan пользователь видит первые шаги новой редакции по очереди.
+    if(pending&&shown&&shown.state!=='pending'&&shown.file.revisionId===trial.revisionId&&
+        shown.file.sourceSha===trial.sourceSha)return pending;
+    shown={file:trial,state:accessState};
     if(!pending){
       confirmed=trial;
       publish?.(trial);
     }
-    selected=trial;
-    accessState=pending?'pending':'ready';
     onPlacement?.(trial);
     return pending;
   }
@@ -207,12 +241,15 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
   function replan(){
     // Прежние назначения нужны для запросов update. Их файл нельзя выдать
     // за монтаж на новой геометрии, а измерения нужно выполнить заново.
+    shown=undefined;
     selected=measured=runner=joint=undefined;
     accessState='pending';
     started.clear();
     publish?.(undefined);
   }
   function adopt(file:TrialFile,records:Message[]){
+    if(current)verifyView(file,current());
+    shown={file,state:'ready'};
     confirmed=prior=selected=file;
     history=records;
     ({surface,joined,stamp}=layersOf(file));
@@ -227,25 +264,35 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     begin,forJoints,forHardware,getJoints,getHardware,clearHardware,access,preview,forFinish,adopt,replan,
     installationSource,get hasPlan(){return !!confirmed;},
     panels:(snapshot?:Snapshot)=>readPanels(snapshot,selected,accessState),
+    display,displayPanels,
     installation:(snapshot?:Snapshot)=>installationReport(snapshot,selected,library?.hardware),
     onDrop:(layer:Layer,handler:()=>void)=>{dropHandlers.set(layer,handler);},
     get hasJoints(){return !!joined;},
     get hasHardware(){return !!surface;},
-    summary:(snapshot?:Snapshot)=>{
+    summary:(snapshot?:Snapshot,source:'calculation'|'display'='calculation')=>{
+      const visible=source==='display';
+      const file=visible?shown?.file:selected;
+      const current=snapshot&&file?.revisionId===snapshot.id
+        ?(visible?displayPanels(snapshot):readPanels(snapshot,file,accessState)).summary:undefined;
+      const check=current?.connections?{state:current.state,sha256:current.sha256,
+        connections:current.connections,drilling:current.drilling}:undefined;
+      // В программе показываем артикул и состав того же проверенного файла.
+      // Инструменты подбора по-прежнему знают и про незавершённые назначения.
+      if(visible){
+        const {surface,joined,stamp}=layersOf(current?.sha256?file:undefined);
+        const layers:Layer[]=[];
+        if(stamp)layers.push('runners');
+        if(joined)layers.push('joints');
+        if(surface)layers.push('hardware');
+        return {revisionId:current?.revisionId,layers,article:stamp?.article,maker:stamp?.maker,...(check&&{check})};
+      }
       const active=started.has('runners')?runner:wanted.has('runners')?stamp:undefined;
-      // Список прежних назначений может относиться к другому варианту.
-      // Данные о связях всегда берём из текущей проверенной сборки.
-      const current=snapshot&&selected?.revisionId===snapshot.id?readPanels(snapshot,selected,accessState).summary:undefined;
-      const check=current?.connections?{state:current.state,sha256:current.sha256,connections:current.connections,drilling:current.drilling}:undefined;
       return {revisionId:selected?.revisionId??prior?.revisionId,layers:[...wanted],article:active?.article,
         maker:active?.maker,...(check&&{check})};
     },
-    runners:(file:RunnerTrial,omit:Layer[])=>{runner=file;return finish('runners',file,omit);},
-    joints:(file:JointTrial,omit:Layer[])=>{joint=file;return finish('joints',file,omit);},
-    hardware:(file:HardwareTrial,omit:Layer[])=>{
-      activeSurface=file;
-      finish('hardware',file,omit);
-    },
+    runners:(file:RunnerTrial,omit:Layer[])=>finish('runners',file,omit),
+    joints:(file:JointTrial,omit:Layer[])=>finish('joints',file,omit),
+    hardware:(file:HardwareTrial,omit:Layer[])=>{finish('hardware',file,omit);},
   };
 }
 export type MountMemory=ReturnType<typeof mountMemory>;

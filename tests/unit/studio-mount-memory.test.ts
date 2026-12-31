@@ -91,8 +91,9 @@ test('inspect_panels читает выбранный файл и его стра
   expect(new Set([...first.rows,...rest.rows].map(p=>p.panelId)).size).toBe(7);
   const step=await edit.run('join_panels','step',{mode:'update',placements:[]});
   expect(step.panelSummary).toMatchObject({state:'pending',sha256:step.sha256,catalogHoles:4,withoutCatalog:8});
-  expect((await read({panelId:card.rows[0].panelId})).rows[0].catalogHoles).toBe(0);
-  await expect(read({view:'panels',offset:2,sha256:first.sha256})).rejects.toThrow();
+  expect((await read({panelId:card.rows[0].panelId})).rows[0].catalogHoles).toBe(2);
+  expect((await read({panelId:card.rows[0].panelId,source:'calculation'})).rows[0].catalogHoles).toBe(0);
+  await expect(read({view:'panels',source:'calculation',offset:2,sha256:first.sha256})).rejects.toThrow();
   const ready=await edit.run('mount_hardware','done',{placements:[]});
   expect(ready.panelSummary).toMatchObject({state:'ready',sha256:edit.file!.sha256,catalogHoles:6,withoutCatalog:7});
   Object.assign(edit.workspace,{current:{...snapshot,id:'other'}});
