@@ -24,6 +24,7 @@ import { SessionArchive, type TrialFile } from '../agent/archive.js';
 import { runnerReceipts, visibleTrial, visibleJoints, visibleHardware, inheritCalls } from './runner-receipts.js';
 import {bearingReceipt} from './bearing-receipts.js';
 import {mountHistory} from '../agent/finish-history.js';
+import {laterRunnerInspection} from './runner-inspections.js';
 import { SessionJournal, type Entry, type SessionKey } from '../agent/journal.js';
 import { openItem, openStoredItem, type StudioBackend, type StudioStorage } from '../agent/service.js';
 import type { Snapshot } from '../agent/workspace.js';
@@ -540,14 +541,16 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const installation=file&&expected!==undefined&&data.installation?.sha256===file.sha256
         ?data.installation:undefined;
       const contacts=hardware&&bearing?.complete?bearing.report.rows:undefined;
-      return {snapshot:data.snapshot,file,expected,receipts,trial,joints,hardware,installation,contacts};
+      const runnerSites=file&&expected!==undefined&&runner?data.runnerSites:undefined;
+      return {snapshot:data.snapshot,file,expected,receipts,trial,joints,hardware,installation,contacts,runnerSites};
     }
 
     type RunnerRequest={Params:{id:string;job:string}};
     async function runners(request:FastifyRequest<RunnerRequest>,reply:FastifyReply,action:'detail'|'file'|'preview'|'motion'){
       const scope={workspaceId,itemId:uuid.parse(request.params.id)};
       const jobId=uuid.parse(request.params.job);
-      const proof=await assemblyProof(scope,jobId,await journal.read(scope));
+      const log=await journal.read(scope);
+      const proof=await assemblyProof(scope,jobId,log);
       if(!proof)return missing(reply);
       const {snapshot,file,expected,receipts,trial,joints,hardware}=proof;
       const revisionId=snapshot.id;
@@ -579,7 +582,9 @@ export function registerApi(app:FastifyInstance, service:Service) {
         }finally{reply.raw.off('close',abort);}
       }
       if(action==='detail'){
-        const result={revisionId,receipts,trial,joints,hardware,installation:proof.installation};
+        const runnerSites=proof.runnerSites??(file&&expected!==undefined
+          ?await laterRunnerInspection(archive,scope,log,jobId,file):undefined);
+        const result={revisionId,receipts,trial,joints,hardware,installation:proof.installation,runnerSites};
         if(expected===undefined||!file)return result;
         if(reply.raw.destroyed)return;
         const controller=new AbortController();
