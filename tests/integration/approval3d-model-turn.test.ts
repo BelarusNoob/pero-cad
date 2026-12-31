@@ -65,6 +65,7 @@ describe.skipIf(!database)('Модель сотрудника в согласо�
       ...(enabled && {
         PERO_APPROVAL3D_PROFILES: [openai, go, deepSeek].join(','), PERO_APPROVAL3D_PROFILE_OWNERS: 'primary',
         PERO_APPROVAL3D_OPENAI_API_KEY: 'mock-a', PERO_APPROVAL3D_OPENAI_MAX_CALLS: '80',
+        PERO_APPROVAL3D_OPENAI_BASE_URL: 'https://api.openai.com/v1',
         OPENCODE_GO_API_KEY: 'mock-b', PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY: '1',
       }),
     }, '.', 'http://localhost');

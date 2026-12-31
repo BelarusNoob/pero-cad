@@ -7,7 +7,7 @@ import {
   parseApprovalProfileId, type ApprovalProfile, type ApprovalProfileId, type ReasoningEffort,
 } from './approval3d-model-profiles.js';
 import { check, readReply, record, TransportError, type ApprovalRequest } from './approval3d-model-transport-http.js';
-import { responsesRequest } from './approval3d-model-openai.js';
+import { directOpenAiUrl, openAiEndpoint, responsesRequest, type OpenAiEndpoint } from './approval3d-model-openai.js';
 import { goRequest } from './approval3d-model-go.js';
 
 export type ApprovalTransportResult = {
@@ -71,7 +71,7 @@ function prepare(input: ModelCall): ModelCall {
 
 export async function callApprovalProfile(
   profile: ApprovalProfile, apiKey: string, input: ModelCall, beforeSend: () => Promise<void | (() => void)>,
-  reasoningEffort?: ReasoningEffort,
+  reasoningEffort?: ReasoningEffort, endpoint?: OpenAiEndpoint,
 ): Promise<ApprovalTransportResult> {
   const { id: actual, provider, effort } = profile;
   const active = () => {
@@ -94,7 +94,9 @@ export async function callApprovalProfile(
       prepared = await goRequest(model, request, apiKey, signal, reasoningEffort);
     } else {
       check(provider === 'openai' && actual.startsWith('openai:') && effort === 'high');
-      prepared = responsesRequest(actual, request.messages, reasoningEffort === undefined ? effort : reasoningEffort);
+      const target = openAiEndpoint(endpoint?.baseUrl ?? directOpenAiUrl, endpoint?.relayKey);
+      check(target);
+      prepared = responsesRequest(actual, request.messages, reasoningEffort === undefined ? effort : reasoningEffort, target);
     }
     check(Buffer.byteLength(prepared.body) <= 31 * 1024 * 1024, 'PROVIDER_CONTEXT_LIMIT');
     active();

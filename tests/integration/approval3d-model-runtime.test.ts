@@ -55,6 +55,7 @@ describe.skipIf(!database)('Журнал отправок модели в сог
     return createApprovalModels(pool, approvalProfileConfig({
       PERO_APPROVAL3D_PROFILE_OWNERS: 'qa,qa2', PERO_APPROVAL3D_PROFILES: [ai, go].join(','),
       PERO_APPROVAL3D_OPENAI_API_KEY: 'mock-ai', PERO_APPROVAL3D_OPENAI_MAX_CALLS: String(cap),
+      PERO_APPROVAL3D_OPENAI_BASE_URL: 'https://api.openai.com/v1',
       OPENCODE_GO_API_KEY: 'mock-go', PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY: '1',
     }));
   }
@@ -152,6 +153,27 @@ describe.skipIf(!database)('Журнал отправок модели в сог
     expect(await rows()).toMatchObject([{ profile_id: ai, actual: ai, state: 'answered', input_tokens: '2', output_tokens: '1' }]);
     expect(JSON.stringify(await rows())).not.toMatch(/employee|mock|Верни|Тест/);
     expect(JSON.stringify(await rows())).not.toContain(a.key);
+  });
+
+  it('отправляет профиль OpenAI только через ретранслятор с секретом и не раскрывает секрет в журнале', async () => {
+    const config = approvalProfileConfig({
+      PERO_APPROVAL3D_PROFILE_OWNERS: 'qa,qa2', PERO_APPROVAL3D_PROFILES: ai,
+      PERO_APPROVAL3D_OPENAI_API_KEY: 'mock-ai', PERO_APPROVAL3D_OPENAI_MAX_CALLS: '8',
+      PERO_APPROVAL3D_OPENAI_BASE_URL: 'https://relay.example.test/v1', PERO_APPROVAL3D_OPENAI_RELAY_KEY: 'relay-secret',
+    })!;
+    send.mockImplementation(async (url, init) => {
+      if (String(url) !== 'https://relay.example.test/v1/responses' || init?.method !== 'POST'
+        || new Headers(init.headers).get('x-pero-relay-key') !== 'relay-secret') throw new Error('Вызов запрещён');
+      return Response.json({
+        status: 'completed', model: 'gpt-6.3-astra', service_tier: 'default',
+        output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '{}' }] }],
+        usage: { input_tokens: 2, output_tokens: 1, total_tokens: 3 },
+      });
+    });
+    await createApprovalModels(pool, config).bind(await turn()).invoke(call());
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await rows()).toMatchObject([{ profile_id: ai, actual: ai, state: 'answered', input_tokens: '2', output_tokens: '1' }]);
+    expect(JSON.stringify(await rows())).not.toMatch(/relay-secret|mock-ai|relay\.example/);
   });
 
   it('не разрешает резерв OpenAI без настройки числа отправок', async () => {
