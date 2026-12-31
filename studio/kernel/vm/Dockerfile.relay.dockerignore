@@ -2,6 +2,7 @@
 !runtime/
 runtime/**
 !runtime/container.ts
+!runtime/prewarm.ts
 !vm/
 vm/**
 !vm/relay.mjs

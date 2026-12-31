@@ -1,10 +1,12 @@
 import type { StudioBackend } from '../agent/service.js';
+import { prepareKernel } from '../kernel/runtime/program.js';
 import { teamMayRun, type TeamRoster } from './access.js';
 import { dispatchOne } from './dispatch.js';
 
 type Settings={
   workspaceId:string;
   backend:StudioBackend;
+  prewarm?:boolean;
   signal:AbortSignal;
   onReport?:()=>Promise<void>;
   onError?:(category:'dispatch'|'report')=>void;
@@ -31,6 +33,17 @@ export async function runStudioWorker(config:Settings):Promise<void>{
     ?teamMayRun(backend.pool,workspaceId,team,backend.mayRun)
     :async(scope,author)=>scope.workspaceId===workspaceId && author===userId &&
       (!backend.mayRun || await backend.mayRun(scope,author))};
+  if(signal.aborted)return;
+  const local=config.prewarm?prepareKernel(backend.kernel):undefined;
+  if(local)secured.kernel=local;
+  try{
+    await serve(workspaceId,secured,signal,config);
+  }finally{
+    await local?.close();
+  }
+}
+
+async function serve(workspaceId:string,secured:StudioBackend,signal:AbortSignal,config:Settings){
   while(!signal.aborted){
     let stage:'dispatch'|'report'='dispatch';
     try{
