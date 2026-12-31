@@ -1,5 +1,6 @@
 import {expect,it} from 'vitest';
-import {AssistantMessageEventStream,type AssistantMessage,type Context,type UserMessage} from '@earendil-works/pi-ai';
+import type {AssistantMessage,Context,UserMessage} from '@earendil-works/pi-ai';
+import {AssistantMessageEventStream} from '@earendil-works/pi-ai/utils/event-stream';
 import {hasB3dExporter} from '../../packages/web-model/tests/b3d-test-helper.js';
 import {setup,turn,model} from './studio-mount-fixture.js';
 import {createDesigner} from '../../studio/agent/loop.js';
@@ -49,6 +50,8 @@ test('прикладывает итог присадки только к соо�
   const notes=JSON.stringify(contexts[0].messages.at(-1));
   expect(notes).toContain('В пласть 5. В торец 1. Из них через ленту 0');
   expect(notes).toContain(prior.sha256);
+  expect(notes).toContain('Панель face');
+  expect(notes).toContain('Кнопка');
   expect(description.content).toBe(input);
   const text='Сверь другую.';
   for(const other of [{...source,sha256:'f'.repeat(64)},{...source,revisionId:'stale'},
@@ -61,4 +64,28 @@ test('прикладывает итог присадки только к соо�
     expect(JSON.stringify(first)).toContain('В пласть 5');
   }
   expect(JSON.stringify(agent.state.messages)).not.toContain('В пласть 5');
+});
+
+test('показывает фактические сквозные отверстия, их детали и крепёж по выбранным байтам',async()=>{
+  const {library,snapshot,prior,history}=await setup();
+  const agent=turn(snapshot,library,history,prior);
+  const a=await agent.run('inspect_panels','at',{view:'through',limit:1});
+  expect(a).toMatchObject({total:3,sha256:prior.sha256,next:1});
+  const b=await agent.run('inspect_panels','rest',{view:'through',offset:1,sha256:a.sha256});
+  const all=[...a.rows,...b.rows];
+  expect(all).toHaveLength(3);
+  const handle=all.filter(p=>p.sourceId==='face');
+  expect(handle).toHaveLength(2);
+  expect(new Set(handle.map(h=>h.ownerId)).size).toBe(2);
+  expect(handle[0]).toMatchObject({panel:'Панель face',owner:expect.stringContaining('Кнопка'),diameterMm:4});
+  expect(handle[0].entryMm).toHaveLength(3);
+  const filtered=await agent.run('inspect_panels','pick',{view:'through',panelId:handle[0].panelId});
+  expect(filtered).toMatchObject({rows:handle,total:2});
+  const changed=await agent.run('mount_hardware','change',{placements:[],remove:['B']});
+  expect(changed.panelSummary.notes.join(' ')).toContain('Кнопка');
+  expect(changed.panelSummary.notes.join(' ')).toContain('Панель face');
+  await expect(agent.run('inspect_panels','expired',{view:'through',sha256:a.sha256})).rejects.toThrow();
+  expect(await agent.run('inspect_panels','next',{view:'through',sourceId:'face'})).toMatchObject({total:1});
+  const noFile=turn(snapshot,library);
+  expect(await noFile.run('inspect_panels','only-shape',{view:'through'})).toMatchObject({total:null,rows:[]});
 });
