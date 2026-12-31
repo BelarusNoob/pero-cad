@@ -32,5 +32,5 @@ chroot /guest /usr/bin/env -i -C /app HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bi
     LC_ALL=C.UTF-8 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1 \
     /usr/bin/setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs \
     --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
-    /usr/local/bin/python -I -B -u /app/pero_geometry/execute.py --vm
+    /usr/local/bin/python -I -B -X pycache_prefix=/app/code -u /app/pero_geometry/execute.py --vm
 echo PERO_OK

@@ -47,6 +47,13 @@ def main():
     vm = sys.argv[1:] == ["--vm"]
     sys.path.insert(0, "/app")
     if vm:
+        # Готовность означает, что доверенное ядро загрузилось. Самого задания ещё нет.
+        with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
+            try:
+                from pero_geometry import Model
+                import cadquery
+            except Exception:
+                raise SystemExit(1) from None
         print("PERO_READY", flush=True)
     try:
         # Один запрос на процесс. Лимит относится к передаче данных, не к форме мебели.
