@@ -1,0 +1,19 @@
+# Копия на VPS: /etc/wireguard/pero-relay.conf, владелец root, режим 0600.
+# Основа — конфиг клиента Windscribe (Config Generator, WireGuard, Amsterdam). Отличия от файла кабинета:
+# 1. Строка DNS удалена: резолвер VPS не меняется.
+# 2. Table = off: маршрут по умолчанию, wg0 и NetBird остаются как были.
+# 3. PostUp и PostDown добавляют и снимают в таблице 358 маршрут по умолчанию через туннель. Саму таблицу
+#    с blackhole и правило «пользователь pero-relay ходит через таблицу 358» держит pero-relay-guard.service:
+#    без туннеля трафик ретранслятора глохнет, а не уходит напрямую.
+[Interface]
+PrivateKey = <PrivateKey из конфига Windscribe>
+Address = <IPv4-адрес из конфига Windscribe>/32
+Table = off
+PostUp = ip route replace default dev %i metric 100 table 358
+PostDown = ip route del default dev %i metric 100 table 358
+
+[Peer]
+PublicKey = <PublicKey из конфига Windscribe>
+PresharedKey = <PresharedKey из конфига Windscribe>
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = <Endpoint из конфига Windscribe>

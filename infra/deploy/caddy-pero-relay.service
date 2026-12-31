@@ -1,0 +1,26 @@
+[Unit]
+Description=Caddy ретранслятора OpenAI внутри туннеля Windscribe
+Wants=network-online.target wg-quick@pero-relay.service
+Requires=pero-relay-guard.service
+After=network-online.target pero-relay-guard.service wg-quick@pero-relay.service
+
+[Service]
+User=pero-relay
+Group=pero-relay
+# Служебные файлы Caddy лежат в закрытом временном каталоге службы.
+Environment=XDG_DATA_HOME=/tmp/pero-relay-data
+Environment=XDG_CONFIG_HOME=/tmp/pero-relay-config
+# Без правила для пользователя pero-relay трафик ушёл бы напрямую, поэтому служба не запускается.
+ExecStartPre=/bin/sh -c 'ip rule | grep -q "uidrange [0-9]*-[0-9]* lookup 358"'
+ExecStart=/usr/bin/caddy run --config /etc/caddy/pero-relay/inner.Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=5s
+LimitNOFILE=1048576
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+# Ретранслятор OpenAI на VPS. Принимает /v1/* только с секретом из keys.caddy, снимает секрет
+# и передаёт запрос внутреннему экземпляру Caddy, который выходит в api.openai.com через туннель
+# Windscribe. Без секрета отвечает 404. Журналирование доступа выключено: в запросах ключ и фото.
+relay.peromebel.by {
+	# Секреты трёх сред хранятся только на VPS: /etc/caddy/pero-relay/keys.caddy, root:caddy, 0640.
+	import /etc/caddy/pero-relay/keys.caddy
+	route {
+		reverse_proxy @relay 127.0.0.1:18080 {
+			header_up -X-Pero-Relay-Key
+			flush_interval -1
+		}
+		respond 404
+	}
+}
