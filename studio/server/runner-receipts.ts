@@ -218,7 +218,10 @@ export function visibleHardware(history:readonly Message[],runnerCalls:ReadonlyS
   if(!schema.safeParse(result).success)return;
   const parts=new Map(snapshot.result.scene.panels.map(p=>[p.id,p.name]));
   if(!hardware.items.every(item=>parts.has(item.panel)))return;
-  const items=hardware.items.map(({key,id,panel,maker,article,title,axes})=>({key,id,panel:parts.get(panel)!,maker,article,title,axes}));
+  const items=hardware.items.map(({key,id,panel,maker,article,title,axes,catalogParts})=>({
+    key,id,panel:parts.get(panel)!,maker,article,title,axes,
+    ...(catalogParts&&{catalogParts:catalogParts.map(({name,count,axes,mesh})=>({name,count,axes,mesh}))}),
+  }));
   const mounted={items,axes:hardware.axes,sha256};
   if(!basis)return mounted;
   if('joints' in basis){

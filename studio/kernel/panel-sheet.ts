@@ -82,6 +82,11 @@ function readPanel(node:NativeNode,panelId:number,profile:B3dImportProfile):Pane
 }
 
 function countHoles(panels:PanelCard[],owners:Map<number,unknown>,audit:BoringAudit){
+  // В одной ветви могут быть тело без сверлений и самостоятельные винты.
+  // Их различаем по проверенным идентификаторам конкретного B3D.
+  for(const body of audit.catalogBodies??[]){
+    if(owners.get(body.ownerId)!==body.fastId||!owners.delete(body.ownerId))return false;
+  }
   if(audit.panels!==panels.length||audit.owners!==owners.size||audit.matched!==audit.holes.length)return false;
   // auditBoring не считает отсутствие владельцев успешным сверлением.
   // Для ведомости это точный ноль только каталожных отверстий, независимо от фрезеровок.

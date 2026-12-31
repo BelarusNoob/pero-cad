@@ -103,7 +103,8 @@ export async function makeHardwareTrial(snapshot:Snapshot,catalog:HardwareCatalo
     const definition=cache.get(p.id)??await readHardware(catalog,p.id);
     cache.set(p.id,definition);
     plan.push({definition,bindings:{host:p.panel},anchors:{surface}});
-    items.push({key:p.key,id:p.id,panel:p.panel,title:card.title,maker:card.maker,article:card.article,axes:card.axes});
+    items.push({key:p.key,id:p.id,panel:p.panel,title:card.title,maker:card.maker,article:card.article,
+      axes:card.axes,...(card.catalogParts&&{catalogParts:card.catalogParts})});
   }
   const {b3d,meshes,axes,installations}=installHardware(base,plan);
   const {scene,nativeMeshes}=importB3dWithNativeMeshes(b3d,'Установка');
@@ -138,7 +139,7 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
   const browse=obj({offset:opt(int({minimum:0})),limit:opt(int({minimum:1}))});
   const list:AgentTool<typeof browse>={
     name:'hardware_catalog',label:'Библиотека фурнитуры',parameters:browse,replay:'safe',
-    description:'Действующие карточки, установочные базы, размеры в мм и прежние назначения. appearances описывает покрытия, estimated означает приблизительный цвет. У uncoloredMeshes нет явного покрытия. В previous исходный id сохраняется, supersededBy указывает актуальное исполнение. Для явного обновления передай в mount_hardware прежний key и новый id. В карточке installation.datum задаёт базу установки. В отчёте installation.rows потребность needs уже суммарная. candidates — позиции на той же панели, совпадение не доказывает посадку. При ambiguous принадлежность спорна. Не меняй выбранную фурнитуру без согласования.',
+    description:'Действующие карточки, установочные базы, размеры в мм и прежние назначения. appearances описывает покрытия, estimated означает приблизительный цвет. У uncoloredMeshes нет явного покрытия. В previous исходный id сохраняется, supersededBy указывает актуальное исполнение. Для явного обновления передай в mount_hardware прежний key и новый id. В карточке installation.datum задаёт базу установки. В отчёте installation.rows потребность needs уже суммарная. candidates — позиции на той же панели, совпадение не доказывает посадку. При ambiguous принадлежность спорна. В catalogParts показан состав одного узла БАЗИСа. count — количество, axes — сверления на штуку, mesh — собственная геометрия. Сверяй исполнение и источник по notes. Не меняй выбранную фурнитуру без согласования.',
     execute:async(_id,{offset=0,limit=20})=>{
       try{await catalog.recheck();}catch{throw Error('Не удалось подтвердить библиотеку фурнитуры.');}
       const current=catalog.templates.filter(t=>!t.supersededBy);
@@ -197,7 +198,10 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
         previous=effective;
         const diagnostics=memory?memory.access(current):{...trialAccess(file,current),accessState:'ready'};
         const {summary:panelSummary}=memory?memory.panels(current):panelReader()(current,file);
+        const contents=file.hardware.items.flatMap(item=>item.catalogParts?
+          [{key:item.key,id:item.id,panel:item.panel,catalogParts:item.catalogParts}]:[]);
         return result({created:true,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...diagnostics,panelSummary,
+          ...(contents.length&&{contents}),
           installation:installationReport(current,file,catalog),
           restored:base.restored??false,baseSha256:base.file?.sha256,
           placements:effective,baseCall:file.basis?.callId??null,count:file.hardware.items.length,axes:file.hardware.axes,

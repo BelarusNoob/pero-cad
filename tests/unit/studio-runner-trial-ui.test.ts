@@ -4,6 +4,40 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
 import {Measurements} from '../../studio/src/live/RunnerMeasurements';
 
+it('считает комплект каждой установленной позиции без удвоения отверстий и без копирования исходного имени в разметку',()=>{
+  const item={maker:'Поставщик',article:'A-1',title:'Монтажный узел',panel:'Фасад',key:'one',axes:2,
+    catalogParts:[{name:'Лицевая часть',count:1,axes:0,mesh:true},
+      {name:'Винт <короткий>',count:2,axes:1,mesh:false}]};
+  const hardware={items:[item,{...item,key:'two'}],axes:4,sha256:'2'.repeat(64)};
+  const html=renderToStaticMarkup(createElement(Measurements,{receipts:[],hardware,itemId:'a',jobId:'b',number:1}));
+  expect(html).toContain('Состав в БАЗИСе');
+  expect(html).toContain('Лицевая часть');
+  expect(html).toContain('Винт &lt;короткий&gt;');
+  expect(html).toContain('4 шт.');
+  expect(html).toContain('Без 3D');
+  expect(html.match(/Состав в БАЗИСе/gu)).toHaveLength(1);
+  expect(html.match(/Отверстий 4/gu)).toHaveLength(1);
+  expect(html).not.toContain('<короткий>');
+  expect(html).not.toContain('Скачать B3D');
+  const second={...item,key:'other',catalogParts:[item.catalogParts[0],{...item.catalogParts[1],count:1,axes:2}]};
+  const split=renderToStaticMarkup(createElement(Measurements,
+    {receipts:[],hardware:{...hardware,items:[item,second]},itemId:'a',jobId:'b',number:1}));
+  expect(split.match(/Состав в БАЗИСе/gu)).toHaveLength(2);
+  expect(split.match(/Винт &lt;короткий&gt;/gu)).toHaveLength(2);
+  expect(split).not.toContain('4 шт.');
+  for(const catalogParts of [[],[null],[{name:'Тело',count:1,axes:0,mesh:false}],
+      [item.catalogParts[0],{...item.catalogParts[1],mesh:'нет'}],
+      [item.catalogParts[0],{...item.catalogParts[1],count:0.5,axes:4}],
+      [item.catalogParts[0],{...item.catalogParts[1],name:' '}],
+      [{name:'Тело',count:1,axes:0,mesh:true},{name:'Ложный винт',count:4,axes:1,mesh:false}]]){
+    const value={...hardware,items:[{...item,catalogParts}],axes:2};
+    const invalid=renderToStaticMarkup(createElement(Measurements,{receipts:[],hardware:value,itemId:'a',jobId:'b',number:1}));
+    expect(invalid).toContain('Монтажный узел');
+    expect(invalid).not.toContain('Состав в БАЗИСе');
+    expect(invalid).not.toContain('Ложный винт');
+  }
+});
+
 const row={
   maker:'Завод',article:'S/360',title:'Фасад',drawerKey:'a',status:'candidate' as const,
   minDepthMm:370,freeDepthMm:380,rows:[],

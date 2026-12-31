@@ -9,6 +9,7 @@ import {auditBoring} from '../../studio/kernel/boring-audit.js';
 import {hardwareRunners} from '../../studio/library/hardware-runners.js';
 import type {HardwareTrial} from '../../studio/agent/archive.js';
 import {section} from './studio-hardware-runners-fixture.js';
+import {bodyDefinition} from './studio-hardware-body-fixture.js';
 import {exporter} from './studio-mount-fixture.js';
 import type {Workspace} from '../../studio/agent/workspace.js';
 import {loadHardwareCatalog,readHardware,type HardwareDefinition,type HardwarePart} from '../../studio/library/hardware-catalog.js';
@@ -91,6 +92,61 @@ it('читает произвольные артикулы, число част�
   expect(await readHardware(catalog,data[1].id)).toEqual(data[1]);
   await expect(readHardware({...catalog},data[1].id)).rejects.toThrow(failure);
   await expect(readHardware(catalog,'unknown')).rejects.toThrow(failure);
+});
+
+it('показывает тело без сверлений и самостоятельные винты только в составе новой карточки',async()=>{
+  const sample=bodyDefinition();
+  const {root,pin}=await setup([example(),sample]);
+  const catalog=await loadHardwareCatalog(root,pin);
+  const [old,card]=catalog.templates;
+  expect(old).not.toHaveProperty('catalogParts');
+  expect(card).toMatchObject({meshes:1,owners:2,axes:2,coordinates:[
+    {entry:[-8,0,0],diameterMm:4,depthMm:18},{entry:[8,0,0],diameterMm:4,depthMm:18},
+  ]});
+  expect(card.catalogParts).toEqual([
+    {name:'Корпус Учебный',count:1,axes:0,mesh:true},
+    {name:'Винт учебный',count:2,axes:1,mesh:false},
+  ]);
+  expect(Object.isFrozen(card.catalogParts?.[0])).toBe(true);
+  expect(JSON.stringify(card.catalogParts)).not.toMatch(/TriData|FastID|Holes|Edges|\\r/);
+  expect(await readHardware(catalog,sample.id)).toEqual(sample);
+});
+
+it('не создаёт владельца присадки для отдельного тела и не принимает неполную или плоскую сетку',async()=>{
+  const sample=bodyDefinition();
+  const [body]=sample.parts;
+  if(body.type!==3001)throw Error();
+  const single={...sample,parts:[body]};
+  const ok=await setup([single]);
+  expect((await loadHardwareCatalog(ok.root,ok.pin)).templates[0]).toMatchObject({
+    owners:0,axes:0,meshes:1,catalogParts:[{name:'Корпус Учебный',mesh:true,count:1,axes:0}],
+  });
+  const flat=Buffer.from(body.record.TriData!,'base64');
+  for(let i=141;i<flat.length;i+=112)for(let k=0;k<3;k++)flat.writeFloatLE(0,i+12*k+8);
+  for(const record of [
+    {RotHoleIndex:0},{TriData:undefined},{Edges:undefined},{TriData:undefined,Edges:undefined},
+    {TriData:flat.toString('base64'),MaxZ:0},{Edges:'AQAAAA=='},{MaxZ:4},
+  ]){
+    const invalid=await setup([{...sample,parts:[{...body,record:{...body.record,...record}}]}]);
+    await expect(loadHardwareCatalog(invalid.root,invalid.pin)).rejects.toThrow(failure);
+  }
+  const target=await setup([{...sample,parts:[{...body,targets:['host']}]}]);
+  await expect(loadHardwareCatalog(target.root,target.pin)).rejects.toThrow(failure);
+});
+
+it('считает одинаково названные позиции с разными картами отдельно, независимо от порядка ключей записи',async()=>{
+  const sample=bodyDefinition(),[,left,right]=sample.parts;
+  if(left.type!==3001||right.type!==3001)throw Error();
+  right.record={...right.record,ParamOffset:1};
+  const {Name,...rest}=left.record;
+  sample.parts.push({...left,origin:[0,0,0],record:{...rest,Name}});
+  const {root,pin}=await setup([sample]);
+  const card=(await loadHardwareCatalog(root,pin)).templates[0];
+  expect(card.catalogParts).toEqual([
+    {name:'Корпус Учебный',count:1,axes:0,mesh:true},
+    {name:'Винт учебный',count:2,axes:1,mesh:false},
+    {name:'Винт учебный',count:1,axes:1,mesh:false},
+  ]);
 });
 
 function mounting(installation:unknown,id='custom-8'){

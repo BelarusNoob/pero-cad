@@ -1,6 +1,7 @@
 import {expect,it} from 'vitest';
 import {exportB3dBytesForTest,hasB3dExporter} from '../../packages/web-model/tests/b3d-test-helper.js';
 import {jointScene} from './studio-joint-native-fixture.js';
+import {bodyPlacement} from './studio-hardware-body-fixture.js';
 import type {HardwareDefinition} from '../../studio/library/hardware-catalog.js';
 import {installHardware} from '../../studio/kernel/hardware-native.js';
 import {auditBoring} from '../../studio/kernel/boring-audit.js';
@@ -34,6 +35,75 @@ test('выдаёт повторяющийся компонент без дубл
   const check=auditBoring(a.b3d);
   expect(check.matched).toBe(5);
   expect(check.holes.map(h=>Math.round(h.entry[0])).sort((a,b)=>a-b)).toEqual([75,107,192,224,288]);
+});
+
+test('записывает каталожное тело без Holes и отдельные экземпляры винтов со своими осями',()=>{
+  const base=exportB3dBytesForTest(jointScene());
+  const first=bodyPlacement(80),second=bodyPlacement(200);
+  const body=first.definition.parts[0];
+  if(body.type!==3001)throw Error();
+  const mounted=installHardware(base,[first,second]);
+  expect(mounted).toMatchObject({meshes:2,owners:4,axes:4});
+  const {model,furnitureList}=readNativePreviewModel(mounted.b3d);
+  expect(furnitureList!.children).toHaveLength(2);
+  const [shell,screw]=furnitureList!.children;
+  expect(nativeValue(shell,'Name')).toBe(body.record.Name);
+  expect(nativeValue(shell,'TriData')).toEqual(Buffer.from(body.record.TriData!,'base64'));
+  expect(nativeValue(shell,'Edges')).toEqual(Buffer.from(body.record.Edges!,'base64'));
+  expect(nativeChild(shell,'Holes')).toBeUndefined();
+  expect(nativeChild(shell,'RotHoleIndex')).toBeUndefined();
+  expect(nativeChild(screw,'Holes')!.children).toHaveLength(1);
+  const tray=nativeChild(model.children[0],'Objs')!.children.find(n=>nativeProperties(n).get('PERO_GROUP_ID')==='tray')!;
+  const branches=nativeChild(tray,'Objs')!.children.filter(n=>nativeProperties(n).has('PERO_MOUNT_ID'));
+  expect(branches).toHaveLength(2);
+  const owners:number[]=[],all:number[]=[];
+  for(const [i,branch] of branches.entries()){
+    const parts=nativeChild(branch,'Objs')!.children;
+    const ids=parts.map(n=>Number(nativeValue(n,'ID')));
+    const references=parts.map(n=>nativeValue(n,'FastID'));
+    expect(references).toEqual([nativeValue(shell,'FastID'),nativeValue(screw,'FastID'),nativeValue(screw,'FastID')]);
+    expect(mounted.installations[i][0].meshIds).toEqual([ids[0]]);
+    expect(JSON.parse(nativeProperties(branch).get('PERO_MOUNT_SPEC')!).parts).toEqual([
+      [ids[0],3001,references[0],0,1],[ids[1],3001,references[1],1,0],[ids[2],3001,references[2],1,0],
+    ]);
+    all.push(...ids);owners.push(ids[1],ids[2]);
+  }
+  expect(new Set(all).size).toBe(6);
+  expect([...mounted.expected.keys()]).toEqual(owners);
+  const audit=auditBoring(mounted.b3d);
+  expect(audit.holes.map(h=>h.ownerId)).toEqual(owners);
+  expect(audit.holes.map(h=>Math.round(h.entry[0]))).toEqual([72,88,192,208]);
+});
+
+test('при повторной записи тела удаляет только служебные копии конечной точки ребра',()=>{
+  const placement=bodyPlacement();
+  const [body]=placement.definition.parts;
+  if(body.type!==3001)throw Error();
+  placement.definition.parts=[body];
+  const original=Buffer.from(body.record.Edges!,'base64');
+  const point=Buffer.alloc(32);
+  point.writeUInt32LE(1,4);
+  original.subarray(-24).copy(point,8);
+  const saved=Buffer.concat([original,...Array(4).fill(point)]);
+  saved.writeUInt32LE(6);
+  body.record.Edges=saved.toString('base64');
+  const result=installHardware(exportB3dBytesForTest(jointScene()),[placement]);
+  expect(result).toMatchObject({meshes:1,owners:0,axes:0});
+  const row=readNativePreviewModel(result.b3d).furnitureList!.children[0];
+  expect(nativeValue(row,'Edges')).toEqual(original);
+  expect(nativeValue(row,'RotEdgeIndex')).toBe(1);
+});
+
+test('не выпускает пустую запись без винтов при прямой передаче монтажной схемы',()=>{
+  const base=exportB3dBytesForTest(jointScene());
+  for(const patch of [{RotHoleIndex:1},{TriData:undefined,Edges:undefined},{Edges:'AQAAAA=='},{TriData:'////'}]){
+    const placement=bodyPlacement();
+    const [body]=placement.definition.parts;
+    if(body.type!==3001)throw Error();
+    placement.definition.parts=[body];
+    Object.assign(body.record,patch);
+    expect(()=>installHardware(base,[placement])).toThrow();
+  }
 });
 
 test('не возвращает частичный результат при неверной привязке, пропавшем основании или пересечении каналов',()=>{
