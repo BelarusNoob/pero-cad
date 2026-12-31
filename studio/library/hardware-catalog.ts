@@ -76,14 +76,30 @@ const bearing=z.object({
   startMm:mm.nonnegative(),endMm:size,heightMm:size,shoulderMm:mm.nonnegative(),
 }).strict().refine(b=>b.shoulderMm<=b.startMm&&b.startMm<b.endMm);
 export type BearingProfile=z.infer<typeof bearing>;
+const screw=z.object({
+  threadMm:size,lengthMm:size,
+  variants:z.array(z.object({id,name:label,lengthMm:size}).strict()).max(4096),
+}).strict().refine(({lengthMm,variants})=>
+  new Set(variants.map(v=>v.id)).size===variants.length&&
+  new Set([lengthMm,...variants.map(v=>v.lengthMm)]).size===variants.length+1);
+const through=z.discriminatedUnion('mode',[
+  z.object({mode:z.literal('body'),diameterMm:size,screw:z.never().optional()}).strict(),
+  z.object({mode:z.literal('separate'),diameterMm:size,screw}).strict(),
+]).refine(p=>!p.screw||p.screw.threadMm<p.diameterMm);
+export type ThroughProfile=z.infer<typeof through>;
 const installation=z.object({
   datum:label.optional(),
   bearing:bearing.optional(),
+  through:through.optional(),
   needs:z.array(z.object({
     title:label,count:z.number().int().positive().safe().optional(),
-    samePanel:z.array(id).min(1).max(4096).optional(),note:label.optional(),
+    samePanel:z.array(id).min(1).max(4096).optional(),note:label.optional(),referenceOnly:z.literal(true).optional(),
   }).strict()).max(100),
-}).strict().refine(value=>value.datum!==undefined||value.bearing!==undefined||value.needs.length>0);
+}).strict().refine(({datum,bearing,through,needs})=>{
+  if(bearing&&through||!datum&&!bearing&&!through&&!needs.length)return false;
+  const refs=needs.filter(n=>n.referenceOnly);
+  return !refs.length||through?.mode==='separate'&&refs.length===1&&!!refs[0].count&&!refs[0].samePanel;
+});
 export type HardwareInstallation=z.infer<typeof installation>;
 export type HardwareCard=Omit<HardwareDefinition,'parts'>&{
   meshes:number;axes:number;owners:number;travelStagesMm:number[];
@@ -230,7 +246,7 @@ function replacements(items:Map<string,HardwareDefinition>){
   return latest;
 }
 
-function catalogParts(parts:HardwarePart[]){
+export function catalogParts(parts:HardwarePart[]){
   if(!parts.some(p=>p.type===3001&&!p.record.Holes.length))return;
   const rows=new Map<string,NonNullable<HardwareCard['catalogParts']>[number]>();
   for(const p of parts){
@@ -378,6 +394,70 @@ function checkBearing(profile:BearingProfile,{part,mesh}:MountedBody,entry:Vec3)
   verify('mesh');
 }
 
+// У сквозного канала при смене толщины меняется только дальний конец по −Z.
+// Тело остаётся целиком снаружи, на той же пласти. Одной проекции габарита
+// недостаточно: между двумя стойками ручки часто есть свободное пространство.
+function checkThrough(profile:ThroughProfile,parts:HardwarePart[],body:MountedBody,
+  coordinates:NonNullable<HardwareCard['coordinates']>){
+  const {part,mesh}=body;
+  const separate=profile.mode==='separate',diameter=profile.diameterMm;
+  const close=(a:number,b:number)=>Math.abs(a-b)<1e-6;
+  ensure(coordinates.length>0&&parts.length===(separate?coordinates.length+1:1));
+  for(const p of parts){
+    ensure(p.type===3001);
+    const r=p.record;
+    if(separate&&p===part){ensure(!r.Holes.length);continue;}
+    if(separate)ensure(!r.TriData&&r.Holes.length===1&&close(r.MaxZ,0));
+    for(const h of r.Holes){
+      ensure(h.DrillMode===1&&close(h.Radius*2,diameter)&&close(h.Z,0)&&
+        Math.hypot(h.DirX,h.DirY,h.DirZ+1)<1e-7&&close(r.MinZ,h.Z-h.Depth));
+    }
+  }
+  const eps=pivotNoise;
+  const axes=coordinates.map(({entry:[x,y]})=>({x,y,contact:false,lip:0,wall:0}));
+  for(let i=0;i<axes.length;i++)for(let j=0;j<i;j++)
+    ensure(Math.hypot(axes[i].x-axes[j].x,axes[i].y-axes[j].y)>=diameter-eps);
+  const radius=(profile.screw?.threadMm??0)/2;
+  for(const {positions:p} of mesh.primitives){
+    for(let i=0;i<p.length;i+=9){
+      const triangle:Vec3[]=[];
+      for(let j=i;j<i+9;j+=3){
+        const v=framePoint(part,[p[j]*1000,p[j+1]*1000,p[j+2]*1000]);
+        ensure(v[2]>=-eps);
+        triangle.push(v);
+      }
+      if(triangle.every(v=>v[2]>eps))continue;
+      const flat=triangle.every(v=>v[2]<=eps);
+      for(const axis of axes){
+        let left=false,right=false;
+        for(let j=0;j<3;j++){
+          const a=triangle[j],b=triangle[(j+1)%3];
+          const x=a[0]-axis.x,y=a[1]-axis.y,u=b[0]-axis.x,v=b[1]-axis.y;
+          const cross=x*v-u*y;
+          if(cross>0)left=true;
+          if(cross<0)right=true;
+          if(!separate||a[2]>eps||b[2]>eps||
+             Math.abs(Math.hypot(x,y)-radius)>eps||Math.abs(Math.hypot(u,v)-radius)>eps)continue;
+          // У винта отдельное гнездо. Сверяем полный обход кромки Ø резьбы
+          // на монтажной плоскости и обратный обход со стороны стенок.
+          const angle=Math.atan2(cross,x*u+y*v);
+          if(flat)axis.lip+=angle;
+          else axis.wall+=angle;
+        }
+        if(flat&&left!==right)axis.contact=true;
+      }
+    }
+  }
+  for(const {contact,lip,wall}of axes)
+    ensure(separate?!contact&&Math.abs(Math.abs(lip)-2*Math.PI)<1e-5&&Math.abs(lip+wall)<1e-5:contact);
+}
+
+// Тот же разбор до и после расчёта. Исходная длина винта относится к образцу,
+// её не подменяем толщиной нового фасада.
+export function verifyThrough(data:HardwareDefinition,profile:ThroughProfile):void{
+  makeCard(definition.parse(data),undefined,{needs:[],through:through.parse(profile)});
+}
+
 function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,installation?:HardwareInstallation):HardwareCard{
   const budget=hardwareMeshBudget();
   const travel=new Set<number>();
@@ -389,7 +469,7 @@ function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,instal
   let meshes=0,owners=0,axes=0,uncoloredMeshes=0;
   function geometry(p:Exclude<HardwarePart,{type:8100}>,mesh:ReturnType<typeof readB3dMeshGeometry>){
     meshes++;
-    if('pivot' in fit||installation?.bearing){
+    if('pivot' in fit||installation?.bearing||installation?.through){
       requireBodyVolume(mesh);
       bodies.push({part:p,mesh});
     }
@@ -455,6 +535,11 @@ function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,instal
     ensure('thicknessMm' in fit&&parts.length===1&&bodies.length===1&&coordinates.length===1);
     checkBearing(installation.bearing,bodies[0],coordinates[0].entry);
   }
+  if(installation?.through){
+    ensure('thicknessMm' in fit&&bodies.length===1);
+    checkThrough(installation.through,parts,bodies[0],coordinates);
+    for(const need of installation.needs)if(need.referenceOnly)ensure(need.count===coordinates.length);
+  }
   const components=catalogParts(parts);
   return freeze({...item,meshes,owners,axes,travelStagesMm:[...travel].sort((a,b)=>a-b),
     ...(components&&{catalogParts:components}),
@@ -500,6 +585,8 @@ export async function loadHardwareCatalog(root:string,indexSha256:string):Promis
     const latest=replacements(data);
     const templates=list.items.map(({id,installation})=>{
       const source=data.get(id)!;
+      if(installation?.through?.screw)
+        ensure('thicknessMm' in source.fit&&installation.through.screw.lengthMm>source.fit.thicknessMm);
       const seen=new Set([id]);
       // У пары направляющих несколько опор, единой монтажной панели нет.
       for(const need of installation?.needs??[])for(const candidate of need.samePanel??[]){
