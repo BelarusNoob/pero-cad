@@ -61,7 +61,7 @@ export function createApprovalModels(pool: Pool, config?: ApprovalProfileConfig)
       // Продолжение разрешается лишь после штатного ответа о семействе изделия
       // или подтверждённого отказа локального валидатора. Транспорт не повторяем.
       closed = true;
-      const { profile, apiKey, dailyLimit } = connection;
+      const { profile, apiKey, dailyLimit, endpoint } = connection;
       if (profile.provider === 'go') {
         if (!attempt) await budget.checkUnused();
         await beforeCall();
@@ -82,7 +82,7 @@ export function createApprovalModels(pool: Pool, config?: ApprovalProfileConfig)
           // Даже если чтение квитанции задержалось, учитываем выход сотрудника.
           await beforeCall();
           return confirm;
-        }, effort);
+        }, effort, endpoint);
       } catch (error) {
         if (reserved) {
           const details = isProviderError(error) && error.code === 'MODEL_INVALID' && 'details' in error && error.details;

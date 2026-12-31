@@ -9,6 +9,7 @@ const settings = {
   PERO_APPROVAL3D_PROFILES: 'openai:gpt-6.3-astra',
   PERO_APPROVAL3D_OPENAI_API_KEY: 'mock-ai',
   PERO_APPROVAL3D_OPENAI_MAX_CALLS: '2',
+  PERO_APPROVAL3D_OPENAI_BASE_URL: 'https://api.openai.com/v1',
 };
 
 it('без списка профилей сохраняет прежнюю конфигурацию даже при наличии ключей', () => {
@@ -37,6 +38,40 @@ it('принимает только явный unlimited или число от 
     assert.deepEqual(config.list('employee:other'), []);
     assert.equal(config.connection(owner, 'openai:gpt-6-luna'), undefined);
     assert.doesNotMatch(JSON.stringify([options, config.list(owner)]), /mock-ai|mock-go|dailyLimit|unlimited/);
+  }
+});
+
+it('требует явный адрес OpenAI и передаёт секрет ретранслятора только профилям OpenAI', () => {
+  const owner = 'employee:qa';
+  const ai = 'openai:gpt-6.3-astra';
+  const go = 'go:glm-5.3-flash';
+  const { PERO_APPROVAL3D_OPENAI_BASE_URL: _url, ...missing } = settings;
+  assert.throws(() => site(missing), /PERO_APPROVAL3D_OPENAI_BASE_URL/);
+  assert.deepEqual(site(settings).approvalProfiles?.connection(owner, ai)?.endpoint, { baseUrl: 'https://api.openai.com/v1' });
+  const config = site({
+    ...settings, PERO_APPROVAL3D_PROFILES: [ai, go].join(','), OPENCODE_GO_API_KEY: 'mock-go', PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY: '1',
+    PERO_APPROVAL3D_OPENAI_BASE_URL: 'https://relay.example.test/v1/', PERO_APPROVAL3D_OPENAI_RELAY_KEY: 'relay-secret',
+  }).approvalProfiles!;
+  assert.deepEqual(config.connection(owner, ai)?.endpoint, { baseUrl: 'https://relay.example.test/v1', relayKey: 'relay-secret' });
+  assert.equal(config.connection(owner, go)?.endpoint, undefined);
+  assert.equal(config.connection('employee:other', ai), undefined);
+  assert.doesNotMatch(JSON.stringify([config, config.list(owner)]), /mock-ai|mock-go|relay-secret|baseUrl|endpoint/);
+});
+
+it('отклоняет небезопасный адрес OpenAI и секрет, не соответствующий адресу', () => {
+  for (const PERO_APPROVAL3D_OPENAI_BASE_URL of ['', ' ', 'http://api.openai.com/v1', 'https://api.openai.com',
+    'https://api.openai.com/', 'https://user:pass@api.openai.com/v1', 'https://api.openai.com/v1?x=1', 'https://api.openai.com/v1#x',
+    'api.openai.com/v1', ' https://api.openai.com/v1', 'https://api.openai.com/v1 ']) {
+    assert.throws(() => site({ ...settings, PERO_APPROVAL3D_OPENAI_BASE_URL }), /PERO_APPROVAL3D_OPENAI_BASE_URL/);
+  }
+  const relay = 'https://relay.example.test/v1';
+  for (const [change, message] of [
+    [{ PERO_APPROVAL3D_OPENAI_BASE_URL: relay }, /PERO_APPROVAL3D_OPENAI_RELAY_KEY/],
+    [{ PERO_APPROVAL3D_OPENAI_BASE_URL: relay, PERO_APPROVAL3D_OPENAI_RELAY_KEY: '' }, /PERO_APPROVAL3D_OPENAI_RELAY_KEY/],
+    [{ PERO_APPROVAL3D_OPENAI_BASE_URL: relay, PERO_APPROVAL3D_OPENAI_RELAY_KEY: 'secret\nsecret' }, /PERO_APPROVAL3D_OPENAI_RELAY_KEY/],
+    [{ PERO_APPROVAL3D_OPENAI_RELAY_KEY: 'relay-secret' }, /PERO_APPROVAL3D_OPENAI_RELAY_KEY/],
+  ] as const) {
+    assert.throws(() => site({ ...settings, ...change }), error => error instanceof Error && message.test(error.message));
   }
 });
 

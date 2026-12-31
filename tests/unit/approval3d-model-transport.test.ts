@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { callApprovalProfile } from '../../apps/api/src/web/approval3d-model-transport.js';
 import { approvalModelLimits } from '../../apps/api/src/web/approval3d-model-capabilities.js';
 import { goRequest } from '../../apps/api/src/web/approval3d-model-go.js';
+import type { OpenAiEndpoint } from '../../apps/api/src/web/approval3d-model-openai.js';
 import type { ApprovalProfile, ReasoningEffort } from '../../apps/api/src/web/approval3d-model-runtime.js';
 import type { ModelCall, ProviderMessage } from '../../packages/web-model/src/go.js';
 import { withEngineeringInstructions } from '../../packages/web-model/src/furniture-engineering.js';
@@ -101,6 +102,35 @@ for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-lun
     assert.deepEqual(body.reasoning, { effort });
   });
 }
+test('Ретранслятор получает тот же запрос по настроенному адресу с секретом в отдельном заголовке', async () => {
+  replies.push(json(completed), json(completed));
+  const beforeSend = async () => { events.push('reserve'); };
+  const direct = await invoke(openai, call(), beforeSend);
+  const relay = await callApprovalProfile(openai, 'synthetic', call(), beforeSend, undefined,
+    { baseUrl: 'https://relay.example.test/v1', relayKey: 'relay-secret' });
+  assert.deepEqual(relay, direct);
+  assert.deepEqual(events, ['reserve', responsesUrl, 'reserve', 'https://relay.example.test/v1/responses']);
+  const [directRequest, relayRequest] = sent;
+  assert.equal(relayRequest.init.body, directRequest.init.body);
+  assert.equal(relayRequest.init.redirect, 'error');
+  assert.equal(relayRequest.init.method, 'POST');
+  assert.deepEqual(Object.fromEntries(new Headers(relayRequest.init.headers)), {
+    authorization: 'Bearer synthetic', 'content-type': 'application/json', 'x-pero-relay-key': 'relay-secret',
+  });
+});
+test('Небезопасный адрес или секрет ретранслятора исключает резервирование и отправку', async () => {
+  const relay = { baseUrl: 'https://relay.example.test/v1', relayKey: 'relay-secret' };
+  const invalid: unknown[] = [{ ...relay, relayKey: '' }, { ...relay, relayKey: ' ' }, { ...relay, relayKey: 'secret\nsecret' },
+    { ...relay, relayKey: 1 }, { relayKey: 'relay-secret' }, { baseUrl: 'https://api.openai.com/v1', relayKey: 'relay-secret' },
+    ...['http://relay.example.test/v1', 'https://user:pass@relay.example.test/v1', 'https://relay.example.test/v1?x=1',
+      'https://relay.example.test/v1#x', 'https://relay.example.test', ' https://relay.example.test/v1', 'relay.example.test/v1']
+      .map(baseUrl => ({ ...relay, baseUrl }))];
+  for (const endpoint of invalid) {
+    await assert.rejects(callApprovalProfile(openai, 'synthetic', call(), async () => { events.push('reserve'); },
+      undefined, endpoint as OpenAiEndpoint), providerFailure);
+  }
+  assert.deepEqual(events, []);
+});
 test('Профиль, путь и схема запроса проверяются ещё до бронирования попытки', async () => {
   for (const profile of [{ ...go, provider: 'openai' }, { ...openai, effort: 'low' }, { ...openai, id: 'openai:unknown' }])
     await assert.rejects(invoke(profile as ApprovalProfile), providerFailure);

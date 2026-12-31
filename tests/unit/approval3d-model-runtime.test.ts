@@ -11,6 +11,7 @@ const deepSeek = 'go:deepseek-v4.1-flash';
 const settings = {
   PERO_APPROVAL3D_PROFILE_OWNERS: 'qa, qa2', PERO_APPROVAL3D_PROFILES: [ai, go].join(','),
   PERO_APPROVAL3D_OPENAI_API_KEY: 'mock-ai', PERO_APPROVAL3D_OPENAI_MAX_CALLS: '1000',
+  PERO_APPROVAL3D_OPENAI_BASE_URL: 'https://api.openai.com/v1',
   OPENCODE_GO_API_KEY: 'mock-go', PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY: '1',
 };
 const pool = {} as Pool;
