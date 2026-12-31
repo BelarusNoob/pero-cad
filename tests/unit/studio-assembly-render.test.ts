@@ -20,19 +20,27 @@ function withMeshes(){
   const b3d=encodeTree(mountFixture(raw).tree);
   const design=importB3dWithNativeMeshes(raw,'эскиз');
   const glb=makeGlb(design.scene,undefined,design.nativeMeshes);
-  const snapshot={id:'v2',artifact:{b3d:raw,glb,scene:design.scene,hashes:{b3d:hash(raw),glb:hash(glb)}}} as Snapshot;
+  const snapshot={id:'v2',result:{scene:{panels:design.scene.panels.map(p=>({id:p.sourcePartId,name:p.name}))}},
+    artifact:{b3d:raw,glb,scene:design.scene,hashes:{b3d:hash(raw),glb:hash(glb)}}} as Snapshot;
   const prior:TrialFile={callId:'a',sourceSha:hash(raw),revisionId:snapshot.id,
     article:'Пример',maker:'Тест',drawerKeys:['drawer'],meshes:7,runnerAxes:0,b3d,sha256:hash(b3d)};
   return {snapshot,prior};
 }
 
 function from(snapshot:Snapshot,priorTrial?:TrialFile,render?:typeof renderView,screens?:ScreenViews){
-  const workspace={current:snapshot} as unknown as Workspace;
+  const workspace={current:snapshot,measure:()=>({parts:[]}),inspect:()=>({})} as unknown as Workspace;
   const agent=createDesigner({workspace,priorTrial,render,screens,onTrial:()=>{throw Error('Просмотр не меняет сборку.');},
     provider:{model:{...model,input:['text','image']},streamFn:()=>{throw Error('Доступ в сеть не требуется.');}}});
   const tool=agent.state.tools!.find(t=>t.name==='render_view')!;
   return {
     revision:(value:Snapshot)=>Object.assign(workspace,{current:value}),
+    read:async(name:'measure'|'read_program')=>{
+      const check=agent.state.tools!.find(t=>t.name===name)!;
+      const out=await check.execute('check',{} as never);
+      const note=out.content[0];
+      if(note?.type!=='text')throw Error('Нужны размеры выбранного файла.');
+      return JSON.parse(note.text);
+    },
     show:async (params:Record<string,unknown>,signal?:AbortSignal)=>{
       const result=await tool.execute('image',params as never,signal);
       const photo=result.content.find(c=>c.type==='image');
@@ -42,6 +50,32 @@ function from(snapshot:Snapshot,priorTrial?:TrialFile,render?:typeof renderView,
     },
   };
 }
+
+test('агент видит одну глубину по плитам и отдельный размер с фурнитурой у текущего файла',async()=>{
+  const {snapshot,prior}=withMeshes();
+  const views=new ScreenViews();
+  const {show,read}=from(snapshot,prior,undefined,views);
+  const closed=await show({view:'side',open:0});
+  const opened=await show({view:'top',open:1});
+  const expected=importB3dWithNativeMeshes(prior.b3d,'assembly.b3d').scene;
+  const span=(i:number)=>Math.round(1000*(expected.bounds.max[i]-expected.bounds.min[i]))/1000;
+  const panels={widthMm:360,depthMm:18,heightMm:100};
+  const overall={widthMm:span(0),depthMm:span(2),heightMm:span(1)};
+  expect(overall).not.toEqual(panels);
+  expect(closed.meta.closedSizeMm).toEqual({panels,overall});
+  expect(opened.meta.closedSizeMm).toEqual(closed.meta.closedSizeMm);
+  for(const name of ['measure','read_program']){
+    const result=await read(name);
+    expect(result.shown).toMatchObject({revisionId:snapshot.id,sha256:prior.sha256,source:'assembly',closedSizeMm:{panels,overall}});
+  }
+  views.attach({role:'user',timestamp:0,content:'Исходный файл'},{
+    source:'sketch',revisionId:snapshot.id,turnSeq:1,sha256:snapshot.artifact.hashes.b3d});
+  const basic=await read('measure');
+  expect(basic.shown).toMatchObject({source:'sketch',sha256:snapshot.artifact.hashes.b3d,
+    closedSizeMm:{panels,overall:panels}});
+  expect((await show({view:'front'})).meta.closedSizeMm).toEqual(basic.shown.closedSizeMm);
+  expect((await show({view:'front',source:'assembly'})).meta.closedSizeMm).toEqual(closed.meta.closedSizeMm);
+});
 
 test('повторяет открытие показанного файла и сохраняет монтаж при просмотре эскиза',async()=>{
   const {snapshot,prior}=withMeshes();
