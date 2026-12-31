@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { runContainer } from './container.js';
+import { runContainer, runPreparedVm } from './container.js';
+import { createVmSlot } from './prewarm.js';
 import { runViaSocket } from './socket.js';
 import { parseKernelResult } from './result.js';
 
@@ -47,14 +48,36 @@ function packet(request: Program): Buffer {
   return input;
 }
 
-/** Профиль выбирается только доверенным процессом. Вызывающая модель передаёт программу, не профиль. */
-export function createKernel(profile: KernelProfile) {
+function settings(profile: KernelProfile) {
   const {image, runtime, timeoutMs, vmSocket} = profile;
   if(vmSocket!==undefined && (runtime!=='vm' || vmSocket!=='/run/pero/kernel.sock'))
     throw new Error('Проверьте адрес вычислителя.');
   if ((runtime !== 'runsc' && runtime !== 'vm') || typeof image !== 'string' ||
       !/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error('Не настроен изолированный вычислитель.');
-  const config = Object.freeze({image,runtime,timeoutMs,maxOutputBytes:16 * 1024 * 1024});
+  if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600_000))
+    throw new Error('Проверьте время ожидания расчёта.');
+  return Object.freeze({image,runtime,timeoutMs,vmSocket,maxOutputBytes:16 * 1024 * 1024});
+}
+
+/** Только локальный рабочий процесс. На стенде ВМ принадлежит службе за сокетом. */
+export function prepareKernel(profile: KernelProfile) {
+  const config = settings(profile);
+  if (config.runtime !== 'vm' || config.vmSocket !== undefined)
+    throw new Error('Локальную подготовку можно включить только для отдельной ВМ.');
+  const slot = createVmSlot((ready,stop)=>runPreparedVm(config,ready,stop), config.timeoutMs ?? 120_000);
+  return Object.freeze({
+    image: config.image, runtime: config.runtime, timeoutMs: config.timeoutMs,
+    calculate: calculator(config, slot), ready: () => slot.ready(), close: () => slot.close(),
+  });
+}
+
+/** Профиль выбирается только доверенным процессом. Вызывающая модель передаёт программу, не профиль. */
+export function createKernel(profile: KernelProfile) {
+  return calculator(settings(profile));
+}
+
+function calculator(config: ReturnType<typeof settings>, slot?: ReturnType<typeof createVmSlot>) {
+  const {image, runtime, timeoutMs, vmSocket} = config;
   return async (request:Program, signal?:AbortSignal) => {
     const start = performance.now();
     const timeout = timeoutMs ?? 120_000;
@@ -66,8 +89,8 @@ export function createKernel(profile: KernelProfile) {
     const input = packet(request);
     const inputHash = createHash('sha256').update(input).digest('hex');
     check();
-    const raw = vmSocket
-      ? await runViaSocket(vmSocket,image,input,timeout,config.maxOutputBytes,signal)
+    const raw = slot ? await slot.run(input,signal)
+      : vmSocket ? await runViaSocket(vmSocket,image,input,timeout,config.maxOutputBytes,signal)
       : await runContainer(config, input, signal);
     check();
     const model = parseKernelResult(raw);

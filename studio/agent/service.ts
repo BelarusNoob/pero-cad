@@ -3,7 +3,7 @@ import type { Library } from '../library/tools.js';
 import type { Reference } from '../library/references.js';
 import type { Profile, SecretResolver } from '../provider/types.js';
 import { createProvider } from '../provider/agent.js';
-import { createKernel, type KernelProfile } from '../kernel/runtime/program.js';
+import { createKernel, type KernelProfile, type prepareKernel } from '../kernel/runtime/program.js';
 import { UsageLedger } from '../usage/ledger.js';
 import { DesignSession } from './session.js';
 import { reconcileInterrupted } from './recover.js';
@@ -51,7 +51,7 @@ export type StudioStorage={
 };
 
 export type StudioBackend=StudioStorage & {
-  kernel:KernelProfile;
+  kernel:KernelProfile | ReturnType<typeof prepareKernel>;
   resolveProfile:(workspaceId:string,userId:string,id:string)=>Profile;
   resolver:SecretResolver;
   tariffAtCall?:(now:Date)=>NonNullable<Profile['tariff']>;
@@ -87,7 +87,9 @@ export function openItem(scope:SessionKey,backend:StudioBackend,client?:PoolClie
   const archive=new SessionArchive(backend.privateArchive);
   const session=new DesignSession(key,{
     journal,archive,library:backend.library,references:backend.references,mayRun:backend.mayRun,
-    workspace:previous=>new Workspace(createKernel(backend.kernel),backend.exporter,previous),
+    workspace:previous=>new Workspace(
+      'calculate' in backend.kernel ? backend.kernel.calculate : createKernel(backend.kernel),
+      backend.exporter,previous),
     provider:job=>createProvider({
       ledger,resolver:backend.resolver,fetchImpl:backend.fetchImpl,tariffAtCall:backend.tariffAtCall,
       profile:backend.resolveProfile(key.workspaceId,job.userId,job.profile),
