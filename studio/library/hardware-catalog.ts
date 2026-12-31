@@ -1,6 +1,7 @@
 import {lstat,readdir} from 'node:fs/promises';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {checkDirectory,verifiedFile} from '../../apps/api/src/web/catalog-files.js';
 import {catalogEdges10} from '../../packages/web-model/src/b3d-mount-edges.js';
@@ -18,6 +19,13 @@ const byte=z.number().int().min(0).max(255);
 const vector=z.tuple([mm,mm,mm]);
 const rotation=z.tuple([mm,mm,mm,mm]).refine(q=>Math.abs(Math.hypot(...q)-1)<1e-8);
 const label=z.string().min(1).max(256).refine(s=>s.trim()===s&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(s));
+export const hardwareAppearance=z.object({
+  name:label.refine(s=>s.length<=100),
+  color:z.string().regex(/^#[0-9A-F]{6}$/u),
+  quality:z.enum(['estimated','specified']),
+}).strict();
+export type HardwareAppearance=z.infer<typeof hardwareAppearance>;
+const appearance=hardwareAppearance.optional();
 const payload=z.string().min(4);
 const hole=z.object({
   X:mm,Y:mm,Z:mm,DirX:mm,DirY:mm,DirZ:mm,Radius:size,Depth:size,DrillMode:z.union([z.literal(1),z.literal(2)]),
@@ -34,8 +42,8 @@ const base={name:label,anchor:z.enum(['surface','left','right']),bind:z.enum(['h
   origin:vector,rotation,travelMm:size.optional()};
 const role=z.enum(['host','leftSupport','rightSupport','backSupport','leftSide','rightSide','bottom','rear','front','facade']);
 const part=z.discriminatedUnion('type',[
-  z.object({...base,type:z.literal(3001),record,targets:z.array(role)}).strict(),
-  z.object({...base,type:z.literal(10000),material:label,triData:payload,edges:payload}).strict(),
+  z.object({...base,type:z.literal(3001),record,targets:z.array(role),appearance}).strict(),
+  z.object({...base,type:z.literal(10000),material:label,triData:payload,edges:payload,appearance}).strict(),
   z.object({...base,type:z.literal(8100),contour:payload}).strict(),
 ]);
 const fit=z.union([
@@ -48,7 +56,8 @@ const fit=z.union([
   }).strict(),
 ]);
 const definition=z.object({
-  id,maker:label,article:label,title:label,notes:z.array(label).max(100),fit,parts:z.array(part).min(1).max(5000),
+  id,supersedes:id.optional(),maker:label,article:label,title:label,notes:z.array(label).max(100),
+  fit,parts:z.array(part).min(1).max(5000),
 }).strict();
 export type HardwareDefinition=z.infer<typeof definition>;
 export type HardwarePart=HardwareDefinition['parts'][number];
@@ -56,6 +65,7 @@ export type HardwareRecord=z.infer<typeof record>;
 export type HardwareHole=z.infer<typeof hole>;
 export type HardwareCard=Omit<HardwareDefinition,'parts'>&{
   meshes:number;axes:number;owners:number;travelStagesMm:number[];
+  supersededBy?:string;appearances?:HardwareAppearance[];uncoloredMeshes?:number;
   coordinates?:{entry:Vec3;diameterMm:number;depthMm:number}[];
   boundsMm?:{min:Vec3;max:Vec3};
 };
@@ -140,15 +150,47 @@ function contours(blob:string){
   }
   ensure(block.length===size);
 }
-function makeCard({parts,...item}:HardwareDefinition):HardwareCard{
+// Исполнение может уточнять отделку, но не посадку. Сопоставляем и сырые сетки,
+// и записи отверстий вместе с порядком частей, их системами координат и ролями.
+function replacements(items:Map<string,HardwareDefinition>){
+  const replaced=new Set<string>();
+  const geometry=(part:HardwarePart)=>{
+    if(part.type===8100)return part;
+    const {appearance:_,...original}=part;
+    return original;
+  };
+  for(const item of items.values()){
+    if(!item.supersedes)continue;
+    const old=items.get(item.supersedes);
+    ensure(old&&!replaced.has(old.id)&&'thicknessMm' in item.fit&&
+      old.maker===item.maker&&old.article===item.article&&isDeepStrictEqual(old.fit,item.fit)&&
+      item.parts.some(p=>p.type!==8100&&p.appearance)&&
+      isDeepStrictEqual(old.parts.map(geometry),item.parts.map(geometry)));
+    replaced.add(old.id);
+  }
+  // Идём от актуальных паспортов назад. Развилки уже исключены, поэтому у
+  // каждой цепочки один конец. Циклы не попадут в обход и нарушат счётчик.
+  const latest=new Map<string,string>();
+  for(const item of items.values()){
+    if(replaced.has(item.id))continue;
+    for(let id=item.supersedes;id;id=items.get(id)!.supersedes)latest.set(id,item.id);
+  }
+  ensure(latest.size===replaced.size);
+  return latest;
+}
+
+function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string):HardwareCard{
   const budget={triangles:800000,edgeSegments:120000,bytes:88*1024*1024};
   const travel=new Set<number>();
   const {fit}=item;
   const coordinates:NonNullable<HardwareCard['coordinates']>=[];
   const min:Vec3=[Infinity,Infinity,Infinity],max:Vec3=[-Infinity,-Infinity,-Infinity];
-  let meshes=0,owners=0,axes=0;
-  function geometry(p:HardwarePart,mesh:ReturnType<typeof readB3dMeshGeometry>){
+  const finishes=new Map<string,HardwareAppearance>();
+  let meshes=0,owners=0,axes=0,uncoloredMeshes=0;
+  function geometry(p:Exclude<HardwarePart,{type:8100}>,mesh:ReturnType<typeof readB3dMeshGeometry>){
     meshes++;
+    if(p.appearance)finishes.set(JSON.stringify(p.appearance),p.appearance);
+    else uncoloredMeshes++;
     for(const primitive of mesh.primitives){
       if(primitive.name)ensure(primitive.name.split('\r').every(value=>label.safeParse(value).success));
       // В геометрии просмотрщика координаты сетки заданы в метрах.
@@ -179,6 +221,7 @@ function makeCard({parts,...item}:HardwareDefinition):HardwareCard{
       geometry(p,readB3dMeshGeometry(shape,origin,budget));
     }else{
       const mesh=readRecord(p.record,budget);
+      ensure(!p.appearance||mesh);
       if(mesh)geometry(p,mesh);
       owners++;
       axes+=p.targets.length;
@@ -201,6 +244,9 @@ function makeCard({parts,...item}:HardwareDefinition):HardwareCard{
   }
   ensure(owners||meshes);
   return freeze({...item,meshes,owners,axes,travelStagesMm:[...travel].sort((a,b)=>a-b),
+    ...(supersededBy&&{supersededBy}),
+    ...(finishes.size>0&&{appearances:[...finishes.values()]}),
+    ...(uncoloredMeshes>0&&{uncoloredMeshes}),
     ...('thicknessMm'in fit?{coordinates,...(meshes&&{boundsMm:{min,max}})}:{})});
 }
 
@@ -226,7 +272,6 @@ export async function loadHardwareCatalog(root:string,indexSha256:string):Promis
     }
     await checkRoot();
     const list=index.parse(decode(await read('index.json',indexSha256,1024*1024)));
-    const templates:HardwareCard[]=[];
     const data=new Map<string,HardwareDefinition>();
     for(const item of list.items){
       ensure(item.file===item.id+'.json'&&item.id!=='index'&&!data.has(item.id));
@@ -234,9 +279,10 @@ export async function loadHardwareCatalog(root:string,indexSha256:string):Promis
       ensure(bytes.length===item.bytes);
       const parsed=definition.parse(decode(bytes));
       ensure(parsed.id===item.id);
-      templates.push(makeCard(parsed));
       data.set(item.id,parsed);
     }
+    const latest=replacements(data);
+    const templates=Array.from(data.values(),item=>makeCard(item,latest.get(item.id)));
     async function recheck(){
       try{
         await checkRoot();

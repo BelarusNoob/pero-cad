@@ -3,6 +3,14 @@ import {chmod,link,mkdtemp,rename,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,expect,it} from 'vitest';
+import {hasB3dExporter} from '../../packages/web-model/tests/b3d-test-helper.js';
+import {hardwareTools,makeHardwareTrial} from '../../studio/agent/hardware-tools.js';
+import {auditBoring} from '../../studio/kernel/boring-audit.js';
+import {hardwareRunners} from '../../studio/library/hardware-runners.js';
+import type {HardwareTrial} from '../../studio/agent/archive.js';
+import {section} from './studio-hardware-runners-fixture.js';
+import {exporter} from './studio-mount-fixture.js';
+import type {Workspace} from '../../studio/agent/workspace.js';
 import {loadHardwareCatalog,readHardware,type HardwareDefinition,type HardwarePart} from '../../studio/library/hardware-catalog.js';
 
 const digest=(text:string)=>createHash('sha256').update(text).digest('hex');
@@ -83,6 +91,124 @@ it('читает произвольные артикулы, число част�
   expect(await readHardware(catalog,data[1].id)).toEqual(data[1]);
   await expect(readHardware({...catalog},data[1].id)).rejects.toThrow(failure);
   await expect(readHardware(catalog,'unknown')).rejects.toThrow(failure);
+});
+
+const silver={name:'Металлик',color:'#AACCFF',quality:'estimated'} as const;
+const blue={name:'Синяя эмаль',color:'#0011AB',quality:'specified'} as const;
+function pull():HardwareDefinition{
+  const owner=axis(),mesh=shape();
+  Object.assign(owner.record,{TriData:mesh.triData,Edges:mesh.edges,RotTriIndex:1});
+  return {...example(),parts:[owner,{...mesh,anchor:'surface',bind:'host',origin:[5,0,0]}]};
+}
+function updated(id='new',supersedes='custom-7'):HardwareDefinition{
+  const item=pull();
+  Object.assign(item.parts[0],{appearance:silver});
+  Object.assign(item.parts[1],{appearance:blue});
+  return {...item,id,supersedes};
+}
+
+it('хранит исполнения обеих объёмных частей отдельно от проверенной геометрии и прежнего артикула',async()=>{
+  const base=pull(),next=updated(),profile=moving();
+  Object.assign(profile.parts[2],{appearance:blue});
+  Object.assign(profile.parts[3],{appearance:blue});
+  const {root,pin}=await setup([next,profile,base]);
+  const catalog=await loadHardwareCatalog(root,pin);
+  expect(await readHardware(catalog,base.id)).toEqual(base);
+  expect(await readHardware(catalog,next.id)).toEqual(next);
+  expect(catalog.templates).toMatchObject([
+    {id:'new',supersedes:base.id,axes:1,meshes:2,appearances:[silver,blue]},
+    {id:profile.id,appearances:[blue],uncoloredMeshes:3},
+    {id:base.id,supersededBy:'new',axes:1,meshes:2},
+  ]);
+  expect(Object.isFrozen(catalog.templates[0].appearances?.[0])).toBe(true);
+  expect(JSON.stringify(catalog.templates)).not.toMatch(/TriData|triData|Кнопка|Вставка|targets|Holes/);
+});
+
+it('не принимает цвет без проверенной объёмной сетки, с посторонними данными или неоднозначным именем',async()=>{
+  const noMesh=example(),mark=moving();
+  for(const invalid of [
+    ...[noMesh,mark].map(d=>{Object.assign(d.parts[0],{appearance:blue});return d;}),
+    ...[{name:''},{name:'  '},{name:'Синий\rКод'},{name:'A\u200bB'},{name:'Я'.repeat(101)},
+      {color:'#aabbcc'},{color:'#EFEFEF00'},{color:'black'},{quality:'guess'},{texture:'file'}].map(e=>{
+        const item=pull();
+        Object.assign(item.parts[1],{appearance:{...blue,...e}});
+        return item;
+      }),
+  ]){
+    const {root,pin}=await setup([invalid]);
+    await expect(loadHardwareCatalog(root,pin)).rejects.toThrow(failure);
+  }
+});
+
+it('не допускает циклы, развилки, замену без исполнения или подмену параметров установки под видом отделки',async()=>{
+  const origin=updated(),axes=updated(),geometry=updated(),profile=moving();
+  origin.parts[1].origin[0]+=1;
+  const owner=axes.parts[0],plate=geometry.parts[1];
+  if(owner.type!==3001||plate.type!==10000)throw Error();
+  owner.record.Holes[0].Radius+=0.1;
+  const tri=Buffer.from(plate.triData,'base64');
+  tri.writeFloatLE(4,153);
+  plate.triData=tri.toString('base64');
+  Object.assign(profile.parts[2],{appearance:blue});
+  const groups:HardwareDefinition[][]=[
+    [updated()],[updated('a','a')],[updated('a','b'),updated('b','a')],
+    [pull(),updated('a'),updated('b')],
+    [pull(),{...pull(),id:'empty',supersedes:'custom-7'}],
+    [profile,{...profile,id:'other',supersedes:profile.id}],
+    ...[origin,axes,geometry,{...updated(),article:'XX'},{...updated(),maker:'X'}].map(d=>[pull(),d]),
+  ];
+  for(const group of groups){
+    const {root,pin}=await setup(group);
+    await expect(loadHardwareCatalog(root,pin)).rejects.toThrow(failure);
+  }
+});
+
+it('показывает в hardware_catalog только актуальные карточки, а для назначенной ручки возвращает конечную замену',async()=>{
+  const current=updated('current','old');
+  Object.assign(current.parts[1],{appearance:silver});
+  const {root,pin}=await setup([updated('old'),pull(),moving(),current]);
+  const catalog=await loadHardwareCatalog(root,pin);
+  const old={key:'one',id:'custom-7',panel:'face',side:'front',uMm:14};
+  const space={current:{id:'sample'}} as unknown as Workspace;
+  const [browse]=hardwareTools(space,catalog,()=>undefined,undefined,[{role:'toolResult',toolName:'mount_hardware',
+    toolCallId:'m',timestamp:0,isError:false,content:[{type:'text',text:JSON.stringify({
+      revisionId:'sample',created:true,placements:[old]})}]}]);
+  async function page(offset:number){
+    const output=await browse.execute('c',{offset,limit:1} as never);
+    const first=output.content[0];
+    if(first.type!=='text')throw Error();
+    return JSON.parse(first.text);
+  }
+  expect(await page(0)).toMatchObject({items:[{id:'custom-8'}],total:2,next:1,
+    previous:[{...old,supersededBy:'current'}]});
+  const end=await page(1);
+  expect(end).toMatchObject({items:[{id:'current',operation:'mount_hardware',appearances:[silver]}],total:2});
+  expect(end.next).toBeUndefined();
+  expect(JSON.stringify(end)).not.toMatch(/triData|TriData|\.json|Holes|targets|Кнопка/);
+});
+
+it.skipIf(!hasB3dExporter)('воспроизводит прежний B3D по исходному ID и меняет исполнение только по явной команде',async()=>{
+  const base=pull(),next=updated(),profile=moving();
+  const old=await setup([base,profile]);
+  const initial=await loadHardwareCatalog(old.root,old.pin);
+  const {root,pin}=await setup([base,next,profile]);
+  const upgraded=await loadHardwareCatalog(root,pin);
+  const frame={...hardwareRunners(initial).templates[0],facadeThicknessMm:19};
+  const snapshot=await section(frame,exporter,500,140,19);
+  const previous={id:base.id,key:'A',panel:'face',side:'front',uMm:14} as const;
+  const original=await makeHardwareTrial(snapshot,initial,[previous],'before');
+  const files:HardwareTrial[]=[];
+  const space={current:snapshot} as unknown as Workspace;
+  const [list,mount]=hardwareTools(space,upgraded,()=>undefined,file=>{if(file)files.push(file);});
+  await mount.execute('restore',{placements:[previous]} as never);
+  await list.execute('hint',{} as never);
+  await mount.execute('keep',{placements:[{key:'A'}]} as never);
+  await mount.execute('change',{placements:[{key:'A',id:next.id}]} as never);
+  await mount.execute('revert',{placements:[{key:'A',id:base.id}]} as never);
+  expect(files.map(f=>f.hardware.items[0].id)).toEqual([base.id,base.id,next.id,base.id]);
+  for(const i of [0,1,3])expect(files[i].b3d.equals(original.b3d)).toBe(true);
+  expect(files[2].sha256).not.toBe(original.sha256);
+  expect(auditBoring(files[2].b3d)).toEqual(auditBoring(original.b3d));
 });
 
 it('не доверяет закрытым данным при подмене файла, ссылки, пути или прав доступа',async()=>{

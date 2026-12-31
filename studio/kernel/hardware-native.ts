@@ -4,7 +4,8 @@ import {encodeTree,fileView,readTree,type Tags} from '../../packages/web-model/s
 import {nativeChild,nativeValue,type NativeNode} from '../../packages/web-model/src/native-artifact.js';
 import {framePoint,identity,multiplyRotation,unitQuaternion} from '../../packages/web-model/src/frames.js';
 import type {Frame,Vec3} from '../../packages/web-model/src/spec.js';
-import type {HardwareDefinition,HardwarePart} from '../library/hardware-catalog.js';
+import {hardwareAppearance,type HardwareAppearance,type HardwareDefinition,type HardwarePart}
+  from '../library/hardware-catalog.js';
 import {readJointLayout,inverse,minus,vector} from './joint-native-layout.js';
 import {verifyJointBores,type ExpectedOwner} from './joint-native-audit.js';
 
@@ -16,6 +17,7 @@ export type HardwarePlacement={
   bindings:Readonly<Record<string,string>>;
 };
 type Branch={id:number;host:number;delta:Vec3|null;children:NativeNode[];meshIds:number[];
+  finishes:[number,string,string,HardwareAppearance['quality']][];
   summary:[number,number,number,number,number][];attach:NativeNode};
 const zero:Vec3=[0,0,0];
 const relative=(world:Frame,parent:Frame):Frame=>{
@@ -70,7 +72,8 @@ function writer(tags:Tags){
     const kind=Number(nativeValue(b.attach,'Type'));
     ensure(kind===1005||kind===4001);
     const props={PERO_MOUNT_ID:String(groups[0]),PERO_MOUNT_MAKER:d.maker,PERO_MOUNT_ARTICLE:d.article,
-      PERO_MOUNT_SPEC:JSON.stringify({v:1,groups,host:b.host,parts:b.summary,delta:b.delta})};
+      PERO_MOUNT_SPEC:JSON.stringify({v:1,groups,host:b.host,parts:b.summary,delta:b.delta}),
+      ...(b.finishes.length>0&&{PERO_MOUNT_APPEARANCE:JSON.stringify({v:1,items:b.finishes})})};
     const user=group('User',...Object.entries(props).map(([k,v])=>group('Var',text('Name',k),text('Value',v))));
     const row=[node('Type',4,kind),text('Name','Примерка '+d.maker+' '+d.article),node('ID',4,b.id),
       transform({origin:zero,rotation:identity}),group('Params',user)];
@@ -128,7 +131,7 @@ export function installHardware(base:Buffer,placements:readonly HardwarePlacemen
       const ref=JSON.stringify([uid(host.node),delta]);
       let b=groups.get(ref);
       if(!b){
-        b={id:allocate(),host:uid(host.node),attach:host.node,children:[],meshIds:[],delta,summary:[]};
+        b={id:allocate(),host:uid(host.node),attach:host.node,children:[],meshIds:[],delta,summary:[],finishes:[]};
         groups.set(ref,b);
       }
       ensure(Object.hasOwn(anchors,part.anchor));
@@ -164,6 +167,14 @@ export function installHardware(base:Buffer,placements:readonly HardwarePlacemen
       ensure(bytes<128*1024*1024);
       const visible=part.type===10000||part.type===3001&&!!part.record.TriData;
       if(visible){b.meshIds.push(id);meshes++;}
+      // Общий FastID хранит геометрию. Отделка относится к конкретному
+      // экземпляру в этой ветви и следует порядку её дочерних сеток.
+      if('appearance' in part&&part.appearance!==undefined){
+        const checked=hardwareAppearance.safeParse(part.appearance);
+        ensure(visible&&checked.success);
+        const {name,color,quality}=checked.data;
+        b.finishes.push([id,name,color,quality]);
+      }
       b.summary.push([id,part.type,fastId,count,visible?1:0]);
       b.children.push(leaf(id,part,frame,fastId));
     }

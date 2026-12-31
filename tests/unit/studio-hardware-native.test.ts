@@ -5,6 +5,7 @@ import type {HardwareDefinition} from '../../studio/library/hardware-catalog.js'
 import {installHardware} from '../../studio/kernel/hardware-native.js';
 import {auditBoring} from '../../studio/kernel/boring-audit.js';
 import {nativeChild,nativeProperties,nativeValue,readNativePreviewModel} from '../../packages/web-model/src/native-artifact.js';
+import {encodeTree,readTree} from '../../packages/web-model/src/approval-b3d-assembly-codec.js';
 
 const test=it.skipIf(!hasB3dExporter);
 const demo=(offsets:number[]):HardwareDefinition=>({
@@ -49,4 +50,83 @@ test('один и тот же элемент крепится в разных о
   p.anchors.surface.rotation=[0,-Math.SQRT1_2,0,Math.SQRT1_2];
   const a=installHardware(base,[p]);
   expect(auditBoring(a.b3d).holes.map(h=>Math.round(h.entry[2]))).toEqual([120,176,232]);
+});
+
+// Единственный треугольник и две разные установки общей каталожной записи.
+function coloredPart(x:number){
+  const mount=position(x,[0]);
+  const tri=Buffer.alloc(253);
+  tri.writeUInt32LE(1);
+  tri.writeUInt32LE(1,137);
+  [0,0,0,3,0,0,0,3,1,...Array(4).fill([0,0,1]).flat()].forEach((value,i)=>tri.writeFloatLE(value,141+4*i));
+  const owner=mount.definition.parts[0];
+  if(owner.type!==3001)throw Error('Для проверки нужен владелец сверления.');
+  const triData=tri.toString('base64'),edges=Buffer.alloc(4).toString('base64');
+  Object.assign(owner.record,{TriData:triData,Edges:edges,RotHoleIndex:1,RotTriIndex:1,RotEdgeIndex:0});
+  const profile={type:10000,material:'Металл',bind:'host',anchor:'surface',name:'Профиль',
+    origin:[10,0,0],rotation:[0,0,0,1],triData,edges} satisfies HardwareDefinition['parts'][number];
+  mount.definition.parts.push(profile,{...profile,travelMm:80});
+  return mount;
+}
+
+test('записывает отделку на UID сетки в своей ветви при общем FastID и сохраняет остальные байты B3D',()=>{
+  const base=exportB3dBytesForTest(jointScene());
+  const first=coloredPart(80),second=coloredPart(200);
+  const old=installHardware(base,[first,second]);
+  const black={name:'Чёрный матовый',color:'#121212',quality:'specified'} as const;
+  const brass={name:'Латунь',color:'#BBA670',quality:'estimated'} as const;
+  Object.assign(first.definition.parts[0],{appearance:black});
+  Object.assign(first.definition.parts[1],{appearance:brass});
+  Object.assign(second.definition.parts[0],{appearance:brass});
+  Object.assign(second.definition.parts[2],{appearance:black});
+  const changed=installHardware(base,[first,second]);
+  expect(changed.installations).toEqual(old.installations);
+  expect(auditBoring(changed.b3d)).toEqual(auditBoring(old.b3d));
+  const tree=readTree(changed.b3d);
+  const catalog=nativeChild(tree.document,'FurnList')!;
+  expect(catalog.children).toHaveLength(1);
+  const root=nativeChild(tree.document,'Model')!.children[0];
+  const moving=nativeChild(root,'Objs')!.children.find(q=>nativeProperties(q).get('PERO_GROUP_ID')==='tray')!;
+  const branches=nativeChild(moving,'Objs')!.children.filter(n=>nativeProperties(n).has('PERO_MOUNT_ID'));
+  expect(branches).toHaveLength(4);
+  const leaves=branches.map(b=>nativeChild(b,'Objs')!.children);
+  const uid=(branch:number,part:number)=>nativeValue(leaves[branch][part],'ID');
+  const fastId=nativeValue(catalog.children[0],'FastID');
+  for(const i of [0,2]){
+    expect(nativeValue(leaves[i][0],'FastID')).toBe(fastId);
+    expect(uid(i,0)).not.toBe(fastId);
+  }
+  const expected=[
+    [[uid(0,0),black.name,black.color,black.quality],[uid(0,1),brass.name,brass.color,brass.quality]],
+    [],[[uid(2,0),brass.name,brass.color,brass.quality]],[[uid(3,0),black.name,black.color,black.quality]],
+  ];
+  for(const [index,b] of branches.entries()){
+    const properties=nativeProperties(b);
+    const items=expected[index];
+    expect([...properties.keys()]).toEqual(['PERO_MOUNT_ID','PERO_MOUNT_MAKER','PERO_MOUNT_ARTICLE','PERO_MOUNT_SPEC',
+      ...(items.length?['PERO_MOUNT_APPEARANCE']:[])]);
+    if(items.length){
+      expect(properties.get('PERO_MOUNT_APPEARANCE')).toBe(JSON.stringify({v:1,items}));
+      const field=nativeChild(nativeChild(b,'Params'),'User')!.children.pop()!;
+      expect(tree.tags.get(nativeChild(field,'Value')!)).toBe(6);
+    }
+  }
+  // Снимаем только три дополнительные строки. Включая каталог, номера,
+  // движения и все бинарные свойства, снова должен получиться прежний файл.
+  expect(encodeTree(tree).equals(old.b3d)).toBe(true);
+});
+
+test('отвергает цвет без объёмной детали и повреждённые описания отделки до выдачи B3D',()=>{
+  const base=exportB3dBytesForTest(jointScene()),copy=Buffer.from(base);
+  const ok={name:'Покрытие',color:'#A0B1C2',quality:'estimated'};
+  const bare=position(75);
+  Object.assign(bare.definition.parts[0],{appearance:ok});
+  expect(()=>installHardware(base,[bare])).toThrow();
+  for(const invalid of [{name:''},{name:' Синий'},{name:'Синий '},{name:'А\rБ'},{name:'А'.repeat(101)},
+    {color:'#a0b1c2'},{color:'123456'},{quality:'invalid'}]){
+    const mount=coloredPart(75);
+    Object.assign(mount.definition.parts[1],{appearance:{...ok,...invalid}});
+    expect(()=>installHardware(base,[mount])).toThrow();
+  }
+  expect(base.equals(copy)).toBe(true);
 });

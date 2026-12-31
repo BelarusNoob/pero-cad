@@ -8,6 +8,8 @@ function check(ok:unknown):asserts ok{
   if(!ok)badNative('не подтверждена структура установленной фурнитуры.');
 }
 const keys=['PERO_MOUNT_ID','PERO_MOUNT_MAKER','PERO_MOUNT_ARTICLE','PERO_MOUNT_SPEC'];
+const extended=[...keys,'PERO_MOUNT_APPEARANCE'];
+type Appearance={name:string;color:string;quality:'estimated'|'specified'};
 type Row={id:number;host:number;parts:number[][];delta:Vec3|null;spec:string};
 type Kit={maker:string;article:string;rows:Row[]};
 const measured=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=1_000_000;
@@ -87,11 +89,41 @@ export function mountMarker(n:NativeNode){
   return (t===1005||t===4001)&&nativeProperties(n).has('PERO_MOUNT_ID');
 }
 
+// Идём только вперёд по прямым потомкам данной ветви. Номер из FurnList
+// или другой установки не может назначить цвет соседней сетке.
+function finishes(raw:string,nodes:NativeNode[],parts:number[][],target:WeakMap<NativeNode,Appearance>){
+  // На каждое тело приходится не больше 100 символов названия (до 200
+  // при экранировании), UID, RGB и признак точности. Лишнее отсечём до JSON.
+  check(raw.length<=18+256*parts.length);
+  let packet:unknown;
+  try{packet=JSON.parse(raw);}catch{return badNative('повреждена запись отделки фурнитуры.');}
+  check(packet&&typeof packet==='object'&&'v'in packet&&packet.v===1&&'items'in packet);
+  const {items}=packet;
+  check(Array.isArray(items)&&items.length>0&&items.length<=parts.length);
+  let index=0;
+  for(const item of items){
+    check(Array.isArray(item)&&item.length===4);
+    const [uid,name,color,quality]=item;
+    check(Number.isSafeInteger(uid)&&typeof name==='string'&&name.length>0&&name.length<=100&&
+      name.trim()===name&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(name)&&
+      typeof color==='string'&&/^#[0-9A-F]{6}$/u.test(color)&&
+      (quality==='estimated'||quality==='specified'));
+    while(index<parts.length&&parts[index][0]!==uid)index++;
+    // Пятый элемент паспорта вычислен из реальной TriData сетки 10000
+    // либо записи 3001. Содержимое самой сетки проверяется при декодировании.
+    check(index<parts.length&&parts[index][4]===1);
+    target.set(nodes[index],{name,color,quality});
+    index++;
+  }
+  check(raw===JSON.stringify({v:1,items}));
+}
+
 // Отдельная схема узла. У прежних образцов направляющих состав ветвей
 // и перечень ролей остаются фиксированными.
 export class MountBranches {
   readonly leaves=new WeakSet<NativeNode>();
   readonly meshes=new WeakMap<NativeNode,B3dCatalogEntry>();
+  readonly appearances=new WeakMap<NativeNode,Appearance>();
   readonly intermediate=new WeakSet<NativeNode>();
   readonly fasteners=new Set<number>();
   private kits=new Map<string,Kit>();
@@ -154,17 +186,20 @@ export class MountBranches {
     const params=child(n,'Params');
     fields(params,tags,['User'],[0]);
     const user=child(params,'User');
-    fields(user,tags,keys.map(()=>'Var'),keys.map(()=>0));
-    const [instance,maker,article,spec]=user.children.map((row,i)=>{
+    const names=user?.children.length===extended.length?extended:keys;
+    fields(user,tags,names.map(()=>'Var'),names.map(()=>0));
+    const [instance,maker,article,spec,appearance]=user.children.map((row,i)=>{
       fields(row,tags,['Name','Value'],[6,6]);
       const text=value(row,'Value');
-      check(value(row,'Name')===keys[i]&&label(text));
+      check(value(row,'Name')===names[i]&&label(text));
       return text;
     });
     const kit=this.kits.get(instance)??{maker,article,rows:[]};
     check(kit.maker===maker&&kit.article===article);
-    const parts=child(n,'Objs')!.children.map(c=>this.part(c,type,tags));
+    const nodes=child(n,'Objs')!.children;
+    const parts=nodes.map(c=>this.part(c,type,tags));
     check(parts.length);
+    if(appearance!==undefined)finishes(appearance,nodes,parts,this.appearances);
     if(delta){
       check(type===1005&&parts.some(p=>p[4]));
       this.intermediate.add(n);
