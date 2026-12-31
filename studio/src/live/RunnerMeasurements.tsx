@@ -5,6 +5,7 @@ import {displayText} from './ChatText';
 import {PanelMaterials} from './PanelMaterials';
 import {InstallationNotes} from './InstallationNotes';
 import {ConnectionDetails} from './ConnectionDetails';
+import {BearingDetails,readBearings} from './BearingDetails';
 import {AssemblyMotion} from './AssemblyMotion';
 import type {InspectionActions} from './types';
 
@@ -266,7 +267,7 @@ type CatalogPart={name:string;count:number;axes:number;mesh:boolean};
 type Pivot={support:string;edge:'left'|'right';fromTopMm:number;kinematicsProven:false;plateArticle?:string};
 type MountItem={key:string;id?:string;maker:string;article:string;title:string;panel:string;axes:number;
   catalogParts?:CatalogPart[];pivot?:Pivot};
-type Hardware={items:MountItem[];axes:number;sha256:string;joints?:Joints;unverifiedPivotPairs?:number;runner?:Runner};
+type Hardware={items:MountItem[];axes:number;sha256:string;joints?:Joints;unverifiedPivotPairs?:number;runner?:Runner;bearings?:unknown};
 type JointOutcome=Joints&{sha256:string;runner?:Runner};
 
 const label=(v:unknown)=>typeof v==='string'&&v.trim().length>0;
@@ -377,13 +378,15 @@ function AssemblyPreview({data,sha256}:{data:MeasurementProps;sha256:string}){
 export function Measurements(props:MeasurementProps){
   const {number,boring,retry,receipts}=props;
   const hardware=mounted(props.hardware)?props.hardware:undefined;
+  const bearings=readBearings(hardware?.bearings);
   const standalone=assembled(props.joints)?props.joints:undefined;
   const joints=hardware?hardware.joints:standalone;
   const runner=hardware?hardware.runner:standalone?.runner;
   return <>
     {(joints||hardware)&&<div className="lc-runner-trial">
       <strong>{hardware?'Сборка с фурнитурой':'Сборка с крепежом'}, редакция {number}</strong>
-      <ConnectionDetails value={props.connections} sha256={hardware?.sha256??standalone!.sha256}/>
+      <ConnectionDetails value={props.connections} sha256={hardware?.sha256??standalone!.sha256} hasBearings={!!bearings?.rows.length}/>
+      {bearings&&<BearingDetails report={bearings}/>}
       {hardware&&<HardwareList items={hardware.items}/>}
       {hardware?.unverifiedPivotPairs!==undefined&&positive(hardware.unverifiedPivotPairs)&&
         <p className="lc-pivot-note">Не удалось проверить, задевают ли петли друг друга в закрытом положении.

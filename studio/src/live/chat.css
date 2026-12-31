@@ -219,6 +219,15 @@
 .lc-connection-part li {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 6px}
 .lc-connection-part li+li {margin-top:4px}
 .lc-connection-part li span+span {font-variant-numeric:tabular-nums}
+.lc-bearings .lc-connection-list {font-variant-numeric:tabular-nums}
+.lc-bearings .lc-bearing-status {font-weight:600;margin-top:3px}
+.lc-bearings ol {list-style:none;padding:0;margin:0}
+.lc-bearings li {margin-top:7px;border-top:1px solid var(--line);padding-top:6px}
+.lc-bearings li b {font-weight:600;margin-right:5px}
+.lc-bearings dl {margin:3px 0 0;font-size:12px}
+.lc-bearings dl>div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 6px}
+.lc-bearings dt {color:var(--sub)}
+.lc-bearings dd {margin:0 0 0 auto}
 .lc-runner table {
   width:100%;table-layout:fixed;border-collapse:collapse;line-height:1.35;
   font-variant-numeric:tabular-nums;
