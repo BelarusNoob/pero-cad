@@ -90,6 +90,21 @@
   .lc-working svg, .lc-spin { animation: none; }
 }
 .lc-failure, .lc-error { font-size: 14px; color: var(--accent); }
+.lc-provider-issue {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr);
+  gap: 9px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--soft);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.lc-provider-issue svg { color: var(--accent); margin-top: 2px; }
+.lc-provider-issue strong { font-weight: 600; }
+.lc-provider-issue p { margin: 5px 0 0; }
+.lc-provider-issue small { display: block; margin-top: 6px; color: var(--sub); font-size: 12px; }
 .lc-markdown { font-size: 15px; line-height: 1.58; }
 .lc-markdown p, .lc-markdown ul, .lc-markdown ol { margin: 8px 0; }
 .lc-markdown ul, .lc-markdown ol { padding-left: 20px; }

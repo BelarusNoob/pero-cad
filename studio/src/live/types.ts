@@ -1,6 +1,7 @@
 import type { Artifact } from '../artifacts.js';
 import type { PanelSheet } from '../../kernel/panel-sheet-types.js';
 import type { ViewFrame } from '../../agent/screen-types.js';
+import type { ProviderIssue } from '../../provider/issue.js';
 
 export type Revision = {id:string;parentId:string|null;jobId:string;seq:number};
 export type ImageData = {type:'image';mimeType:string;data:string};
@@ -13,6 +14,7 @@ export type Activity = {type:'turn'|'text'|'tool_start'|'tool_end'|'error';id?:s
 export type EventRow = {seq:number;at:string;kind:'input'|'start'|'stop'|'end'|'progress'|'checkpoint';
   stage?:import('../../agent/screen-types.js').WorkStage;
   id?:string;mode?:'now'|'queue';jobId?:string;revisionId?:string;status?:'questions'|'completed'|'failed'|'unknown'|'cancelled';
+  issue?:ProviderIssue;
   discardPending?:boolean; join?:string|null;
   hasAssembly?:boolean;baseJobId?:string;assemblyJobId?:string;assemblyCleared?:boolean;mountPending?:boolean;
   input?:Omit<Input,'images'> & {images?:{index:number;mimeType:string}[]};activity?:Activity;
