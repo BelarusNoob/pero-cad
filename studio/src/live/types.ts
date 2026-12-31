@@ -14,7 +14,7 @@ export type EventRow = {seq:number;at:string;kind:'input'|'start'|'stop'|'end'|'
   stage?:import('../../agent/screen-types.js').WorkStage;
   id?:string;mode?:'now'|'queue';jobId?:string;revisionId?:string;status?:'questions'|'completed'|'failed'|'unknown'|'cancelled';
   discardPending?:boolean; join?:string|null;
-  hasAssembly?:boolean;baseJobId?:string;assemblyJobId?:string;assemblyCleared?:boolean;
+  hasAssembly?:boolean;baseJobId?:string;assemblyJobId?:string;assemblyCleared?:boolean;mountPending?:boolean;
   input?:Omit<Input,'images'> & {images?:{index:number;mimeType:string}[]};activity?:Activity;
   questions?:Question[];answer?:string;profile?:string;parentId?:string|null;baseRevisionId?:string};
 export type ItemSummary = {id:string;title:string;updatedAt:string;revisionId?:string;access:'owner'|'editor'|'viewer'|'admin'};

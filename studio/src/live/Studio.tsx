@@ -11,7 +11,7 @@ import { conversation } from './ChatThread';
 import { Canvas } from './Canvas';
 import {followMarker,mergeUpdates,prepareSend,recoverFollow} from './state';
 import {acceptCheckpoint,acceptPreview,activeCheckpoint,assemblyBase,assemblyFor,assemblyLabel,assemblyUrl,
-  checkpointUrl,editingTarget,followedEnd,itemFile,revisionUrl,revisionView,sameAssembly,screenFor,workingPreview,
+  checkpointUrl,editingTarget,followedEnd,itemFile,mountPending,revisionUrl,revisionView,sameAssembly,screenFor,workingPreview,
   type AssemblyChoice,type AssemblyView,type RevisionView,type WorkingView} from './assembly';
 import type {CaptureView} from './types';
 import type { AgentProfile, AssemblyRef, CanvasProps, EventRow, Input, ItemSummary, LiveArtifact, Pin, Revision } from './types';
@@ -396,7 +396,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
             const source=end.hasAssembly?end.jobId:end.assemblyJobId;
             const next=source&&!limited?assemblyFor(merged,data.revisions,end.revisionId,source):undefined;
             setAssembly(prior=>{
-              if(end.assemblyCleared)return;
+              if(end.assemblyCleared||end.mountPending)return;
               if(next)return {target:next,automatic:true};
               return prior?.target.revisionId===end.revisionId?prior:undefined;
             });
@@ -422,7 +422,8 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   },[base,id,userId,tick,narrow,empty,startJob,startRevision,onReadOnly,onSessionLost,onAccessLost,followTo]);
   const revision=chosen??revisions.at(-1)?.id;
   const current=revisionView(revision,viewer,artifact);
-  const candidate=!viewer&&assembly?.target.revisionId===revision?assembly:undefined;
+  const unfinished=useMemo(()=>!viewer&&mountPending(events,revision),[viewer,events,revision]);
+  const candidate=!viewer&&assembly&&assembly.target.revisionId===revision&&(!unfinished||!assembly.automatic)?assembly:undefined;
   const editing=useMemo(()=>viewer?undefined:
     editingTarget(candidate,assemblyFor(events,revisions,revision)),[viewer,revision,candidate,events,revisions]);
   const requested=editing?.target;
@@ -435,7 +436,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   const url=revision?revisionUrl(id,revision,viewer):'';
   const checkpoint=useMemo(()=>activeCheckpoint(events,active&&!viewer,following),[events,active,viewer,following]);
   const working=workingPreview(checkpoint,workImage);
-  const display={revisionId:revision,current,showing,candidate:editing,working};
+  const display={revisionId:revision,current,showing,candidate:editing,working,mountPending:unfinished};
   const fromHistory=active&&manual&&!following;
   const canDownload=!viewer&&(!active||fromHistory);
   const file=itemFile(id,display,canDownload);
@@ -582,6 +583,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     {checkpoint&&workError&&<div className="live-error" role="alert">
       {workError}<button type="button" onClick={()=>retryWork(v=>v+1)}>Повторить загрузку</button>
     </div>}
+    {file.mountPending&&<div className="live-parent" role="status">Монтаж не завершён. Можно продолжить в чате.</div>}
     <main className={'live-work'+(viewer||hidden?' hide-thread':'')}>
       {!readOnly&&!denied&&<aside className="live-panel" aria-label="Обсуждение" style={width?{width}:undefined}>
         <div className="desk-title">

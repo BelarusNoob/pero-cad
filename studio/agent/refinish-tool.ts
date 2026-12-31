@@ -7,8 +7,8 @@ import type {Progress} from './loop.js';
 import type {MountMemory} from './mount-memory.js';
 import {verifyFinishChange} from '../kernel/finish-proof.js';
 import {effectiveScene,type FinishChange} from './finish-plan.js';
-import {repeatMounts,type MountReceipt} from './repeat-mounts.js';
-import {mountHistory,receiptMessages} from './finish-history.js';
+import {repeatMounts} from './repeat-mounts.js';
+import {acceptMounts,mountHistory,verifyMounts} from './finish-history.js';
 import {compare,type Comparison} from './compare.js';
 import {panelReader} from './panel-tools.js';
 
@@ -40,16 +40,9 @@ function scope(snapshot:Snapshot,changes:readonly FinishChange[]){
   });
 }
 
-const labels={
-  assess_runner:'Проверка прежних направляющих',
-  join_panels:'Повторная сверка крепежа',
-  mount_hardware:'Восстановление установленной фурнитуры',
-};
-
 type Rebuilt=Awaited<ReturnType<typeof repeatMounts>>;
 export function refinishTool(space:Workspace,memory:MountMemory,library:Library|undefined,
   messages:()=>readonly Message[],progress?:(event:Progress)=>void|Promise<void>):AgentTool<typeof parameters>{
-  let recent:MountReceipt[]=[];
   return {
     name:'finish_panels',label:'Изменение отделки и сверка сборки',parameters,replay:'never',
     description:'Быстро поменять только отделку одной или нескольких существующих панелей. Выдай changes по ID, по одной записи на панель. Для цвета нужны name и color, для декора — decor с id из material_catalog и опциональным поворотом картинки rotationDeg. grain меняет локальное направление БАЗИСа u/v, none снимает его. edge меняет название и цвет имеющихся кромок этой панели. reset без других полей снимает назначение поверх программы. Геометрия и присадка проверяются без запуска программы. Сохранённая сборка переносится целиком, повторно вызывать монтаж не нужно.',
@@ -58,11 +51,7 @@ export function refinishTool(space:Workspace,memory:MountMemory,library:Library|
       const current=space.current;
       if(!current||base!==undefined&&base!==current.id)throw Error('Проверьте редакцию и ID панелей.');
       const selected=memory.forFinish(current);
-      const history=mountHistory(messages());
-      const ids=new Set(history.flatMap(m=>m.role==='toolResult'?[m.toolCallId]:[]));
-      // Прямые вызовы инструмента, не проходящие через цикл провайдера,
-      // также сохраняют назначения до следующей операции.
-      history.push(...receiptMessages(recent.filter(r=>!ids.has(r.id)),Date.now()));
+      const history=mountHistory(messages(),memory);
       let rebuilt:Rebuilt|undefined;
       let changed:Comparison['changed']|undefined;
       let panelSummary:ReturnType<MountMemory['panels']>['summary']|undefined;
@@ -76,6 +65,7 @@ export function refinishTool(space:Workspace,memory:MountMemory,library:Library|
           try{
             rebuilt=await repeatMounts(before,after,selected,history,library,signal);
             verifyFinishChange(selected.b3d,rebuilt.file.b3d,allowed);
+            verifyMounts('finish_panels',callId,rebuilt,after);
           }catch{
             signal?.throwIfAborted();
             throw Error('Не удалось подтвердить сохранность всех узлов после смены отделки. Прежняя сборка не изменена.');
@@ -84,18 +74,8 @@ export function refinishTool(space:Workspace,memory:MountMemory,library:Library|
         panelSummary=panelReader()(after,rebuilt?.file,'ready').summary;
       },signal);
       const {id:revisionId}=snapshot;
-      if(rebuilt){
-        recent=rebuilt.receipts;
-        memory.adopt(rebuilt.file,receiptMessages(recent,Date.now()));
-        // Каждая запись соответствует фактически выполненной и проверенной
-        // операции ядра. Содержимое её квитанции остаётся в закрытом архиве.
-        for(const {tool,id,durationMs} of recent){
-          await progress?.({type:'tool_start',id,tool,label:labels[tool]});
-          await progress?.({type:'tool_end',id,tool,ok:true,durationMs});
-        }
-      }
+      const details=rebuilt?await acceptMounts('finish_panels',callId,rebuilt,memory,progress):undefined;
       const sha256=rebuilt?.file.sha256??snapshot.artifact.hashes.b3d;
-      const details=rebuilt?{version:1,callId,revisionId,sha256,receipts:recent}:undefined;
       const result={created:true,releaseAllowed:false,revisionId,sha256,
         state:rebuilt?'assembly':'sketch',changed,panelSummary,assembly:memory.summary(),issues:snapshot.artifact.issues};
       return {content:[{type:'text',text:JSON.stringify(result)}],details};

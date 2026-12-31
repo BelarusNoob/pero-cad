@@ -1,8 +1,12 @@
 import {it,expect,vi} from 'vitest';
+import {randomUUID} from 'node:crypto';
 import type {Message} from '@earendil-works/pi-ai';
 import type {TrialFile} from '../../studio/agent/archive.js';
 import {createDesigner,type Progress} from '../../studio/agent/loop.js';
-import {mountHistory} from '../../studio/agent/finish-history.js';
+import {acceptMounts,mountHistory,verifyMounts} from '../../studio/agent/finish-history.js';
+import {mountMemory} from '../../studio/agent/mount-memory.js';
+import {refinishTool} from '../../studio/agent/refinish-tool.js';
+import {repeatMounts} from '../../studio/agent/repeat-mounts.js';
 import {compare} from '../../studio/agent/compare.js';
 import {Workspace} from '../../studio/agent/workspace.js';
 import {runnerReceipts,visibleHardware} from '../../studio/server/runner-receipts.js';
@@ -14,6 +18,100 @@ import {model,setup,exporter,turn} from './studio-mount-fixture.js';
 const test=it.skipIf(!hasB3dExporter);
 const finish={changes:[{panel:'face',name:'Эмаль',color:'#455D40',grain:'u'}]};
 const noRun=async()=>{throw Error('Повторный запуск запрещён');};
+
+async function mountedEdit(){
+  const {snapshot,history,prior,library}=await setup();
+  const next={...snapshot,id:randomUUID(),parentId:snapshot.id};
+  const rebuilt=await repeatMounts(snapshot,next,prior,history,library);
+  const publish=vi.fn<(v:TrialFile|undefined)=>void>();
+  const memory=mountMemory(library,publish,history,prior);
+  const steps:Progress[]=[];
+  return {snapshot,next,library,memory,rebuilt,publish,steps};
+}
+
+test('пересчёт и отделка совместно используют подтверждённые операции в прямых вызовах и в архиве',async()=>{
+  const {next,library,memory,rebuilt,publish,steps}=await mountedEdit();
+  const {file,receipts}=rebuilt;
+  const pending=verifyMounts('build_model','build',rebuilt,next);
+  expect(publish).not.toHaveBeenCalled();
+  const details=await acceptMounts('build_model','build',rebuilt,memory,event=>{steps.push(event);});
+  expect(details).toEqual(pending);
+  expect(details).toMatchObject({version:2,tool:'build_model',callId:'build',revisionId:next.id,sha256:file.sha256,receipts});
+  expect(publish).toHaveBeenCalledWith(file);
+  expect(steps.flatMap(s=>s.type==='tool_end'&&s.ok?[s.id]:[])).toEqual(receipts.map(r=>r.id));
+  const answer={id:next.id,created:true,releaseAllowed:false,revisionId:next.id,sha256:file.sha256};
+  const entry:Message={role:'toolResult',toolName:'build_model',toolCallId:'build',isError:false,
+    timestamp:3,content:[{type:'text',text:JSON.stringify(answer)}],details};
+  const log=mountHistory([entry]);
+  expect(log).toHaveLength(4);
+  expect(mountHistory([entry],memory)).toEqual(log);
+  expect(mountHistory([],memory)).toHaveLength(3);
+  expect(mountHistory([],mountMemory(library,publish,[]))).toEqual([]);
+  expect(mountHistory([])).toEqual([]);
+  const [runner,joint,hardware]=receipts.map(r=>new Set([r.id]));
+  if(!('hardware'in file))throw Error('Нет сборки');
+  expect(visibleHardware(log,runner,joint,hardware,next,file,runnerReceipts(log,runner,next))?.sha256).toBe(file.sha256);
+  const workspace=new Workspace(noRun,exporter,next);
+  const painted=await refinishTool(workspace,memory,library,()=>[]).execute('paint',finish as never);
+  expect(painted.details).toMatchObject({version:1,callId:'paint'});
+  const adopted=publish.mock.calls.at(-1)?.[0];
+  if(!adopted)throw Error('Не сохранён монтаж');
+  const now=workspace.current!;
+  const further={...now,id:randomUUID(),parentId:now.id};
+  const again=await repeatMounts(now,further,adopted,mountHistory([],memory),library);
+  expect(again.file.b3d.equals(adopted.b3d)).toBe(true);
+});
+
+test('не засчитывает подмену инструмента, редакции, вызова или промежуточного файла как пересчёт',async()=>{
+  const {memory,rebuilt}=await mountedEdit();
+  const {file}=rebuilt;
+  const details=await acceptMounts('build_model','build',rebuilt,memory);
+  const answer={created:true,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256};
+  const entry:Extract<Message,{role:'toolResult'}>={role:'toolResult',toolName:'build_model',toolCallId:'build',isError:false,
+    timestamp:4,content:[{type:'text',text:JSON.stringify(answer)}],details};
+  const tamper=(index:number,fields:object)=>{
+    const altered=structuredClone(details);
+    const step=altered.receipts[index];
+    step.body=JSON.stringify({...JSON.parse(step.body),...fields});
+    return altered;
+  };
+  const text=(fields:object)=>[{type:'text' as const,text:JSON.stringify({...answer,...fields})}];
+  const bad:Message[]=[
+    {...entry,toolName:'finish_panels'}, {...entry,isError:true}, {...entry,toolCallId:'other'},
+    {...entry,content:text({created:false})}, {...entry,content:text({revisionId:randomUUID()})},
+    {...entry,content:text({id:randomUUID()})}, {...entry,details:tamper(2,{baseSha256:undefined})},
+    {...entry,content:text({sha256:'f'.repeat(64)})}, {...entry,details:{...details,version:1}},
+    {...entry,details:tamper(1,{runnerSha256:'c'.repeat(64)})},
+    {...entry,details:tamper(2,{baseSha256:'b'.repeat(64)})},
+    {...entry,details:tamper(2,{baseCall:randomUUID()})},
+    {...entry,details:tamper(1,{created:'true'})},
+    {...entry,details:{...details,receipts:details.receipts.slice().reverse()}},
+  ];
+  for(const row of bad)expect(mountHistory([row])).toEqual([row]);
+  expect(mountHistory([bad[1]],memory)).toEqual([bad[1]]);
+  expect(mountHistory([entry])).toHaveLength(4);
+  const legacy={...entry,toolName:'finish_panels',details:{version:1,callId:'build',
+    revisionId:file.revisionId,sha256:file.sha256,receipts:tamper(2,{baseSha256:undefined}).receipts}};
+  expect(mountHistory([legacy])).toHaveLength(4);
+  expect(mountHistory([{...legacy,toolName:'build_model'}])).toHaveLength(1);
+});
+
+test('сбой проверки пересчёта оставляет прежнюю сборку без публикации и ложных событий',async()=>{
+  const {memory,rebuilt,publish,steps,next,snapshot}=await mountedEdit();
+  const before=memory.forFinish(snapshot);
+  const oldBytes={...next,artifact:{...next.artifact,b3d:Buffer.from('повреждено')}};
+  for(const other of [snapshot,oldBytes])
+    expect(()=>verifyMounts('build_model','build',rebuilt,other)).toThrow(/монтаж|сборк/);
+  for(const invalid of [{...rebuilt,file:{...rebuilt.file,callId:randomUUID()}},
+    {...rebuilt,file:{...rebuilt.file,b3d:Buffer.from('другой файл')}},
+    {...rebuilt,receipts:rebuilt.receipts.slice(1)}]){
+    await expect(acceptMounts('build_model','build',invalid,memory,e=>{steps.push(e);})).rejects.toThrow(/монтаж|сборк/);
+  }
+  expect(steps).toEqual([]);
+  expect(memory.forFinish(snapshot)).toBe(before);
+  expect(publish).not.toHaveBeenCalled();
+  expect(mountHistory([],memory)).toEqual([]);
+});
 
 test('агент меняет отделку с монтажом в один вызов и может продолжить работу после повторного открытия',async()=>{
   const {library,prior,snapshot,history}=await setup();

@@ -62,8 +62,14 @@ function summary({id,parentId,result,artifact}: Snapshot) {
   };
 }
 
+// Только этот вид отказа допускает явное перепроектирование поверх
+// уже проверенной геометрии. Сырые ошибки экспорта его не создают.
+export class InstallationConflict extends Error {}
+type Inspection=(before:Snapshot,after:Snapshot)=>Promise<void>;
+
 export class Workspace {
   #head?: Snapshot;
+  #prepared?: Snapshot;
   #busy=false;
 
   constructor(
@@ -75,7 +81,22 @@ export class Workspace {
 
   get current() { return this.#head && copy(this.#head); }
 
-  async build(input: Partial<Program> & {base?:string;copies?:Copy[]}, signal?:AbortSignal): Promise<Snapshot> {
+  // В рамках одного хода можно принять только последнюю проверенную
+  // геометрию, чей автоматический монтаж не подошёл, и только от её базы.
+  replan(prepared:string,base?:string,signal?:AbortSignal):Snapshot {
+    signal?.throwIfAborted();
+    const next=this.#prepared;
+    if(this.#busy||!next||next.id!==prepared||next.parentId!==this.#head?.id||
+       base!==undefined&&next.parentId!==base)
+      throw new WorkspaceError('conflict','Проверьте редакцию и номер подготовленной геометрии.');
+    const result=copy(next);
+    this.#prepared=undefined;
+    this.#head=next;
+    return result;
+  }
+
+  async build(input: Partial<Program> & {base?:string;copies?:Copy[]}, signal?:AbortSignal,
+    check?:Inspection): Promise<Snapshot> {
     signal?.throwIfAborted();
     const previous=this.#head;
     if(this.#busy || (input.base!==undefined && input.base!==previous?.id))
@@ -88,12 +109,26 @@ export class Workspace {
       program.params.copies=copies.flatMap(c=>c.parts);
     }else if(input.copies && previous?.copies?.length && input.params===undefined)delete program.params.copies;
     this.#busy=true;
+    this.#prepared=undefined;
     try {
       const result=await this.kernel(program,signal);
       signal?.throwIfAborted();
       const {finishes,issues}=rebaseFinishes(previous,result.scene);
       const next=await this.candidate({program,copies,result,finishes},issues,signal);
       signal?.throwIfAborted();
+      if(check){
+        if(!previous)throw new WorkspaceError('conflict','Нет исходной сборки для переноса.');
+        try{await check(copy(previous),copy(next));}
+        catch(error){
+          signal?.throwIfAborted();
+          if(!(error instanceof InstallationConflict))throw error;
+          this.#prepared=next;
+          throw new WorkspaceError('conflict',error.message+' Прежняя сборка сохранена. '+
+            'Исправь расчёт либо прими проверенную геометрию для нового монтажа через build_model '+
+            'с mounting=replan и prepared='+next.id+' без повторной передачи программы. После этого установи узлы заново.');
+        }
+        signal?.throwIfAborted();
+      }
       const snapshot=copy(next);
       this.#head=next;
       return snapshot;
@@ -142,7 +177,7 @@ export class Workspace {
     return next;
   }
 
-  async refinish(changes:readonly FinishChange[],check:(before:Snapshot,after:Snapshot)=>Promise<void>,
+  async refinish(changes:readonly FinishChange[],check:Inspection,
     signal?:AbortSignal):Promise<Snapshot>{
     signal?.throwIfAborted();
     if(this.#busy)throw new WorkspaceError('conflict','Дождитесь завершения правки текущей редакции.');
@@ -157,6 +192,7 @@ export class Workspace {
       await check(copy(previous),copy(next));
       signal?.throwIfAborted();
       const snapshot=copy(next);
+      this.#prepared=undefined;
       this.#head=next;
       return snapshot;
     }catch(error){

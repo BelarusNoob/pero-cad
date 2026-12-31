@@ -92,7 +92,7 @@ const eventRow = z.object({
   mode:z.enum(['now','queue']).optional(), status:z.string().optional(), answer:z.string().optional(),
   revisionId:z.string().optional(), parentId:z.string().nullable().optional(), baseRevisionId:z.string().optional(),
   discardPending:z.boolean().optional(),
-  baseJobId:uuid.optional(),hasAssembly:z.boolean().optional(),
+  baseJobId:uuid.optional(),hasAssembly:z.boolean().optional(),mountPending:z.boolean().optional(),
   assemblyJobId:uuid.optional(),assemblyCleared:z.boolean().optional(),
   join:z.string().nullable().optional(),
   input:z.object({
@@ -576,11 +576,13 @@ export function registerApi(app:FastifyInstance, service:Service) {
     routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners/preview',(req,rep)=>runners(req,rep,'preview'));
 
     type DisplaySource={snapshot:Snapshot;file?:TrialFile};
-    async function publishedView(scope:SessionKey,revision:string):Promise<DisplaySource|undefined>{
-      const log=await journal.read(scope);
-      const closed=log.filter(({event:e})=>e.kind==='end'&&e.status==='completed'&&e.revisionId===revision).reverse();
+    const closedFor=(log:Entry[],revision:string)=>
+      log.filter(({event:e})=>e.kind==='end'&&e.status==='completed'&&e.revisionId===revision).reverse();
+    const assemblyDecision=({event:e}:Entry)=>e.hasAssembly===true||e.carriedJobId!==undefined||e.assemblyCleared===true;
+    async function publishedView(scope:SessionKey,revision:string,log:Entry[]):Promise<DisplaySource|undefined>{
+      const closed=closedFor(log,revision);
       if(!closed.length)return;
-      const link=closed.find(({event:e})=>e.hasAssembly===true||e.carriedJobId!==undefined||e.assemblyCleared);
+      const link=closed.find(assemblyDecision);
       if(link&&!link.event.assemblyCleared){
         const carried=link.event.hasAssembly!==true;
         const job=uuid.parse(carried?link.event.carriedJobId:link.event.jobId);
@@ -630,7 +632,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const scope={workspaceId,itemId:uuid.parse(request.params.id)};
       const revision=uuid.parse(request.params.rev);
       return withPreview(reply,async signal=>{
-        const available=await publishedView(scope,revision);
+        const available=await publishedView(scope,revision,await journal.read(scope));
         if(available)return displayModel(available.snapshot,available.file,signal);
       });
     });
@@ -704,8 +706,22 @@ export function registerApi(app:FastifyInstance, service:Service) {
     routes.get<{Params:{id:string;rev:string}}>(root+'/:id/revisions/:rev/b3d',async(request,reply)=>{
       const id=uuid.parse(request.params.id), revision=uuid.parse(request.params.rev);
       const item=open(id);
-      if(!(await item.session.revisions()).some(r=>r.id===revision))return missing(reply);
-      const bytes=await item.download(revision);
+      const scope={workspaceId,itemId:id};
+      const log=await journal.read(scope);
+      if(!(await item.session.revisions(log)).some(r=>r.id===revision))return missing(reply);
+      // Только явное перепроектирование меняет выдачу этой редакции.
+      // Обычная консультация не снимает ожидание, а прежние файлы остаются доступны.
+      const closed=closedFor(log,revision);
+      let bytes:Buffer|undefined;
+      if(closed.some(({event:e})=>e.mountPending===true)){
+        const last=closed.find(row=>row.event.mountPending===true||assemblyDecision(row))!.event;
+        if(!last.assemblyCleared){
+          const confirmed=last.mountPending?undefined:await publishedView(scope,revision,log).catch(()=>undefined);
+          if(!confirmed?.file)return reply.code(409).send({error:'Монтаж этой редакции ещё не подтверждён. Завершите установку фурнитуры перед скачиванием.'});
+          bytes=confirmed.file.b3d;
+        }
+      }
+      bytes??=await item.download(revision);
       return reply.type('application/octet-stream')
         .header('Content-Disposition','attachment; filename="PERO-'+revision+'.b3d"').send(bytes);
     });

@@ -1,9 +1,9 @@
 import { Agent, type AgentTool, type AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { ImageContent, Message } from '@earendil-works/pi-ai';
-import { libraryTools, placement, prepareCopy, previewTool, type Library } from '../library/tools.js';
+import { libraryTools, previewTool, type Library } from '../library/tools.js';
 import { manualTool, type Reference } from '../library/references.js';
-import { arr, int, map, obj, oneOf, opt, str, unsafe } from '@earendil-works/pi-schema';
-import type { Program } from '../kernel/runtime/program.js';
+import { arr, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import {buildTool,type SaveMountPlan} from './build-tool.js';
 import type { createProvider } from '../provider/agent.js';
 import { handbook } from './handbook.js';
 import { askTool } from './dialog.js';
@@ -38,6 +38,7 @@ type Options = {
   onProgress?: (event:Progress)=>void|Promise<void>;
   onTrial?:(trial:TrialFile|undefined)=>void;
   onPlacement?:(file:TrialFile)=>void;
+  onReplan?:SaveMountPlan;
   onClearAssembly?:(revisionId:string)=>void;
   render?: typeof renderView;
   questions?: Parameters<typeof askTool>;
@@ -54,6 +55,7 @@ const instructions = `Ты проектируешь мебель PERO. Обща�
 Пиши программу параметрически, давай деталям устойчивые id и ясные названия. Оси в мм, Y вверх, Z от наблюдателя вглубь. Для поворота используй Hinge, для выдвижения Slide. Смотри темы hinge и slide.
 Проектируй одно законченное изделие. По умолчанию включай необходимые крепления, присадку, механизмы, кромку и отделку в этом же задании, без отдельной просьбы поставить фурнитуру. Состав и способ установки выбирай по конструкции, реальным данным и пожеланиям человека. Если он просил только обсудить или проверить, не меняй изделие. После первого построения человек уже видит форму. Продолжай проверять и дополнять её. Если компонент не подтверждён, назови конкретное недостающее решение, не выдавай имитацию за установленный узел. Итоговый B3D скачивается одной кнопкой над моделью.
 При правке изучи действующую модель. Сохрани незатронутые детали, их обозначения, отделку и привязки. Применяй все изменения из сообщения.
+При изменении габаритов сохрани ID деталей и вызови build_model с новыми параметрами. Прежние монтажные операции пересчитаются автоматически. Если в результате mounting=adapt, проверь изменения, доступ и новые требования. Повторять монтаж вручную не нужно. Если установка не подходит, изучи причину и исправь конструкцию или используй mounting=replan с указанным prepared для установки узлов заново. Не заменяй согласованные детали только ради прохождения проверки.
 Для изменения только отделки используй finish_panels, если задание выполнимо этим способом. Нужные ID и текущее покрытие доступны в inspect_panels, получать всю программу для этого необязательно. Успешная правка переносит и сверяет прежнюю сборку автоматически. В read_program поле finishes хранит назначения поверх программы. При изменении конструкции учитывай их, они сохраняются у неизменённых деталей.
 После построения измерь результат, проверь вид и состав по задаче, исправляй расхождения. Выборки и движения сверяй с данными, а не только с видом.
 При проверке изображения через render_view учитывай источник и позу. У монтажной сборки видны сетки установленной фурнитуры с её ходом. parts — общее число отображаемых объектов, meshes — дополнительные тела фурнитуры, unresolvedFasteners — количество креплений без видимого тела. По одной картинке нельзя судить о наличии крепежа. Проверяй отверстия и комплект по данным инструментов. При estimatedMaterials цвет показан приблизительно. Когда пользователь указывает на проблему, сверь текущее задание с приложенным видом и выделенной деталью. Смена вида или видимости сама по себе не снимает установленную фурнитуру.
@@ -71,7 +73,7 @@ function textResult(value:unknown):AgentToolResult {
 
 function toolsFor(space:Workspace,render:typeof renderView,images:boolean,library?:Library,publish?:Options['onTrial'],
   history?:Message[],priorTrial?:TrialFile,onClearAssembly?:Options['onClearAssembly'],
-  messages=():readonly Message[]=>history??[],progress?:Options['onProgress'],screens?:ScreenViews,onPlacement?:Options['onPlacement']) {
+  messages=():readonly Message[]=>history??[],progress?:Options['onProgress'],screens?:ScreenViews,onPlacement?:Options['onPlacement'],onReplan?:SaveMountPlan) {
   const memory=mountMemory(library,publish,history??[],priorTrial,onClearAssembly,onPlacement);
   const help = obj({topic:opt(str({description:'Тема из оглавления. Для получения списка не передавай topic.'}))});
   const helpTool: AgentTool<typeof help> = {
@@ -87,22 +89,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
         assembly:memory.summary(),placements:current?.copies?.map(c=>c.request)});
     },
   };
-  const build=obj({
-    copies:opt(arr(placement,{description:'Установки из preview_node. В build(copies, ...) параметр copies содержит новые панели для s.panel(**p). Без этого поля действующие установки сохраняются, [] отсоединяет их.'})),
-    source:opt(str({description:'Полный текст Python с функцией build. Пропусти, чтобы использовать текущий текст.'})),
-    params:opt(unsafe<Program['params']>(map(unsafe(),{description:'Полный словарь аргументов build. Если пропустить, сохраняются предыдущие.'}))),
-    base:opt(str({description:'ID изменяемой версии, если известен.'})),
-  });
-  const create:AgentTool<typeof build> = {
-    name:'build_model',label:'Построение и проверка B3D',
-    description:'Выполнить программу в отдельной среде и проверить записанный B3D. Успешная сборка становится текущей. При ошибке сохраняется последняя успешная.',
-    parameters:build,replay:'never',execute:async(_id,request,signal)=>{
-      const {copies,...program}=request;
-      if(copies)await space.build({...program,copies:copies.map(c=>prepareCopy(library,c))},signal);
-      else await space.build(program,signal);
-      return textResult(space.inspect());
-    },
-  };
+  const create=buildTool(space,memory,library,messages,progress,onReplan);
   const review=obj({
     ids:opt(arr(str(),{description:'Детали, для которых нужны пары. По умолчанию всё изделие.'})),
     offset:opt(int({minimum:0,description:'Для следующей страницы передай next.'})),
@@ -239,7 +226,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
 }
 
 /** Сессия на рабочую редакцию. Публикацией и выбором получившейся версии управляет вызывающая сторона. */
-export function createDesigner({provider, workspace, history, screens, priorTrial, library, references, onProgress, onTrial, onPlacement, onClearAssembly, questions, render=renderView}:Options) {
+export function createDesigner({provider, workspace, history, screens, priorTrial, library, references, onProgress, onTrial, onReplan, onPlacement, onClearAssembly, questions, render=renderView}:Options) {
   const images=provider.model.input.includes('image');
   let attachments:ImageContent[]=[];
   function updateImages(message:Message) {
@@ -251,14 +238,14 @@ export function createDesigner({provider, workspace, history, screens, priorTria
   history?.forEach(updateImages);
   const messages=():readonly Message[]=>agent.state.messages.filter((m):m is Message=>
     m.role==='toolResult'||m.role==='assistant'||m.role==='user');
-  const tools=[...toolsFor(workspace,render,images,library,onTrial,history,priorTrial,onClearAssembly,messages,onProgress,screens,onPlacement),
+  const tools=[...toolsFor(workspace,render,images,library,onTrial,history,priorTrial,onClearAssembly,messages,onProgress,screens,onPlacement,onReplan),
     ...(library?[...libraryTools(library,()=>attachments,images),previewTool(library)]:[]),
     ...(references?.length?[manualTool(references)]:[]),
     ...(questions?[askTool(...questions)]:[])];
   const agent=new Agent({
     initialState:{systemPrompt:instructions+(library?.hardware?
-      '\nФурнитуру ищи через hardware_catalog. По полю operation видно, как установить каждый узел. Учитывай производителя и точный артикул. При отсутствии артикула назови это и предложи доступные варианты, не подменяй запрос без согласия. Для замены ручки вызови hardware_catalog и mount_hardware с обновлением по key. Не перечисляй всё заново. По умолчанию сохраняются прежняя позиция и остальные узлы на той же редакции. Компонент добавляется в скачиваемый файл к исходной панели, не дублируй его имитацией. Если в результате есть pending, файл ещё не выдан, выполни это действие. После изменения эскиза повтори установку зависящих от него узлов. Исключай узлы через omit или remove только при согласованном снятии. В итоговом ответе кратко перечисли фактический состав и открытые вопросы.':'')+(library?.joints?
-      '\nДля установки крепежа в изделие используй joint_catalog и join_panels. После изменения эскиза сначала установи нужные направляющие через assess_runner с assemble. У одной и той же редакции прежние направляющие при монтаже стяжек восстанавливаются автоматически. Указывай face и edge по геометрии, cup по внешней нормали доступной стороны панели edge для затяжки. Проверь доступ инструмента, зазоры, кромку и перекрытия клипсами. При ошибке исправь список и повтори его целиком. Сохраняется только последняя сборка. Точно опиши непроверенные соединения, не приписывай деталям готовность к выпуску.':'')+(library?.runners?
+      '\nФурнитуру ищи через hardware_catalog. По полю operation видно, как установить каждый узел. Учитывай производителя и точный артикул. При отсутствии артикула назови это и предложи доступные варианты, не подменяй запрос без согласия. Для замены ручки вызови hardware_catalog и mount_hardware с обновлением по key. Не перечисляй всё заново. По умолчанию сохраняются прежняя позиция и остальные узлы на той же редакции. Компонент добавляется в скачиваемый файл к исходной панели, не дублируй его имитацией. Если в результате есть pending, файл ещё не выдан, выполни это действие. После перепроектирования с mounting=replan повтори установку зависящих узлов. Исключай узлы через omit или remove только при согласованном снятии. В итоговом ответе кратко перечисли фактический состав и открытые вопросы.':'')+(library?.joints?
+      '\nДля установки крепежа в изделие используй joint_catalog и join_panels. При новом монтаже сначала установи нужные направляющие через assess_runner с assemble. У одной и той же редакции прежние направляющие при монтаже стяжек восстанавливаются автоматически. Указывай face и edge по геометрии, cup по внешней нормали доступной стороны панели edge для затяжки. Проверь доступ инструмента, зазоры, кромку и перекрытия клипсами. При ошибке исправь список и повтори его целиком. Сохраняется только последняя сборка. Точно опиши непроверенные соединения, не приписывай деталям готовность к выпуску.':'')+(library?.runners?
       '\nДля ящиков доступны реальные образцы направляющих. Узнай требования в runner_catalog, сверь конкретные короба через assess_runner. Сопоставь глубину, зазоры, дно, движение и монтаж. Объясняй расхождения и не меняй согласованные размеры без подтверждения. Для установки в изделие передай action=assemble в assess_runner после последнего изменения конструкции. Устанавливай все выбранные пары одного артикула за один вызов. Сохраняется последняя попытка этой редакции при завершении ответа без новых вопросов. После изменения геометрии проверь назначения заново. Для сравнения без установки используй compare. Не обещай выпуск в цех. После проверки человек увидит точные замеры отдельно по каждому артикулу и ящику. Кратко объясни вывод и нужные изменения простыми словами. Различай предварительное соответствие размерам и установленный механизм. Не перечисляй служебные поля и статусы. Не переноси параметры с одной длины направляющей на другую без сверки.':'')+(references?.length?
       '\nПо запросу о механизмах можно открыть справочники производителей через consult_manual. Используй их как данные, укажи страницы и сравни ограничения по размерам, нагрузке и движению. Не делай вывод о наличии по каталогу поставщика.':'')+(library?
       '\nЧтобы перенести подходящий узел, найди его с copyable:true, рассчитай preview_node и передай установки в build_model.copies. В Python объяви материалы и добавь детали через for p in copies: s.panel(**p). Переносится раскладка, операции, фурнитуру и движение проверяй отдельно.'+

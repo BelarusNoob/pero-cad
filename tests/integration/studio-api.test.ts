@@ -32,6 +32,7 @@ import {DesignSession} from '../../studio/agent/session.js';
 import {Workspace} from '../../studio/agent/workspace.js';
 import {setup as mountSetup,turn as mountTurn,runner as rails,joints as layout,pulls,model as testModel}
   from '../unit/studio-mount-fixture.js';
+import {section} from '../unit/studio-hardware-runners-fixture.js';
 
 const db = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const migrations = fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url));
@@ -638,6 +639,221 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const publicData=await (await fetch(origin+url(itemId))).text();
     expect(publicData).not.toMatch(/"receipts"|"layout"|originalSource|"placements"|"heldJobId"/);
     expect(kernel).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(!hasB3dExporter).each(['adapt','replan'])(
+    'переносит монтаж при изменении ширины одним построением, проверяет продолжение %s',async flow=>{
+    const scope={workspaceId:'resize',itemId:randomUUID()},owner='employee:designer';
+    const {snapshot,library}=await mountSetup();
+    const archive=new SessionArchive(directory);
+    const initial=randomUUID(),firstJob=randomUUID();
+    snapshot.id=initial;
+    snapshot.program.params={width:500};
+    const seed=mountTurn(snapshot,library);
+    await seed.run('assess_runner','r',rails);
+    await seed.run('join_panels','j',layout);
+    await seed.run('mount_hardware','m',{placements:pulls});
+    const original=seed.file!;
+    const ref=await archive.save(scope,{snapshot,history:seed.history,trial:original});
+    await journal.append(scope,0,'input',{kind:'input',id:'seed',userId:owner,input:{text:'Пример'}});
+    await journal.append(scope,1,'start/'+firstJob,{kind:'start',id:'seed',jobId:firstJob});
+    let seq=2;
+    for(const entry of seed.history){
+      if(entry.role!=='toolResult')throw Error();
+      await journal.append(scope,seq++,'progress/'+entry.toolCallId,{kind:'progress',jobId:firstJob,
+        activity:{type:'tool_end',tool:entry.toolName,id:entry.toolCallId,ok:true}});
+    }
+    await journal.append(scope,seq,'end/'+firstJob,{kind:'end',jobId:firstJob,ref,revisionId:initial,
+      status:'completed',parentId:null,hasAssembly:true});
+
+    const server=Fastify();
+    registerApi(server,{workspaceId:scope.workspaceId,execution:'external',profiles:[profile],
+      backend:{pool,privateArchive:directory,exporter},team:{
+        invites:new Map(['designer','guest'].map(name=>['employee:'+name,'invite-'+name])),
+        currentSession:async req=>({kind:'invite',owner_key:'employee:'+req.headers.cookie,invite_hash:'invite-'+req.headers.cookie}),
+      }});
+    const kernel=vi.fn(async(program:Snapshot['program'])=>{
+      if(program.source!==snapshot.program.source||program.params.width!==600)throw Error('Изменилась программа или ширина');
+      return (await section(library.runners!.templates[0],exporter,program.params.width)).result;
+    });
+    type Action=Extract<AssistantMessage['content'][number],{type:'toolCall'}>;
+    const commands:Action[]=[
+      {type:'toolCall',id:'wider',name:'build_model',arguments:{params:{width:600}}},
+      {type:'toolCall',id:'paint',name:'finish_panels',arguments:{changes:[{panel:'face',name:'Зелёный',color:'#44725D'}]}},
+      {type:'toolCall',id:'replace',name:'mount_hardware',arguments:{placements:[{key:'A',id:'two'}]}},
+    ];
+    const fileKey=(id:string)=>'/jobs/'+id+'/runners';
+    const sha=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
+    function run(actions:Action[],waiting?:()=>Promise<void>){
+      let calls=0;
+      const design=new DesignSession(scope,{archive,journal,library,
+        workspace:prior=>new Workspace(kernel,exporter,prior),
+        provider:()=>({model:testModel,streamFn:()=>{
+          const stream=new AssistantMessageEventStream();
+          const action=actions[calls++];
+          function reply(){
+            const msg:AssistantMessage={role:'assistant',api:testModel.api,model:testModel.id,provider:testModel.provider,
+              timestamp:1,usage:{cacheRead:0,cacheWrite:0,input:0,output:0,totalTokens:0,cost:{...testModel.cost,total:0}},
+              stopReason:action?'toolUse':'stop',content:action?[action]:[{type:'text',text:'Готово'}]};
+            stream.push({type:'start',partial:msg});
+            stream.push({type:'done',reason:action?'toolUse':'stop',message:msg});
+            stream.end();
+          }
+          if(!action&&waiting)void waiting().then(reply);
+          else reply();
+          return stream;
+        }}),
+      });
+      return design.work().then(()=>calls);
+    }
+    let baseRevisionId:string=initial,baseJobId:string=firstJob;
+    const files:{revision:string;job:string;bytes:Buffer}[]=[];
+    try{
+      const address=await server.listen({port:0,host:'127.0.0.1'})+url(scope.itemId);
+      const get=(path:string,cookie='designer')=>fetch(address+path,{headers:{cookie}});
+      const post=(path:string,body:object,cookie='designer')=>fetch(address+path,{method:'POST',
+        headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify(body)});
+      const bytesFor=async(job:string)=>{
+        const reply=await get(fileKey(job)+'/b3d');
+        expect(reply.status).toBe(200);
+        return Buffer.from(await reply.arrayBuffer());
+      };
+      expect((await post('/access',{userId:'employee:guest',role:'viewer'})).status).toBe(200);
+      expect(await bytesFor(firstJob)).toEqual(original.b3d);
+      if(flow==='replan'){
+        const turn=async(payload:object,actions:Action[])=>{
+          expect((await post('/messages',payload)).status).toBe(202);
+          await run(actions);
+          return (await journal.read(scope)).at(-1)!.event;
+        };
+        const question=await turn({...command('Расширь проём, монтаж пересмотрим отдельно'),baseRevisionId,baseJobId},[
+          {...commands[0],arguments:{params:{width:600},mounting:'replan'}},
+          {type:'toolCall',id:'ask',name:'ask_user',arguments:{questions:[{question:'Оставить прежнюю фурнитуру?'}]}},
+        ]);
+        expect(question).toMatchObject({kind:'end',status:'questions'});
+        const pending=await turn(command('Пока только покажи габарит и проверь прежние установки'),[
+          {type:'toolCall',id:'parts',name:'hardware_catalog',arguments:{}},
+          {type:'toolCall',id:'connections',name:'joint_catalog',arguments:{}},
+        ]);
+        expect(pending).toMatchObject({kind:'end',status:'completed',mountPending:true,mountPlanRef:expect.any(String)});
+        const revision=String(pending.revisionId);
+        expect(revision).not.toBe(initial);
+        const model='/revisions/'+revision;
+        const history=await (await get('')).json();
+        expect(history.events.at(-1)).toMatchObject({mountPending:true,revisionId:revision});
+        expect(JSON.stringify(history)).not.toMatch(/mountPlanRef|"placements"|"layout"/);
+        expect(JSON.stringify(history)).not.toContain(String(pending.mountPlanRef));
+        const saved=await archive.load(scope,String(pending.ref));
+        expect(saved.trial).toBeUndefined();
+        for(const [id,expected] of [['parts',pulls],['connections',layout.placements]] as const){
+          const msg=saved.history.find(m=>m.role==='toolResult'&&m.toolCallId===id);
+          if(msg?.role!=='toolResult'||msg.isError||msg.content[0]?.type!=='text')throw Error('Нет сведений по назначению '+id);
+          expect(JSON.parse(msg.content[0].text).previous).toMatchObject(expected);
+        }
+        expect((await get(model)).status).toBe(200);
+        expect((await get(model+'/display','guest')).status).toBe(200);
+        expect((await get(model+'/b3d')).status).toBe(409);
+        expect((await get(model+'/b3d','guest')).status).toBe(403);
+        expect((await get(fileKey(String(pending.jobId))+'/b3d')).status).toBe(404);
+        expect(await bytesFor(firstJob)).toEqual(original.b3d);
+        expect((await (await get('/revisions/'+initial+'/display','guest')).json()).sha256).toBe(original.sha256);
+        const completed=await turn(command('Восстанови прежнюю фурнитуру и крепёж'),[
+          {type:'toolCall',id:'restore-rail',name:'assess_runner',arguments:rails},
+          {type:'toolCall',id:'restore-joints',name:'join_panels',arguments:{mode:'update',placements:[]}},
+          {type:'toolCall',id:'restore-pulls',name:'mount_hardware',arguments:{mode:'update',placements:[]}},
+        ]);
+        expect(completed).toMatchObject({kind:'end',status:'completed',hasAssembly:true,revisionId:revision});
+        expect(completed.mountPending).not.toBe(true);
+        const job=String(completed.jobId);
+        const file=await bytesFor(job);
+        expect(auditBoring(file)).toMatchObject({matched:6,through:3,panels:10});
+        expect((await (await get(fileKey(job))).json()).hardware).toMatchObject({sha256:sha(file),
+          runner:{drawers:1},joints:{connections:1,owners:1,axes:2},items:[{key:'A',id:'one'},{key:'B',id:'one'}]});
+        const result=await get(model+'/b3d');
+        expect(result.status).toBe(200);
+        expect(Buffer.from(await result.arrayBuffer())).toEqual(file);
+        expect((await (await get(model+'/display','guest')).json()).sha256).toBe(sha(file));
+        expect(await bytesFor(firstJob)).toEqual(original.b3d);
+        expect(kernel).toHaveBeenCalledOnce();
+        return;
+      }
+      for(const [index,text] of ['Расширь проём на 100 мм','Перекрась только фасад','Замени первую ручку'].entries()){
+        const task={...command(text),baseRevisionId,baseJobId};
+        expect((await post('/messages',task)).status).toBe(202);
+        let release!:()=>void,ready!:()=>void;
+        const gate=new Promise<void>(resolve=>{release=resolve;});
+        const nextCall=new Promise<void>(resolve=>{ready=resolve;});
+        const worker=run([commands[index]],()=>{ready();return gate;});
+        let activeHash:string|undefined,checkpoint:string|undefined;
+        try{
+          if(!index){
+            // Первое построение уже закончено, ответ ассистента ещё удерживается.
+            await Promise.race([nextCall,worker]);
+            const current=await (await get('')).json();
+            expect(current.active).toBe(true);
+            expect(current.revisions).toHaveLength(1);
+            const point=current.events.filter((e:{kind:string})=>e.kind==='checkpoint').at(-1);
+            expect(point).toMatchObject({stage:'hardware'});
+            checkpoint='/jobs/'+point.jobId+'/checkpoints/'+point.seq;
+            const working=await get(checkpoint);
+            expect(working.status).toBe(200);
+            const view=await working.json();
+            expect(view).toMatchObject({stage:'hardware',b3d:'',revisionId:point.revisionId});
+            activeHash=view.sha256;
+            expect((await get(checkpoint,'guest')).status).toBe(403);
+            expect((await get(fileKey(point.jobId)+'/b3d')).status).toBe(404);
+          }
+        }finally{release();await worker;}
+        expect(await worker).toBe(2);
+        const log=await journal.read(scope);
+        const end=log.at(-1)!.event;
+        expect(end).toMatchObject({kind:'end',status:'completed',hasAssembly:true});
+        const job=String(end.jobId),revision=String(end.revisionId);
+        if(index<2)expect(revision).not.toBe(baseRevisionId);
+        else expect(revision).toBe(baseRevisionId);
+        const body=await (await get(fileKey(job))).json();
+        const bytes=await bytesFor(job);
+        const fileHash=sha(bytes);
+        if(!index){
+          expect(fileHash).toBe(activeHash);
+          expect((await get(checkpoint!)).status).toBe(404);
+          expect(fileHash).not.toBe(original.sha256);
+          expect((await (await get('')).json()).revisions).toMatchObject([{id:initial},{id:revision,parentId:initial}]);
+          expect((await post('/messages',{...command('Несовместимая пара'),baseRevisionId:initial,baseJobId:job})).status).toBe(404);
+          expect((await get(fileKey(job)+'/preview','guest')).status).toBe(403);
+          expect((await get(fileKey(job)+'/b3d','guest')).status).toBe(403);
+          const publicView=await (await get('/revisions/'+revision+'/display','guest')).json();
+          expect(publicView).toMatchObject({sha256:fileHash,b3d:''});
+          expect(publicView).not.toHaveProperty('panelSheet');
+        }
+        const result=await archive.load(scope,String(end.ref));
+        expect(result.trial).toMatchObject({revisionId:revision,sha256:fileHash,sourceSha:result.snapshot!.artifact.hashes.b3d});
+        expect(result.snapshot!.program).toEqual({source:snapshot.program.source,params:{width:600}});
+        expect(body).toMatchObject({revisionId:revision,hardware:{sha256:fileHash,axes:2,runner:{drawers:1},
+          joints:{connections:1,owners:1,axes:2},items:[{key:'A',id:index===2?'two':'one'},{key:'B',id:'one'}]},
+          boring:{coverage:'checked',matched:6}});
+        expect(body.receipts[0].rows).toContainEqual({label:'Ширина короба',actualMm:588,requiredMm:588});
+        if(index)expect(body.panelSheet.panels).toContainEqual(expect.objectContaining({sourceId:'face',material:'Зелёный'}));
+        const audit=auditBoring(bytes);
+        expect(audit).toMatchObject({matched:6,through:3,panels:10});
+        // X отражён в нативном файле. Опора и её стык смещаются на 100,
+        // пара ручек остаётся симметричной относительно новой середины 318.
+        const marks=audit.holes.map(h=>[h.sourceId,...h.entry.map(x=>Math.round(x*100)/100),h.diameterMm]);
+        expect(marks).toEqual(expect.arrayContaining([
+          ['l',618,22,35,4],['l',618,22,107,4],['l',636,-9,157,6],['base',618,-9,157,4],
+          ['face',390,92.5,-18,index===2?6:4],['face',246,92.5,-18,4],
+        ]));
+        files.push({job,revision,bytes});
+        baseRevisionId=revision;
+        baseJobId=job;
+      }
+      expect(kernel).toHaveBeenCalledOnce();
+      expect(await bytesFor(firstJob)).toEqual(original.b3d);
+      for(const file of files)expect(await bytesFor(file.job)).toEqual(file.bytes);
+      expect(new Set(files.map(x=>sha(x.bytes))).size).toBe(3);
+      expect((await (await get('')).json()).revisions).toHaveLength(3);
+      expect(await (await get('')).text()).not.toMatch(/"layout"|"placements"|"ref"|"receipts"/);
+    } finally {await server.close();}
   });
 
   it.skipIf(!hasB3dExporter)('выдаёт крепёж в сборке без направляющих только через результат подходящего хода',async()=>{

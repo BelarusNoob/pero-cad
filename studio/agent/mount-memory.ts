@@ -41,6 +41,9 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
   // Раскладку можно переносить на новую редакцию. Диагностика, напротив,
   // относится только к считанным байтам конкретного файла этой редакции.
   let selected=prior;
+  // Последняя полная схема остаётся источником назначений при отклонённой
+  // попытке замены. До окончания новой установки она не является выдачей.
+  let confirmed=prior;
   const readPanels=panelReader();
   let accessState:'saved'|'pending'|'ready'='saved';
   let measured:ReturnType<typeof trialAccess>|undefined;
@@ -97,7 +100,7 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     }
     if(!onClearAssembly)throw Error('Сохранение снятия сейчас недоступно.');
     onClearAssembly(snapshot.id);
-    selected=measured=undefined;
+    confirmed=selected=measured=undefined;
     for(const layer of layers)drop(layer);
   }
   function begin(layer:Layer){
@@ -116,7 +119,10 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     if(!wanted.has('joints'))joint=undefined;
     const pending=layer==='runners'&&wanted.has('joints')?redoJoints:
       layer!=='hardware'&&wanted.has('hardware')?redoSurface:undefined;
-    if(!pending)publish?.(trial);
+    if(!pending){
+      confirmed=trial;
+      publish?.(trial);
+    }
     selected=trial;
     accessState=pending?'pending':'ready';
     onPlacement?.(trial);
@@ -191,8 +197,22 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
       throw Error('Монтаж ещё не подтверждён для этой редакции. Завершите установку перед переносом отделки.');
     return selected;
   }
+  function installationSource(snapshot:Snapshot){
+    if(!confirmed||confirmed.revisionId!==snapshot.id)return;
+    verifyTrial(confirmed,snapshot);
+    if(hash(snapshot.artifact.b3d)!==confirmed.sourceSha)throw Error(retry);
+    return confirmed;
+  }
+  function replan(){
+    // Прежние назначения нужны для запросов update. Их файл нельзя выдать
+    // за монтаж на новой геометрии, а измерения нужно выполнить заново.
+    selected=measured=runner=joint=undefined;
+    accessState='pending';
+    started.clear();
+    publish?.(undefined);
+  }
   function adopt(file:TrialFile,records:Message[]){
-    prior=selected=file;
+    confirmed=prior=selected=file;
     history=records;
     ({surface,joined,stamp}=layersOf(file));
     activeSurface=surface;
@@ -203,7 +223,8 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     publish?.(file);
   }
   return {
-    begin,forJoints,forHardware,getJoints,getHardware,clearHardware,access,preview,forFinish,adopt,
+    begin,forJoints,forHardware,getJoints,getHardware,clearHardware,access,preview,forFinish,adopt,replan,
+    installationSource,get hasPlan(){return !!confirmed;},
     panels:(snapshot?:Snapshot)=>readPanels(snapshot,selected,accessState),
     onDrop:(layer:Layer,handler:()=>void)=>{dropHandlers.set(layer,handler);},
     get hasJoints(){return !!joined;},

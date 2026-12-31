@@ -5,6 +5,30 @@ import type {ScreenContext,WorkStage} from '../../agent/screen-types.js';
 export const assemblyUrl=(itemId:string,jobId:string)=>
   'studio-api/items/'+encodeURIComponent(itemId)+'/jobs/'+encodeURIComponent(jobId)+'/runners';
 
+function confirmed(events:EventRow[],revision:string,source:string,before=Infinity):AssemblyRef|undefined{
+  const row=events.find(e=>e.kind==='end'&&e.status==='completed'&&e.revisionId===revision&&e.jobId===source);
+  if(!row?.jobId||row.seq>=before||row.hasAssembly===false||row.assemblyCleared||row.assemblyJobId||row.mountPending)return;
+  if(events.some(e=>e!==row&&e.kind==='end'&&e.jobId===row.jobId))return;
+  if(row.hasAssembly!==true&&!events.some(e=>e.kind==='progress'&&e.jobId===row.jobId&&e.seq<row.seq&&
+    e.activity?.type==='tool_end'&&e.activity.ok===true&&
+    ['mount_hardware','join_panels','assess_runner'].includes(e.activity.tool??'')))return;
+  return {revisionId:revision,jobId:row.jobId};
+}
+
+// Консультация сама по себе не заканчивает перепроектирование. Перенос
+// подтверждает монтаж лишь при наличии исходной выдачи этой же редакции.
+export function mountPending(events:EventRow[],revision?:string):boolean{
+  if(!revision)return false;
+  for(let i=events.length-1;i>=0;i--){
+    const e=events[i];
+    if(e.kind!=='end'||e.revisionId!==revision||!(e.status==='completed'||e.status==='questions'))continue;
+    if(e.assemblyCleared||e.status==='completed'&&e.hasAssembly&&e.jobId)return false;
+    if(e.mountPending)return true;
+    if(e.assemblyJobId&&confirmed(events,revision,e.assemblyJobId,e.seq))return false;
+  }
+  return false;
+}
+
 // В одной редакции бывает несколько монтажных копий. Для автоматического
 // показа нужно подтверждение архивирования. Для прежних ответов дополнительно
 // проверяем успешную операцию и запрашиваем файл только по явному выбору.
@@ -15,25 +39,18 @@ export function assemblyFor(events:EventRow[],versions:Revision[],revision?:stri
   const history=events.slice().reverse();
   const link=jobId===undefined?history.find(e=>e.kind==='end'&&e.revisionId===revision&&
     ((e.hasAssembly===true&&e.status==='completed')||
-      ((e.assemblyJobId||e.assemblyCleared)&&(e.status==='completed'||e.status==='questions')))):undefined;
-  if(link?.assemblyCleared)return;
+      ((e.assemblyJobId||e.assemblyCleared||e.mountPending)&&(e.status==='completed'||e.status==='questions')))):undefined;
+  if(link?.assemblyCleared||link?.mountPending)return;
   const source=jobId??(link?.hasAssembly?link.jobId:link?.assemblyJobId);
   if(!source)return;
-  const row=history.find(e=>e.kind==='end'&&e.status==='completed'&&e.revisionId===revision&&e.jobId===source);
-  if(row&&link&&!link.hasAssembly&&row.seq>=link.seq)return;
-  if(!row?.jobId||row.hasAssembly===false||row.assemblyCleared||row.assemblyJobId)return;
-  if(events.some(e=>e!==row&&e.kind==='end'&&e.jobId===row.jobId))return;
-  if(row.hasAssembly!==true&&!events.some(e=>e.kind==='progress'&&e.jobId===row.jobId&&e.seq<row.seq&&
-    e.activity?.type==='tool_end'&&e.activity.ok===true&&
-    ['mount_hardware','join_panels','assess_runner'].includes(e.activity.tool??'')))return;
-  return {revisionId:revision,jobId:row.jobId};
+  return confirmed(events,revision,source,link?.assemblyJobId?link.seq:undefined);
 }
 
 // В старом журнале нет признака готового вложения. Нумерация по ответам
 // не выдаёт успешный замер за сборку и различает выдачи в одну секунду.
 export function assemblyLabel(events:EventRow[],target:AssemblyRef){
   const closed=events.filter(e=>e.kind==='end'&&e.status==='completed'&&e.revisionId===target.revisionId);
-  const legacy=closed.some(e=>e.hasAssembly===undefined&&!e.assemblyJobId&&!e.assemblyCleared);
+  const legacy=closed.some(e=>e.hasAssembly===undefined&&!e.assemblyJobId&&!e.assemblyCleared&&!e.mountPending);
   const source=legacy?closed:closed.filter(e=>e.hasAssembly);
   const index=source.findIndex(e=>e.jobId===target.jobId);
   return index<0?'из истории':(legacy?'из ответа №':'№')+(index+1);
@@ -62,7 +79,7 @@ export function sameAssembly(events:EventRow[],selected:AssemblyRef){
     if(event.status==='completed'&&event.revisionId)published.add(event.revisionId);
     // Вопросы могут относиться к промежуточному эскизу, которого ещё нет
     // в опубликованных редакциях. В этом случае сохраняется ветка начала хода.
-    if(event.assemblyCleared)current=false;
+    if(event.assemblyCleared||event.status==='completed'&&event.mountPending)current=false;
     else if(event.status==='questions'&&!event.assemblyJobId){
       if(event.revisionId&&published.has(event.revisionId)&&event.revisionId!==selected.revisionId)current=false;
     }else if(event.status!=='unknown'){
@@ -153,7 +170,7 @@ export function workingPreview(target?:Checkpoint,loaded?:WorkingView){
 }
 
 type ScreenSelection={revisionId?:string;current:LiveArtifact|null;showing?:AssemblyView;
-  candidate?:AssemblyChoice;capture?:CaptureView;working?:WorkingView};
+  candidate?:AssemblyChoice;capture?:CaptureView;working?:WorkingView;mountPending?:boolean};
 
 export function revisionUrl(itemId:string,revisionId:string,viewer:boolean){
   return 'studio-api/items/'+encodeURIComponent(itemId)+'/revisions/'+encodeURIComponent(revisionId)+(viewer?'/display':'');
@@ -163,9 +180,10 @@ export function revisionView(revisionId:string|undefined,viewer:boolean,artifact
   return revisionId&&artifact?.id===revisionId&&artifact.viewer===viewer?artifact.value:null;
 }
 
-export function itemFile(itemId:string,{revisionId,current,showing,candidate,working}:ScreenSelection,canDownload:boolean){
+export function itemFile(itemId:string,{revisionId,current,showing,candidate,working,mountPending}:ScreenSelection,canDownload:boolean){
   if(working)return {artifact:working,revisionId:working.revisionId};
   const target=candidate?.target;
+  if(mountPending&&!target&&revisionId&&current)return {artifact:current,revisionId,mountPending:true as const};
   const artifact=target?target.revisionId===revisionId&&acceptPreview(showing,target)?showing:null:current;
   const url=target?assemblyUrl(itemId,target.jobId):revisionId&&revisionUrl(itemId,revisionId,false);
   return {artifact,revisionId,downloadUrl:artifact&&revisionId&&canDownload?url+'/b3d':undefined};
