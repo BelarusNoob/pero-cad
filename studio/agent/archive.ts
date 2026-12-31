@@ -6,6 +6,8 @@ import type { Message } from '@earendil-works/pi-ai';
 import type { ScreenContext } from './screen-types.js';
 import type { Snapshot } from './workspace.js';
 import { readInstallation, type InstallationReport } from './installation-report.js';
+import {readRunnerSites} from './runner-proof.js';
+import type {RunnerSites} from '../kernel/runner-site-report.js';
 import type {BearingSite} from '../kernel/bearing-placement.js';
 import {validBearings,type BearingReport} from './bearing-report.js';
 import type {ThroughMount} from '../kernel/through-fit.js';
@@ -33,11 +35,12 @@ export type HardwareTrial=Pick<RunnerTrial,'revisionId'|'sourceSha'|'callId'|'sh
   basis?:Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>;
 };
 export type TrialFile=BaseTrial|HardwareTrial;
-type Data = {history: Message[]; snapshot?: Snapshot; trial?:TrialFile; screen?:ScreenContext; installation?:InstallationReport};
+type Data = {history: Message[]; snapshot?: Snapshot; trial?:TrialFile; screen?:ScreenContext; installation?:InstallationReport;runnerSites?:RunnerSites};
 type Meta = {
   version: 1;
   screen?:ScreenContext;
   installation?:InstallationReport;
+  runnerSites?:RunnerSites;
   trial?:(Omit<RunnerTrial,'b3d'>|Omit<JointTrial,'b3d'>|Omit<HardwareTrial,'b3d'>) & {b3d:string};
   history: Message[];
   snapshot?: Omit<Snapshot,'artifact'> & {
@@ -137,7 +140,7 @@ function verifyStamp(trial:RunnerStamp){
 // Файлы редакции остаются в исходном формате. Старые читатели пропускают
 // необязательную примерку в заголовке и могут открыть исходный B3D и GLB.
 // Все байты копируются до первого await, пока вызывающий код не изменил состояние.
-function encode({history,snapshot,trial,screen,installation}:Data) {
+function encode({history,snapshot,trial,screen,installation,runnerSites}:Data) {
   check(Array.isArray(history));
   const meta:Meta={version:1,history};
   // Кадр существует только у входящего сообщения, отдельно от его фотографий.
@@ -150,6 +153,8 @@ function encode({history,snapshot,trial,screen,installation}:Data) {
     meta.trial={...trial,b3d:trial.b3d.toString('base64')};
     const verified=readInstallation(installation,trial.sha256);
     if(verified)meta.installation=verified;
+    const sites=readRunnerSites(runnerSites,trial);
+    if(sites)meta.runnerSites=sites;
   }
   if(!snapshot) return Buffer.from(JSON.stringify(meta)+'\n');
   checkArtifact(snapshot.artifact);
@@ -161,7 +166,7 @@ function encode({history,snapshot,trial,screen,installation}:Data) {
 function decode(bytes:Buffer):Data {
   const end=bytes.indexOf(10);
   check(end>0);
-  const {version,history,snapshot,trial,screen,installation}=JSON.parse(bytes.toString('utf8',0,end)) as Meta;
+  const {version,history,snapshot,trial,screen,installation,runnerSites}=JSON.parse(bytes.toString('utf8',0,end)) as Meta;
   check(version===1 && Array.isArray(history));
   if(screen!==undefined)check(screen && !snapshot && !trial && history.length===1 && history[0].role==='user');
   if(!snapshot) {
@@ -184,6 +189,8 @@ function decode(bytes:Buffer):Data {
     verifyTrial(data.trial,data.snapshot);
     const verified=readInstallation(installation,data.trial.sha256);
     if(verified)data.installation=verified;
+    const sites=readRunnerSites(runnerSites,data.trial);
+    if(sites)data.runnerSites=sites;
   }
   return data;
 }

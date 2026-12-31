@@ -175,12 +175,20 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
   const browse=obj({offset:opt(int({minimum:0})),limit:opt(int({minimum:1}))});
   const list:AgentTool<typeof browse>={
     name:'hardware_catalog',label:'Библиотека фурнитуры',parameters:browse,replay:'safe',
-    description:'Действующие карточки, установочные базы, размеры в мм и прежние назначения. appearances описывает покрытия, estimated означает приблизительный цвет. У uncoloredMeshes нет явного покрытия. В previous исходный id сохраняется, supersededBy указывает актуальное исполнение. Для явного обновления передай в mount_hardware прежний key и новый id. В карточке installation.datum задаёт базу установки. В отчёте installation.rows потребность needs уже суммарная. candidates — позиции на той же панели, совпадение не доказывает посадку. При ambiguous принадлежность спорна. У installation.through канал следует за фактической толщиной плиты. referenceOnly относится к толщине исходного образца. Винты на замену можно предложить только после расчёта выхода. У installation.bearing рабочая поверхность опоры отличается от габарита. Для съёмной плиты используй plan_support. В fit.pivot даны положения двух опор и демонстрационная ось. plan_pivot рассчитывает привязку. В catalogParts показан состав одного узла БАЗИСа. count — количество, axes — сверления на штуку, mesh — собственная геометрия. Сверяй исполнение и источник по notes. Не меняй выбранную фурнитуру без согласования.',
+    description:'Действующие карточки, установочные базы, размеры в мм и прежние назначения. appearances описывает покрытия, estimated означает приблизительный цвет. У uncoloredMeshes нет явного покрытия. В previous исходный id сохраняется, supersededBy указывает актуальное исполнение. Для явного обновления передай в mount_hardware прежний key и новый id. При installation.measurable можно осмотреть установленную пару через inspect_runner_mounts. В карточке installation.datum задаёт базу установки. В отчёте installation.rows потребность needs уже суммарная. candidates — позиции на той же панели, совпадение не доказывает посадку. При ambiguous принадлежность спорна. У installation.through канал следует за фактической толщиной плиты. referenceOnly относится к толщине исходного образца. Винты на замену можно предложить только после расчёта выхода. У installation.bearing рабочая поверхность опоры отличается от габарита. Для съёмной плиты используй plan_support. В fit.pivot даны положения двух опор и демонстрационная ось. plan_pivot рассчитывает привязку. В catalogParts показан состав одного узла БАЗИСа. count — количество, axes — сверления на штуку, mesh — собственная геометрия. Сверяй исполнение и источник по notes. Не меняй выбранную фурнитуру без согласования.',
     execute:async(_id,{offset=0,limit=20})=>{
       try{await catalog.recheck();}catch{throw Error('Не удалось подтвердить библиотеку фурнитуры.');}
       const current=catalog.templates.filter(t=>!t.supersededBy);
-      const items=current.slice(offset,offset+limit).map(t=>({...t,
-        operation:'box'in t.fit?'assess_runner':'mount_hardware'}));
+      const items=current.slice(offset,offset+limit).map(t=>{
+        const {installation,...info}=t;
+        const operation='box'in t.fit?'assess_runner':'mount_hardware';
+        if(!installation)return {...info,operation};
+        // Локальные оси и номера тел принадлежат конкретному файлу
+        // справочника. Для агента выдаём замеры уже установленной пары.
+        const {rails,clips,...publicData}=installation;
+        const measurable=rails||clips?{clips:!!clips,rails:!!rails}:undefined;
+        return {...info,operation,installation:{...publicData,measurable}};
+      });
       const replacements=new Map(catalog.templates.map(t=>[t.id,t.supersededBy]));
       // Подсказка не входит в сохранённую схему. Пересборка без явного выбора
       // нового ID продолжает читать исходный паспорт из архива.

@@ -20,6 +20,58 @@ const ask=(jobId:string,revisionId?:string)=>({
 const history=[input('first',undefined,true),start('first'),end('first','A'),
   input('second',undefined,true),start('second'),end('second','B')];
 
+const saved=(jobId:string,revisionId='A')=>({...end(jobId,revisionId),hasAssembly:true});
+const inspect=(jobId:string,ok=true)=>({kind:'progress' as const,jobId,activity:{
+  type:'tool_end' as const,id:'measure-'+jobId,tool:'inspect_runner_mounts',ok,
+}});
+const revisit=(jobId:string,assemblyJobId='first')=>({...end(jobId,'A'),assemblyJobId,hasAssembly:false});
+
+it('при повторном осмотре передаёт исходный вариант сборки без новой редакции и обновляет только его',()=>{
+  const result=journal(start('first'),saved('first'),start('second'),saved('second'),
+    start('again'),inspect('again'),revisit('again'),start('chat'),revisit('chat','second'));
+  expect(result.messages.at(-2)).toMatchObject({
+    kind:'reply',jobId:'again',measurementJobId:'first',jointAssembly:true,
+  });
+  expect(result.messages.at(-1)).not.toHaveProperty('measurementJobId');
+  expect(Array.from(result.runnerInspections)).toEqual([['first',7]]);
+  expect(Array.from(result.versions)).toEqual([['A',1]]);
+});
+
+it('осмотр, завершившийся новой выдачей, не меняет адрес старого отчёта',()=>{
+  const result=journal(start('first'),saved('first'),start('change'),inspect('change'),saved('change'));
+  expect(result.messages.at(-1)).toMatchObject({kind:'reply',jobId:'change',jointAssembly:true});
+  expect(result.messages.at(-1)).not.toHaveProperty('measurementJobId');
+  expect(result.runnerInspections.size).toBe(0);
+});
+
+it('не обновляет старую выдачу по вопросу, отмене, чужой редакции, тексту и незавершённой попытке',()=>{
+  const done=revisit('later');
+  for(const tail of [
+    [inspect('later'),{...done,status:'cancelled' as const}],
+    [inspect('later'),{...done,status:'questions' as const}],
+    [inspect('later'),{...done,assemblyCleared:true}],
+    [inspect('later'),{...done,mountPending:true}],
+    [inspect('later'),{...done,revisionId:'B'}],
+    [inspect('later'),revisit('later','missing')],
+    [inspect('later'),revisit('later','later')],
+    [inspect('later',false),done],[{...done,answer:'inspect_runner_mounts'}],
+    [inspect('other'),done],[inspect('later')],
+  ]){
+    const result=journal(start('first'),saved('first'),start('later'),...tail);
+    expect(result.runnerInspections.size).toBe(0);
+    expect(result.messages.slice(1).every(m=>m.kind!=='reply'||!m.measurementJobId)).toBe(true);
+  }
+  expect(journal(start('first'),saved('first'),inspect('later'),done).runnerInspections.size).toBe(0);
+});
+
+it('повторное уточнение обновляет номер осмотра, а предыдущие сообщения остаются у выбранной сборки',()=>{
+  const result=journal(start('first'),saved('first'),start('again'),inspect('again'),revisit('again'),
+    start('ignored'),inspect('ignored'),ask('ignored','A'),start('follow'),revisit('follow'),
+    start('new'),inspect('new'),revisit('new'));
+  expect(Array.from(result.runnerInspections)).toEqual([['first',13]]);
+  expect(result.messages.filter(r=>r.kind==='reply'&&r.measurementJobId).map(r=>r.seq)).toEqual([3,11]);
+});
+
 it('относит длительность и результат каждой вложенной проверки к своему действию',()=>{
   const step=(activity:NonNullable<EventRow['activity']>)=>({kind:'progress' as const,jobId:'a',activity});
   const result=journal(start('a'),

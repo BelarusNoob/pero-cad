@@ -10,6 +10,7 @@ export type Reply = {
   stopping: boolean;
   runnerMeasurements?: boolean;
   jointAssembly?:boolean;
+  measurementJobId?:string;
   end?: EventRow;
   imageId?: string;
 };
@@ -24,6 +25,9 @@ export function conversation(events: EventRow[]) {
   const jobs = new Map<string, Reply>();
   const assessed = new Set<string>();
   const joined = new Set<string>();
+  const inspections=new Map<string,boolean>();
+  const issued=new Map<string,string>();
+  const runnerInspections=new Map<string,number>();
   const deferred = new Map<string,EventRow>();
   const queued: Message[] = [];
   const messages: Message[] = [];
@@ -46,6 +50,7 @@ export function conversation(events: EventRow[]) {
     }
     if(!jobId)continue;
     if(event.kind==='start'){
+      inspections.set(jobId,false);
       const input=event.id?deferred.get(event.id):undefined;
       // Базовая редакция выбирается в момент начала работы. Новое фото
       // пользователя, если оно есть, затем заменит унаследованное.
@@ -61,12 +66,15 @@ export function conversation(events: EventRow[]) {
     }
     switch(event.kind){
       case 'progress':
+        if(event.activity?.type==='tool_end'&&event.activity.tool==='inspect_runner_mounts'&&
+           event.activity.id&&event.activity.ok===true&&inspections.has(jobId))inspections.set(jobId,true);
         if(event.activity?.type==='tool_end' && event.activity.tool==='assess_runner' && event.activity.ok)assessed.add(jobId);
         if(event.activity?.type==='tool_end' && (event.activity.tool==='join_panels'||event.activity.tool==='mount_hardware') && event.activity.ok)joined.add(jobId);
         record(reply,event.activity);
         break;
       case 'stop':
         reply.stopping=true;
+        inspections.delete(jobId);
         break;
       case 'end':
         if(event.discardPending){
@@ -77,6 +85,19 @@ export function conversation(events: EventRow[]) {
         // После уточнения сборка может быть выдана без нового вызова монтажа.
         if((joined.delete(jobId)||event.hasAssembly&&!reply.runnerMeasurements) &&
           event.status==='completed' && event.revisionId)reply.jointAssembly=true;
+        // У повторного осмотра нет нового файла. Сама беседа сохраняет свой
+        // jobId, а отчёт и выбор 3D принадлежат конкретной прежней выдаче.
+        if(event.status==='completed'&&event.revisionId&&!event.assemblyCleared&&!event.mountPending){
+          const source=event.assemblyJobId;
+          if(!source&&(event.hasAssembly||event.hasAssembly===undefined&&(reply.runnerMeasurements||reply.jointAssembly)))
+            issued.set(jobId,event.revisionId);
+          if(inspections.get(jobId)&&!event.hasAssembly&&source&&source!==jobId&&issued.get(source)===event.revisionId){
+            reply.measurementJobId=source;
+            reply.jointAssembly=true;
+            runnerInspections.set(source,seq);
+          }
+        }
+        inspections.delete(jobId);
         reply.end=event;
         reply.imageId=imageId;
         messages.push(reply);
@@ -92,7 +113,7 @@ export function conversation(events: EventRow[]) {
     }
   }
   messages.push(...jobs.values(),...queued);
-  return {messages,versions,waiting,activeImageId:imageId};
+  return {messages,versions,waiting,activeImageId:imageId,runnerInspections};
 }
 
 function record(reply: Reply, activity?: Activity) {

@@ -141,7 +141,7 @@ function Questions({list,interactive,values,change,imageId,view,chat}:{
 export function Chat(chat:ChatProps) {
   const {events,active,sending,pins,profiles,profile}=chat;
   const selectedProfile=profiles.find(p=>p.id===profile);
-  const {messages,versions,waiting:pendingQuestions}=useMemo(()=>conversation(events),[events]);
+  const {messages,versions,waiting:pendingQuestions,runnerInspections}=useMemo(()=>conversation(events),[events]);
   // Несколько ответов могут менять фурнитуру в одной и той же геометрии.
   const variants=useMemo(()=>{
     const counts=new Map<string,number>();
@@ -253,6 +253,7 @@ export function Chat(chat:ChatProps) {
           const rev=end?.revisionId && versions.get(end.revisionId);
           const revisionId=end?.revisionId;
           const jobId=end?.hasAssembly?m.jobId:end?.assemblyJobId;
+          const reportJob=m.measurementJobId??m.jobId;
           const target=revisionId&&jobId&&chat.onPreview?{revisionId,jobId}:undefined;
           const variant=target&&(variants.get(target.revisionId)??0)>1?assemblyLabel(events,target):undefined;
           const openVersion=(id:string)=>target?chat.onPreview?.(target):chat.onRevision(id);
@@ -262,11 +263,11 @@ export function Chat(chat:ChatProps) {
             <Actions reply={m}/>
             {content && <ChatText text={content}/>}
             {(m.runnerMeasurements||m.jointAssembly||end?.hasAssembly) && rev && end?.revisionId && !end.assemblyCleared &&
-              <RunnerMeasurements jointAssembly={m.jointAssembly} label={assemblyLabel(events,{revisionId:end.revisionId,jobId:m.jobId})}
-              showing={chat.assemblyJobId===m.jobId}
-              inspection={chat.assemblyJobId===m.jobId?chat.inspection:undefined}
-              onPreview={chat.onPreview?(sha256)=>chat.onPreview?.({revisionId:end.revisionId!,jobId:m.jobId,sha256}):undefined}
-              key={chat.itemId+'/'+m.jobId+'/'+end.revisionId} itemId={chat.itemId} jobId={m.jobId}
+              <RunnerMeasurements jointAssembly={m.jointAssembly} label={assemblyLabel(events,{revisionId:end.revisionId,jobId:reportJob})}
+              inspectionSeq={runnerInspections.get(reportJob)} showing={chat.assemblyJobId===reportJob}
+              inspection={chat.assemblyJobId===reportJob?chat.inspection:undefined}
+              onPreview={chat.onPreview?(sha256)=>chat.onPreview?.({revisionId:end.revisionId!,jobId:reportJob,sha256}):undefined}
+              key={chat.itemId+'/'+reportJob+'/'+end.revisionId} itemId={chat.itemId} jobId={reportJob}
               revisionId={end.revisionId} number={rev} current={target?target.jobId===chat.assemblyJobId:rev===chat.version}
               onRevision={openVersion}/>}
             {end?.questions && <Questions chat={chat} list={end.questions} interactive={waiting===end.seq}

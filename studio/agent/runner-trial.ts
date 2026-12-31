@@ -22,7 +22,7 @@ const savedRoles=z.object({
 
 // Повторяется только вычисление в ядре. Нет обращения к поставщику ИИ
 // и переноса неподтверждённых чисел из сохранённого инструмента.
-export async function restoreRunnerPlan(snapshot:Snapshot,catalog:RunnerCatalog,stamp:RunnerStamp,result:unknown){
+export function runnerSetup(snapshot:Snapshot,catalog:RunnerCatalog,stamp:RunnerStamp,result:unknown){
   const {maker,article,drawerKeys,meshes,runnerAxes}=stamp;
   const receipt=z.object({
     installed:z.literal(false),releaseAllowed:z.literal(false),
@@ -40,11 +40,18 @@ export async function restoreRunnerPlan(snapshot:Snapshot,catalog:RunnerCatalog,
     requireFit(index===i&&drawerKeys[i]===JSON.stringify([parts.leftSide,parts.rightSide]));
     return {parts,report:assessRunner(snapshot,parts,card)};
   });
+  requireFit(!stamp.sha256||!receipt.trial.sha256||stamp.sha256===receipt.trial.sha256);
+  return {card,checks,sha256:receipt.trial.sha256};
+}
+
+export async function restoreRunnerPlan(snapshot:Snapshot,catalog:RunnerCatalog,stamp:RunnerStamp,result:unknown){
+  const {meshes,runnerAxes}=stamp;
+  const {card,checks,sha256}=runnerSetup(snapshot,catalog,stamp,result);
   const {file}=await assembleTrial(snapshot,catalog,card,checks,stamp.callId);
   requireFit(file.meshes===meshes&&file.runnerAxes===runnerAxes&&
     (stamp.runnerOwners===undefined||stamp.runnerOwners===file.runnerOwners)&&
     (stamp.sha256===undefined||stamp.sha256===file.sha256)&&
-    (receipt.trial.sha256===undefined||receipt.trial.sha256===file.sha256));
+    (sha256===undefined||sha256===file.sha256));
   return {file,card,parts:checks.map(c=>c.parts)};
 }
 
@@ -129,21 +136,12 @@ function checkMotion(before:Scene,after:Scene,definition:HardwareDefinition,
   requireFit(!visible.size);
 }
 
-export async function assembleTrial(snapshot:Snapshot,catalog:RunnerCatalog,card:RunnerCard,
-  selections:Selection[],callId:string):Promise<{file:RunnerTrial;boring:ReturnType<typeof targetSummary>}>{
+// Восстанавливаем базу каждой пары по реальным плоскостям. Один и тот же
+// расчёт при установке и при чтении уже собранного файла с другими узлами.
+export function runnerPlacements(snapshot:Snapshot,card:RunnerCard,definition:HardwareDefinition,
+  selections:Selection[],before:Scene){
   const {artifact}=snapshot;
-  if(!('nativeOrientation' in artifact)||artifact.nativeOrientation!=='front-x-left-v1'||
-    sha(artifact.b3d)!==artifact.hashes.b3d||!catalog.templates.includes(card)||!selections.length)
-    throw Error('Нет проверенной редакции для установки.');
-  if(!catalog.hardware||!card.hardwareId)throw Error('Для установки подключите паспорт узла из библиотеки фурнитуры.');
   const {maker,article}=card;
-  const definition=await readHardware(catalog.hardware,card.hardwareId);
-  requireFit('box' in definition.fit&&definition.article===article&&definition.maker===maker);
-
-  // При установке на старую редакцию устраняем неявный перенос БАЗИСа
-  // только в новой копии. Хеш исходной редакции остаётся прежним.
-  const base=artifact.readback.rotations.length?explicitRotation(artifact.b3d):artifact.b3d;
-  const {scene:before}=importB3dWithNativeMeshes(base,'Примерка');
   const originals=new Map(before.panels.map(p=>[p.sourcePartId,p]));
   const movingPanels:string[]=[];
   const selected=new Set<string>();
@@ -162,6 +160,25 @@ export async function assembleTrial(snapshot:Snapshot,catalog:RunnerCatalog,card
     return {definition,bindings:{...parts,fixed:leftSupport,moving:leftSide},
       anchors:{left:anchor(left.min[0]),right:anchor(right.max[0])}};
   });
+  return {placements,movingPanels};
+}
+
+export async function assembleTrial(snapshot:Snapshot,catalog:RunnerCatalog,card:RunnerCard,
+  selections:Selection[],callId:string):Promise<{file:RunnerTrial;boring:ReturnType<typeof targetSummary>}>{
+  const {artifact}=snapshot;
+  if(!('nativeOrientation' in artifact)||artifact.nativeOrientation!=='front-x-left-v1'||
+    sha(artifact.b3d)!==artifact.hashes.b3d||!catalog.templates.includes(card)||!selections.length)
+    throw Error('Нет проверенной редакции для установки.');
+  if(!catalog.hardware||!card.hardwareId)throw Error('Для установки подключите паспорт узла из библиотеки фурнитуры.');
+  const {maker,article}=card;
+  const definition=await readHardware(catalog.hardware,card.hardwareId);
+  requireFit('box' in definition.fit&&definition.article===article&&definition.maker===maker);
+
+  // При установке на старую редакцию устраняем неявный перенос БАЗИСа
+  // только в новой копии. Хеш исходной редакции остаётся прежним.
+  const base=artifact.readback.rotations.length?explicitRotation(artifact.b3d):artifact.b3d;
+  const {scene:before}=importB3dWithNativeMeshes(base,'Примерка');
+  const {placements,movingPanels}=runnerPlacements(snapshot,card,definition,selections,before);
 
   const mounted=installHardware(base,placements);
   const {b3d,meshes,owners:runnerOwners,axes:runnerAxes}=mounted;
