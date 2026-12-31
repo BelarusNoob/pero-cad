@@ -9,10 +9,10 @@ export function prepareSend(request:{input:Input;mode:'now'|'queue';profile:stri
   const {resumeJobId:_,...original}=request;
   const content=JSON.stringify(original);
   if(previous?.content===content)return previous;
-  const source=base();
+  const screen=capture?.();
+  const source=screen?.source==='working'?undefined:base();
   const link=typeof source==='string'?{baseRevisionId:source}:source;
   const id=crypto.randomUUID();
-  const screen=capture?.();
   const payload={id,...request,...link,screen};
   let body=JSON.stringify(payload);
   const maxBytes=64*1024*1024;
@@ -23,6 +23,24 @@ export function prepareSend(request:{input:Input;mode:'now'|'queue';profile:stri
   if(body.length>maxBytes/3 && new Blob([body]).size>maxBytes)
     throw Error('Сообщение с вложениями превышает 64 МиБ. Уменьшите изображения и повторите отправку.');
   return {id,content,...link,body};
+}
+
+type FollowRoute={itemId:string;userId?:string;revisionId?:string;jobId?:string};
+
+// Состояние вкладки не входит в ссылку. При перезагрузке продолжаем только
+// конкретное сообщение этого пользователя, даже если на странице уже есть
+// параметры ранее открытой редакции и варианта сборки.
+export function followMarker(route:FollowRoute,events:EventRow[],following:boolean|string){
+  if(!following)return null;
+  const last=events.slice().reverse().find(e=>e.kind==='start'||e.kind==='end'||e.kind==='stop');
+  const messageId=typeof following==='string'?following:last?.kind==='start'?last.id:undefined;
+  return messageId?{studioFollow:{...route,messageId}}:null;
+}
+export function recoverFollow(state:unknown,route:FollowRoute,events:EventRow[]){
+  const marker=(state as ReturnType<typeof followMarker>|undefined)?.studioFollow;
+  if(!marker||marker.itemId!==route.itemId||marker.userId!==route.userId||
+     marker.revisionId!==route.revisionId||marker.jobId!==route.jobId)return;
+  return events.find(e=>e.kind==='input'&&e.id===marker.messageId)?.id;
 }
 
 export function mergeUpdates(previous:EventRow[],rows:EventRow[]){

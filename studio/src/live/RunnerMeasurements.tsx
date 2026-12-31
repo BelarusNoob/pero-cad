@@ -1,5 +1,5 @@
 import {useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
-import {ArrowUpRight, Box, ChevronDown, Download, Ruler} from 'lucide-react';
+import {ArrowUpRight, Box, ChevronDown, Ruler} from 'lucide-react';
 import {assemblyUrl as runnerUrl} from './assembly';
 import {displayText} from './ChatText';
 import {PanelMaterials} from './PanelMaterials';
@@ -250,18 +250,18 @@ function HardwareList({items}:{items:MountItem[]}){
   </ul>;
 }
 
-function AssemblyActions({itemId,jobId,onPreview,showing,sha256,label}:
-    Pick<MeasurementProps,'itemId'|'jobId'|'onPreview'|'showing'>&{sha256:string;label:string}){
+function AssemblyPreview({onPreview,showing,sha256}:
+    Pick<MeasurementProps,'onPreview'|'showing'>&{sha256:string}){
+  if(!onPreview)return null;
   return <div className="lc-assembly-actions">
-    {onPreview&&<button type="button" aria-pressed={!!showing} onClick={()=>onPreview(sha256)}>
+    <button type="button" aria-pressed={!!showing} onClick={()=>onPreview(sha256)}>
       <Box size={15} aria-hidden="true"/>Показать в 3D
-    </button>}
-    <a href={runnerUrl(itemId,jobId)+'/b3d'} download><Download size={15} aria-hidden="true"/>{label}</a>
+    </button>
   </div>;
 }
 
 export function Measurements(props:MeasurementProps){
-  const {itemId,jobId,number,boring,retry,receipts}=props;
+  const {number,boring,retry,receipts}=props;
   const hardware=mounted(props.hardware)?props.hardware:undefined;
   const standalone=assembled(props.joints)?props.joints:undefined;
   const joints=hardware?hardware.joints:standalone;
@@ -272,9 +272,7 @@ export function Measurements(props:MeasurementProps){
       {hardware&&<HardwareList items={hardware.items}/>}
       {joints&&<p>Стыков {joints.connections}, креплений {joints.owners}, отверстий под них {joints.axes}.</p>}
       {runner&&<p>Пар направляющих {displayText(runner.maker)} {displayText(runner.article)} — {runner.drawers}.</p>}
-      <AssemblyActions itemId={itemId} jobId={jobId} onPreview={props.onPreview} showing={props.showing}
-        sha256={hardware?.sha256??standalone!.sha256}
-        label={hardware?'Скачать B3D с фурнитурой':'Скачать B3D с крепежом'}/>
+      <AssemblyPreview onPreview={props.onPreview} showing={props.showing} sha256={hardware?.sha256??standalone!.sha256}/>
       <PanelMaterials value={props.panelSheet}/>
       <BoringDetails report={boring} retry={retry}/>
       <AccessReview value={props.access} hasJoints={!!joints}/>
@@ -288,7 +286,7 @@ export function Measurements(props:MeasurementProps){
   </>;
 }
 
-function RunnerTable({receipts,trial,boring,access,panelSheet,itemId,jobId,number,retry,onPreview,showing}:MeasurementProps){
+function RunnerTable({receipts,trial,boring,access,panelSheet,number,retry,onPreview,showing}:MeasurementProps){
   // Все артикулы используют один список ящиков. Порядок проверок может отличаться.
   const articles=new Map<string,Receipt[]>();
   const drawers=new Map<string,string>();
@@ -329,8 +327,7 @@ function RunnerTable({receipts,trial,boring,access,panelSheet,itemId,jobId,numbe
       {file&&file.group===options[article]&&file.keys.has(drawer)&&
         <div className="lc-runner-trial">
           <strong>Редакция {number}, {drawerCount(file.keys.size)} с направляющими</strong>
-          <AssemblyActions itemId={itemId} jobId={jobId} onPreview={onPreview} showing={showing}
-            sha256={file.sha256} label="Скачать B3D для примерки"/>
+          <AssemblyPreview onPreview={onPreview} showing={showing} sha256={file.sha256}/>
           <PanelMaterials value={panelSheet}/>
           <BoringDetails report={boring} retry={retry}/>
           <AccessReview value={access}/>
@@ -401,7 +398,7 @@ export function RunnerMeasurements({itemId,jobId,revisionId,number,current,onRev
         {current?<span>Редакция {number}</span>:<button type="button" onClick={()=>onRevision(revisionId)}>
           Открыть редакцию {number}<ArrowUpRight size={14}/>
         </button>}
-        {label&&data&&!!(data.hardware||data.joints||data.trial)&&<span>Сборка {label}</span>}
+        {label&&data&&!!(data.hardware||data.joints||data.trial)&&<span>Вариант {label}</span>}
       </div>
       {error?<p role="alert">Не удалось загрузить замеры. <button type="button" onClick={()=>setAttempt(n=>n+1)}>Повторить</button></p>
         :!data?<p role="status">Загружаем замеры…</p>

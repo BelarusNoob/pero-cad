@@ -1,6 +1,6 @@
 import {parentToSend} from './state';
 import type {AssemblyRef,CaptureView,EventRow,LiveArtifact,Revision} from './types';
-import type {ScreenContext} from '../../agent/screen-types.js';
+import type {ScreenContext,WorkStage} from '../../agent/screen-types.js';
 
 export const assemblyUrl=(itemId:string,jobId:string)=>
   'studio-api/items/'+encodeURIComponent(itemId)+'/jobs/'+encodeURIComponent(jobId)+'/runners';
@@ -43,8 +43,9 @@ export function assemblyLabel(events:EventRow[],target:AssemblyRef){
 // превратить следующее сообщение к B в уточнение по A.
 export function followedEnd(events:EventRow[],updates:EventRow[],messageId?:string){
   if(!messageId)return updates.filter(e=>e.kind==='end').at(-1);
-  const started=events.find(e=>e.kind==='start'&&e.id===messageId);
-  return started?.jobId?updates.find(e=>e.kind==='end'&&e.jobId===started.jobId):undefined;
+  const joined=events.find(e=>e.kind==='input'&&e.id===messageId)?.join;
+  const jobId=joined??events.find(e=>e.kind==='start'&&e.id===messageId)?.jobId;
+  return jobId?updates.find(e=>e.kind==='end'&&e.jobId===jobId):undefined;
 }
 
 export function sameAssembly(events:EventRow[],selected:AssemblyRef){
@@ -74,52 +75,116 @@ export function sameAssembly(events:EventRow[],selected:AssemblyRef){
 }
 
 export function assemblyBase(versions:Revision[],revision:string|undefined,events:EventRow[],
-  selected:AssemblyRef|undefined,continuing:boolean,automatic=false,manualSketch=false){
-  if(!selected)return parentToSend(versions,revision,events,manualSketch);
+  selected:AssemblyRef|undefined,continuing:boolean,automatic=false,manualSketch=false,fromHistory=false){
+  if(!selected){
+    const base=parentToSend(versions,revision,events,manualSketch);
+    return fromHistory?revision:base;
+  }
   if(revision!==selected.revisionId||!assemblyFor(events,versions,revision,selected.jobId))
     throw Error('Выберите доступную сборку.');
   // Уточнения и ответы продолжают работу начатого хода без ответвления.
   const last=events.slice().reverse().find(e=>e.kind==='end');
-  if((continuing||last?.status==='questions'||last?.status==='unknown'||automatic&&last?.status==='completed')&&
+  if(!fromHistory&&(continuing||last?.status==='questions'||last?.status==='unknown'||automatic&&last?.status==='completed')&&
     sameAssembly(events,selected))return;
   return {baseRevisionId:selected.revisionId,baseJobId:selected.jobId};
 }
 
 export type AssemblyView=LiveArtifact&AssemblyRef;
-export type AssemblyChoice={target:AssemblyRef;show:boolean;automatic:boolean};
+export type AssemblyChoice={target:AssemblyRef;automatic:boolean};
+export type Checkpoint={revisionId:string;jobId:string;checkpointSeq:number;stage:WorkStage};
+export type WorkingView=LiveArtifact&Checkpoint;
 
-// У эскиза может быть сохранён монтаж. Его источник тот же, что у кнопки
-// «Сборка». Явный выбор сотрудника имеет приоритет над последним ответом.
+// История может содержать несколько результатов одной редакции. Явная
+// ссылка сохраняет именно выбранную выдачу, даже при новых событиях.
 export function editingTarget(candidate?:AssemblyChoice,alternative?:AssemblyRef):AssemblyChoice|undefined{
-  return candidate??(alternative?{target:alternative,show:false,automatic:false}:undefined);
+  return candidate??(alternative?{target:alternative,automatic:false}:undefined);
 }
 
-type ScreenSelection={revisionId?:string;current:LiveArtifact|null;showing?:AssemblyView;
-  candidate?:AssemblyChoice;capture?:CaptureView};
-export function screenFor(events:EventRow[],{revisionId,current,showing,candidate,capture}:ScreenSelection):ScreenContext|undefined{
-  if(!revisionId)return;
-  const target=candidate?.target;
-  if(target&&target.revisionId!==revisionId)throw Error('Выберите сборку текущей редакции.');
-  const artifact=candidate?.show?showing:current;
-  if(!artifact||!artifact.sha256||!/^[a-f0-9]{64}$/.test(artifact.sha256)||
-      candidate?.show&&!acceptPreview(showing,candidate.target))
-    throw Error('Дождитесь загрузки выбранной модели и повторите отправку.');
-  const turnSeq=events.slice().reverse().find(e=>e.kind==='start'||e.kind==='end')?.seq??0;
-  // Если холст скрыт или не готов, всё равно передаём проверяемую ссылку
-  // на показанный файл. Кадр другого объекта брать нельзя.
-  const frame=capture?.(artifact);
-  return {revisionId,sha256:artifact.sha256,turnSeq,source:candidate?.show?'assembly':'sketch',
-    ...(candidate?.show&&{jobId:candidate.target.jobId}),...(target&&{targetJobId:target.jobId}),
-    ...(frame&&{frame})};
+export const checkpointUrl=(itemId:string,ref:Checkpoint)=>
+  'studio-api/items/'+encodeURIComponent(itemId)+'/jobs/'+encodeURIComponent(ref.jobId)+'/checkpoints/'+ref.checkpointSeq;
+
+// Запрос в очереди следует за своим start, а не за уже выполняющимся соседом.
+// Старые checkpoint без известных этапов не имеют доступного изображения.
+export function activeCheckpoint(events:EventRow[],active:boolean,follow:boolean|string):Checkpoint|undefined{
+  if(!active||!follow)return;
+  let latest:Checkpoint|undefined;
+  for(let i=events.length-1;i>=0;i--){
+    const event=events[i];
+    if(event.kind==='end'||event.kind==='stop')return;
+    if(event.kind==='start'){
+      if(!event.jobId)return;
+      if(typeof follow==='string'&&event.id!==follow&&
+         !events.some(e=>e.kind==='input'&&e.id===follow&&e.join===event.jobId))return;
+      return latest?.jobId===event.jobId?latest:undefined;
+    }
+    if(!latest&&event.kind==='checkpoint'&&event.jobId&&event.revisionId&&event.stage){
+      latest={jobId:event.jobId,revisionId:event.revisionId,stage:event.stage,checkpointSeq:event.seq};
+    }
+  }
 }
 
-export function acceptPreview(value:unknown,target:AssemblyRef):value is AssemblyView{
+function validModel(value:unknown):value is LiveArtifact{
   if(!value||typeof value!=='object')return false;
-  const data=value as AssemblyView;
+  const data=value as LiveArtifact;
   const point=(vector:number[])=>Array.isArray(vector)&&vector.length===3&&vector.every(Number.isFinite);
-  return data.revisionId===target.revisionId&&data.jobId===target.jobId&&data.sourceFormat==='b3d'&&
-    typeof data.sha256==='string'&&/^[a-f0-9]{64}$/.test(data.sha256)&&(!target.sha256||data.sha256===target.sha256)&&
+  return typeof data.sha256==='string'&&/^[a-f0-9]{64}$/.test(data.sha256)&&
     typeof data.title==='string'&&typeof data.glb==='string'&&!!data.glb&&
     Array.isArray(data.parts)&&data.parts.length>0&&data.parts.every(p=>p&&typeof p.sourceId==='string'&&typeof p.id==='string')&&
     Array.isArray(data.motions)&&Array.isArray(data.issues)&&point(data.bounds?.min)&&point(data.bounds?.max);
+}
+
+export function acceptPreview(value:unknown,target:AssemblyRef):value is AssemblyView{
+  const data=value as AssemblyView;
+  return validModel(value)&&data.revisionId===target.revisionId&&data.jobId===target.jobId&&
+    data.sourceFormat==='b3d'&&(!target.sha256||data.sha256===target.sha256);
+}
+
+export function acceptCheckpoint(value:unknown,ref:Checkpoint):value is WorkingView{
+  const data=value as WorkingView;
+  return validModel(value)&&data.sourceFormat!=='skp'&&data.revisionId===ref.revisionId&&
+    data.jobId===ref.jobId&&data.checkpointSeq===ref.checkpointSeq&&data.stage===ref.stage;
+}
+
+// Во время загрузки следующего этапа на экране остаётся последний проверенный
+// кадр этого же хода. Поздний ответ приниматься вместо запрошенного не должен.
+export function workingPreview(target?:Checkpoint,loaded?:WorkingView){
+  if(!target||!loaded||target.jobId!==loaded.jobId||loaded.checkpointSeq>target.checkpointSeq)return;
+  if(loaded.checkpointSeq<target.checkpointSeq||acceptCheckpoint(loaded,target))return loaded;
+}
+
+type ScreenSelection={revisionId?:string;current:LiveArtifact|null;showing?:AssemblyView;
+  candidate?:AssemblyChoice;capture?:CaptureView;working?:WorkingView};
+
+export function revisionUrl(itemId:string,revisionId:string,viewer:boolean){
+  return 'studio-api/items/'+encodeURIComponent(itemId)+'/revisions/'+encodeURIComponent(revisionId)+(viewer?'/display':'');
+}
+export type RevisionView={id:string;viewer:boolean;value:LiveArtifact};
+export function revisionView(revisionId:string|undefined,viewer:boolean,artifact?:RevisionView){
+  return revisionId&&artifact?.id===revisionId&&artifact.viewer===viewer?artifact.value:null;
+}
+
+export function itemFile(itemId:string,{revisionId,current,showing,candidate,working}:ScreenSelection,canDownload:boolean){
+  if(working)return {artifact:working,revisionId:working.revisionId};
+  const target=candidate?.target;
+  const artifact=target?target.revisionId===revisionId&&acceptPreview(showing,target)?showing:null:current;
+  const url=target?assemblyUrl(itemId,target.jobId):revisionId&&revisionUrl(itemId,revisionId,false);
+  return {artifact,revisionId,downloadUrl:artifact&&revisionId&&canDownload?url+'/b3d':undefined};
+}
+
+export function screenFor(events:EventRow[],{revisionId,current,showing,candidate,capture,working}:ScreenSelection):ScreenContext|undefined{
+  const turnSeq=events.slice().reverse().find(e=>e.kind==='start'||e.kind==='end')?.seq??0;
+  if(working){
+    if(!workingPreview(activeCheckpoint(events,true,true),working))throw Error('Рабочая модель изменилась. Обновите вид.');
+    return {source:'working',jobId:working.jobId,checkpointSeq:working.checkpointSeq,revisionId:working.revisionId,
+      sha256:working.sha256,turnSeq,frame:capture?.(working)};
+  }
+  if(!revisionId)return;
+  const target=candidate?.target;
+  if(target&&target.revisionId!==revisionId)throw Error('Выберите сборку текущей редакции.');
+  const artifact=target?showing:current;
+  if(!artifact||!artifact.sha256||!/^[a-f0-9]{64}$/.test(artifact.sha256)||target&&!acceptPreview(showing,target))
+    throw Error('Дождитесь загрузки выбранной модели и повторите отправку.');
+  const frame=capture?.(artifact);
+  return {revisionId,sha256:artifact.sha256,turnSeq,source:target?'assembly':'sketch',
+    ...(target&&{jobId:target.jobId,targetJobId:target.jobId}),...(frame&&{frame})};
 }

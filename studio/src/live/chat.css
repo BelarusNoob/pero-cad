@@ -143,17 +143,10 @@
 .lc-runner-trial {margin:10px 0;padding:10px;background:var(--soft);border-radius:8px;line-height:1.45}
 .lc-runner-trial strong {display:block;font-weight:600}
 .lc-runner-trial strong:last-child {font-size:12px}
-.lc-runner-trial a {
-  display:inline-flex;align-items:center;gap:6px;color:var(--accent);font-weight:600;
-  padding:6px 0;text-underline-offset:3px;
-}
-.lc-runner-trial a:hover {text-decoration:underline}
-.lc-runner-trial a svg {flex:none}
 .lc-assembly-actions {display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;margin:7px 0}
 .lc-assembly-actions button {display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:4px 10px;
   border-radius:9px;border:1px solid var(--line);font-size:13px;font-weight:600;background:var(--page)}
 .lc-assembly-actions button:hover,.lc-assembly-actions button[aria-pressed=true] {color:var(--accent);border-color:currentColor}
-.lc-assembly-actions a {font-size:12px}
 .lc-hardware {list-style:none;padding:0;margin:6px 0;max-height:min(260px,35dvh);overflow:auto;overflow-wrap:anywhere}
 .lc-hardware li {display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:end;padding:6px 0}
 .lc-hardware li+li {border-top:1px solid var(--line)}
@@ -251,8 +244,8 @@
   line-height: 1.4; font-size: 15px; flex-shrink: 0; scrollbar-width: thin;
 }
 .lc-compose ::placeholder, .lc-ask ::placeholder { color:var(--sub); }
-.lc-bar { display: flex; align-items: center; gap: 4px; }
-.lc-bar > button { flex-shrink:0; }
+.lc-compose > .lc-bar { display: flex; align-items: center; gap: 4px; }
+.lc-compose > .lc-bar > button { flex-shrink:0; }
 .lc-profile { position: relative; min-width: 0; margin-right: auto; }
 .lc-profile select {
   display: block; width: 100%; cursor: pointer; appearance: none;

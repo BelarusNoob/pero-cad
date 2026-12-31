@@ -13,15 +13,15 @@ const trial={
   maker:row.maker,article:row.article,drawerKeys:['a','b'],meshes:36,runnerAxes:12,sha256:'a'.repeat(64),
 };
 function render(data:unknown,entries:ComponentProps<typeof Measurements>['receipts']=receipts,boring?:unknown){
-  const props={receipts:entries,trial:data,itemId:'a/b',jobId:'x?y',number:7,boring};
+  const props={receipts:entries,trial:data,itemId:'a/b',jobId:'x?y',number:7,boring,onPreview:()=>{}};
   return renderToStaticMarkup(createElement(Measurements,props));
 }
 
-it('показывает сводку крепежа и ссылку даже при отсутствии замеров направляющих',()=>{
+it('показывает сводку крепежа без дублирования скачивания при отсутствии замеров направляющих',()=>{
   const joints={connections:4,owners:11,axes:27,sha256:'1'.repeat(64)};
   const html=renderToStaticMarkup(createElement(Measurements,{receipts:[],joints,itemId:'a',jobId:'b',number:3}));
-  expect(html).toContain('Скачать B3D с крепежом');
-  expect(html).toContain('/jobs/b/runners/b3d');
+  expect(html).toContain('Сборка с крепежом');
+  expect(html).not.toMatch(/download=|Скачать B3D|runners\/b3d/);
   expect(html).toContain('11');
   expect(html).toContain('27');
   expect(html).toContain('Передавать в производство пока нельзя');
@@ -45,10 +45,10 @@ it('показывает артикул, панель и присадку общ
   const hardware={items:[item],axes:2,sha256:'2'.repeat(64),joints:{connections:4,owners:8,axes:16},
     runner:{maker:'Лаборатория',article:'M-16',drawers:1}};
   const html=renderToStaticMarkup(createElement(Measurements,{receipts:[],hardware,itemId:'a',jobId:'b',number:3}));
-  for(const label of ['Скоба','S-1','Дверца справа','M-16','Скачать B3D с фурнитурой','/jobs/b/runners/b3d',
+  for(const label of ['Скоба','S-1','Дверца справа','M-16','Сборка с фурнитурой',
     'Передавать в производство пока нельзя'])expect(html).toContain(label);
   expect(html).not.toContain('слот');
-  expect(html.match(/download=/g)).toHaveLength(1);
+  expect(html).not.toMatch(/download=|Скачать B3D|runners\/b3d/);
 });
 
 it('объединяет установки на одной панели, оставляет замеры и показывает ограничения конкретного механизма',()=>{
@@ -58,8 +58,7 @@ it('объединяет установки на одной панели, ост
     runner:{maker:'Механика',article:'Y-300',drawers:2,notes:['Проверить упоры.']}};
   const access={coverage:'checked',examined:1,issues:[]};
   const html=renderToStaticMarkup(createElement(Measurements,{receipts,hardware,access,boring:audit,itemId:'a/b',jobId:'x?y',number:7}));
-  expect(html.match(/download=/g)).toHaveLength(1);
-  expect(html).toContain('href="studio-api/items/a%2Fb/jobs/x%3Fy/runners/b3d"');
+  expect(html).not.toMatch(/download=|Скачать B3D|runners\/b3d/);
   for(const name of ['Перегородка','Боковина','Фабрика','Y-19','Y-300','2 шт.','Присадка в B3D',
     'Доступ к стяжкам','Проверить упоры.','Свободная глубина'])expect(html).toContain(name);
   expect(html).not.toMatch(/клипс|зацеп|s1|s2|s3/i);
@@ -71,8 +70,8 @@ it('не создаёт ссылку по повреждённой ведомо�
   const good={items:[item],axes:1,sha256:'e'.repeat(64)};
   for(const bad of [{items:[]},{items:[null]},{items:[item,item],axes:2},{axes:7},{sha256:'bad'},
     {items:[{...item,panel:7}]},{runner:{drawers:1}},{joints:{owners:1}}]){
-    const html=renderToStaticMarkup(createElement(Measurements,{receipts,hardware:{...good,...bad},itemId:'a',jobId:'b',number:7}));
-    expect(html).not.toContain('/runners/b3d');
+    const html=renderToStaticMarkup(createElement(Measurements,{receipts,hardware:{...good,...bad},itemId:'a',jobId:'b',number:7,onPreview:()=>{}}));
+    expect(html).not.toContain('Показать в 3D');
     expect(html).toContain('Свободная глубина');
   }
 });
@@ -85,17 +84,15 @@ it('оставляет прежние предупреждения в архив
 });
 
 it('отличает явное отсутствие присадки или сеток в новом паспорте от повреждённой выдачи',()=>{
-  expect(render({...trial,runnerAxes:0,notes:['Только геометрия']})).toContain('Скачать B3D');
-  expect(render({...trial,meshes:0,notes:['Только отверстия']})).toContain('Скачать B3D');
-  expect(render({...trial,meshes:0,runnerAxes:0,notes:[]})).not.toContain('Скачать B3D');
+  expect(render({...trial,runnerAxes:0,notes:['Только геометрия']})).toContain('Показать в 3D');
+  expect(render({...trial,meshes:0,notes:['Только отверстия']})).toContain('Показать в 3D');
+  expect(render({...trial,meshes:0,runnerAxes:0,notes:[]})).not.toContain('Показать в 3D');
 });
 
-it('показывает один примерочный файл для редакции и всей выбранной группы одноимённых ящиков',()=>{
+it('предлагает один переход к модели из истории для всей выбранной группы одноимённых ящиков',()=>{
   const html=render({...trial,url:'https://example.test/other'},[{...row,article:'S/400'},...receipts]);
-  expect(html).toContain('href="studio-api/items/a%2Fb/jobs/x%3Fy/runners/b3d"');
-  expect(html.match(/<a /g)).toHaveLength(1);
-  expect(html).toContain('download=');
-  expect(html).toContain('Скачать B3D для примерки');
+  expect(html.match(/Показать в 3D/g)).toHaveLength(1);
+  expect(html).not.toMatch(/<a |download=|Скачать B3D|runners\/b3d/);
   expect(html).toContain('Редакция 7');
   expect(html).toContain('2 ящика');
   expect(html).toContain('Клипсы');
@@ -108,7 +105,7 @@ it('показывает один примерочный файл для ред�
 
 it('не выдаёт общую сборку, если один из её ящиков не подходит',()=>{
   const html=render(trial,[row,{...row,drawerKey:'b',status:'blocked'}]);
-  expect(html).not.toContain('/runners/b3d');
+  expect(html).not.toContain('Показать в 3D');
   expect(html).toContain('Свободная глубина');
 });
 
@@ -118,7 +115,7 @@ it('сохраняет данные измерений без ссылки дл�
     {...trial,meshes:0},{...trial,runnerAxes:0},{...trial,sha256:'unknown'}]){
     const html=render(entry);
     expect(html).toContain('Свободная глубина');
-    expect(html).not.toContain('/runners/b3d');
+    expect(html).not.toContain('Показать в 3D');
   }
 });
 
@@ -138,7 +135,8 @@ it('показывает свёрнутую карту присадки для �
   const html=render(file,receipts,audit);
   expect(html).toMatch(/<details[^>]*><summary[^>]*>.*Присадка в B3D/);
   expect(html).not.toMatch(/<details[^>]* open/);
-  expect(html.indexOf('Присадка в B3D')).toBeGreaterThan(html.indexOf('Скачать B3D'));
+  expect(html).toContain('Показать в 3D');
+  expect(html.indexOf('Присадка в B3D')).toBeGreaterThan(html.indexOf('Показать в 3D'));
   expect(html).toContain('2 из 2');
   expect(html).toContain('всей сборки');
   expect(html).toContain('номинальн');

@@ -1,5 +1,5 @@
 import { expect,it,vi } from 'vitest';
-import { mergeUpdates, parentToSend, prepareSend } from '../../studio/src/live/state.js';
+import { mergeUpdates, parentToSend, prepareSend, followMarker, recoverFollow } from '../../studio/src/live/state.js';
 import type { EventRow } from '../../studio/src/live/types.js';
 
 const row=(seq:number):EventRow=>({seq,kind:'input',at:'2026-01-01'});
@@ -18,6 +18,17 @@ it('отправляет экран отдельно от референсов, 
   expect(capture).toHaveBeenCalledTimes(1);
 });
 
+it('присоединяет уточнение к показанному рабочему ходу и не берёт связи из последней готовой версии',()=>{
+  const base=vi.fn(()=>({baseRevisionId:'earlier',baseJobId:'old'}));
+  const shown={source:'working' as const,jobId:'live',checkpointSeq:5,turnSeq:3,
+    revisionId:'draft',sha256:'f'.repeat(64),frame:screen.frame};
+  const envelope=prepareSend(message,base,undefined,()=>shown);
+  expect(JSON.parse(envelope.body)).toEqual({...message,id:envelope.id,screen:shown});
+  expect(base).not.toHaveBeenCalled();
+  expect(envelope.baseJobId).toBeUndefined();
+  expect(prepareSend(message,base,envelope,()=>undefined)).toBe(envelope);
+});
+
 it('при превышении лимита тела убирает только снимок и сохраняет привязку, позу и исходные вложения',()=>{
   const request={...message,input:{...message.input,images:[{type:'image' as const,mimeType:'image/png',data:'AA=='}]}};
   const size=vi.spyOn(Blob.prototype,'size','get').mockReturnValueOnce(64*1024*1024+1);
@@ -26,6 +37,20 @@ it('при превышении лимита тела убирает тольк�
     expect(JSON.parse(v.body)).toEqual({...request,id:v.id,screen:{...screen,frame:{xray:true,grid:false,dimensions:true}}});
     expect(screen.frame.jpeg).toBe('ABC');
   }finally{size.mockRestore();}
+});
+
+it('после перезагрузки продолжает следить только за своим заданием той же вкладки и того же пользователя',()=>{
+  const events:EventRow[]=[{...row(1),id:'command'},{...row(2),id:'command',kind:'start',jobId:'live'}];
+  const route={itemId:'desk',userId:'owner',revisionId:'r',jobId:'old'};
+  const mark=followMarker(route,events,true);
+  expect(recoverFollow(mark,route,events)).toBe('command');
+  expect(followMarker(route,events,false)).toBeNull();
+  for(const other of [{itemId:'chest'},{userId:'other'},{userId:undefined},{revisionId:'s'},{jobId:'different'}])
+    expect(recoverFollow(mark,{...route,...other},events)).toBeUndefined();
+  expect(recoverFollow(mark,route,[{...row(1),id:'other'}])).toBeUndefined();
+  expect(recoverFollow(null,route,events)).toBeUndefined();
+  const waiting=[...events,{...row(3),id:'queued'}];
+  expect(recoverFollow(followMarker(route,waiting,'queued'),route,waiting)).toBe('queued');
 });
 
 it('восстанавливает поток событий без дублей и не маскирует пропуски',()=>{

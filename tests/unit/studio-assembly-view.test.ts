@@ -4,7 +4,7 @@ import {expect,it} from 'vitest';
 import {Measurements} from '../../studio/src/live/RunnerMeasurements.js';
 import {Chat} from '../../studio/src/live/Chat.js';
 import {assemblyBase,assemblyFor,acceptPreview,assemblyUrl,assemblyLabel,followedEnd,editingTarget,screenFor,
-  type AssemblyView} from '../../studio/src/live/assembly.js';
+  activeCheckpoint,acceptCheckpoint,workingPreview,itemFile,checkpointUrl,revisionView,revisionUrl,type AssemblyView} from '../../studio/src/live/assembly.js';
 import {prepareSend} from '../../studio/src/live/state.js';
 import type {EventRow,Revision} from '../../studio/src/live/types.js';
 
@@ -21,45 +21,120 @@ const mounted:AssemblyView={...selected,sha256,sourceFormat:'b3d',title:'При�
 const current={...mounted,sha256:'f'.repeat(64)};
 const frame={jpeg:'JPG',xray:true,dimensions:false,grid:true};
 
-it('передаёт отметку реально видимого файла и оставляет выбранный монтаж при показе эскиза',()=>{
-  const candidate={target:selected,show:true,automatic:true};
+it('передаёт отметку именно открытого файла и не подменяет его исходными панелями при загрузке',()=>{
+  const candidate={target:selected,automatic:true};
   const seen:unknown[]=[];
   const data={revisionId:'two',current,candidate,showing:mounted,capture:(value:unknown)=>{seen.push(value);return frame;}};
   const history:EventRow[]=[...rows,{seq:4,at:'',kind:'start',jobId:'editing'},{seq:5,at:'',kind:'progress'}];
   expect(screenFor(history,data)).toEqual({source:'assembly',revisionId:'two',jobId:'second',targetJobId:'second',sha256,turnSeq:4,frame});
-  expect(screenFor(rows,{...data,candidate:{...candidate,show:false}})).toEqual({
-    source:'sketch',revisionId:'two',targetJobId:'second',sha256:current.sha256,turnSeq:3,frame});
-  expect(seen).toHaveLength(2);
-  expect(seen[0]).toBe(mounted);
-  expect(seen[1]).toBe(current);
+  expect(()=>screenFor(rows,{...data,showing:undefined})).toThrow();
+  expect(seen).toEqual([mounted]);
+  expect(itemFile('item',data,true)).toEqual({artifact:mounted,revisionId:'two',
+    downloadUrl:'studio-api/items/item/jobs/second/runners/b3d'});
+  expect(itemFile('item',{...data,showing:undefined},true)).toMatchObject({artifact:null});
+  expect(itemFile('item',{...data,showing:undefined},true).downloadUrl).toBeUndefined();
+  expect(itemFile('item',data,false).downloadUrl).toBeUndefined();
 });
 
 it('при переключении между двумя сборками не отправляет прошлый кадр или файл с неверной суммой',()=>{
-  const stale={revisionId:'two',current,showing:mounted,candidate:{target:{...selected,jobId:'first'},show:true,automatic:false}};
+  const stale={revisionId:'two',current,showing:mounted,candidate:{target:{...selected,jobId:'first'},automatic:false}};
   expect(()=>screenFor(rows,stale)).toThrow();
   expect(()=>screenFor(rows,{...stale,showing:undefined})).toThrow();
   expect(()=>screenFor(rows,{...stale,candidate:{...stale.candidate,target:{...selected,sha256:'f'.repeat(64)}}})).toThrow();
   expect(()=>screenFor(rows,{revisionId:'two',current:null})).toThrow();
   expect(()=>screenFor(rows,{revisionId:'two',current:{...current,sha256:'bad'}})).toThrow();
-  expect(()=>screenFor(rows,{...stale,revisionId:'one',candidate:{...stale.candidate,show:false}})).toThrow();
+  expect(()=>screenFor(rows,{...stale,revisionId:'one'})).toThrow();
   expect(screenFor([],{current:null})).toBeUndefined();
   expect(screenFor([],{revisionId:'one',current,capture:()=>undefined})).toEqual({
     source:'sketch',revisionId:'one',sha256:current.sha256,turnSeq:0});
 });
 
-it('ручной выбор эскиза сохраняет вариант кнопки «Сборка» и не выдаёт его за файл на экране',()=>{
-  const fromSwitcher=editingTarget(undefined,assemblyFor(rows,versions,'two'));
-  expect(fromSwitcher).toEqual({target:selected,show:false,automatic:false});
-  expect(assemblyBase(versions,'two',rows,fromSwitcher?.target,false,fromSwitcher?.automatic))
+it('открывает актуальную сборку редакции и сохраняет явный выбор из истории',()=>{
+  const candidate=editingTarget(undefined,assemblyFor(rows,versions,'two'));
+  expect(candidate).toEqual({target:selected,automatic:false});
+  expect(assemblyBase(versions,'two',rows,candidate?.target,false,candidate?.automatic))
     .toEqual({baseRevisionId:'two',baseJobId:'second'});
-  expect(screenFor(rows,{revisionId:'two',current,candidate:fromSwitcher})).toEqual({
-    source:'sketch',revisionId:'two',targetJobId:'second',sha256:current.sha256,turnSeq:3});
-  const first={target:{revisionId:'two',jobId:'first'},show:false,automatic:true};
+  expect(screenFor(rows,{revisionId:'two',current,candidate,showing:mounted})).toMatchObject({
+    source:'assembly',revisionId:'two',targetJobId:'second',sha256,turnSeq:3});
+  const first={target:{revisionId:'two',jobId:'first'},automatic:false};
   expect(editingTarget(first,selected)).toBe(first);
   expect(assemblyBase(versions,'two',rows,undefined,false,false,true)).toBe('two');
   const asking:EventRow[]=[{seq:1,at:'',kind:'input',id:'q',baseRevisionId:'two'},
     {seq:2,at:'',kind:'start',id:'q',jobId:'question'},{...end(3,'question','two'),status:'questions',hasAssembly:false}];
   expect(assemblyBase(versions,'two',asking,undefined,false,false,true)).toBeUndefined();
+});
+
+const start:EventRow={seq:4,at:'',kind:'start',jobId:'live',id:'message'};
+const step:EventRow={seq:5,at:'',kind:'checkpoint',jobId:'live',revisionId:'draft',stage:'shape'};
+const nextStep:EventRow={...step,seq:7,stage:'hardware'};
+const live={...mounted,jobId:'live',revisionId:'draft',checkpointSeq:5,stage:'shape' as const};
+const history=[...rows,start,step,{...step,kind:'progress' as const,seq:6}];
+
+it('отслеживает только рабочие версии текущего хода и не уводит с открытой истории или с задания в очереди',()=>{
+  const target={jobId:'live',revisionId:'draft',checkpointSeq:5,stage:'shape'};
+  expect(activeCheckpoint(history,true,true)).toEqual(target);
+  expect(activeCheckpoint(history,true,'message')).toEqual(target);
+  expect(activeCheckpoint(history,true,'queued')).toBeUndefined();
+  expect(activeCheckpoint(history,true,false)).toBeUndefined();
+  expect(activeCheckpoint(history,false,true)).toBeUndefined();
+  expect(activeCheckpoint([...history,nextStep],true,true)).toMatchObject({checkpointSeq:7,stage:'hardware'});
+  for(const entry of [{...end(7,'live','two')},{...start,jobId:'other',seq:7},{...start,kind:'stop' as const,seq:7}])
+    expect(activeCheckpoint([...history,entry],true,true)).toBeUndefined();
+  expect(activeCheckpoint([start,{...step,stage:undefined}],true,true)).toBeUndefined();
+  expect(activeCheckpoint([start,{...step,jobId:'other'}],true,true)).toBeUndefined();
+  expect(checkpointUrl('item/a',{...live,jobId:'job?b'})).toBe('studio-api/items/item%2Fa/jobs/job%3Fb/checkpoints/5');
+});
+
+it('при явном просмотре истории не присоединяет новую команду к активной работе на той же базе',()=>{
+  const activeRows:EventRow[]=[...rows,{seq:4,at:'',kind:'input',baseRevisionId:'two',baseJobId:'second',id:'message'},
+    {...start,seq:5}];
+  expect(assemblyBase(versions,'two',activeRows,selected,true,false,false,true))
+    .toEqual({baseRevisionId:'two',baseJobId:'second'});
+  expect(assemblyBase(versions,'two',activeRows,selected,true,false)).toBeUndefined();
+  expect(assemblyBase(versions,'two',activeRows,undefined,true,false,false,true)).toBe('two');
+});
+
+it('уточнение следует за рабочим ходом, к которому оно фактически присоединено',()=>{
+  const joined:EventRow={seq:7,at:'',kind:'input',id:'clarify',join:'live'};
+  const done=end(8,'live','two');
+  expect(activeCheckpoint([...history,joined],true,'clarify')?.checkpointSeq).toBe(5);
+  expect(followedEnd([...history,joined,done],[done],'clarify')).toBe(done);
+});
+
+it('не переиспользует открытую редактором модель после смены роли и загружает только разрешённую проекцию',()=>{
+  expect(revisionUrl('box','r',true)).toBe('studio-api/items/box/revisions/r/display');
+  expect(revisionUrl('box','r',false)).toBe('studio-api/items/box/revisions/r');
+  const stored={id:'r',viewer:false,value:current};
+  expect(revisionView('r',true,stored)).toBeNull();
+  expect(revisionView('r',false,{...stored,viewer:true})).toBeNull();
+  expect(revisionView('old',false,stored)).toBeNull();
+  expect(revisionView('r',true,{...stored,viewer:true})).toBe(current);
+  expect(revisionView('r',true,undefined)).toBeNull();
+});
+
+it('не доверяет устаревшему ответу, но не убирает показанную геометрию при загрузке следующего шага',()=>{
+  const target=activeCheckpoint(history,true,true)!;
+  const next=activeCheckpoint([...history,nextStep],true,true)!;
+  expect(acceptCheckpoint(live,target)).toBe(true);
+  for(const diff of [{revisionId:'wrong'},{jobId:'stale'},{checkpointSeq:8},{stage:'joints'},{sha256:'bad'},{glb:''}])
+    expect(acceptCheckpoint({...live,...diff},target)).toBe(false);
+  expect(acceptCheckpoint(live,next)).toBe(false);
+  expect(workingPreview(next,live)).toBe(live);
+  expect(workingPreview({...next,jobId:'other'},live)).toBeUndefined();
+  expect(workingPreview(undefined,live)).toBeUndefined();
+  expect(workingPreview(target,{...live,checkpointSeq:7})).toBeUndefined();
+});
+
+it('видимый рабочий файл получает собственный кадр без назначения, скачивания и переключения родителя',()=>{
+  const input={working:live,current,revisionId:'two',candidate:{target:selected,automatic:true},showing:mounted};
+  const shown=itemFile('item',input,true);
+  expect(shown.artifact).toBe(live);
+  expect(shown.revisionId).toBe('draft');
+  expect(shown.downloadUrl).toBeUndefined();
+  const actual=screenFor(history,{...input,capture:value=>value===live?frame:undefined});
+  expect(actual).toEqual({source:'working',revisionId:'draft',jobId:'live',checkpointSeq:5,turnSeq:4,sha256,frame});
+  expect(screenFor(history,{current:null,working:live})).toMatchObject({source:'working',revisionId:'draft'});
+  expect(()=>screenFor([...history,end(7,'live','two')],input)).toThrow();
 });
 
 it('выбирает последний подтверждённый файл редакции, игнорирует неудавшиеся и чужие сборки',()=>{
@@ -227,7 +302,7 @@ it('различает архивные файлы и новые сборки о
   expect(names[2]).toContain('№3');
 });
 
-it('предлагает 3D для трёх видов подтверждённых файлов рядом с их скачиванием, без новой команды пользователя',()=>{
+it('предлагает 3D для трёх видов подтверждённых файлов без второй ссылки скачивания в чате',()=>{
   const row={maker:'Фабрика',article:'S/360',title:'Фасад',drawerKey:'a',status:'candidate' as const,
     minDepthMm:370,freeDepthMm:380,rows:[]};
   const trial={maker:row.maker,article:row.article,drawerKeys:['a'],meshes:18,runnerAxes:6,sha256};
@@ -238,7 +313,7 @@ it('предлагает 3D для трёх видов подтверждённ�
   for(const record of [{trial},{joints},{hardware}]){
     const html=render(record);
     expect(html.match(/Показать в 3D/g)).toHaveLength(1);
-    expect(html.match(/href="studio-api\/items\/i\/jobs\/j\/runners\/b3d"/g)).toHaveLength(1);
+    expect(html).not.toMatch(/href=|download=|Скачать B3D/);
     expect(html).not.toContain(sha256);
   }
   for(const record of [{},{trial:{...trial,sha256:'x'}},{trial,receipts:[{...row,status:'blocked'}]}])
