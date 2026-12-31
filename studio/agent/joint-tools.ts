@@ -200,6 +200,7 @@ export function jointTools(space:Workspace,catalog:JointCatalog,currentRunner:()
         const {summary:panelSummary}=memory?memory.panels(current):panelReader()(current,file);
 
         return response({created:true,pending,...diagnostics,panelSummary,layout,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...file.joints,
+          installation:memory?.installation(current),
           runnerCallId:file.runner?.callId??null,runnerAxes:file.runner?.runnerAxes??0,
           runnerRestored:base.restored??false,runnerSha256:base.file?.sha256,
           note:pending?'Файл не опубликован. '+pending:'Один B3D с привязками осей. В access отдельная проверка доступа в закрытой модели. front — чашка может быть видна спереди. panel — соседняя панель, при distanceMm=0 устье перекрыто. profile — на оси инструмента фурнитура. Устрани внешние чашки и зажатые устья по возможности, можно передать только правки в режиме update, учитывай порядок монтажа. При смене ориентации выбирай доступ с внутренней стороны. Если доступа нет после установки направляющих или клипс, объясни, что затянуть раньше. Укажи оставшиеся ограничения. Это не полная проверка сборки. Не для цеха.'});

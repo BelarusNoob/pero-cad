@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {Message,Model,Api} from '@earendil-works/pi-ai';
 import {afterEach} from 'vitest';
-import {loadHardwareCatalog,type HardwareDefinition} from '../../studio/library/hardware-catalog.js';
+import {loadHardwareCatalog,type HardwareDefinition,type HardwareInstallation} from '../../studio/library/hardware-catalog.js';
 import {hardwareRunners} from '../../studio/library/hardware-runners.js';
 import {loadJointCatalog} from '../../studio/library/joint-catalog.js';
 import {createDesigner} from '../../studio/agent/loop.js';
@@ -45,7 +45,7 @@ export function turn(snapshot:Snapshot,library:Library,history:Message[]=[],prio
   return {run,history,workspace,cleared,get file(){return trial;}};
 }
 
-export async function setup(){
+export async function setup(installation:Readonly<Record<string,HardwareInstallation>>={},extraHandle=false){
   const root=await mkdtemp(join(tmpdir(),'mount-plan-'));
   temp.push(root);
   async function save(dir:string,name:string,data:unknown){
@@ -55,7 +55,8 @@ export async function setup(){
   }
   const hw=join(root,'hardware'),jk=join(root,'joints');
   await mkdir(hw,{mode:0o700});await mkdir(jk,{mode:0o700});
-  const defs:HardwareDefinition[]=['one','two'].map((id,i)=>({
+  const ids=extraHandle?['one','two','twin']:['one','two'];
+  const defs:HardwareDefinition[]=ids.map((id,i)=>({
     id,maker:'Фабрика',article:'H-'+(i+1),title:'Ручка',notes:[],fit:{thicknessMm:18},
     parts:[{type:3001,anchor:'surface',bind:'host',targets:['host'],name:'Кнопка',origin:[0,0,0],rotation:[0,0,0,1],
       record:{Name:'Кнопка '+id,DatumMode:1,ParamOffset:0,MinX:-5,MinY:-5,MinZ:-18,MaxX:5,MaxY:5,MaxZ:5,
@@ -69,7 +70,8 @@ export async function setup(){
         MinX:-8,MaxX:8,MinY:-3,MaxY:3,MinZ:-75,MaxZ:3,RotHoleIndex:-1,RotEdgeIndex:-1,
         Holes:[0,-72].map(Z=>({X:0,Y:0,Z,DirX:-1,DirY:0,DirZ:0,Radius:2,Depth:8,DrillMode:2}))}}]});
   const items=[];
-  for(const d of defs)items.push({id:d.id,file:d.id+'.json',...await save(hw,d.id+'.json',d)});
+  for(const d of defs)items.push({id:d.id,file:d.id+'.json',installation:installation[d.id],
+    ...await save(hw,d.id+'.json',d)});
   const pin=await save(hw,'index.json',{kind:'pero-hardware',version:1,releaseAllowed:false,items});
   const hardware=await loadHardwareCatalog(hw,pin.sha256),runners=hardwareRunners(hardware);
   const kit=jointFixture();

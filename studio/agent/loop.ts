@@ -199,6 +199,7 @@ function toolsFor(space:Workspace,render:typeof renderView,images:boolean,librar
             signal?.throwIfAborted();
             const pending=memory.runners(file,omit);
             trial={created:true,boring,pending,sha256:file.sha256,hardwareId:card.hardwareId,drawers:file.drawerKeys.length,meshes:file.meshes,runnerAxes:file.runnerAxes,
+              installation:memory.installation(current),
               notes:card.notes,note:pending?'Файл ещё не опубликован. '+pending:'Пара установлена в текущую модель. Заверши остальные нужные крепления. Сверка осей показывает только совпадение с заданными панелями. Используй сведения выбранной карточки и результаты примерки. Синхронность движения в БАЗИСе зависит от версии и настроек. Файл не для производства.'};
           }catch{
             signal?.throwIfAborted();

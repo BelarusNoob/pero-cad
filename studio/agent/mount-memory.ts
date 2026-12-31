@@ -6,6 +6,7 @@ import type {Snapshot} from './workspace.js';
 import {restoreRunner} from './runner-trial.js';
 import {invalidMount as retry,mountResponse as response} from './mount-response.js';
 import {panelReader} from './panel-tools.js';
+import {installationReport} from './installation-report.js';
 import {mountHistory} from './finish-history.js';
 import {makeJointTrial,storedLayout,trialAccess} from './joint-tools.js';
 import {makeHardwareTrial,storedPlacements} from './hardware-tools.js';
@@ -226,6 +227,7 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     begin,forJoints,forHardware,getJoints,getHardware,clearHardware,access,preview,forFinish,adopt,replan,
     installationSource,get hasPlan(){return !!confirmed;},
     panels:(snapshot?:Snapshot)=>readPanels(snapshot,selected,accessState),
+    installation:(snapshot?:Snapshot)=>installationReport(snapshot,selected,library?.hardware),
     onDrop:(layer:Layer,handler:()=>void)=>{dropHandlers.set(layer,handler);},
     get hasJoints(){return !!joined;},
     get hasHardware(){return !!surface;},

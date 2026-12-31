@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Message, UserMessage } from '@earendil-works/pi-ai';
 import type { SessionArchive, TrialFile } from './archive.js';
+import { installationReport } from './installation-report.js';
 import { userMessage, type Input, type Questions } from './dialog.js';
 import { JournalConflict, type Entry, type SessionJournal, type SessionKey } from './journal.js';
 import { createDesigner, type Progress } from './loop.js';
@@ -587,7 +588,9 @@ export class DesignSession {
           // с тем же монтажом. Не возвращаем его при новой неудачной попытке.
           const keep=held&&!attempted&&priorTrial?.revisionId===snapshot?.id?priorTrial:undefined;
           const attachment=trial&&trial.revisionId===snapshot?.id?trial:keep;
-          done.ref=await this.services.archive.save(this.scope,{snapshot,history,...(attachment&&{trial:attachment})});
+          const installation=installationReport(snapshot,attachment,this.services.library?.hardware);
+          done.ref=await this.services.archive.save(this.scope,{snapshot,history,
+            ...(attachment&&{trial:attachment}),...(installation&&{installation})});
           if(attachment&&!waiting)done.hasAssembly=true;
           if(snapshot&&!attachment&&snapshot.id!==cleared&&(replan||retained)){
             done.mountPlanRef=replan?await this.services.archive.save(this.scope,{history:[],...replan}):retained;
