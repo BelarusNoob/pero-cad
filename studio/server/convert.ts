@@ -41,6 +41,7 @@ function preview(bytes:Buffer, format:Format, scene:Scene, glb:Buffer):LiveArtif
     const origin='sourcePartId' in p ? p.sourcePartId : undefined;
     const sourceId=origin && counts.get(origin)===1 && !ids.has(origin) ? origin : p.id;
     return {id:p.id,sourceId,name:p.name,material:finish?.name??'Материал не определён',
+      ...((!finish||finish.appearanceEstimate)&&{appearanceEstimate:true as const}),
       color:finish?.color??'#B4B1A9',materialId:p.materialId,min:p.min,max:p.max};
   });
   if(estimated)issues.push('Часть материалов показана приблизительно.');

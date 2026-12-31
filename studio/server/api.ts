@@ -150,6 +150,7 @@ function shapePreview({artifact}:Snapshot) {
     const finish = materials.get(p.materialId);
     if (!finish || !p.sourcePartId) throw new Error('Нарушена связь детали с моделью.');
     return { id:p.id, sourceId:p.sourcePartId, name:p.name, material:finish.name,
+      ...(finish.appearanceEstimate&&{appearanceEstimate:true as const}),
       materialId:p.materialId, color:finish.color, min:p.min, max:p.max };
   });
   const motions = (scene.motions??[]).map(({id,label,kind,base,tracks})=>({

@@ -272,6 +272,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
           <span className="lc-sample" aria-hidden="true" style={{ backgroundColor: part.color }} />
           <span title={part.material}>{part.material}</span>
         </div>
+        {part.appearanceEstimate&&<span className="lc-color-note">Оттенок примерный</span>}
         <span title="Габариты детали по осям изделия в закрытом положении">{dimensions(part)}</span>
       </div>
       <div className="lc-part-actions">
