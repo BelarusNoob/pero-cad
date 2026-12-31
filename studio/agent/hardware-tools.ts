@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {AgentTool} from '@earendil-works/pi-agent-core';
 import type {Message} from '@earendil-works/pi-ai';
-import {arr,int,num,obj,oneOf,opt,str} from '@earendil-works/pi-schema';
+import {arr,bool,int,num,obj,oneOf,opt,str} from '@earendil-works/pi-schema';
 import {Matrix4,Quaternion,Vector3} from 'three';
 import {z} from 'zod';
 import type {Frame,Vec3} from '../../packages/web-model/src/spec.js';
@@ -16,6 +16,8 @@ import type {MountMemory} from './mount-memory.js';
 import {panelReader} from './panel-tools.js';
 import {pivotPlanner} from './pivot-tool.js';
 import {bearingPlanner,inspectBearings} from './bearing-tool.js';
+import {adaptThrough,ThroughFitError} from '../kernel/through-fit.js';
+import {throughNotes} from './through-mount.js';
 import {bearingEdges,bearingNotes} from './bearing-report.js';
 import {bearingPlacement} from '../kernel/bearing-placement.js';
 import {hingeEdges,sides,request,pivotLimits,storedPlacements,type Placement,type Surface} from './hardware-request.js';
@@ -102,7 +104,8 @@ export async function makeHardwareTrial(snapshot:Snapshot,catalog:HardwareCatalo
     if('support'in p)
       throw new PlacementError('У позиции '+p.key+' нужна сторона панели side или опирание bearing.');
     const thickness=Number(nativeValue(part.node,'Thick'));
-    if(!Number.isFinite(thickness)||Math.abs(card.fit.thicknessMm-thickness)>1e-6)
+    const profile=card.installation?.through;
+    if(!Number.isFinite(thickness)||!profile&&Math.abs(card.fit.thicknessMm-thickness)>1e-6)
       throw new PlacementError('У позиции '+p.key+' фактически '+thickness+' мм. Образец проверен на '+card.fit.thicknessMm+' мм.');
     if('bearing'in p){
       const profile=card.installation?.bearing;
@@ -115,8 +118,11 @@ export async function makeHardwareTrial(snapshot:Snapshot,catalog:HardwareCatalo
     const center=source.bounds.min.map((v,k)=>(v+source.bounds.max[k])/2) as Vec3;
     center[0]=mirror-center[0];
     const surface=mountingFace(center,vector(part.world.rotation,[0,0,1]),thickness,p);
-    plan.push({definition,bindings:{host:p.panel},anchors:{surface}});
-    items.push(item);
+    if(!profile&&p.screwVariant!==undefined)
+      throw new PlacementError('Выберите вариант винта только у установки с подтверждённым сквозным каналом.');
+    const fit=profile?adaptThrough(definition,profile,thickness,p.screwVariant):undefined;
+    plan.push({definition:fit?.definition??definition,bindings:{host:p.panel},anchors:{surface}});
+    items.push(fit?.through?{...item,through:fit.through,...(fit.catalogParts&&{catalogParts:fit.catalogParts})}:item);
   }
   const {b3d,meshes,axes,installations}=installHardware(base,plan);
   const {scene,nativeMeshes}=importB3dWithNativeMeshes(b3d,'Установка');
@@ -169,7 +175,7 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
   const browse=obj({offset:opt(int({minimum:0})),limit:opt(int({minimum:1}))});
   const list:AgentTool<typeof browse>={
     name:'hardware_catalog',label:'Библиотека фурнитуры',parameters:browse,replay:'safe',
-    description:'Действующие карточки, установочные базы, размеры в мм и прежние назначения. appearances описывает покрытия, estimated означает приблизительный цвет. У uncoloredMeshes нет явного покрытия. В previous исходный id сохраняется, supersededBy указывает актуальное исполнение. Для явного обновления передай в mount_hardware прежний key и новый id. В карточке installation.datum задаёт базу установки. В отчёте installation.rows потребность needs уже суммарная. candidates — позиции на той же панели, совпадение не доказывает посадку. При ambiguous принадлежность спорна. У installation.bearing рабочая поверхность опоры отличается от габарита. Для съёмной плиты используй plan_support. В fit.pivot даны положения двух опор и демонстрационная ось. plan_pivot рассчитывает привязку. В catalogParts показан состав одного узла БАЗИСа. count — количество, axes — сверления на штуку, mesh — собственная геометрия. Сверяй исполнение и источник по notes. Не меняй выбранную фурнитуру без согласования.',
+    description:'Действующие карточки, установочные базы, размеры в мм и прежние назначения. appearances описывает покрытия, estimated означает приблизительный цвет. У uncoloredMeshes нет явного покрытия. В previous исходный id сохраняется, supersededBy указывает актуальное исполнение. Для явного обновления передай в mount_hardware прежний key и новый id. В карточке installation.datum задаёт базу установки. В отчёте installation.rows потребность needs уже суммарная. candidates — позиции на той же панели, совпадение не доказывает посадку. При ambiguous принадлежность спорна. У installation.through канал следует за фактической толщиной плиты. referenceOnly относится к толщине исходного образца. Винты на замену можно предложить только после расчёта выхода. У installation.bearing рабочая поверхность опоры отличается от габарита. Для съёмной плиты используй plan_support. В fit.pivot даны положения двух опор и демонстрационная ось. plan_pivot рассчитывает привязку. В catalogParts показан состав одного узла БАЗИСа. count — количество, axes — сверления на штуку, mesh — собственная геометрия. Сверяй исполнение и источник по notes. Не меняй выбранную фурнитуру без согласования.',
     execute:async(_id,{offset=0,limit=20})=>{
       try{await catalog.recheck();}catch{throw Error('Не удалось подтвердить библиотеку фурнитуры.');}
       const current=catalog.templates.filter(t=>!t.supersededBy);
@@ -190,6 +196,8 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
     panel:opt(str({description:'ID панели или распашного фасада'})),
     support:opt(str({description:'У поворотного узла ID неподвижной опоры'})),
     edge:opt(oneOf([...hingeEdges])),fromTopMm:opt(num({description:'От верха фасада до оси чашки'})),
+    screwVariant:opt(str({description:'ID предлагаемого отдельного винта из installation.through.screw.variants'})),
+    clearScrew:opt(bool({description:'Снять прежний выбор винта, сохранив саму установку.'})),
     bearing:opt(obj({panel:str({description:'Панель, лежащая на опоре'}),edge:oneOf([...bearingEdges]),
       offsetMm:num({description:'Отступ от края поддерживаемой плиты до оси крепления'})})),
     side:opt(oneOf([...sides])),uMm:opt(num()),vMm:opt(num()),angleDeg:opt(num())});
@@ -198,7 +206,7 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
     omit:opt(arr(oneOf(['runners','joints'] as const),{description:'Явно отказаться от указанных частей прежней сборки.'}))});
   const attach:AgentTool<typeof params>={
     name:'mount_hardware',label:'Установка фурнитуры на панели',parameters:params,replay:'never',
-    description:'Установить компоненты на пласти в общей копии B3D. Сверь access с учётом новой фурнитуры. При помехах выбери другую схему через joint_catalog и join_panels, затем повтори монтаж. Прежние стяжки и направляющие на этой редакции восстанавливаются автоматически. От центра габаритов панели uMm вправо и vMm вверх при взгляде на выбранную сторону, для горизонтальной панели vMm в глубину корпуса. Для опор с installation.bearing вызывай plan_support и привязывай опоры к плите через bearing вместо side,uMm,vMm. panel — стойка, bearing.panel — лежащая на ней плита, bearing.edge — её передний или задний край для боковин, bearing.offsetMm — отступ до оси. Поворот angleDeg против часовой стрелки. Ноль по умолчанию. Стороны n+/n- в осях нативной плиты. По умолчанию update сохраняет другие ключи и незаданные поля прежней установки. Чтобы заменить только артикул, достаточно key и id. Поверхностная установка требует key,id,panel,side. Для каждой петли с fit.pivot передай key,id, panel фасада, support стойки, edge (left/right спереди) и fromTopMm от верха до чашки. Один ключ на петлю, с ручкой можно вместе. Проверяй через plan_pivot. Траектория рычагов не подтверждена. Для снятия последней установки передай её ключ в remove, placements=[] и при необходимости omit. При pending заверши указанное действие. В replace список установок на пластях полностью заменяется. Прежние имитации удаляй из программы перед монтажом.',
+    description:'Установить компоненты на пласти в общей копии B3D. Сверь access с учётом новой фурнитуры. При помехах выбери другую схему через joint_catalog и join_panels, затем повтори монтаж. Прежние стяжки и направляющие на этой редакции восстанавливаются автоматически. От центра габаритов панели uMm вправо и vMm вверх при взгляде на выбранную сторону, для горизонтальной панели vMm в глубину корпуса. Для опор с installation.bearing вызывай plan_support и привязывай опоры к плите через bearing вместо side,uMm,vMm. panel — стойка, bearing.panel — лежащая на ней плита, bearing.edge — её передний или задний край для боковин, bearing.offsetMm — отступ до оси. Для сквозного монтажа при новой толщине винт по умолчанию не выбран. Если в through.candidates есть подходящий, передай key и screwVariant для предложения. Не выдавай за подтверждённую поставку. clearScrew снимает выбор. Поворот angleDeg против часовой стрелки. Ноль по умолчанию. Стороны n+/n- в осях нативной плиты. По умолчанию update сохраняет другие ключи и незаданные поля прежней установки. Чтобы заменить только артикул, достаточно key и id. Поверхностная установка требует key,id,panel,side. Для каждой петли с fit.pivot передай key,id, panel фасада, support стойки, edge (left/right спереди) и fromTopMm от верха до чашки. Один ключ на петлю, с ручкой можно вместе. Проверяй через plan_pivot. Траектория рычагов не подтверждена. Для снятия последней установки передай её ключ в remove, placements=[] и при необходимости omit. При pending заверши указанное действие. В replace список установок на пластях полностью заменяется. Прежние имитации удаляй из программы перед монтажом.',
     execute:async(callId,{placements,mode='update',remove=[],omit=[]},signal)=>{
       if(memory)memory.begin('hardware');
       else publish?.(undefined);
@@ -217,7 +225,12 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
         const newSite=before&&((change.bearing!==undefined&&'side'in before)||
           (change.side!==undefined&&'bearing'in before));
         const source=newSite&&before?{key:before.key,id:before.id,panel:before.panel}:before;
-        const full=request.safeParse({...source,...change});
+        const {clearScrew,...update}=change;
+        if(clearScrew&&change.screwVariant!==undefined)
+          throw Error('Для одного места выберите винт или снимите прежний выбор.');
+        const incoming={...source,...update};
+        if(clearScrew)delete incoming.screwVariant;
+        const full=request.safeParse(incoming);
         if(!full.success)throw Error('Нужны key, id, panel и side для пласти, bearing для опоры или support, edge, fromTopMm для петли. Для замены используйте прежний key.');
         selected.set(change.key,full.data);
       }
@@ -242,14 +255,14 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
         const contents=file.hardware.items.flatMap(item=>item.catalogParts?
           [{key:item.key,id:item.id,panel:item.panel,catalogParts:item.catalogParts}]:[]);
         return result({created:true,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...diagnostics,panelSummary,
-          ...(contents.length&&{contents}),...pivotLimits(file),...bearingNotes(file),
+          ...(contents.length&&{contents}),...pivotLimits(file),...bearingNotes(file),...throughNotes(file,catalog),
           installation:installationReport(current,file,catalog),
           restored:base.restored??false,baseSha256:base.file?.sha256,
           placements:effective,baseCall:file.basis?.callId??null,count:file.hardware.items.length,axes:file.hardware.axes,
           note:'Фурнитура включена в единый B3D. Подтверждены только записанные установки и привязка осей. Сверь доступ, пересечения с другими деталями, монтажные условия и недостающие операции. Не для цеха.'});
       }catch(error){
         signal?.throwIfAborted();
-        if(error instanceof PlacementError)throw error;
+        if(error instanceof PlacementError||error instanceof ThroughFitError)throw error;
         if(error instanceof StudioJointError)
           throw Error('Установка '+(effective[error.index]?.key??(error.index+1))+'. '+error.message);
         throw Error('Не удалось подтвердить размещение, привязку отверстий или движение в B3D.');

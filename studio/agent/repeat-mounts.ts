@@ -7,11 +7,12 @@ import {mountResponse,invalidMount} from './mount-response.js';
 import {makeHardwareTrial,storedPlacements} from './hardware-tools.js';
 import {pivotLimits} from './hardware-request.js';
 import {bearingNotes} from './bearing-report.js';
+import {throughNotes} from './through-mount.js';
 import {makeJointTrial,storedLayout} from './joint-tools.js';
 import {assessRunner} from './runner-fit.js';
 import {assembleTrial,restoreRunnerPlan} from './runner-trial.js';
 import type {Snapshot} from './workspace.js';
-import {AdaptMountError,adaptStage,checkDrilling,checkRunner,checkTargets,mountLabel} from './adapt-mounts.js';
+import {AdaptMountError,adaptStage,checkDrilling,checkRunner,checkTargets,checkTransferredHardware,mountLabel} from './adapt-mounts.js';
 
 export {AdaptMountError};
 
@@ -63,7 +64,7 @@ export async function adaptMounts(before:Snapshot,after:Snapshot,trial:TrialFile
   try{
     const result=await rebuild(true,before,after,trial,history,library,signal);
     signal?.throwIfAborted();
-    checkDrilling(trial,result.file);
+    if(!('hardware'in trial))checkDrilling(trial,result.file);
     return result;
   }catch(error){
     signal?.throwIfAborted();
@@ -160,8 +161,9 @@ async function rebuild(resize:boolean,before:Snapshot,after:Snapshot,trial:Trial
     const id=randomUUID(),start=performance.now();
     const file=await adaptStage(resize,()=>makeHardwareTrial(after,library.hardware!,placements,id,basis),
       i=>placements[i]?'Позиция «'+mountLabel(placements[i].key)+'» на панели «'+mountLabel(placements[i].panel)+'»':'Фурнитура на панели');
-    check(isDeepStrictEqual(file.hardware,surface.hardware));
-    record('mount_hardware',start,id,{...pivotLimits(file),...bearingNotes(file),created:true,revisionId:after.id,sha256:file.sha256,placements,
+    if(resize)await checkTransferredHardware(surface,file,placements,library.hardware);
+    else check(isDeepStrictEqual(file.hardware,surface.hardware));
+    record('mount_hardware',start,id,{...pivotLimits(file),...bearingNotes(file),...throughNotes(file,library.hardware),created:true,revisionId:after.id,sha256:file.sha256,placements,
       count:file.hardware.items.length,axes:file.hardware.axes,baseCall:basis?.callId??null,baseSha256:basis?.sha256});
     return {file,receipts};
   }

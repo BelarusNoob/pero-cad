@@ -2,11 +2,12 @@ import {isDeepStrictEqual} from 'node:util';
 import {auditBoring} from '../kernel/boring-audit.js';
 import {StudioJointError,type StudioJointPlacement} from '../kernel/joint-native.js';
 import type {HardwareCatalog} from '../library/hardware-catalog.js';
-import type {TrialFile} from './archive.js';
+import type {HardwareTrial,TrialFile} from './archive.js';
 import type {DrawerSelection} from './drawer.js';
 import type {storedPlacements} from './hardware-tools.js';
 import type {assessRunner} from './runner-fit.js';
 import type {Snapshot} from './workspace.js';
+import {throughTransfer,type ThroughOwner} from './through-transfer.js';
 
 export class AdaptMountError extends Error {
   override name='AdaptMountError';
@@ -38,7 +39,18 @@ export function checkTargets(after:Snapshot,drawers:DrawerSelection[],layout:Stu
     const p=panel(placement.panel,where);
     if('support'in placement)panel(placement.support,where);
     if('bearing'in placement)panel(placement.bearing.panel,where);
-    const fit=hardware?.templates.find(c=>c.id===placement.id)?.fit;
+    const card=hardware?.templates.find(c=>c.id===placement.id),fit=card?.fit;
+    const profile=card?.installation?.through;
+    if(profile&&fit&&'thicknessMm'in fit&&'side'in placement&&p.thickness!==null){
+      if(placement.screwVariant!==undefined){
+        const screw=profile.screw;
+        const choice=screw?.variants.find(v=>v.id===placement.screwVariant);
+        if(!choice||!screw||Math.abs((choice.lengthMm-p.thickness)-(screw.lengthMm-fit.thicknessMm))>=1e-6)
+          throw new AdaptMountError(where+'. При толщине '+p.thickness+' мм ранее выбранный винт не подходит. '+
+            'Для пересчёта выберите совместимый screwVariant или снимите выбор через clearScrew.');
+      }
+      continue;
+    }
     if(fit&&'thicknessMm'in fit&&p.thickness!==null&&Math.abs(fit.thicknessMm-p.thickness)>1e-6)
       throw new AdaptMountError(where+'. Толщина панели «'+label(p.id)+'» '+p.thickness+' мм. Для установки нужно '+fit.thicknessMm+' мм.');
   }
@@ -74,7 +86,7 @@ export async function adaptStage<T>(resize:boolean,run:()=>Promise<T>,context:(i
 
 // Номера объектов и их координаты могут измениться. Сверяем набор отверстий
 // каждого владельца по устойчивым ID плит, стороне входа и параметрам сверления.
-function drilling(file:TrialFile){
+function drilling(file:TrialFile,through?:ReadonlyMap<number,ThroughOwner>){
   const audit=auditBoring(file.b3d);
   const base='hardware'in file?file.basis:file;
   const runner=base&&'joints'in base?base.runner:base;
@@ -88,13 +100,31 @@ function drilling(file:TrialFile){
     if(h.status!=='matched'||!h.sourceId)
       throw new AdaptMountError('Не удалось определить панель одного из отверстий.');
     const rows=owners.get(h.ownerId)??[];
-    rows.push(JSON.stringify([h.holeIndex,h.sourceId,h.side,h.diameterMm,h.depthMm,h.drillMode,h.through]));
+    const change=through?.get(h.ownerId);
+    if(change&&(h.fastId!==change.fastId||h.sourceId!==change.sourceId||h.panelId!==change.panelId||
+      h.side!=='face'||!h.through||h.drillMode!==1||h.holeIndex!==rows.length||
+      Math.abs(h.diameterMm-change.diameter)>=1e-6||Math.abs(h.depthMm-change.depth)>=1e-6||
+      Math.abs(h.effectiveDepthMm-change.depth)>=1e-6))
+      throw new AdaptMountError('Изменились владелец, панель или схема сквозного прохода.');
+    // У повторяющихся FastID каждый экземпляр остаётся самостоятельным.
+    const depth=change?[change.key,change.part,h.face]:h.depthMm;
+    rows.push(JSON.stringify([h.holeIndex,h.sourceId,h.side,h.diameterMm,depth,h.drillMode,h.through]));
     owners.set(h.ownerId,rows);
   }
+  if(through)for(const [uid,change]of through)
+    if(owners.get(uid)?.length!==change.axes)throw new AdaptMountError('Не подтверждены все проходы одной из установок.');
   return Array.from(owners.values(),rows=>JSON.stringify(rows.sort())).sort();
 }
 
 export function checkDrilling(before:TrialFile,after:TrialFile){
   if(!isDeepStrictEqual(drilling(before),drilling(after)))
+    throw new AdaptMountError('Изменились адресаты или параметры отверстий. Перепроверьте карту присадки.');
+}
+
+export async function checkTransferredHardware(before:HardwareTrial,after:HardwareTrial,
+  placements:Placements,catalog:HardwareCatalog){
+  if(isDeepStrictEqual(before.hardware,after.hardware))return checkDrilling(before,after);
+  const transfer=await throughTransfer(before,after,placements,catalog);
+  if(!isDeepStrictEqual(drilling(before,transfer.before),drilling(after,transfer.after)))
     throw new AdaptMountError('Изменились адресаты или параметры отверстий. Перепроверьте карту присадки.');
 }

@@ -20,6 +20,7 @@ import { deliverArtifact } from '../../studio/kernel/delivery.js';
 import {bodyDefinition} from '../unit/studio-hardware-body-fixture.js';
 import {pivotDefinition} from '../unit/studio-pivot-fixture.js';
 import {bearingBlock,bearingLibrary,pin} from '../unit/studio-bearing-block-fixture.js';
+import {throughPanel,throughLibrary,throughSites} from '../unit/studio-through-block-fixture.js';
 import type { KernelScene } from '../../studio/kernel/runtime/result.js';
 import { registerApi } from '../../studio/server/api.js';
 import {loadHardwareCatalog,type HardwareDefinition} from '../../studio/library/hardware-catalog.js';
@@ -1239,6 +1240,49 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(view.motions).toHaveLength(1);
       expect(view.motions[0].tracks.flatMap((t:{partIds:string[]})=>t.partIds)).toHaveLength(4);
       expect(JSON.stringify(view)).not.toMatch(/plateArticle|kinematicsProven|fromTopMm|catalogParts|pivot-overlay/u);
+    }finally{await server.close();}
+  });
+
+  it.skipIf(!hasB3dExporter)('сверяет толщину, отдельный вариант винта и прежнюю выдачу после смены назначения',async()=>{
+    const {scope,jobId,revisionId,get,server,append}=await sharedButton();
+    try{
+      const snapshot=await throughPanel(16,revisionId);
+      const library=await throughLibrary(directory);
+      const session=mountTurn(snapshot,library);
+      const before=await session.run('mount_hardware','place',{placements:throughSites});
+      const old=session.file!;
+      const archive=new SessionArchive(directory);
+      const source=await archive.save(scope,{snapshot,trial:old,history:session.history});
+      await append({kind:'start',id:'seed',jobId,profile:profile.id});
+      await append({kind:'progress',jobId,activity:{type:'tool_end',tool:'mount_hardware',id:'place',ok:true}});
+      await append({kind:'end',jobId,revisionId,ref:source,status:'completed',parentId:null,hasAssembly:true});
+      const first='/jobs/'+jobId+'/runners';
+      const selected=await session.run('mount_hardware','select',{placements:[{key:'grip',screwVariant:'m4-20'}]});
+      const trial=session.file!;
+      const second=randomUUID(),id=randomUUID(),ref=await archive.save(scope,{snapshot,trial,history:session.history});
+      await append({kind:'input',id,profile:profile.id,userId:'employee:designer',input:{text:'Сверь винт'},baseRevisionId:revisionId,baseJobId:jobId});
+      await append({kind:'start',id,jobId:second,profile:profile.id});
+      await append({kind:'progress',jobId:second,activity:{type:'tool_end',tool:'mount_hardware',id:'select',ok:true}});
+      await append({kind:'end',jobId:second,revisionId,ref,status:'completed',parentId:null,hasAssembly:true});
+      const path='/jobs/'+second+'/runners';
+      const previous=await (await get(first,'editor')).json();
+      expect(previous.hardware.sha256).toBe(before.sha256);
+      expect(previous.hardware.items[0].through).toMatchObject({status:'unselected',thicknessMm:16,referenceMm:18});
+      const report=await (await get(path,'editor')).json();
+      expect(report.hardware.sha256).toBe(selected.sha256);
+      expect(report.hardware.sha256).not.toBe(previous.hardware.sha256);
+      expect(report.hardware.items[0].through).toMatchObject({status:'proposed',lengthMm:20,thicknessMm:16,
+        diameterMm:5,projectionMm:4,variantId:'m4-20'});
+      expect(report.hardware.items[1].through.status).toBe('unselected');
+      expect(report.boring).toMatchObject({coverage:'checked',matched:4,through:4});
+      expect(JSON.stringify(report)).not.toMatch(/TriData|PERO_MOUNT_SPEC|М4×22/u);
+      expect(Buffer.from(await (await get(path+'/b3d','designer')).arrayBuffer())).toEqual(trial.b3d);
+      expect(Buffer.from(await (await get(first+'/b3d','designer')).arrayBuffer())).toEqual(old.b3d);
+      expect((await get(path,'guest')).status).toBe(403);
+      const shown=await (await get('/revisions/'+revisionId+'/display','guest')).json();
+      expect(shown.sha256).toBe(trial.sha256);
+      expect(shown).not.toHaveProperty('hardware');
+      expect(shown).not.toHaveProperty('through');
     }finally{await server.close();}
   });
 
