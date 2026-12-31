@@ -714,7 +714,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
     expect(Buffer.from(await (await fetch(origin+url(itemId)+'/revisions/'+revisionId+'/b3d')).arrayBuffer())).toEqual(artifact.b3d);
   });
 
-  it.skipIf(!hasB3dExporter)('выдаёт отдельную установку кнопки по реальным байтам B3D и закрывает доступ зрителю',async()=>{
+  async function buttonFixture(){
     const itemId=randomUUID(),revisionId=randomUUID(),scope={workspaceId:'surface-mount',itemId};
     const scene:KernelScene={
       name:'Фасад',units:'mm',modules:[{id:'m',name:'Секция'}],materials:[{id:'oak',name:'Дуб',color:'#AB8060'}],
@@ -753,6 +753,131 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const text=JSON.stringify({created:true,releaseAllowed:false,revisionId,sha256:trial.sha256,baseCall:null,count:1,axes:1});
     const ref=await new SessionArchive(directory).save(scope,{snapshot,trial,
       history:[{role:'toolResult',toolName:'mount_hardware',toolCallId:callId,isError:false,timestamp:1,content:[{type:'text',text}]}]});
+    return {itemId,revisionId,scope,snapshot,artifact,ref,trial,callId,jobId,failedId,id,maker,title,article,hash};
+  }
+
+  async function sharedButton(){
+    const seed=await buttonFixture();
+    const {scope,snapshot,trial}=seed;
+    const archive=new SessionArchive(directory);
+    const shape=await archive.save(scope,{snapshot,history:[]});
+    const mounted=await archive.save(scope,{snapshot,trial,history:[]});
+    const server=Fastify();
+    registerApi(server,{workspaceId:scope.workspaceId,execution:'external',profiles:[profile],
+      backend:{pool,privateArchive:directory,exporter},
+      team:{invites:new Map(['designer','guest','editor','outsider','admin'].map(name=>['employee:'+name,'invite-'+name])),
+        systemAdministratorOwners:new Set(['employee:admin']),
+        currentSession:async req=>({kind:'invite',owner_key:'employee:'+req.headers.cookie,invite_hash:'invite-'+req.headers.cookie})}});
+    const address=await server.listen({port:0,host:'127.0.0.1'})+url(scope.itemId);
+    const get=(path:string,cookie='designer')=>fetch(address+path,{headers:{cookie}});
+    const post=(path:string,body:object,cookie='designer')=>fetch(address+path,{method:'POST',
+      headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    let seq=0;
+    async function append(event:Record<string,unknown>){
+      const saved=await journal.append(scope,seq,randomUUID(),event);
+      seq=saved.seq;
+      return seq;
+    }
+    await append({kind:'input',id:'seed',profile:profile.id,userId:'employee:designer',input:{text:privateMarker}});
+    for (const [member,role] of [['guest','viewer'],['editor','editor']])
+      expect((await post('/access',{userId:'employee:'+member,role})).status).toBe(200);
+    return {...seed,shape,mounted,append,get,post,server};
+  }
+
+  it.skipIf(!hasB3dExporter)('выдаёт только последнюю рабочую точку активного хода сотрудникам с правом изменения',async()=>{
+    const {jobId,scope,revisionId,get,post,server,append,shape,mounted,callId,artifact,trial,ref}=await sharedButton();
+    try {
+      const turnSeq=await append({kind:'start',id:'seed',jobId});
+      const route=(seq:number,job=jobId)=>'/jobs/'+job+'/checkpoints/'+seq;
+      const first=await append({kind:'checkpoint',jobId,revisionId,stage:'shape',ref:shape});
+      const list=await (await get('')).json();
+      expect(list.events.at(-1)).toMatchObject({kind:'checkpoint',seq:first,stage:'shape',revisionId});
+      expect(list.events.at(-1)).not.toHaveProperty('ref');
+      for(const actor of ['designer','editor','admin']){
+        const response=await get(route(first),actor);
+        expect(response.status).toBe(200);
+        expect(response.headers.get('cache-control')).toContain('no-store');
+        const view=await response.json();
+        expect(view).toMatchObject({jobId,revisionId,stage:'shape',checkpointSeq:first,sha256:artifact.hashes.b3d,
+          b3d:'',glb:artifact.glb.toString('base64')});
+        expect(view).not.toHaveProperty('geometryReview');
+        expect(view).not.toHaveProperty('panelSheet');
+        expect(JSON.stringify(view)).not.toContain(privateMarker);
+      }
+      expect((await get(route(first),'guest')).status).toBe(403);
+      expect((await get(route(first),'outsider')).status).toBe(404);
+      expect((await get(route(first,randomUUID()))).status).toBe(404);
+      expect((await get('/revisions/'+revisionId+'/display','guest')).status).toBe(404);
+      await append({kind:'progress',jobId,activity:{type:'tool_end',tool:'mount_hardware',id:callId,ok:true}});
+      const second=await append({kind:'checkpoint',jobId,revisionId,stage:'hardware',ref:mounted});
+      expect((await get(route(first))).status).toBe(404);
+      const response=await get(route(second),'editor');
+      expect(response.status).toBe(200);
+      const view=await response.json();
+      expect(view).toMatchObject({jobId,revisionId,stage:'hardware',checkpointSeq:second,sha256:trial.sha256,b3d:''});
+      expect(view.parts).toContainEqual(expect.objectContaining({name:'Кнопка'}));
+      expect(view.glb.length).toBeGreaterThan(0);
+      expect(JSON.stringify(view)).not.toMatch(/"history"|"trial"|"panelSheet"|"ref"|"receipts"|"placements"|do-not-send-private-info/);
+      expect((await get(route(second),'guest')).status).toBe(403);
+      expect((await get('/jobs/'+jobId+'/runners/b3d')).status).toBe(404);
+      const screen={source:'working',jobId,checkpointSeq:second,turnSeq,revisionId,sha256:trial.sha256};
+      const send=(current:object)=>post('/messages',{...command('Оставь эту ручку'),screen:current});
+      for(const invalid of [{...screen,jobId:undefined},{...screen,targetJobId:jobId},{...screen,checkpointSeq:undefined},
+        {...screen,checkpointSeq:0},{...screen,source:'assembly',targetJobId:jobId},{...screen,source:'sketch',jobId:undefined}])
+        expect((await send(invalid)).status).toBe(400);
+      expect((await send({...screen,checkpointSeq:first,sha256:artifact.hashes.b3d})).status).toBe(409);
+      expect((await send(screen)).status).toBe(202);
+      await journal.append(scope,second+1,'finish',{kind:'end',jobId,revisionId,status:'completed',parentId:null,ref,hasAssembly:true});
+      expect((await get(route(second))).status).toBe(404);
+    } finally {await server.close();}
+  });
+
+  it.skipIf(!hasB3dExporter)('зритель видит подтверждённую сборку редакции без закрытых данных, включая продолжение и снятие',async()=>{
+    const {jobId,revisionId,get,server,append,shape,ref,callId,artifact,trial}=await sharedButton();
+    const route='/revisions/'+revisionId+'/display';
+    const publication=async(job:string,extra:object)=>{
+      await append({kind:'start',id:'seed',jobId:job});
+      if(job===jobId)await append({kind:'progress',jobId:job,activity:{type:'tool_end',tool:'mount_hardware',id:callId,ok:true}});
+      await append({kind:'end',jobId:job,revisionId,ref:shape,status:'completed',parentId:null,...extra});
+    };
+    async function shown(){
+      const response=await get(route,'guest');
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toContain('no-store');
+      const value=await response.json();
+      expect(value.b3d).toBe('');
+      expect(value.glb.length).toBeGreaterThan(0);
+      expect(JSON.stringify(value)).not.toContain(jobId);
+      expect(JSON.stringify(value)).not.toMatch(/"history"|"trial"|"jobId"|"ref"|"panelSheet"|"receipts"|"geometryReview"|"boring"|"events"|do-not-send-private-info/);
+      return value;
+    }
+    try {
+      await publication(randomUUID(),{});
+      expect((await shown()).sha256).toBe(artifact.hashes.b3d);
+      await publication(jobId,{hasAssembly:true,ref});
+      expect((await get(route,'outsider')).status).toBe(404);
+      const full=await shown();
+      expect(full.sha256).toBe(trial.sha256);
+      expect(full.parts).toContainEqual(expect.objectContaining({name:'Кнопка'}));
+      expect(full.motions[0].tracks.flatMap((t:{partIds:string[]})=>t.partIds)).toHaveLength(2);
+      for(const suffix of ['/revisions/'+revisionId+'/b3d','/jobs/'+jobId+'/runners','/jobs/'+jobId+'/runners/b3d','/jobs/'+jobId+'/runners/preview'])
+        expect((await get(suffix,'guest')).status).toBe(403);
+      await publication(randomUUID(),{assemblyCleared:true});
+      expect((await shown()).sha256).toBe(artifact.hashes.b3d);
+      await publication(randomUUID(),{carriedJobId:jobId});
+      await publication(randomUUID(),{status:'failed',assemblyCleared:true});
+      expect((await shown()).sha256).toBe(trial.sha256);
+      await publication(randomUUID(),{hasAssembly:true,ref});
+      expect((await get(route,'guest')).status).toBe(422);
+      await publication(randomUUID(),{hasAssembly:true,ref:'f'.repeat(64)});
+      const damaged=await get(route,'guest');
+      expect(damaged.status).toBe(422);
+      expect(await damaged.text()).not.toContain(artifact.hashes.b3d);
+    } finally {await server.close();}
+  });
+
+  it.skipIf(!hasB3dExporter)('выдаёт отдельную установку кнопки по реальным байтам B3D и закрывает доступ зрителю',async()=>{
+    const {itemId,revisionId,scope,artifact,ref,trial,callId,jobId,failedId,id,maker,title,article,hash}=await buttonFixture();
     await journal.append(scope,0,'input',{kind:'input',id:'seed',userId:'employee:designer',input:{text:privateMarker}});
     let seq=1;
     for(const job of [jobId,failedId]){

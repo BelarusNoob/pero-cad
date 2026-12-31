@@ -190,7 +190,7 @@ export function hardwareTools(space:Workspace,catalog:HardwareCatalog,basis:()=>
         return result({created:true,releaseAllowed:false,revisionId:file.revisionId,sha256:file.sha256,...diagnostics,panelSummary,
           restored:base.restored??false,baseSha256:base.file?.sha256,
           placements:effective,baseCall:file.basis?.callId??null,count:file.hardware.items.length,axes:file.hardware.axes,
-          note:'Скачать общий B3D с фурнитурой можно под этим ответом в «Сборка и присадка». Подтверждены только записанные установки и привязка осей. Сверь доступ, пересечения с другими деталями, монтажные условия и недостающие операции. Не для цеха.'});
+          note:'Фурнитура включена в единый B3D. Подтверждены только записанные установки и привязка осей. Сверь доступ, пересечения с другими деталями, монтажные условия и недостающие операции. Не для цеха.'});
       }catch(error){
         signal?.throwIfAborted();
         if(error instanceof PlacementError)throw error;

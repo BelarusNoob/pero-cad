@@ -4,7 +4,7 @@ import type { SessionArchive, TrialFile } from './archive.js';
 import { userMessage, type Input, type Questions } from './dialog.js';
 import { JournalConflict, type Entry, type SessionJournal, type SessionKey } from './journal.js';
 import { createDesigner, type Progress } from './loop.js';
-import type {ScreenContext} from './screen-types.js';
+import type {ScreenContext,WorkStage} from './screen-types.js';
 import {ScreenViews} from './screen-views.js';
 import type { Snapshot, Workspace } from './workspace.js';
 import type { Library } from '../library/tools.js';
@@ -25,7 +25,7 @@ type Run = {kind:'start';jobId:string;id:string;cancelled?:boolean};
 type End = {kind:'end';jobId:string;status:'cancelled'|'unknown'|'completed'|'questions'|'failed';
   answer?:string; hasAssembly?:boolean; assemblyCleared?:boolean; carriedJobId?:string; heldJobId?:string;
   revisionId?:string; parentId?:string|null; ref?:string; questions?:Questions; discardPending?:boolean};
-type Checkpoint = {kind:'checkpoint';jobId:string;ref:string;revisionId:string};
+type Checkpoint = {kind:'checkpoint';jobId:string;ref:string;revisionId:string;stage?:WorkStage};
 type Event = Posted | Run | End | Checkpoint | {kind:'stop';jobId:string} | {kind:'progress';jobId:string;activity:Progress};
 type Job = SessionKey & {jobId:string;userId:string;profile:string;operation:'create'|'edit'};
 type Execution=Run & {provider?:ReturnType<typeof createProvider>};
@@ -42,6 +42,10 @@ type Services = {
 } & (Executor | {provider?:never;workspace?:never});
 const controllers=new Map<string,()=>void>();
 
+function stageOf(trial?:TrialFile):WorkStage{
+  return !trial?'shape':'hardware' in trial?'hardware':'joints' in trial?'joints':'runners';
+}
+
 type Branch={revisionId:string;jobId?:string};
 function selectedBy(post:Posted|undefined,previous?:Branch):Branch|undefined{
   return post?.baseRevisionId?{revisionId:post.baseRevisionId,jobId:post.baseJobId}:previous;
@@ -53,6 +57,7 @@ function state(entries:Entry[]) {
   let turnSeq=0;
   let latest:End|undefined;
   let draft:Checkpoint|undefined;
+  let draftSeq=0;
   let stop=false;
   let paused:string|undefined;
   const inputs=new Map<string,Posted>();
@@ -83,7 +88,7 @@ function state(entries:Entry[]) {
           calls.set(event.jobId,ids);
         }
         break;
-      case 'checkpoint': draft=event; break;
+      case 'checkpoint': draft=event; draftSeq=row.seq; break;
       case 'end':
         if(event.discardPending){
           queue.clear();
@@ -132,7 +137,7 @@ function state(entries:Entry[]) {
     }
   }
   const branch=selectedBy(active&&inputs.get(active.id),selectedBy(unapplied[0],visible));
-  return {seq:entries.at(-1)?.seq??0,turnSeq,branch,inputs,queue,active,latest,stop,paused,unapplied,draft,revisions,completed,calls,head};
+  return {seq:entries.at(-1)?.seq??0,turnSeq,branch,inputs,queue,active,latest,stop,paused,unapplied,draft,draftSeq,revisions,completed,calls,head};
 }
 
 type State=ReturnType<typeof state>;
@@ -165,8 +170,33 @@ export class DesignSession {
     }
   }
 
+  private async readWorking(s:State,jobId:string,seq:number){
+    const point=s.draft;
+    if(s.stop||s.active?.jobId!==jobId||!point?.stage||point.jobId!==jobId||
+       s.draftSeq!==seq||seq<=s.turnSeq)return;
+    const data=await this.services.archive.load(this.scope,point.ref).catch(()=>undefined);
+    if(!data?.snapshot||data.snapshot.id!==point.revisionId)return;
+    const {snapshot,trial}=data;
+    if(point.stage!==stageOf(trial))return;
+    if(trial&&!s.calls.get(jobId)?.has(trial.callId))return;
+    return {snapshot,trial,stage:point.stage};
+  }
+
+  async working(jobId:string,seq:number) {
+    return this.readWorking(await this.current(),jobId,seq);
+  }
+
   private async verifyScreen(s:State,screen:ScreenContext,base?:string,job?:string) {
     const {source,sha256,revisionId,targetJobId,jobId}=screen;
+    if(source==='working'){
+      if(!jobId||!screen.checkpointSeq||base||job||targetJobId||screen.turnSeq!==s.turnSeq)
+        throw new ScreenConflict();
+      const data=await this.readWorking(s,jobId,screen.checkpointSeq);
+      if(!data||data.snapshot.id!==revisionId||(data.trial?.sha256??data.snapshot.artifact.hashes.b3d)!==sha256)
+        throw new ScreenConflict();
+      return;
+    }
+    if(screen.checkpointSeq!==undefined)throw new ScreenConflict();
     if(screen.turnSeq!==s.turnSeq||base!==undefined&&base!==revisionId||
        base!==undefined&&job!==targetJobId||
        (source==='assembly'?(!jobId||jobId!==targetJobId):source!=='sketch'||jobId!==undefined))
@@ -216,6 +246,7 @@ export class DesignSession {
       if(delivered(s))return;
       // Ход в другой вкладке мог начаться или завершиться во время чтения файла.
       if(screen&&(screen.turnSeq!==s.turnSeq||
+        (screen.source==='working'&&(s.stop||s.draftSeq!==screen.checkpointSeq||s.active?.jobId!==screen.jobId))||
         (!baseRevisionId&&!s.active&&!s.paused&&mode==='now'&&s.queue.size)))throw new ScreenConflict();
       // Повтор доставленного сообщения не возобновляет новую паузу. Для новых команд
       // сотрудник должен видеть именно тот остановленный ход, который будет продолжен.
@@ -431,24 +462,20 @@ export class DesignSession {
     const valid=(s:State)=>!signal?.aborted && s.active?.jobId===jobId && !s.stop;
     let cursor=start.seq;
     let trial:TrialFile|undefined;
+    let progressFile:TrialFile|undefined;
+    let removed=false;
     const held=previousEnd?.status==='questions'?previousEnd.heldJobId:undefined;
     let attempted=false;
     let cleared=previousEnd?.assemblyCleared?previousEnd.revisionId:undefined;
     const agent=createDesigner({provider,workspace,history:prior.history,priorTrial,library:this.services.library,screens,
-      onTrial:file=>{attempted=true;trial=file;if(file)cleared=undefined;},
-      onClearAssembly:revisionId=>{attempted=true;cleared=revisionId;trial=undefined;},
+      onPlacement:file=>{progressFile=file;},
+      onTrial:file=>{attempted=true;trial=file;if(file)cleared=undefined;else progressFile=undefined;},
+      onClearAssembly:revisionId=>{attempted=true;cleared=revisionId;trial=progressFile=undefined;removed=true;},
       references:this.services.references,
       questions:[async questions=>{waiting=questions;},()=>({imageCount,hasModel:!!workspace.current})],
       onProgress:async activity=>{
         if(signal?.aborted)return;
         if(activity.type==='turn')waiting=undefined;
-        if(activity.type==='tool_end' && (activity.tool==='build_model'||activity.tool==='finish_panels') && activity.ok){
-          const snapshot=workspace.current;
-          if(!snapshot)throw new Error('Нет проверенной сборки.');
-          const ref=await this.services.archive.save(this.scope,{history:[],snapshot});
-          await this.update(s=>valid(s)?{key:'snapshot/'+snapshot.id,
-            event:{kind:'checkpoint',jobId,ref,revisionId:snapshot.id}}:undefined);
-        }
         // В обычном потоке токенов новый номер известен. Читаем историю только при конфликте.
         const key=randomUUID();
         for(;;) {
@@ -462,6 +489,22 @@ export class DesignSession {
             cursor=s.seq;
           }
         }
+        if(activity.type!=='tool_end'||!activity.ok)return;
+        // Промежуточный объём не становится редакцией. При смене отделки
+        // внутренние сверки дают только одну точку уже собранного изделия.
+        const layer=progressFile?.callId===activity.id?progressFile:undefined;
+        const built=activity.tool==='build_model'||activity.tool==='finish_panels';
+        const clearedNow=removed&&activity.tool==='mount_hardware';
+        if(!built&&!layer&&!clearedNow)return;
+        const snapshot=workspace.current;
+        if(!snapshot)throw new Error('Нет проверенной сборки.');
+        const display=layer??(built&&trial?.revisionId===snapshot.id?trial:undefined);
+        if(display&&display.revisionId!==snapshot.id)return;
+        if(layer)progressFile=undefined;
+        if(clearedNow)removed=false;
+        const ref=await this.services.archive.save(this.scope,{history:[],snapshot,...(display&&{trial:display})});
+        await this.update(s=>valid(s)?{key:'snapshot/'+randomUUID(),
+          event:{kind:'checkpoint',jobId,ref,revisionId:snapshot.id,stage:stageOf(display)}}:undefined);
       },
     });
     const abort=()=>agent.abort();

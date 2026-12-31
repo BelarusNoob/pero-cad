@@ -11,9 +11,11 @@ export type ViewFrame={
   motions?:{id:string;open:number}[];
 };
 
+export type WorkStage='shape'|'runners'|'joints'|'hardware';
 export type ScreenContext={
   revisionId:string;
-  source:'assembly'|'sketch';
+  source:'assembly'|'sketch'|'working';
+  checkpointSeq?:number;
   sha256:string;
   // jobId указывает файл на экране. targetJobId сохраняет монтаж,
   // когда пользователь временно рассматривает его эскиз.

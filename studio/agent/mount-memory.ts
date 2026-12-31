@@ -20,7 +20,7 @@ const redoSurface='Завершите сборку через mount_hardware. Д
 type Publication=(trial:TrialFile|undefined)=>void;
 
 export function mountMemory(library:Library|undefined,publish:Publication|undefined,
-  history:readonly Message[],prior?:TrialFile,onClearAssembly?:(revisionId:string)=>void){
+  history:readonly Message[],prior?:TrialFile,onClearAssembly?:(revisionId:string)=>void,onPlacement?:(file:TrialFile)=>void){
   function layersOf(file?:TrialFile){
     const surface=file&&'hardware'in file?file:undefined;
     const base=file&&'hardware'in file?file.basis:file;
@@ -119,6 +119,7 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
     if(!pending)publish?.(trial);
     selected=trial;
     accessState=pending?'pending':'ready';
+    onPlacement?.(trial);
     return pending;
   }
   async function restore(snapshot:Snapshot){
