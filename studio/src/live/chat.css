@@ -166,6 +166,13 @@
 .lc-boring summary svg {flex:none}
 .lc-boring[open] summary svg {transform:rotate(180deg)}
 .lc-boring summary:hover {color:var(--accent)}
+.lc-drill-counts {font-variant-numeric:tabular-nums;margin:8px 0;overflow-wrap:anywhere}
+.lc-drill-counts>div {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;padding:2px 0}
+.lc-drill-counts dd {font-weight:600;margin:0;text-align:right}
+.lc-drill-counts .lc-drill-sub {font-size:12px;color:var(--sub);padding-left:9px;border-left:2px solid var(--line)}
+.lc-drill-counts .lc-drill-through {margin-top:5px;border-top:1px solid var(--line);padding-top:5px}
+.lc-drill-counts .lc-drill-unknown {color:var(--accent)}
+.lc-drilling>button {color:var(--accent);font-size:12px;margin-bottom:6px;text-decoration:underline}
 .lc-boring-scroll {overflow:auto;scrollbar-width:thin;max-height:min(310px,40dvh);margin-bottom:6px}
 .lc-boring-scroll thead {position:sticky;top:0;background:var(--surface)}
 .lc-boring-scroll tbody span {display:block;font-size:12px;color:var(--sub)}

@@ -236,7 +236,7 @@ export function mountMemory(library:Library|undefined,publish:Publication|undefi
       // Список прежних назначений может относиться к другому варианту.
       // Данные о связях всегда берём из текущей проверенной сборки.
       const current=snapshot&&selected?.revisionId===snapshot.id?readPanels(snapshot,selected,accessState).summary:undefined;
-      const check=current?.connections?{state:current.state,sha256:current.sha256,connections:current.connections}:undefined;
+      const check=current?.connections?{state:current.state,sha256:current.sha256,connections:current.connections,drilling:current.drilling}:undefined;
       return {revisionId:selected?.revisionId??prior?.revisionId,layers:[...wanted],article:active?.article,
         maker:active?.maker,...(check&&{check})};
     },

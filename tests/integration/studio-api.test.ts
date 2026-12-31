@@ -1140,6 +1140,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(receipt).toMatchObject({revisionId,receipts:[],hardware:{sha256:trial.sha256,axes:1,
         items:[{id,key:'pull',maker,article,title,panel:'Фасад левый',axes:1}]},
         boring:{coverage:'checked',expected:1,matched:1,through:1,
+          summary:{coverage:'checked',expected:1,matched:1,face:1,edge:0,edgeWithBand:0,edgeWithoutBand:0,through:1,unknown:0},
           rows:[{panel:'Фасад левый',side:'face',diameterMm:4,depthMm:18,through:true}]}});
       expect(receipt).not.toHaveProperty('joints');
       expect(receipt).not.toHaveProperty('trial');

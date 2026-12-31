@@ -4,6 +4,7 @@ import {int,obj,oneOf,opt,str} from '@earendil-works/pi-schema';
 import {panelSheet,type PanelCard,type PanelSheet} from '../kernel/panel-sheet.js';
 import {linkSheet} from '../kernel/panel-identity.js';
 import {auditBoring,type BoringAudit} from '../kernel/boring-audit.js';
+import {boringSummary,type BoringSummary} from '../kernel/boring-summary.js';
 import {connectionReport,type ConnectionReport} from '../kernel/connection-report.js';
 import type {Snapshot,Workspace} from './workspace.js';
 import type {TrialFile} from './archive.js';
@@ -32,8 +33,20 @@ function summarize(report:ConnectionReport,notes:string[]):Connections{
     ...(isolated.length&&{isolatedIds:Array.from(new Set([...first,...isolated])).slice(0,8)})};
 }
 
+// Формируем пояснение из тех же чисел, что и в ведомости. Фрезерованный
+// проём в контуре панели не становится ещё одной осью фурнитуры.
+export function drillingText(summary:BoringSummary){
+  if(summary.coverage==='unavailable')return 'Сверка присадки недоступна. Число каналов не подтверждено.';
+  const {face,edge,edgeWithBand,edgeWithoutBand,through,matched}=summary;
+  const intro=summary.coverage==='checked'?'Каталожная присадка.':'Проверка неполная. Только подтверждённая присадка.';
+  return intro+' Всего '+matched+'. В пласть '+face+'. В торец '+edge+
+    '. Из них через ленту '+edgeWithBand+', без ленты '+edgeWithoutBand+
+    '. Сквозных '+through+' из общего числа. Проёмы в контурах сюда не входят.';
+}
+
 type Summary={
   connections?:Connections;
+  drilling?:BoringSummary;
   state:State|'sketch'|'invalid'|'empty';revisionId?:string;sha256?:string;coverage:PanelSheet['coverage'];
   panelCount:number|null;catalogHoles:number|null;edgeHoles:number|null;bandHoles:number|null;
   withoutCatalog:number|null;withoutCatalogIds?:string[];bandHoleIds?:string[];notes:string[];
@@ -89,8 +102,10 @@ export function panelReader(){
     if(file&&checked&&unbound.length)notes.push('Проверь панели без каталожных осей через inspect_panels с view=withoutCatalog. Возможны другие способы крепления.');
     if(bandHoles)notes.push('Примерка. Для входов через кромку подтверди технологию и порядок обработки. Адреса в inspect_panels с view=bandHoles.');
     const connections=file?connectionReport(cached.audit,snapshot,expected(file)):undefined;
+    const drilling=file?boringSummary(cached.audit,expected(file)):undefined;
+    if(drilling)notes.push(drillingText(drilling));
     const summary:Summary={revisionId:id,sha256,state:file?state:'sketch',coverage:sheet.coverage,
-      ...(connections&&{connections:summarize(connections,notes)}),
+      ...(connections&&{connections:summarize(connections,notes)}),...(drilling&&{drilling}),
       panelCount:panels.length,catalogHoles,edgeHoles,bandHoles,withoutCatalog:checked?unbound.length:null,
       withoutCatalogIds:file&&checked&&unbound.length?sample(unbound):undefined,
       bandHoleIds:bandHoles?sample(panels.filter(p=>p.bands.some(b=>b.holes))):undefined,notes};
