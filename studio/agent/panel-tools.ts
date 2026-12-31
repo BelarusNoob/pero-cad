@@ -114,6 +114,7 @@ export function panelReader(){
 }
 
 const input=obj({
+  source:opt(oneOf(['display','calculation'])),
   view:opt(oneOf(['summary','panels','sizes','bands','bandHoles','withoutCatalog','connections'])),
   sourceId:opt(str({description:'ID панели в программе'})),panelId:opt(int({minimum:1,description:'Номер панели в файле'})),
   offset:opt(int({minimum:0})),limit:opt(int({minimum:1,maximum:30})),
@@ -123,9 +124,10 @@ const input=obj({
 export function panelTool(space:Workspace,memory:MountMemory):AgentTool<typeof input>{
   return {
     name:'inspect_panels',label:'Проверка панелей и кромок',replay:'safe',parameters:input,
-    description:'Ведомость выбранного файла. Без аргументов сводка. panels — материал, толщина, направление текстуры и отверстия. sizes — локальный контур, готовый размер и условный расчёт заготовки с учётом обработки торцов. bands — участки кромки, segment с нуля. bandHoles — входы через кромку. withoutCatalog — панели без каталожных осей. connections — связи деталей по осям в B3D. У связанных панелей одинаковый component. inComponent и inGroup — число плит в связанной части и во всей группе. По sourceId или panelId можно сузить список. Для продолжения передай next как offset и тот же sha256.',
-    execute:async(_id,{sourceId,panelId,view,sha256,offset=0,limit=12})=>{
-      const {summary,panels,connections}=memory.panels(space.current);
+    description:'Ведомость выбранного файла. Без аргументов сводка на экране. Для промежуточной проверки монтажа внутри расчёта передай source=calculation. panels — материал, толщина, направление текстуры и отверстия. sizes — локальный контур, готовый размер и условный расчёт заготовки с учётом обработки торцов. bands — участки кромки, segment с нуля. bandHoles — входы через кромку. withoutCatalog — панели без каталожных осей. connections — связи деталей по осям в B3D. У связанных панелей одинаковый component. inComponent и inGroup — число плит в связанной части и во всей группе. По sourceId или panelId можно сузить список. Для продолжения передай next как offset и тот же sha256.',
+    execute:async(_id,{source,sourceId,panelId,view,sha256,offset=0,limit=12})=>{
+      const {summary,panels,connections}=source==='calculation'?memory.panels(space.current):memory.displayPanels(space.current);
+      if(source==='calculation'&&summary.state==='sketch')throw Error('Сначала выполни монтаж для этой редакции.');
       if(sha256!==undefined&&sha256!==summary.sha256)throw Error('Файл изменился. Запроси сводку и начни чтение заново.');
       const mode=view??(sourceId!==undefined||panelId!==undefined?'panels':'summary');
       const result=(data:unknown)=>({content:[{type:'text' as const,text:JSON.stringify(data)}],details:undefined});

@@ -66,6 +66,7 @@ const instructions = `Ты проектируешь мебель PERO. Обща�
 Проверка движения geometryReview.motion отделена от проверки закрытой модели. Уточни возможные столкновения через review_motion. По ящику можно вызвать inspect_drawer и указать, какие детали играют роль бортов, короба и фасада. Указывай только роли, которые действительно есть. Выбирай сами детали по программе и измерениям. Сверяй зазоры с конкретной фурнитурой. Если нужны промежуточные положения, не обещай больше, чем измерил инструмент.
 Для сверки материала и присадки выбранного файла есть inspect_panels. Сверяй число отверстий по drilling именно текущего файла. edge — все входы в торец, edgeWithBand — только через кромочную ленту. Если есть такие сверления, уточни порядок обработки. Отсутствие каталожных отверстий само по себе не доказывает отсутствие крепления. Размер распила не выводи по одной толщине кромки.
 В монтажной сборке panelSummary.connections показывает группы с раздельными частями и примеры отдельных панелей. Даже если все детали двигаются вместе и у каждой есть отверстия, проверь связь фасадов, дна и стенок с остальной конструкцией. При сомнении вызови inspect_panels с view=connections, затем сверь предполагаемые стыки и технологию. Для съёмных частей, пазов и клея могут не требоваться дополнительные стяжки. Не меняй детали за пределами просьбы пользователя, сообщи о выявленной проблеме.
+Во время повторной установки фурнитуры пользователь продолжает видеть последнюю полную сборку той же редакции. Если инструмент сообщил pending, заверши расчёт. В render_view и inspect_panels по умолчанию виден файл с экрана, для сверки незавершённого монтажа есть source=calculation. Не повторяй успешный перенос узлов только ради измерений.
 Различай внешний вид, движение, имитацию механизма панелями и реальную фурнитуру. Не заявляй о наличии направляющих, отверстий или крепежа без подтверждения в сборке. Перед заменой уже выбранного размера из-за конфликта требований согласуй компромисс с пользователем.
 Укажи, что принято условно и что ещё не проверено. Это рабочий B3D для согласования. Передача в производство требует отдельной проверки.
 Если инструмент сообщил об ошибке, используй замечание для исправления. При невозможности завершить работу объясни, что осталось, не выдавай старое изделие за новое.`;
@@ -89,7 +90,7 @@ function toolsFor(space:Workspace,memory:MountMemory,render:typeof renderView,im
     parameters:nothing,replay:'safe',execute:async()=>{
       const current=space.current;
       return textResult({model:space.inspect(),program:current?.program,finishes:current?.finishes,
-        shown:shownSizes(current),assembly:memory.summary(current),placements:current?.copies?.map(c=>c.request)});
+        shown:shownSizes(current),assembly:memory.summary(current,'display'),placements:current?.copies?.map(c=>c.request)});
     },
   };
   const create=buildTool(space,memory,library,messages,progress,onReplan);
@@ -238,7 +239,7 @@ export function createDesigner({provider, workspace, history, screens, priorTria
   history?.forEach(updateImages);
   const messages=():readonly Message[]=>agent.state.messages.filter((m):m is Message=>
     m.role==='toolResult'||m.role==='assistant'||m.role==='user');
-  const memory=mountMemory(library,onTrial,history??[],priorTrial,onClearAssembly,onPlacement);
+  const memory=mountMemory(library,onTrial,history??[],priorTrial,onClearAssembly,onPlacement,()=>workspace.current);
   const tools=[...toolsFor(workspace,memory,render,images,library,onTrial,history,messages,onProgress,screens,onReplan),
     ...(library?[...libraryTools(library,()=>attachments,images),previewTool(library)]:[]),
     ...(references?.length?[manualTool(references)]:[]),
@@ -257,7 +258,7 @@ export function createDesigner({provider, workspace, history, screens, priorTria
       if(screen.source==='sketch')return;
       const snapshot=workspace.current;
       if(!snapshot||screen.revisionId!==snapshot.id)return;
-      const {summary}=memory.panels(snapshot);
+      const {summary}=memory.displayPanels(snapshot);
       if(summary.sha256!==screen.sha256||!summary.drilling)return;
       return drillingText(summary.drilling);
     }):undefined,

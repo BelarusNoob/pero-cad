@@ -14,7 +14,7 @@ import type {ScreenViews} from './screen-views.js';
 const fraction=num({minimum:0,maximum:1});
 const parameters=obj({
   view:oneOf(['front','top','corner','side','below'] as const),
-  source:opt(oneOf(['assembly','sketch'] as const)),
+  source:opt(oneOf(['assembly','sketch','calculation'] as const)),
   sha256:opt(str({description:'Для сверки с ранее осмотренным B3D'})),
   open:opt(fraction),
   motions:opt(arr(obj({id:str(),open:fraction}))),
@@ -53,9 +53,10 @@ function pose(scene:Scene,open:number,overrides:readonly {id:string;open:number}
 /** Одна проверенная сцена для измерений и показа. Позу применяем только к изображению. */
 export function viewTools(space:Workspace,memory:MountMemory,render:typeof renderView,screens?:ScreenViews){
   let cache:ReturnType<typeof assembly>|undefined;
-  function select(current:Snapshot,source?:'assembly'|'sketch',sha256?:string){
+  function select(current:Snapshot,source?:'assembly'|'sketch'|'calculation',sha256?:string){
     const shown=screens?.latest;
-    const retained=source==='sketch'?undefined:memory.preview(current);
+    const retained=source==='sketch'?undefined:source==='calculation'?memory.preview(current):memory.display(current);
+    if(source==='calculation'&&!retained)throw Error('Для этой редакции нет текущего результата монтажа.');
     const useSketch=source===undefined&&shown?.source==='sketch'&&shown.revisionId===current.id&&
       shown.sha256===current.artifact.hashes.b3d&&retained?.state==='saved';
     const selected=useSketch?undefined:retained;
@@ -71,7 +72,7 @@ export function viewTools(space:Workspace,memory:MountMemory,render:typeof rende
     return {shown,selected,file,hash,artifact,facts};
   }
   const show:AgentTool<typeof parameters>={name:'render_view',label:'Просмотр модели',parameters,replay:'safe',
-    description:'Посмотреть текущий вариант. По умолчанию показанный пользователю вариант. После правок текущая сборка или эскиз. source=assembly требует сборку, sketch показывает эскиз отдельно. Ракурсы front, top, corner, side, below (снизу). open от 0 до 1 для всех движений сразу, по умолчанию раскрытие с экрана или 0. Для отдельных механизмов передай motions с id из предыдущего вида и долей open.',
+    description:'Посмотреть текущий вариант. По умолчанию показанный пользователю вариант. По запросу source=calculation можно отдельно проверить внутренний промежуточный монтаж. Он может ещё не быть виден пользователю. source=assembly требует сборку, sketch показывает эскиз отдельно. Ракурсы front, top, corner, side, below (снизу). open от 0 до 1 для всех движений сразу, по умолчанию раскрытие с экрана или 0. Для отдельных механизмов передай motions с id из предыдущего вида и долей open.',
     execute:async(_id,{view,source,open,motions,sha256},signal)=>{
       signal?.throwIfAborted();
       const current=space.current;
@@ -94,6 +95,7 @@ export function viewTools(space:Workspace,memory:MountMemory,render:typeof rende
       signal?.throwIfAborted();
       const meshes=scene.previewParts?.length??0;
       const info={...facts,view,motions:position.motions,
+        ...(source==='calculation'&&{calculation:true}),
         parts:scene.panels.length+(scene.solids?.length??0)+meshes,meshes,
         unresolvedFasteners:scene.unresolvedB3dFasteners??0,
         estimatedMaterials:scene.materials.some(m=>m.appearanceEstimate),
