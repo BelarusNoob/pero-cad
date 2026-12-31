@@ -1034,6 +1034,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
         const view=await response.json();
         expect(view).toMatchObject({jobId,revisionId,stage:'shape',checkpointSeq:first,sha256:artifact.hashes.b3d,
           b3d:'',glb:artifact.glb.toString('base64')});
+        expect(view.panelBounds).toEqual({min:[0,0,0],max:[300,450,18]});
         expect(view).not.toHaveProperty('geometryReview');
         expect(view).not.toHaveProperty('panelSheet');
         expect(JSON.stringify(view)).not.toContain(privateMarker);
@@ -1049,6 +1050,8 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(response.status).toBe(200);
       const view=await response.json();
       expect(view).toMatchObject({jobId,revisionId,stage:'hardware',checkpointSeq:second,sha256:trial.sha256,b3d:''});
+      expect(view.panelBounds).toEqual({min:[0,0,0],max:[300,450,18]});
+      expect(view.bounds.min[2]).toBeCloseTo(-3,4);
       expect(view.parts).toContainEqual(expect.objectContaining({name:'Кнопка'}));
       expect(view.glb.length).toBeGreaterThan(0);
       expect(JSON.stringify(view)).not.toMatch(/"history"|"trial"|"panelSheet"|"ref"|"receipts"|"placements"|do-not-send-private-info/);
@@ -1080,6 +1083,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(response.headers.get('cache-control')).toContain('no-store');
       const value=await response.json();
       expect(value.b3d).toBe('');
+      expect(value.panelBounds).toEqual({min:[0,0,0],max:[300,450,18]});
       expect(value.glb.length).toBeGreaterThan(0);
       expect(JSON.stringify(value)).not.toContain(jobId);
       expect(JSON.stringify(value)).not.toMatch(/"history"|"trial"|"jobId"|"ref"|"panelSheet"|"receipts"|"geometryReview"|"boring"|"events"|do-not-send-private-info/);
@@ -1092,6 +1096,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect((await get(route,'outsider')).status).toBe(404);
       const full=await shown();
       expect(full.sha256).toBe(trial.sha256);
+      expect(full.bounds.min[2]).toBeCloseTo(-3,4);
       expect(full.parts).toContainEqual(expect.objectContaining({name:'Кнопка'}));
       expect(full.motions[0].tracks.flatMap((t:{partIds:string[]})=>t.partIds)).toHaveLength(2);
       for(const suffix of ['/revisions/'+revisionId+'/b3d','/jobs/'+jobId+'/runners','/jobs/'+jobId+'/runners/b3d','/jobs/'+jobId+'/runners/preview'])
@@ -1151,6 +1156,14 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(preview.headers.get('cache-control')).toContain('no-store');
       const mounted=await preview.json();
       expect(mounted).toMatchObject({revisionId,jobId,sha256:hash(bytes),b3d:''});
+      expect(mounted.panelBounds).toEqual({min:[0,0,0],max:[300,450,18]});
+      expect(mounted.bounds.min[2]).toBeCloseTo(-3,4);
+      const reopened=await server.inject({method:'POST',url:'/studio-api/view/b3d',
+        headers:{cookie:'designer','content-type':'application/octet-stream'},payload:bytes});
+      expect(reopened.statusCode).toBe(200);
+      expect(reopened.json().panelBounds).toEqual(mounted.panelBounds);
+      expect(reopened.json().bounds).toEqual(mounted.bounds);
+      expect(reopened.body).not.toContain(privateMarker);
       expect(mounted.panelSheet).toEqual(receipt.panelSheet);
       expect(mounted.panelSheet.panels).toMatchObject([{sourceId:'leaf',catalogHoles:1,edgeHoles:0,bands:[]}]);
       expect(mounted.glb.length).toBeGreaterThan(0);
@@ -1282,6 +1295,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
     expect(result.body).not.toContain(privateMarker);
     expect(result.body).not.toContain(ref);
     expect(result.body).not.toContain(artifact.b3d.toString('base64'));
+    expect(result.json().panelBounds).toEqual({min:[0,0,0],max:[300,450,18]});
     expect(result.json()).toMatchObject({
       title:'Фасад',glb:artifact.glb.toString('base64'),b3d:'',
       geometryReview:{coverage:'checked',examined:0,notes:[],findings:[],

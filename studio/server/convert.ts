@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createCadImportConverter } from '../../apps/api/src/web/cad-import-process.js';
 import type { Scene } from '../../packages/web-model/src/spec.js';
+import {panelBounds} from '../kernel/dimensions.js';
 import type { LiveArtifact } from '../src/live/types.js';
 
 type Format='b3d'|'skp';
@@ -53,7 +54,9 @@ function preview(bytes:Buffer, format:Format, scene:Scene, glb:Buffer):LiveArtif
       : {type:t.type,partIds:t.partIds,pivot:t.pivot,axis:t.axis,angleDegrees:t.angleDegrees}),
   }));
   // Все точки и направления в системе исходной сцены. Переход к осям экрана делает просмотрщик.
+  const plates=format==='b3d'?panelBounds(scene):undefined;
   return {title:scene.name,sourceFormat:format,referenceView:scene.referenceView,bounds:scene.bounds,
+    ...(plates&&{panelBounds:plates}),
     parts,motions,issues,glb:glb.toString('base64'),b3d:'',sha256:createHash('sha256').update(bytes).digest('hex')};
 }
 
