@@ -2,6 +2,7 @@ import {
   approvalProfiles as profiles, checkedApprovalInference, type ApprovalInference, type ApprovalProfile, type ApprovalProfileId,
   deepSeekId, isReasoningEffort, type ReasoningEffort,
 } from '../../../../scripts/approval3d/model-profiles.js';
+import { openAiAddress, openAiEndpoint, type OpenAiEndpoint } from './approval3d-model-openai.js';
 import { WebError } from './types.js';
 
 export { deepSeekId, isReasoningEffort };
@@ -41,12 +42,12 @@ export type OpenAiDailyLimit = number | 'unlimited';
 export type ApprovalProfileConfig = {
   list(owner: string): ApprovalProfile[];
   connection(owner: string, id: ApprovalProfileId): {
-    profile: ApprovalProfile; apiKey: string; dailyLimit?: OpenAiDailyLimit;
+    profile: ApprovalProfile; apiKey: string; dailyLimit?: OpenAiDailyLimit; endpoint?: OpenAiEndpoint;
   } | undefined;
 };
 
-function invalid(field: string): never {
-  throw new Error('Проверьте настройку ' + field + ' для выбора модели ИИ.');
+function invalid(field: string, text = 'Проверьте настройку ' + field + ' для выбора модели ИИ.'): never {
+  throw new Error(text);
 }
 
 function key(value: string | undefined, field: string) {
@@ -72,12 +73,22 @@ export function approvalProfileConfig(
   let openai: string | undefined;
   let go: string | undefined;
   let dailyLimit: OpenAiDailyLimit | undefined;
+  let endpoint: OpenAiEndpoint | undefined;
   if (enabled.some(item => item.provider === 'openai')) {
     openai = key(env.PERO_APPROVAL3D_OPENAI_API_KEY, 'PERO_APPROVAL3D_OPENAI_API_KEY');
     const limit = env.PERO_APPROVAL3D_OPENAI_MAX_CALLS;
     if (limit === 'unlimited') dailyLimit = limit;
     else if (limit && /^(?:[1-9]\d{0,2}|1000)$/.test(limit)) dailyLimit = Number(limit);
     else invalid('PERO_APPROVAL3D_OPENAI_MAX_CALLS');
+    // Адрес задаётся явно: без него включённый профиль OpenAI не запустится и прямого обращения не будет.
+    const address = openAiAddress(env.PERO_APPROVAL3D_OPENAI_BASE_URL);
+    if (!address) invalid('PERO_APPROVAL3D_OPENAI_BASE_URL');
+    // С прямым адресом секрет не нужен, с другим адресом обязателен. Проверка общая с транспортом.
+    const direct = new URL(address).hostname === 'api.openai.com';
+    endpoint = openAiEndpoint(address, env.PERO_APPROVAL3D_OPENAI_RELAY_KEY);
+    if (!endpoint) invalid('PERO_APPROVAL3D_OPENAI_RELAY_KEY', direct
+      ? 'С адресом api.openai.com настройка PERO_APPROVAL3D_OPENAI_RELAY_KEY не используется.'
+      : 'Для адреса ретранслятора нужна настройка PERO_APPROVAL3D_OPENAI_RELAY_KEY.');
   }
   if (enabled.some(item => item.provider === 'go')) {
     if (env.PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY !== '1') invalid('PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY');
@@ -90,7 +101,10 @@ export function approvalProfileConfig(
       const item = enabled.find(value => value.id === id);
       if (!item || !owners.has(owner)) return;
       const apiKey = item.provider === 'openai' ? openai : go;
-      if (apiKey) return { profile: { ...item }, apiKey, dailyLimit: item.provider === 'openai' ? dailyLimit : undefined };
+      if (apiKey) return {
+        profile: { ...item }, apiKey, dailyLimit: item.provider === 'openai' ? dailyLimit : undefined,
+        ...(item.provider === 'openai' && endpoint ? { endpoint } : {}),
+      };
     },
   };
 }

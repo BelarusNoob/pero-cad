@@ -29,6 +29,7 @@ describe.skipIf(!process.env.BAZIS_WEB_TEST_DATABASE_URL)('Короба всех
     const config = models.approvalProfileConfig({
       PERO_APPROVAL3D_PROFILES: profileId, PERO_APPROVAL3D_PROFILE_OWNERS: 'alice',
       PERO_APPROVAL3D_OPENAI_API_KEY: 'mock', PERO_APPROVAL3D_OPENAI_MAX_CALLS: '80',
+      PERO_APPROVAL3D_OPENAI_BASE_URL: 'https://api.openai.com/v1',
     });
     const create = models.createApprovalModels;
     vi.spyOn(models, 'createApprovalModels').mockImplementation(pool => create(pool, config));
