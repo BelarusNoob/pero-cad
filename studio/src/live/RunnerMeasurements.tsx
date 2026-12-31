@@ -66,6 +66,7 @@ type Bore={
 };
 type Boring={
   coverage:'checked'|'partial'|'unavailable';expected:number;matched:number;through:number;banded:number;rows:Bore[];
+  summary?:unknown;
 };
 
 function isBoring(value:unknown):value is Boring{
@@ -78,38 +79,90 @@ function isBoring(value:unknown):value is Boring{
       (r.status==='matched'||typeof r.status==='string'&&Object.hasOwn(issues,r.status))&&
       (r.side===null||r.side==='face'||r.side==='edge')&&
       Number.isFinite(r.diameterMm)&&Number.isFinite(r.depthMm)&&valid(r.effectiveDepthMm)&&
-      [r.through,r.edgeBand].every(b=>b===null||typeof b==='boolean'))&&
-    rows.filter(r=>r.status==='matched').length===matched;
+      [r.through,r.edgeBand].every(b=>b===null||typeof b==='boolean'));
+}
+
+// В старых ответах сводки нет. В новых у сервера есть ещё и номера владельцев,
+// поэтому при расхождении не подменяем серверные данные локальной оценкой.
+function drillingCounts({coverage,expected,matched,through,banded,rows,summary}:Boring){
+  if(coverage==='unavailable')return;
+  let face=0,edge=0,edgeWithBand=0,throughRows=0;
+  for(const row of rows){
+    if(row.status!=='matched')continue;
+    if(!row.side||!row.panelId||row.panelId<0||row.through===null||row.edgeBand===null||
+        row.diameterMm<=0||row.depthMm<=0||row.effectiveDepthMm===null||row.effectiveDepthMm<=0)return;
+    if(row.side==='face'){
+      if(row.edgeBand)return;
+      face++;
+    }else{
+      edge++;
+      if(row.edgeBand)edgeWithBand++;
+    }
+    if(row.through)throughRows++;
+  }
+  const unknown=Math.max(expected,rows.length)-matched;
+  if(face+edge!==matched||throughRows!==through||edgeWithBand!==banded||
+      coverage==='checked'&&(unknown!==0||matched!==expected))return;
+  const counts={coverage,expected,matched,face,edge,edgeWithBand,edgeWithoutBand:edge-edgeWithBand,through,unknown};
+  if(summary!==undefined&&(!summary||typeof summary!=='object'||
+      Object.entries(counts).some(([key,value])=>Reflect.get(summary,key)!==value)))return;
+  return counts;
+}
+
+function DrillingBreakdown({counts}:{counts:NonNullable<ReturnType<typeof drillingCounts>>}){
+  const show=(n:number)=>n>0||counts.coverage==='checked'?n:'Нет данных';
+  return <>
+    <dl className="lc-drill-counts" aria-label="Входы сверлений">
+      <div><dt>В пласть (широкую сторону)</dt><dd>{show(counts.face)}</dd></div>
+      <div><dt>В торец</dt><dd>{show(counts.edge)}</dd></div>
+      <div className="lc-drill-sub"><dt>Через кромочную ленту</dt><dd>{show(counts.edgeWithBand)}</dd></div>
+      <div className="lc-drill-sub"><dt>Без ленты</dt><dd>{show(counts.edgeWithoutBand)}</dd></div>
+      <div className="lc-drill-through"><dt>Из всех отверстий сквозные</dt><dd>{show(counts.through)}</dd></div>
+      {counts.unknown>0&&<div className="lc-drill-unknown"><dt>Не удалось проверить</dt><dd>{counts.unknown}</dd></div>}
+    </dl>
+    <p>Сквозные отверстия уже учтены. Проёмы по контуру и выборки в подсчёт не входят.</p>
+  </>;
+}
+
+function DrillingRow({hole}:{hole:Bore}){
+  const {panel,panelId,status,diameterMm,depthMm}=hole;
+  const target=status==='matched'?hole:undefined;
+  const side=target?.side,depth=target?.effectiveDepthMm;
+  return <tr>
+    <th scope="row">
+      {panel||panelId!==null?<>{displayText(panel||'Панель')}{panelId!==null?' №'+panelId:''}</>
+        :status==='matched'?'Панель без названия':issues[status]}
+      {status!=='matched'&&(panel||panelId!==null)&&<span>{issues[status]}</span>}
+      <span>{side==='face'?'Пласть':side==='edge'?'Торец':'Сторона неизвестна'}</span>
+    </th>
+    <td>Ø{size(diameterMm)} × {size(depthMm)}
+      {depth==null?<span>Глубина в панели неизвестна</span>:depth!==depthMm&&<span>В панели {size(depth)} мм</span>}
+      <span>{target?.through==null?'Тип неизвестен':target.through?'Сквозное':'Глухое'}</span>
+      {side!=='face'&&<span>{!side||target?.edgeBand==null?'Кромка неизвестна':
+        target.edgeBand?'Через кромочную ленту':'Без ленты'}</span>}
+    </td>
+  </tr>;
 }
 
 function BoringDetails({report,retry}:{report:unknown;retry?:()=>void}){
   if(!isBoring(report))return null;
-  const {coverage,expected,matched,through,banded,rows}=report;
-  const complete=coverage==='checked'&&expected===matched&&expected===rows.length;
-  return <details className="lc-boring">
-    <summary>Присадка в B3D <span>{matched} из {expected}</span><ChevronDown size={14} aria-hidden="true"/></summary>
-    <p>{coverage==='unavailable'?'Проверка недоступна.':complete?'Все оси сопоставлены.':'Проверка неполная.'}
-      {' '}Показана привязка номинальных отверстий всей сборки к панелям.</p>
-    {coverage==='unavailable'&&retry&&<button type="button" onClick={retry}>Повторить проверку</button>}
+  const {coverage,expected,matched,rows}=report;
+  const counts=drillingCounts(report);
+  const title=coverage==='unavailable'?'Нет данных':
+    !counts||coverage==='partial'&&matched>=expected?'Частично':matched+' из '+expected;
+  return <details className="lc-boring lc-drilling">
+    <summary>Присадка в B3D <span>{title}</span><ChevronDown size={14} aria-hidden="true"/></summary>
+    {coverage==='unavailable'?<p>Проверка недоступна.</p>:
+      !counts?<p>Проверка неполная. Не удалось сверить итоги со списком отверстий.</p>:
+      <p>{coverage==='checked'?'Все оси сопоставлены.':'Проверка неполная. В разбивке только подтверждённые входы.'}
+        {' '}Показана привязка номинальных отверстий всей сборки к панелям.</p>}
+    {!counts&&retry&&<button type="button" onClick={retry}>Повторить проверку</button>}
+    {counts&&<DrillingBreakdown counts={counts}/>}
     {rows.length>0&&<>
-      <p>Сквозных {through}, через кромку {banded}.</p>
       <div className="lc-boring-scroll" tabIndex={0} role="region" aria-label="Привязка отверстий всей сборки">
         <table aria-label="Присадка по панелям в миллиметрах">
           <thead><tr><th scope="col">Панель</th><th scope="col">Ø × глубина, мм</th></tr></thead>
-          <tbody>{rows.map((h,i)=><tr key={i}>
-            <th scope="row">
-              {h.panel||h.panelId!==null?<>{displayText(h.panel||'Панель')}{h.panelId!==null?' №'+h.panelId:''}</>
-                :h.status==='matched'?'Панель без названия':issues[h.status]}
-              {h.status!=='matched'&&(h.panel||h.panelId!==null)&&<span>{issues[h.status]}</span>}
-              <span>{h.side==='face'?'Пласть':h.side==='edge'?'Торец':'Сторона неизвестна'}</span>
-            </th>
-            <td>Ø{size(h.diameterMm)} × {size(h.depthMm)}
-              {h.effectiveDepthMm===null?<span>Глубина в панели неизвестна</span>
-                :h.effectiveDepthMm!==h.depthMm&&<span>В панели {size(h.effectiveDepthMm)} мм</span>}
-              <span>{h.through===null?'Тип неизвестен':h.through?'Сквозное':'Глухое'}</span>
-              <span>{h.edgeBand===null?'Кромка неизвестна':h.edgeBand?'С кромкой':'Без кромки'}</span>
-            </td>
-          </tr>)}</tbody>
+          <tbody>{rows.map((h,i)=><DrillingRow key={i} hole={h}/>)}</tbody>
         </table>
       </div>
     </>}

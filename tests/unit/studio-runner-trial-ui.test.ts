@@ -149,8 +149,11 @@ it('показывает свёрнутую карту присадки для �
   expect(html).toContain('В панели 18 мм');
   expect(html).toContain('Сквозное');
   expect(html).toContain('Глухое');
-  expect(html).toContain('С кромкой');
-  expect(html).toContain('Без кромки');
+  // Вход в пласть не означает, что на торце этой панели нет ленты.
+  expect(html).toContain('Через кромочную ленту');
+  expect(html).not.toContain('Без кромки');
+  expect(html).toContain('В пласть (широкую сторону)');
+  expect(html).toContain('В торец');
   expect(html.match(/Передавать в производство/g)).toHaveLength(1);
 });
 
@@ -161,7 +164,70 @@ it('различает неизвестную панель и причину н�
   for(const label of ['1 из 4','Несколько панелей','Вне панели','Не удалось проверить','Кромка неизвестна'])
     expect(html).toContain(label);
   expect(html.match(/Глухое/g)).toHaveLength(1);
-  expect(html.match(/Без кромки/g)).toHaveLength(1);
+  expect(html).not.toContain('Без кромки');
+});
+
+const breakdown={coverage:'checked',expected:5,matched:5,face:2,edge:3,edgeWithBand:1,edgeWithoutBand:2,through:2,unknown:0};
+const edge={...hole,side:'edge'};
+const counted={coverage:'checked',expected:5,matched:5,through:2,banded:1,summary:breakdown,
+  rows:[{...hole,through:true},hole,{...edge,edgeBand:true},edge,{...edge,through:true}]};
+function drilling(data:unknown){
+  const html=render({...file,runnerAxes:5},receipts,data);
+  return html.split('Присадка в B3D')[1]?.split('</details>')[0]??'';
+}
+
+it('отличает все входы в торец от сверления через наклеенную ленту и отдельно отмечает сквозные',()=>{
+  const html=drilling(counted);
+  expect(html).toContain('5 из 5');
+  for(const [title,count] of [['В пласть (широкую сторону)',2],['В торец',3],
+    ['Через кромочную ленту',1],['Без ленты',2],['Из всех отверстий сквозные',2]])
+    expect(html).toContain('<dt>'+title+'</dt><dd>'+count+'</dd>');
+  expect(html).toContain('Проёмы по контуру и выборки в подсчёт не входят');
+  expect(html).not.toMatch(/через кромку 3|Без кромки/iu);
+  const items=html.split('<tbody>')[1].split('</tr>');
+  expect(items[0]).not.toMatch(/лент|кромк/iu);
+  expect(items[2]).toContain('Через кромочную ленту');
+  expect(items[3]).toContain('Без ленты');
+  expect(drilling({...counted,summary:undefined})).toBe(html);
+});
+
+it('при частичных данных показывает только подтверждённое и не объявляет нули по незнакомым каналам',()=>{
+  const missing={...edge,status:'outside',panel:null,panelId:null,side:null,effectiveDepthMm:null,through:null,edgeBand:null};
+  const summary={coverage:'partial',expected:5,matched:1,face:1,edge:0,edgeWithBand:0,edgeWithoutBand:0,through:0,unknown:4};
+  const html=drilling({...audit,summary,coverage:'partial',expected:5,matched:1,rows:[hole,missing],through:0,banded:0});
+  expect(html).toContain('Проверка неполная');
+  expect(html).toContain('<dt>В пласть (широкую сторону)</dt><dd>1</dd>');
+  expect(html).toContain('<dt>Не удалось проверить</dt><dd>4</dd>');
+  expect(html).not.toMatch(/<dd>0<|Все оси сопоставлены|Без ленты<\/span>/u);
+  const unverified=drilling({coverage:'unavailable',expected:5,matched:0,rows:[],through:0,banded:0,
+    summary:{...summary,coverage:'unavailable',matched:0,face:0,unknown:5}});
+  expect(unverified).toContain('Проверка недоступна');
+  expect(unverified).not.toMatch(/<dd>0<|0 из 5|Все оси сопоставлены/u);
+});
+
+it('не доверяет повреждённой сводке, несогласованным итогам или неустановленной стороне даже при полном числе строк',()=>{
+  for(const bad of [
+    ...[null,{}, {...breakdown,edge:4},{...breakdown,matched:3},{...breakdown,expected:6},{...breakdown,unknown:-1},
+      {...breakdown,coverage:'partial',matched:4,face:1,unknown:1},{...breakdown,edgeWithBand:2,edgeWithoutBand:1},
+      {...breakdown,face:3,edge:2,edgeWithoutBand:1},{...breakdown,through:1.5}].map(summary=>({...counted,summary})),
+    {...counted,banded:2},{...counted,through:3},
+    ...[{side:null},{through:null},{edgeBand:true}].map(patch=>({...counted,rows:[{...counted.rows[0],...patch},...counted.rows.slice(1)]})),
+    {...counted,rows:[...counted.rows.slice(0,4),{...edge,through:true,edgeBand:null}]},
+  ]){
+    const html=drilling(bad);
+    expect(html).toContain('Проверка неполная');
+    expect(html).toContain('Стенка №55');
+    expect(html).not.toMatch(/Все оси сопоставлены|<dd>|5 из 5/u);
+  }
+});
+
+it('не приписывает неподтверждённому входу сторону, глубину в плите и наличие ленты по остаточным полям',()=>{
+  const uncertain={...edge,status:'ambiguous',panel:null,panelId:null,effectiveDepthMm:2};
+  const html=drilling({coverage:'partial',expected:1,matched:0,banded:0,through:0,rows:[uncertain]});
+  const body=html.split('<tbody>')[1].split('</tbody>')[0];
+  expect(body).toContain('Несколько панелей');
+  expect(body).toContain('Глубина в панели неизвестна');
+  expect(body).not.toMatch(/Без ленты|Глухое|Торец/u);
 });
 
 it('оставляет прежнюю карточку без отчёта, а недоступную проверку обозначает явно',()=>{
