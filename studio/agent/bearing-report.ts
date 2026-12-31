@@ -19,7 +19,7 @@ const reading=z.object({key:text,panel:text,host:text,side:z.enum(bearingEdges),
         r.fromEdgesMm.front===undefined&&r.fromEdgesMm.back===undefined)&&
       (!r.seated||Math.abs(r.gapMm)<=1e-6&&r.overlapMm>0&&r.shoulderClearanceMm!==null&&r.shoulderClearanceMm>=-1e-6);
   });
-const record=z.object({rows:z.array(reading),notes:z.array(text)}).strict();
+export const bearingMeasurements=z.object({rows:z.array(reading),notes:z.array(text)}).strict();
 export type BearingReport={rows:(BearingReading&{key:string})[];notes:string[]};
 
 // Привязка остаётся неизменной при пересчёте. Измерения относятся к
@@ -27,7 +27,7 @@ export type BearingReport={rows:(BearingReading&{key:string})[];notes:string[]};
 export function validBearings(file:HardwareTrial){
   const subjects=file.hardware.items.filter(item=>item.bearing!==undefined);
   if(!subjects.length)return file.bearings===undefined;
-  const parsed=record.safeParse(file.bearings);
+  const parsed=bearingMeasurements.safeParse(file.bearings);
   if(!parsed.success||parsed.data.rows.length!==subjects.length)return false;
   return parsed.data.rows.every((row,index)=>{
     const part=subjects[index],site=bearingSite.safeParse(part.bearing);

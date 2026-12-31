@@ -1,7 +1,7 @@
 import type {Message} from '@earendil-works/pi-ai';
 import {z} from 'zod';
 import {storedPlacements} from '../agent/hardware-request.js';
-import {validBearings} from '../agent/bearing-report.js';
+import {validBearings,type BearingReport} from '../agent/bearing-report.js';
 const runnerLabel=z.string().min(1).max(256).refine(v=>v.trim()===v&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(v));
 import type {Snapshot} from '../agent/workspace.js';
 import type {RunnerTrial,JointTrial,HardwareTrial,TrialFile} from '../agent/archive.js';
@@ -73,7 +73,7 @@ function read(text:string){
 
 // В истории есть предыдущие ходы. При повторном ID нельзя определить, какой
 // результат был выдан именно в запрошенном ходе, даже если операция называется так же.
-function uniqueCalls(history:readonly Message[],calls:ReadonlySet<string>){
+export function uniqueCalls(history:readonly Message[],calls:ReadonlySet<string>){
   const found=new Set<string>(),duplicates=new Set<string>();
   for(const message of history){
     if(message.role!=='toolResult'||!calls.has(message.toolCallId))continue;
@@ -204,7 +204,7 @@ export function inheritCalls(history:readonly Message[],file:TrialFile,prior:Tri
 }
 
 export function visibleHardware(history:readonly Message[],runnerCalls:ReadonlySet<string>,jointCalls:ReadonlySet<string>,
-  calls:ReadonlySet<string>,snapshot:Snapshot,file:HardwareTrial,receipts:RunnerReceipt[]){
+  calls:ReadonlySet<string>,snapshot:Snapshot,file:HardwareTrial,receipts:RunnerReceipt[],measured?:BearingReport){
   const {revisionId,sha256,hardware,callId,basis}=file;
   if(revisionId!==snapshot.id||!uniqueCalls(history,calls).has(callId))return;
   const r=history.find(m=>m.role==='toolResult'&&m.toolCallId===callId);
@@ -242,9 +242,10 @@ export function visibleHardware(history:readonly Message[],runnerCalls:ReadonlyS
     ...(pivot&&{pivot:{support:labels.get(pivot.support)!,edge:pivot.edge,fromTopMm:pivot.fromTopMm,
       kinematicsProven:pivot.kinematicsProven,...(pivot.plateArticle&&{plateArticle:pivot.plateArticle})}}),
   }));
-  const bearings=file.bearings&&{
-    notes:file.bearings.notes,
-    rows:file.bearings.rows.map(({panel,host,side,fromEdgesMm,supportYmm,bottomYmm,gapMm,overlapMm,shoulderClearanceMm,seated,notes})=>({
+  const checkedBearings=file.bearings??measured;
+  const bearings=checkedBearings&&{
+    notes:checkedBearings.notes,
+    rows:checkedBearings.rows.map(({panel,host,side,fromEdgesMm,supportYmm,bottomYmm,gapMm,overlapMm,shoulderClearanceMm,seated,notes})=>({
       panel:labels.get(panel)!,host:labels.get(host)!,side,fromEdgesMm,supportYmm,bottomYmm,gapMm,overlapMm,shoulderClearanceMm,seated,notes,
     })),
   };

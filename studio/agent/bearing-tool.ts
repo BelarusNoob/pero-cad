@@ -120,6 +120,11 @@ export function bearingPlanner(space:Workspace,catalog:HardwareCatalog,memory?:M
       const {model,furnitureList}=readNativePreviewModel(current.artifact.b3d);
       const layout=readJointLayout(model,furnitureList!);
       if(!layout.panels.has(panel))throw Error('Уточните ID поддерживаемой плиты.');
+      // Охват известен до попытки измерить опоры. Ошибка одной карты
+      // не должна превращать оставшиеся успешные строки в полную проверку.
+      const supported=new Set(catalog.templates.filter(c=>c.installation?.bearing).map(c=>c.id));
+      const measuredKeys=shown&&'hardware'in shown?
+        (keys?.length?[...keys]:shown.hardware.items.filter(item=>supported.has(item.id)).map(item=>item.key)):undefined;
       const measured=shown&&'hardware'in shown?await inspectBearings(shown.b3d,shown.hardware.items,catalog,panel,keys):undefined;
       const rows:BearingReport['rows']=[];
       const used=new Set<string>();
@@ -139,7 +144,7 @@ export function bearingPlanner(space:Workspace,catalog:HardwareCatalog,memory?:M
         return {key,id,panel:host,bearing};
       });
       signal?.throwIfAborted();
-      const data={revisionId:current.id,sha256:hash,releaseAllowed:false,measured,placements:plan,
+      const data={revisionId:current.id,sha256:hash,releaseAllowed:false,measured,measuredKeys,placements:plan,
         ...(plan.length&&{planned:bearingReport(rows)}),
         note:'В measured показана существующая сборка. planned и placements описывают предложение. Проверяй обе стороны и независимые ряды по отдельности.'};
       return {content:[{type:'text',text:JSON.stringify(data)}],details:undefined};

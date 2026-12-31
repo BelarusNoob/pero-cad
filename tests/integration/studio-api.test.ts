@@ -1159,6 +1159,56 @@ describe.skipIf(!db)('Локальный API студии', () => {
     return {...seed,shape,mounted,append,get,post,server};
   }
 
+  it.skipIf(!hasB3dExporter)('публикует контрольный замер по фактическим координатам после повторной установки той же редакции',async()=>{
+    const {scope,jobId,revisionId,get,server,append}=await sharedButton();
+    try{
+      const snapshot={...await bearingBlock(),id:revisionId};
+      const session=mountTurn(snapshot,await bearingLibrary());
+      function tool(name:string,key:string,args:Record<string,unknown>){
+        const message:AssistantMessage={role:'assistant',api:testModel.api,model:testModel.id,provider:testModel.provider,
+          timestamp:1,usage:{cacheRead:0,cacheWrite:0,input:0,output:0,totalTokens:0,cost:{...testModel.cost,total:0}},
+          stopReason:'toolUse',content:[{type:'toolCall',id:key,name,arguments:args}]};
+        session.history.push(message);
+        return session.run(name,key,args);
+      }
+      const coordinates=(vMm:number)=>[
+        {key:'one',id:pin.id,panel:'l',side:'right',uMm:-84,vMm},
+        {key:'two',id:pin.id,panel:'l',side:'right',uMm:87,vMm},
+        {key:'three',id:pin.id,panel:'r',side:'left',uMm:84,vMm},
+        {key:'four',id:pin.id,panel:'r',side:'left',uMm:-87,vMm},
+      ];
+      const keys=coordinates(0).map(p=>p.key);
+      const old=await tool('mount_hardware','first-placement',{placements:coordinates(-12.5)});
+      const before=await tool('plan_support','before',{panel:'deck',keys,sha256:old.sha256});
+      expect(before.measured.rows[0].gapMm).toBe(1);
+      const updated=await tool('mount_hardware','fixed',{mode:'update',placements:coordinates(-11.5)});
+      const after=await tool('plan_support','after',{panel:'deck',keys,sha256:updated.sha256});
+      expect(after.measured.rows[0].gapMm).toBe(0);
+      const trial=session.file!;
+      expect('hardware'in trial&&trial.bearings).toBeUndefined();
+      const ref=await new SessionArchive(directory).save(scope,{snapshot,trial,history:session.history});
+      await append({kind:'start',id:'seed',jobId,profile:profile.id});
+      for(const row of session.history){
+        if(row.role!=='toolResult')continue;
+        await append({kind:'progress',jobId,activity:{type:'tool_start',tool:row.toolName,id:row.toolCallId,label:'Контроль'}});
+        await append({kind:'progress',jobId,activity:{type:'tool_end',tool:row.toolName,id:row.toolCallId,ok:true}});
+      }
+      await append({kind:'end',jobId,revisionId,ref,status:'completed',parentId:null,hasAssembly:true});
+      const path='/jobs/'+jobId+'/runners';
+      const report=await get(path,'editor');
+      expect(report.status).toBe(200);
+      const result=await report.json();
+      expect(result.hardware.sha256).toBe(updated.sha256);
+      expect(result.hardware.bearings?.rows).toHaveLength(4);
+      expect(result.hardware.bearings.rows.every((r:{gapMm:number})=>r.gapMm===0)).toBe(true);
+      expect(JSON.stringify(result.hardware.bearings)).not.toMatch(/"key"|positionMm|sha256|toolCallId|"placements"/u);
+      const measured=result.connections.groups[0].components.flat().filter((p:{bearingContacts?:number})=>p.bearingContacts);
+      expect(measured).toEqual([{name:'Полка',sourceId:'deck',holes:0,bearingContacts:4}]);
+      expect((await get(path,'guest')).status).toBe(403);
+      expect(Buffer.from(await (await get(path+'/b3d','designer')).arrayBuffer())).toEqual(trial.b3d);
+    }finally{await server.close();}
+  });
+
   it.skipIf(!hasB3dExporter)('сохраняет опирание после загрузки архива и не выдаёт диагностику зрителю',async()=>{
     const {scope,jobId,revisionId,get,server,append}=await sharedButton();
     try{
