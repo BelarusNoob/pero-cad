@@ -2,6 +2,7 @@ import type {RunnerCard} from '../library/runner-catalog.js';
 import {inspectDrawer,type DrawerSelection} from './drawer.js';
 import type {Snapshot} from './workspace.js';
 import {geometryFor} from './geometry.js';
+import {runnerLayout,runnerTargets} from './runner-layout.js';
 
 type Part=Snapshot['artifact']['readback']['parts'][number];
 type Bounds=Part['bounds'];
@@ -16,19 +17,19 @@ const roleNames:Record<keyof DrawerSelection,string>={
   leftSupport:'левая опора',rightSupport:'правая опора',backSupport:'задняя стенка корпуса',front:'передняя стенка',
 };
 
-function rectangular(p:Part,k:number){
+function rectangular(p:Part,k:number,segments:Part['segments']=p.segments){
   const {min,max}=p.bounds;
   if(!normal(p,k)||p.thickness===null||Math.abs(max[k]-min[k]-p.thickness)>eps||
-     p.cuts.length||p.segments.length!==4)return false;
+     p.cuts.length||segments.length!==4)return false;
   // Контур уже в мировых осях. Проверяем четыре разные стороны одной пласти
   // независимо от порядка участков, направления обхода и назначения кромок.
   const u=(k+1)%3,v=(k+2)%3;
-  const first=p.segments[0];
+  const first=segments[0];
   if(first.type!=='line')return false;
   const plane=first.start[k];
   if(Math.min(Math.abs(plane-min[k]),Math.abs(plane-max[k]))>eps)return false;
   const sides=new Set<number>();
-  for(const segment of p.segments){
+  for(const segment of segments){
     if(segment.type!=='line')return false;
     const {start:a,end:b}=segment;
     const along=Math.abs(a[u]-b[u])>eps?u:v;
@@ -43,14 +44,65 @@ function rectangular(p:Part,k:number){
   }
   return sides.size===4;
 }
-function workingInterval(parts:Part[],left:Bounds,right:Bounds,facade:Bounds,inset:number){
+// Только у неподвижного задника проёмы допустимы вне его опор. Проверяем
+// окружности в мировой плоскости исходного контура. TFurnCut не является
+// контуром и по-прежнему требует отдельного подтверждения в rectangular.
+function backOutline(back:Part,fixed:Part[]){
+  const outer=back.segments.filter(s=>s.type!=='circle');
+  if(!rectangular(back,2,outer)||outer[0].type!=='line')return false;
+  const plane=outer[0].start[2];
+  const circles=back.segments.flatMap(s=>s.type==='circle'?[s]:[]);
+  if(!circles.length)return true;
+  const {min,max}=back.bounds;
+  // У вкладного задника боковины опираются на торцы, у накладного — на
+  // полосы пласти. Учитываем также торцы крышки и дна, если они подходят
+  // к этой пласти. Проекцию берём только в месте фактического примыкания.
+  const rests=fixed.filter(p=>p!==back&&
+    (Math.abs(p.bounds.max[2]-min[2])<=eps||Math.abs(p.bounds.min[2]-max[2])<=eps)&&
+    overlaps(p.bounds,0,min[0],max[0])&&overlaps(p.bounds,1,min[1],max[1]));
+  for(const [i,{center:[x,y,z],radius}] of circles.entries()){
+    if(![x,y,z,radius].every(Number.isFinite)||radius<=eps||Math.abs(z-plane)>eps||
+       Math.min(x-min[0],max[0]-x,y-min[1],max[1]-y)<=radius+eps)return false;
+    for(let j=0;j<i;j++){
+      const other=circles[j];
+      if(Math.hypot(x-other.center[0],y-other.center[1])<=radius+other.radius+eps)return false;
+    }
+    for(const {bounds:{min:a,max:b}} of rests){
+      const dx=Math.max(0,a[0]-x,x-b[0]),dy=Math.max(0,a[1]-y,y-b[1]);
+      if(Math.hypot(dx,dy)<=radius+eps)return false;
+    }
+  }
+  return true;
+}
+
+function openingBounds(parts:Part[],left:Bounds,right:Bounds,facade:Bounds){
   const front=left.min[2],x=left.max[0],end=right.min[0];
   const middle=(facade.min[1]+facade.max[1])/2;
   const decks=parts.filter(p=>normal(p,1)&&spans(p.bounds,0,x,end)&&spans(p.bounds,2,front,front));
   const below=Math.max(...decks.map(p=>p.bounds.max[1]).filter(y=>y<=middle));
   const above=Math.min(...decks.map(p=>p.bounds.min[1]).filter(y=>y>=middle));
-  return {low:Math.max(below,facade.min[1]+inset),high:Math.min(above,facade.max[1]-inset),
-    confirmed:Number.isFinite(below)&&Number.isFinite(above)};
+  if(!Number.isFinite(below)||!Number.isFinite(above))return;
+  return {leftX:x,rightX:end,frontZ:front,bottomY:below,topY:above,
+    facadeBottomY:facade.min[1],facadeTopY:facade.max[1]};
+}
+
+// Примыкание проверяется в файле двумя способами. Контуры и нормали подтверждают
+// полную ширину опирания, пары в отчёте сеток — наличие обеих площадок контакта.
+function backPlacementOf(left:Part,right:Part,back:Part,low:number,high:number,
+  moving:Set<string>,report:ReturnType<typeof geometryFor>){
+  const a=left.bounds,b=right.bounds,c=back.bounds;
+  if(!rectangular(left,0)||!rectangular(right,0)||
+     report.coverage!=='checked'||report.contacts?.coverage!=='checked'||
+     [left,right,back].some(p=>moving.has(p.id)||!spans(p.bounds,1,low,high))||
+     report.findings.some(f=>f.partIds.includes(back.id)))return 'unconfirmed';
+  const pairs=report.contacts.pairs;
+  const touch=(axis:'x'|'z')=>[left,right].every(p=>pairs.some(pair=>pair.axis===axis&&
+    pair.partIds.includes(p.id)&&pair.partIds.includes(back.id)&&pair.areaMm2>0&&Math.abs(pair.gapMm)<=eps));
+  if(Math.abs(c.min[0]-a.max[0])<=eps&&Math.abs(c.max[0]-b.min[0])<=eps&&
+     [a,b].every(box=>spans(box,2,c.min[2],c.max[2]))&&touch('x'))return 'inset';
+  if([a,b].every(box=>Math.abs(box.max[2]-c.min[2])<=eps)&&
+     spans(c,0,a.min[0],b.max[0])&&touch('z'))return 'overlay';
+  return 'unconfirmed';
 }
 
 // Ищем препятствие в закрытом виде, включая нижнюю часть механизма и боковые зазоры.
@@ -70,8 +122,7 @@ function freeDepth(parts:Part[],own:Set<string>,left:Part,right:Part,back:Part,l
   return {depth:mm(Math.max(0,rear-front)),obstacleId};
 }
 
-function relevantChecks(snapshot:Snapshot,ids:Set<string>,motionId:string|undefined,unknowns:string[]){
-  const report=geometryFor(snapshot.artifact);
+function relevantChecks(report:ReturnType<typeof geometryFor>,ids:Set<string>,motionId:string|undefined,unknowns:string[]){
   const related=({partIds}:{partIds:string[]})=>partIds.some(id=>ids.has(id));
   const closed=report.findings.filter(related);
   const motion=report.motion?.findings.filter(f=>f.motionId===motionId||related(f))??[];
@@ -103,12 +154,15 @@ export function assessRunner(snapshot:Snapshot,selection:DrawerSelection,
   const fixed=parts.filter(p=>!moving.has(p.id));
   const {box}=template;
   const differences:Difference[]=[],blockers:string[]=[],unknowns:string[]=[];
-  const interval=l&&r&&facade&&template.facadeInsetMm!==undefined
-    ?workingInterval(fixed,l.bounds,r.bounds,facade.bounds,template.facadeInsetMm):null;
+  const opening=l&&r&&facade?openingBounds(fixed,l.bounds,r.bounds,facade.bounds):undefined;
+  const h=box.heightMm??drawer.parts.leftSide!.heightMm;
+  const target=opening&&template.facadeInsetMm!==undefined
+    ?runnerTargets({...template,facadeInsetMm:template.facadeInsetMm},{...opening,wallHeight:h}):undefined;
+  const interval=target&&{low:target.workingBottomY,high:target.workingTopY};
   if(drawer.missingRoles.length)unknowns.push('Не определены детали '+drawer.missingRoles.map(k=>roleNames[k]).join(', ')+'.');
   if(!drawer.slide)unknowns.push('Не подтверждено движение ящика.');
   else if(!drawer.slide.alongFront)unknowns.push('Выдвижение не направлено вдоль оси −Z.');
-  if(!interval?.confirmed)unknowns.push('Не определены рабочие границы сверху и снизу по фасаду и корпусу.');
+  if(!interval)unknowns.push('Не определены рабочие границы сверху и снизу по фасаду и корпусу.');
   if(template.facadeInsetMm===undefined)unknowns.push('В паспорте не указан запас у краёв фасада.');
   if(drawer.opening.widthMm===null)unknowns.push('Не подтверждено общее сечение проёма.');
   if(!snapshot.artifact.readback.complete)unknowns.push('Часть параметров B3D не прочитана.');
@@ -116,13 +170,23 @@ export function assessRunner(snapshot:Snapshot,selection:DrawerSelection,
   if(selection.front)unknowns.push('Паспорт не описывает установку с дополнительной передней стенкой.');
   const targets:[Part|undefined,number][]=[[l,0],[r,0],[left,0],[right,0],[back,2],[facade,2],[floor,1],[rear,2]];
   const bandedPanelIds=[...new Set(targets.flatMap(([p])=>p?.edges.length?[p.id]:[]))];
-  for(const [p,axis] of targets)if(p&&!rectangular(p,axis))
-    unknowns.push('Проверьте контур, обработку и монтажную плоскость детали «'+p.id+'».');
   const width=drawer.opening.widthMm;
-  const h=box.heightMm??drawer.parts.leftSide!.heightMm;
   const matching=slides.find(s=>s.id===drawer.slide?.id);
   const own=new Set(matching?.movingIds??Object.values(selection));
-  const review=relevantChecks(snapshot,new Set([...own,...Object.values(selection)]),matching?.id,unknowns);
+  const geometry=geometryFor(snapshot.artifact);
+  const review=relevantChecks(geometry,new Set([...own,...Object.values(selection)]),matching?.id,unknowns);
+  const circularOpenings=back?.segments.filter(s=>s.type==='circle').length??0;
+  const backShape=!!back&&backOutline(back,fixed);
+  const backPlacement=l&&r&&back&&interval&&backShape
+    ?backPlacementOf(l,r,back,interval.low,interval.high,moving,geometry):'unconfirmed';
+  const backReady=backShape&&(!circularOpenings||backPlacement!=='unconfirmed');
+  for(const [p,axis] of targets)if(p&&!(p===back?backReady:rectangular(p,axis)))
+    unknowns.push(p===back&&circularOpenings
+      ?'Проверьте круглые проёмы задника «'+p.id+'», его торцы и примыкание к опорам.'
+      :'Проверьте контур, обработку и монтажную плоскость детали «'+p.id+'».');
+  const backSupport=l&&r&&back?{thicknessMm:back.thickness,circularOpenings,
+    leftBeyondMm:mm(l.bounds.max[2]-back.bounds.max[2]),
+    rightBeyondMm:mm(r.bounds.max[2]-back.bounds.max[2])}:undefined;
   if(facade&&matching){
     const members=new Set(Object.values(selection));
     for(const id of own){
@@ -134,27 +198,36 @@ export function assessRunner(snapshot:Snapshot,selection:DrawerSelection,
   }
   const sameFront=l&&r&&Math.abs(l.bounds.min[2]-r.bounds.min[2])<=eps;
   if(l&&r&&!sameFront)blockers.push('Передние торцы опор не совпадают.');
-  const y=interval?interval.low+template.baseOffsetYMm:null;
+  const y=target?.parts.leftSide.min[1]??null;
+  let independentOpening=false;
   if(l&&r&&interval){
     const from=l.bounds.max[0],to=r.bounds.min[0],front=l.bounds.min[2];
-    if(back&&(!spans(back.bounds,0,from,to)||!spans(back.bounds,1,interval.low,interval.high)))
-      unknowns.push('Задняя стенка не перекрывает рабочую зону.');
+    const coversBack=back&&spans(back.bounds,0,from,to)&&spans(back.bounds,1,interval.low,interval.high);
+    if(back&&!coversBack)unknowns.push('Задняя стенка не перекрывает рабочую зону.');
     if(facade&&!spans(facade.bounds,0,from,to))unknowns.push('Фасад не перекрывает проём.');
-    if(![l,r].every(p=>spans(p.bounds,1,interval.low,interval.high)))
-      unknowns.push('Опоры не перекрывают рабочую высоту.');
-    if(fixed.some(p=>p!==l&&p!==r&&overlaps(p.bounds,1,interval.low,interval.high)&&
+    const supports=[l,r].every(p=>spans(p.bounds,1,interval.low,interval.high));
+    if(!supports)unknowns.push('Опоры не перекрывают рабочую высоту.');
+    const ambiguous=fixed.some(p=>p!==l&&p!==r&&overlaps(p.bounds,1,interval.low,interval.high)&&
         overlaps(p.bounds,2,front,front-template.meshMinZ)&&
-        (Math.abs(p.bounds.max[0]-from)<=eps||Math.abs(p.bounds.min[0]-to)<=eps)))
-      unknowns.push('Возможны другие опоры в зоне установки.');
+        (Math.abs(p.bounds.max[0]-from)<=eps||Math.abs(p.bounds.min[0]-to)<=eps));
+    if(ambiguous)unknowns.push('Возможны другие опоры в зоне установки.');
+    // У ошибочно смещённого короба нет общего сечения с корпусом. Координаты
+    // для исправления можно вывести отдельно из неподвижных граней.
+    independentOpening=!!(sameFront&&from<to&&supports&&!ambiguous&&back&&coversBack&&
+      rectangular(l,0)&&rectangular(r,0)&&backReady);
+    if(width===null&&independentOpening)
+      unknowns.push('Проверьте положение короба относительно опор. Предложенные координаты рассчитаны по корпусу.');
   }
   // Запас над стенкой должен оставаться свободным и под плитой, утопленной относительно фасада.
-  const available=sameFront&&back&&y!==null&&width!==null
-    ?freeDepth(parts,own,l!,r!,back,y+template.meshMinY,y+Math.max(h,template.meshMaxY)+template.reservedAboveWallMm):null;
+  const canMeasure=width!==null||independentOpening;
+  const depthFor=(height:number)=>sameFront&&back&&y!==null&&canMeasure
+    ?freeDepth(parts,own,l!,r!,back,y+template.meshMinY,y+Math.max(height,template.meshMaxY)+template.reservedAboveWallMm):null;
+  const available=depthFor(h);
   const depth=available?.depth??null;
-  const w=width===null?null:mm(width-2*box.gapMm);
-  const inner=w===null?null:mm(w-2*box.wallMm);
+  const w=target&&canMeasure?mm(target.parts.rightSide.max[0]-target.parts.leftSide.min[0]):null;
+  const inner=target&&canMeasure?mm(target.parts.bottom.max[0]-target.parts.bottom.min[0]):null;
 
-  const z=l?l.bounds.min[2]-template.facadeOffsetZMm:null;
+  const z=target?.parts.leftSide.min[2]??null;
   if(l&&r&&sameFront&&z!==null&&y!==null&&facade){
     // Габаритная проверка от передних торцов внутрь корпуса не видит
     // пространство между внутренней плоскостью фасада и самими торцами.
@@ -165,20 +238,23 @@ export function assessRunner(snapshot:Snapshot,selection:DrawerSelection,
       overlaps(p.bounds,2,start,l.bounds.min[2]));
     if(obstruction)unknowns.push('Проверьте деталь «'+obstruction.id+'» в зазоре между фасадом и опорами.');
   }
-  const rearZ=z===null?null:mm(z+box.depthMm);
-  const bottomY=y===null?null:mm(y+box.riseMm);
-  const leftX=l?mm(l.bounds.max[0]+box.gapMm+box.wallMm):null;
-  const heightLimit=interval&&y!==null?mm(interval.high-y-template.reservedAboveWallMm):null;
-  if(width!==null&&width<=template.minWidthExclusiveMm+eps)
+  const rearZ=target?.parts.rear.max[2]??null;
+  const bottomY=target?.parts.bottom.min[1]??null;
+  const leftX=target?.parts.bottom.min[0]??null;
+  const heightLimit=target?.maxWallHeight??null;
+  let layout=opening&&depth!==null?
+    runnerLayout(template,{...opening,backZ:opening.frontZ+depth,wallHeight:h}):undefined;
+  if(layout&&!layout.ok&&box.bottom==='insetRear'){
+    blockers.push(...layout.blockers);
+    // Предложение другой высоты не меняет ни фактические замеры, ни отказ.
+    // Перепроверяем глубину в полосе нового борта, включая утопленные полки.
+    if(opening&&target&&box.heightMm===undefined&&
+      (h<target.minWallHeight-eps||h>target.maxWallHeight+eps)){
+      const clearance=depthFor(target.maxWallHeight);
+      if(clearance)layout=runnerLayout(template,{...opening,backZ:opening.frontZ+clearance.depth});
+    }
+  }else if(!layout&&width!==null&&width<=template.minWidthExclusiveMm+eps)
     blockers.push('Ширина проёма должна превышать '+template.minWidthExclusiveMm+' мм.');
-  if(depth!==null&&depth+eps<template.physicalDepthMm)
-    blockers.push('До препятствия '+depth+' мм. Нужно не менее '+template.physicalDepthMm+' мм.');
-  if(interval&&y!==null&&heightLimit!==null){
-    if(y+template.meshMinY<interval.low-eps||heightLimit<template.meshMaxY-eps)
-      blockers.push('Направляющие выходят за рабочие границы по высоте.');
-    if(h<template.meshMaxY-eps||h>heightLimit+eps)
-      blockers.push('Высота боковины не соответствует границам установки.');
-  }
   for(const support of [l,r])if(support?.thickness!=null&&
       !template.supportThicknessMm.some(value=>Math.abs(value-support.thickness!)<=eps))
     blockers.push('Толщина опоры «'+support.id+'» вне проверенных вариантов.');
@@ -206,9 +282,12 @@ export function assessRunner(snapshot:Snapshot,selection:DrawerSelection,
     leftWallBottomYMm:mm(left.bounds.min[1]),rightWallBottomYMm:mm(right.bounds.min[1]),
     facadeOffsetMm:l&&facade?mm(l.bounds.min[2]-facade.bounds.max[2]):null,travelMm:drawer.slide?.travelMm??null,
   };
+  // Для вкладного задника требуется полное опирание по толщине. Более
+  // глубокие боковины допустимы, фактическое заглубление остаётся в backSupport.
+  const extension=backPlacement==='inset'?back!.thickness!:0;
   const required={
     supportThicknessMm:[...template.supportThicknessMm],facadeThicknessMm:template.facadeThicknessMm,
-    leftRearExtensionMm:0,rightRearExtensionMm:0,
+    leftRearExtensionMm:extension,rightRearExtensionMm:extension,
     facadeOffsetMm:template.facadeOffsetZMm,rightFacadeOffsetMm:template.facadeOffsetZMm,
     leftWallMm:box.wallMm,rightWallMm:box.wallMm,leftHeightMm:h,rightHeightMm:h,
     leftDepthMm:box.depthMm,rightDepthMm:box.depthMm,leftGapMm:box.gapMm,rightGapMm:box.gapMm,
@@ -220,12 +299,13 @@ export function assessRunner(snapshot:Snapshot,selection:DrawerSelection,
     boxWidthMm:w,bottomWidthMm:inner,rearWidthMm:inner,bottomDepthMm:mm(box.depthMm-box.wallMm),
     wallBottomYMm:y===null?null:mm(y),
     workingBottomYMm:interval?mm(interval.low):null,workingTopYMm:interval?mm(interval.high):null,
-    minWallHeightMm:template.meshMaxY,maxWallHeightMm:heightLimit,
+    minWallHeightMm:target?.minWallHeight??template.meshMaxY,maxWallHeightMm:heightLimit,
     bottomBottomYMm:bottomY,boxFrontZMm:z===null?null:mm(z),
     boxRearZMm:rearZ,travelMm:box.travelMm,
   };
   // Совпадающие имена полей означают замер и соответствующий ему размер по паспорту.
   for(const field of Object.keys(actual) as (keyof typeof actual)[]){
+    if(backPlacement==='inset'&&(field==='leftRearExtensionMm'||field==='rightRearExtensionMm'))continue;
     const actualMm=actual[field];
     const expectedMm:unknown=Reflect.get(required,field);
     if(typeof actualMm==='number'&&typeof expectedMm==='number'&&Math.abs(actualMm-expectedMm)>eps)
@@ -238,11 +318,17 @@ export function assessRunner(snapshot:Snapshot,selection:DrawerSelection,
   ];
   if(bandedPanelIds.length)
     notes.push('Размеры и зазоры проверены по номинальному контуру B3D. Для деталей с кромкой из bandedPanelIds уточните технологию обработки и проверьте итоговые размеры и зазоры после облицовки.');
+  if(circularOpenings&&backReady)
+    notes.push('Круглые проёмы задника не задевают опоры. Наличие подвесов, их крепление и допустимую нагрузку нужно проверить отдельно.');
+  if(backPlacement==='inset')
+    notes.push('Вкладной задник корпуса примыкает к обеим опорам по толщине. Узел отличается от образца. Крепление задника требует отдельной проверки.');
+  if(backPlacement==='unconfirmed'&&backSupport)
+    notes.push('Не подтверждено полное опирание задника на обе боковины. Проверьте его крепление к боковинам или другим панелям.');
   if(differences.some(d=>d.field==='travelMm'))
     notes.push('Проверка движения текущего ящика не распространяется на новый ход. Проверьте траектории после пересчёта.');
   if(differences.some(d=>d.field==='leftRearExtensionMm'||d.field==='rightRearExtensionMm'))
     notes.push('Задние торцы опор отличаются от узла в образце. Проверьте примыкание к заднику перед изменением корпуса.');
   return {revisionId:snapshot.id,maker:template.maker,article:template.article,nominalMm:template.nominalMm,
-    actual,required,differences,blockers,unknowns,review,notes,status,bandedPanelIds,
+    actual,required,differences,blockers,unknowns,review,notes,status,bandedPanelIds,backPlacement,backSupport,layout,
     releaseAllowed:false,drillingVerified:false};
 }
