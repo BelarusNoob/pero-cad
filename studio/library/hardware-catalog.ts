@@ -5,7 +5,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {checkDirectory,verifiedFile} from '../../apps/api/src/web/catalog-files.js';
 import {catalogEdges10} from '../../packages/web-model/src/b3d-mount-edges.js';
-import {readCatalogBody} from '../../packages/web-model/src/b3d-catalog-body.js';
+import {readCatalogBody,requireBodyVolume} from '../../packages/web-model/src/b3d-catalog-body.js';
 import {readFastenerCatalogEntry} from '../../packages/web-model/src/b3d-fastener-catalog.js';
 import {readB3dCatalogMeshGeometry,readB3dMeshGeometry,type B3dMeshBudget} from '../../packages/web-model/src/b3d-triangle-mesh.js';
 import {nativeContour,type NativeNode} from '../../packages/web-model/src/native-artifact.js';
@@ -47,8 +47,15 @@ const part=z.discriminatedUnion('type',[
   z.object({...base,type:z.literal(10000),material:label,triData:payload,edges:payload,appearance}).strict(),
   z.object({...base,type:z.literal(8100),contour:payload}).strict(),
 ]);
+const pivot=z.object({
+  doorThicknessMm:size,supportThicknessMm:size,doorEdgeXmm:mm,supportFrontZmm:mm,cupFromEdgeMm:size,
+  axisXmm:mm,axisZmm:mm,angleDeg:size.max(360),kinematicsProven:z.literal(false),plateArticle:label.optional(),
+}).strict();
+export type HardwarePivot=z.infer<typeof pivot>;
+export type PivotChannel={target:'host'|'facade';entry:Vec3;direction:Vec3;diameterMm:number;depthMm:number};
 const fit=z.union([
   z.object({thicknessMm:size}).strict(),
+  z.object({pivot}).strict(),
   z.object({nominalMm:size,physicalDepthMm:size,minWidthExclusiveMm:size,supportThicknessMm:z.array(size).min(1),
     facadeThicknessMm:size,facadeOffsetZMm:mm,baseOffsetYMm:mm,meshMinY:mm,meshMaxY:mm,meshMinZ:mm,
     reservedAboveWallMm:mm.nonnegative(),facadeInsetMm:mm.nonnegative(),
@@ -78,6 +85,7 @@ export type HardwareCard=Omit<HardwareDefinition,'parts'>&{
   installation?:HardwareInstallation;
   supersededBy?:string;appearances?:HardwareAppearance[];uncoloredMeshes?:number;
   coordinates?:{entry:Vec3;diameterMm:number;depthMm:number}[];
+  channels?:PivotChannel[];
   boundsMm?:{min:Vec3;max:Vec3};
 };
 export type HardwareCatalog={templates:readonly HardwareCard[];recheck:()=>Promise<void>};
@@ -230,16 +238,102 @@ function catalogParts(parts:HardwarePart[]){
   return [...rows.values()];
 }
 
+// O — пересечение внутренней плоскости стойки и внутренней пласти двери.
+// X направлен в проём, Z вглубь шкафа. Зазоры заданы в этих же осях.
+type PivotBody={part:HardwarePart;mesh:ReturnType<typeof readB3dMeshGeometry>};
+type Axis=0|2;
+const pivotNoise=.00005; // Численный шум координат сеток, не припуск на обработку.
+
+function pivotChannel(fit:HardwarePivot,part:HardwarePart,target:z.infer<typeof role>,h:HardwareHole,
+  entry:Vec3,direction:Vec3):PivotChannel{
+  ensure(target==='host'||target==='facade');
+  const door=target==='facade';
+  const thickness=door?fit.doorThicknessMm:fit.supportThicknessMm;
+  const fromEdge=door?entry[0]-fit.doorEdgeXmm:entry[2]-fit.supportFrontZmm;
+  const [x,y,z]=direction;
+  ensure(part.bind===(door?'moving':'fixed')&&Math.abs(entry[door?2:0])<1e-6&&
+    Math.hypot(x+(door?0:1),y,z+(door?1:0))<1e-7&&fromEdge>h.Radius);
+  ensure(h.DrillMode===1?Math.abs(thickness-h.Depth)<1e-6:h.Depth<thickness);
+  return {target,entry,direction,diameterMm:h.Radius*2,depthMm:h.Depth};
+}
+
+// Оставляем часть треугольника внутри полупространства. Одних вершин
+// недостаточно, когда грань проходит сквозь плиту, а концы остаются снаружи.
+function clip(points:Vec3[],axis:Axis,boundary:number,sign:number){
+  const inside:Vec3[]=[];
+  let a=points.at(-1)!;
+  for(const b of points){
+    const first=(a[axis]-boundary)*sign>=0,second=(b[axis]-boundary)*sign>=0;
+    if(first!==second){
+      const ratio=(boundary-a[axis])/(b[axis]-a[axis]);
+      inside.push(a.map((x,k)=>x+ratio*(b[k]-x)) as Vec3);
+    }
+    if(second)inside.push(b);
+    a=b;
+  }
+  return inside;
+}
+
+function checkPivot(fit:HardwarePivot,channels:PivotChannel[],bodies:PivotBody[],min:Vec3,max:Vec3){
+  const eps=pivotNoise;
+  ensure(fit.doorEdgeXmm>=0||fit.supportFrontZmm>=0);
+  const fixed=channels.filter(c=>c.target==='host'),moving=channels.filter(c=>c.target==='facade');
+  const x=fit.doorEdgeXmm+fit.cupFromEdgeMm;
+  const seats=moving.filter(c=>Math.hypot(c.entry[0]-x,c.entry[1])<1e-6);
+  ensure(fixed.length&&seats.length===1&&seats[0].depthMm<fit.doorThicknessMm);
+  const covered=new Set<PivotChannel>();
+  let seated=false;
+  for(const {part,mesh} of bodies){
+    const low:Vec3=[Infinity,Infinity,Infinity],high:Vec3=[-Infinity,-Infinity,-Infinity];
+    const door=part.bind==='moving';
+    function checkPlate(triangle:Vec3[],normal:Axis,along:Axis,edge:number,thickness:number,bores:PivotChannel[]){
+      if(triangle.every(v=>v[normal]>=-eps)||triangle.every(v=>v[along]<=edge+eps))return;
+      const cut=clip(clip(clip(triangle,normal,-eps,-1),normal,-thickness+eps,1),along,edge+eps,1);
+      if(!cut.length)return;
+      // Цилиндр выпуклый. Весь фрагмент грани должен помещаться в одном канале.
+      const hole=bores.find(c=>cut.every(p=>-p[normal]<=c.depthMm+eps&&
+        Math.hypot(p[along]-c.entry[along],p[1]-c.entry[1])<=c.diameterMm/2+eps));
+      ensure(hole);
+      if(door&&hole===seats[0])seated=true;
+    }
+    for(const {positions:p} of mesh.primitives){
+      for(let i=0;i<p.length;i+=9){
+        const triangle:Vec3[]=[];
+        for(let j=i;j<i+9;j+=3){
+          const v=framePoint(part,[p[j]*1000,p[j+1]*1000,p[j+2]*1000]);
+          for(let k=0;k<3;k++){
+            low[k]=Math.min(low[k],v[k]);high[k]=Math.max(high[k],v[k]);
+          }
+          triangle.push(v);
+        }
+        checkPlate(triangle,2,0,fit.doorEdgeXmm,fit.doorThicknessMm,moving);
+        checkPlate(triangle,0,2,fit.supportFrontZmm,fit.supportThicknessMm,fixed);
+      }
+    }
+    for(let k=0;k<3;k++){
+      min[k]=Math.min(min[k],low[k]);max[k]=Math.max(max[k],high[k]);
+    }
+    for(const c of door?moving:fixed)
+      if(c.entry.every((n,k)=>n>=low[k]-eps&&n<=high[k]+eps))covered.add(c);
+  }
+  ensure(seated&&covered.size===channels.length);
+}
+
 function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,installation?:HardwareInstallation):HardwareCard{
   const budget=hardwareMeshBudget();
   const travel=new Set<number>();
   const {fit}=item;
   const coordinates:NonNullable<HardwareCard['coordinates']>=[];
+  const channels:PivotChannel[]=[],bodies:PivotBody[]=[];
   const min:Vec3=[Infinity,Infinity,Infinity],max:Vec3=[-Infinity,-Infinity,-Infinity];
   const finishes=new Map<string,HardwareAppearance>();
   let meshes=0,owners=0,axes=0,uncoloredMeshes=0;
   function geometry(p:Exclude<HardwarePart,{type:8100}>,mesh:ReturnType<typeof readB3dMeshGeometry>){
     meshes++;
+    if('pivot' in fit){
+      requireBodyVolume(mesh);
+      bodies.push({part:p,mesh});
+    }
     if(p.appearance)finishes.set(JSON.stringify(p.appearance),p.appearance);
     else uncoloredMeshes++;
     for(const primitive of mesh.primitives){
@@ -258,6 +352,7 @@ function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,instal
   }
   for(const p of parts){
     if('thicknessMm' in fit)ensure(p.anchor==='surface'&&p.bind==='host'&&p.travelMm===undefined);
+    else if('pivot' in fit)ensure(p.anchor==='surface'&&p.bind!=='host'&&p.travelMm===undefined);
     else{
       ensure(p.anchor!=='surface'&&p.bind!=='host');
       if(p.travelMm!==undefined){
@@ -285,6 +380,8 @@ function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,instal
           ensure(target==='host'&&Math.abs(entry[2])<1e-6&&Math.hypot(dir[0],dir[1],dir[2]+1)<1e-7);
           ensure(h.DrillMode===1?Math.abs(fit.thicknessMm-h.Depth)<1e-6:h.Depth<fit.thicknessMm);
           coordinates.push({entry,diameterMm:h.Radius*2,depthMm:h.Depth});
+        }else if('pivot' in fit){
+          channels.push(pivotChannel(fit.pivot,p,target,h,entry,dir));
         }else{
           ensure(target!=='host');
           const fixed=target==='leftSupport'||target==='rightSupport'||target==='backSupport';
@@ -294,11 +391,13 @@ function makeCard({parts,...item}:HardwareDefinition,supersededBy?:string,instal
     }
   }
   ensure(owners||meshes);
+  if('pivot' in fit)checkPivot(fit.pivot,channels,bodies,min,max);
   const components=catalogParts(parts);
   return freeze({...item,meshes,owners,axes,travelStagesMm:[...travel].sort((a,b)=>a-b),
     ...(components&&{catalogParts:components}),
     ...(supersededBy&&{supersededBy}),
     ...(installation&&{installation}),
+    ...('pivot' in fit&&{channels,boundsMm:{min,max}}),
     ...(finishes.size>0&&{appearances:[...finishes.values()]}),
     ...(uncoloredMeshes>0&&{uncoloredMeshes}),
     ...('thicknessMm'in fit?{coordinates,...(meshes&&{boundsMm:{min,max}})}:{})});
