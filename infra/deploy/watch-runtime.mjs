@@ -13,18 +13,18 @@ const activeImports = "FROM cad_import_jobs WHERE status IN ('queued', 'running'
 const importTableExists = String.raw`SELECT to_regclass('public.cad_import_jobs') IS NOT NULL AS import_table_exists
 \gset`;
 // В старой базе нет очереди студии. Каждый маркер хранится до окончания работы и сверки расходов.
-const countStudio = String.raw`SELECT to_regclass('public.studio_dispatch') IS NOT NULL AS studio_table_exists
+const countStudio = staging => String.raw`SELECT to_regclass('public.studio_dispatch') IS NOT NULL AS studio_table_exists
 \gset
 \if :studio_table_exists
-SELECT count(*) AS studio_jobs FROM public.studio_dispatch WHERE workspace_id='pero-staging'
+SELECT count(*) AS studio_jobs FROM public.studio_dispatch WHERE workspace_id='${staging?'pero-staging':'pero-production'}'
 \gset
 \else
 \set studio_jobs 0
 \endif
 `;
 function countActive(staging) {
-  const extra = staging ? " + :'studio_jobs'::bigint" : '';
-  return String.raw`${staging ? countStudio : ''}${importTableExists}
+  const extra = " + :'studio_jobs'::bigint";
+  return String.raw`${countStudio(staging)}${importTableExists}
 \if :import_table_exists
 SELECT (SELECT count(*) ${activeTurns}) + (SELECT count(*) ${activeImports})${extra};
 \else
@@ -44,7 +44,7 @@ SELECT EXISTS (SELECT 1 FROM locked_gate) AS gate_locked,
        EXISTS (SELECT 1 FROM web_release_gate WHERE singleton) AS gate_present
 \gset
 \if :gate_locked
-${staging ? countStudio : ''}${importTableExists}
+${countStudio(staging)}${importTableExists}
 \if :import_table_exists
 SELECT NOT EXISTS (SELECT 1 ${activeImports}) AS imports_idle
 \gset
@@ -53,7 +53,7 @@ SELECT NOT EXISTS (SELECT 1 ${activeImports}) AS imports_idle
 \endif
 WITH claimed AS (
   UPDATE web_release_gate SET paused=true
-  WHERE singleton ${staging ? "AND :'studio_jobs'::bigint = 0 " : ''}AND :'imports_idle'::boolean AND NOT EXISTS (SELECT 1 ${activeTurns})
+  WHERE singleton AND :'studio_jobs'::bigint = 0 AND :'imports_idle'::boolean AND NOT EXISTS (SELECT 1 ${activeTurns})
   RETURNING singleton
 )
 SELECT CASE WHEN EXISTS (SELECT 1 FROM claimed) THEN 'claimed' ELSE 'busy' END;
