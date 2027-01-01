@@ -48,7 +48,7 @@ export function dimensionLines(canvas: HTMLCanvasElement, camera: PerspectiveCam
       ctx.translate(p.x, p.y);
       const flip = Math.abs(delta.x) < Math.abs(delta.y) * 0.1 ? delta.y > 0 : delta.x < 0;
       ctx.rotate(Math.atan2(delta.y, delta.x) + (flip ? Math.PI : 0));
-      ctx.fillStyle = dark ? '#2c2d2c' : '#f4f3ef';
+      ctx.fillStyle = dark ? '#2c2d2e' : '#f5f4ef';
       ctx.fillRect(-size / 2, -10, size, 20);
       ctx.fillStyle = dark ? '#f2f0e9' : '#353730';
       ctx.fillText(label, 0, -0.5);

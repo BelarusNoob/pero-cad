@@ -76,7 +76,7 @@ export function captureJpeg(canvas: HTMLCanvasElement, labels: HTMLCanvasElement
     const h = result.height = Math.max(1, Math.round(canvas.height * scale));
     const ctx = result.getContext('2d', { alpha: false });
     if (!ctx) return;
-    ctx.fillStyle = doc.defaultView?.getComputedStyle(canvas).getPropertyValue('--stage').trim() || '#f4f3ef';
+    ctx.fillStyle = doc.defaultView?.getComputedStyle(canvas).getPropertyValue('--stage').trim() || '#f5f4ef';
     ctx.fillRect(0, 0, w, h);
     draw();
     if (context.isContextLost()) return;
