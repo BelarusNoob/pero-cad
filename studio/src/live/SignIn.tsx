@@ -1,5 +1,5 @@
 import {useRef, useState, type FormEvent} from 'react';
-import {ArrowLeft, ArrowRight, LoaderCircle} from 'lucide-react';
+import {ArrowRight, LoaderCircle} from 'lucide-react';
 import {Brand} from '../App';
 import {enterStudio} from './invitation';
 import './sign-in.css';
@@ -24,9 +24,10 @@ export function SignIn({notice,onSuccess}:{notice:string;onSuccess:()=>Promise<v
   }
   return <main className="studio-enter">
     <div>
-      <a className="studio-back" href="/"><ArrowLeft size={16}/>К основному интерфейсу</a>
       <form aria-labelledby="enter-title" onSubmit={submit} autoComplete="off">
-        <div className="enter-logo"><Brand/>PERO <span>CAD</span></div>
+        <a className="enter-logo" href={globalThis.location?.pathname||'/'} aria-label="PERO CAD, на главную">
+          <Brand/>PERO <span>CAD</span>
+        </a>
         <h1 id="enter-title">Вход в студию</h1>
         <p>Используйте личное приглашение в PERO CAD.</p>
         <label htmlFor="enter-code">Код приглашения</label>
