@@ -2,11 +2,40 @@
   box-sizing: border-box;
 }
 :root {
+  /* Токены визуальной системы A «Диалог» (DESIGN.md), светлая тема. */
+  --bg: #faf9f7;
+  --paper: #ffffff;
+  --side: #f7f6f3;
+  --soft: #efeee9;
+  --ink: #252521;
+  --muted: #77766f;
+  --line: #e6e5df;
+  --accent: #bc5835;
+  --ac-good: #40705a;
+  --ac-bad: #9c4c33;
+  --shadow-panel: 0 6px 26px #201d1312, 0 1px 5px #201d1305;
+  --send: #c26341;
+  --send-hover: #a34a2b;
+  /* Эллиптический градиент фона сцены: центр, 65 % и край. */
+  --scene-a: #fcfbf8;
+  --scene-b: #f5f4ef;
+  --scene-c: #efeee9;
+  --font-serif: Georgia, 'Times New Roman', serif;
   font:
-    15px/1.5 'Segoe UI',
+    14px/1.45 'Segoe UI',
     Arial,
     sans-serif;
   color-scheme: light;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 button,
 input,
@@ -34,7 +63,7 @@ button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 a:focus-visible {
-  outline: 2px solid #b75b3a;
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 svg {
@@ -47,32 +76,41 @@ svg {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  --page: #fffefa;
-  --stage: #f4f3ef;
-  --surface: #fff;
-  --line: #e4e2dc;
-  --text: #282722;
-  --sub: #716f68;
-  --soft: #f4f3ef;
-  --active: #eceae3;
-  --accent: #bb5535;
-  --shadow: 0 3px 12px #3122140a, 0 1px 3px #31221408;
-  background: var(--page);
-  color: var(--text);
+  background: var(--bg);
+  color: var(--ink);
   -webkit-font-smoothing: antialiased;
 }
 .app.dark {
   color-scheme: dark;
-  --page: #212120;
-  --stage: #2c2d2c;
-  --surface: #302f2e;
-  --line: #444440;
-  --text: #f2f0e9;
-  --sub: #b9b6ad;
-  --soft: #32322f;
-  --active: #42413d;
-  --accent: #ee916d;
-  --shadow: 0 4px 16px #0002;
+  --bg: #282825;
+  --paper: #31312e;
+  --side: #21211f;
+  --soft: #373733;
+  --ink: #efeee9;
+  --muted: #b3b0a7;
+  --line: #484844;
+  --accent: #ec956b;
+  --ac-good: #91c6aa;
+  --ac-bad: #efa78c;
+  --shadow-panel: 0 8px 35px #0e0e0a40;
+  --scene-a: #393b3b;
+  --scene-b: #2c2d2e;
+  --scene-c: #232425;
+}
+/* Производные переменные подставляются на том элементе, где объявлены, поэтому
+   объявляются сразу для обеих тем: объявленные только на :root, они наследуются
+   внутрь .app.dark уже светлыми значениями. Прежние имена — псевдонимы токенов. */
+:root,
+.app.dark {
+  --own-bubble: color-mix(in srgb, var(--ink) 5.5%, var(--bg));
+  --answer-selected: color-mix(in srgb, var(--accent) 8%, var(--paper));
+  --page: var(--bg);
+  --stage: var(--scene-b);
+  --surface: var(--paper);
+  --text: var(--ink);
+  --sub: var(--muted);
+  --active: var(--soft);
+  --shadow: var(--shadow-panel);
 }
 .work-pane:not([hidden]) {
   display: flex;
