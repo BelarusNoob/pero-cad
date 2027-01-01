@@ -38,7 +38,7 @@ function Failure({end,saved}:{end:EventRow;saved:boolean}){
   }
   const unknown=end.status==='unknown';
   const hint=unknown?'Исход запроса неизвестен, повторно он не отправлялся.':
-    saved?'Вы можете продолжить с последней сохранённой редакции.':'';
+    saved&&!end.providerPaused?'Вы можете продолжить с последней сохранённой редакции.':'';
   // В диагностике нет текста ответа, адреса сервиса и служебных заголовков.
   const {issue}=end,code=issue?.httpStatus;
   if(!issue||typeof issue.kind!=='string'||!Object.hasOwn(reasons,issue.kind)||
@@ -114,7 +114,7 @@ function UserMessage({event,queued,view,chat,versions}:{
   return (
     <article className="lc-user" aria-label="Ваше сообщение">
       {queued && <div className="lc-caption"><Clock3 size={14}/>В очереди</div>}
-      {base && <button className="lc-base" onClick={()=>event.baseJobId&&chat.onPreview
+      {base && <button className="lc-base" disabled={!!chat.recovery} onClick={()=>event.baseJobId&&chat.onPreview
         ?chat.onPreview({revisionId:baseRevisionId!,jobId:event.baseJobId}):chat.onRevision(baseRevisionId!)}>
         {event.baseJobId?'Из сборки редакции':'Из редакции'} {base}<ArrowUpRight size={14}/></button>}
       {input?.images?.length && id ? <div className="lc-pictures">
@@ -132,7 +132,7 @@ function UserMessage({event,queued,view,chat,versions}:{
       {input?.notes?.map((note,i)=>{
         const rev=versions.get(note.revisionId);
         return <div className="lc-citation" key={i}>
-          <button onClick={()=>chat.onRevision(note.revisionId)}>
+          <button disabled={!!chat.recovery} onClick={()=>chat.onRevision(note.revisionId)}>
             <PenLine size={13}/>{displayText(chat.partLabel?.(note.partId,note.revisionId) || 'Пометка к детали')}
             {rev && <small>Ред. {rev}</small>}
           </button>
@@ -188,8 +188,11 @@ export function Chat(chat:ChatProps) {
       counts.set(event.revisionId,(counts.get(event.revisionId)??0)+1);
     return counts;
   },[events]);
-  const waiting=chat.otherAssembly?undefined:pendingQuestions;
-  const queuedAssembly=active&&chat.otherAssembly;
+  const {recovery}=chat;
+  const blocked=recovery?.phase==='blocked';
+  const resume=recovery?.checkpoint?'Продолжить':'Повторить запрос';
+  const waiting=chat.otherAssembly||recovery?undefined:pendingQuestions;
+  const queuedAssembly=active&&!recovery&&chat.otherAssembly;
   const [values,setValues]=useState<{seq?:number;answers:Answers}>({answers:{}});
   const answers=values.seq===waiting?values.answers:{};
   const [body,setBody]=useState('');
@@ -207,7 +210,7 @@ export function Chat(chat:ChatProps) {
   const processing=useRef(false);
   const questions=events.find(e=>e.seq===waiting)?.questions;
   const stopping=messages.some(m=>m.kind==='reply' && !m.end && m.stopping);
-  const ready=!pending && !sending && !stopping;
+  const ready=!pending && !sending && !stopping && !blocked && recovery?.phase!=='waiting';
   const hasText=!!body.trim();
   const canSend=ready && (pins.length?pins.every(p=>notes[pinKey(p)]?.trim()||hasText):
     hasText || uploads.length>0 || Object.values(answers).some(v=>v.trim()));
@@ -237,7 +240,7 @@ export function Chat(chat:ChatProps) {
   },[pins]);
 
   async function attach(files:File[]){
-    if(!files.length || pending || sending)return;
+    if(!files.length || pending || sending || blocked)return;
     if(files.some(f=>!formats.includes(f.type))){
       setError('Выберите фото в формате JPEG, PNG или WebP.');return;
     }
@@ -253,12 +256,13 @@ export function Chat(chat:ChatProps) {
     finally{setPending(false);}
   }
 
-  async function send(mode:'now'|'queue'){
-    if(!canSend || processing.current)return;
+  async function send(mode:'now'|'queue',action?:string){
+    if(processing.current||!canSend&&!(action&&ready&&!pins.length))return;
     processing.current=true;
     const list=questions?.flatMap((q,i)=>answers[i]?.trim()?[{question:q.question,answer:answers[i]}]:[])??[];
     const input:Input={};
     if(hasText)input.text=body;
+    else if(action)input.text=action;
     if(list.length)input.answers=list;
     if(pins.length)input.notes=pins.map(pin=>({
       revisionId:pin.revisionId,partId:pin.partId,text:notes[pinKey(pin)]?.trim()?notes[pinKey(pin)]:body,
@@ -278,7 +282,7 @@ export function Chat(chat:ChatProps) {
     (entry.status==='failed'||entry.status==='unknown'||entry.status==='cancelled');
   return (
     <div className="live-chat" onDragOver={e=>{
-      if(e.dataTransfer.types.includes('Files')){e.preventDefault();setDrag(true);}
+      if(e.dataTransfer.types.includes('Files')){e.preventDefault();if(!blocked)setDrag(true);}
     }} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDrag(false);}}
        onDrop={e=>{e.preventDefault();setDrag(false);void attach(Array.from(e.dataTransfer.files));}}>
       <div ref={scroll} className="lc-messages" role="log" aria-label="История обсуждения" aria-live="off"
@@ -307,15 +311,15 @@ export function Chat(chat:ChatProps) {
               <RunnerMeasurements jointAssembly={m.jointAssembly} label={assemblyLabel(events,{revisionId:end.revisionId,jobId:reportJob})}
               inspectionSeq={runnerInspections.get(reportJob)} showing={chat.assemblyJobId===reportJob}
               inspection={chat.assemblyJobId===reportJob?chat.inspection:undefined}
-              onPreview={chat.onPreview?(sha256)=>chat.onPreview?.({revisionId:end.revisionId!,jobId:reportJob,sha256}):undefined}
+              onPreview={!recovery&&chat.onPreview?(sha256)=>chat.onPreview?.({revisionId:end.revisionId!,jobId:reportJob,sha256}):undefined}
               key={chat.itemId+'/'+reportJob+'/'+end.revisionId} itemId={chat.itemId} jobId={reportJob}
-              revisionId={end.revisionId} number={rev} current={target?target.jobId===chat.assemblyJobId:rev===chat.version}
+              revisionId={end.revisionId} number={rev} current={!!recovery||(target?target.jobId===chat.assemblyJobId:rev===chat.version)}
               onRevision={openVersion}/>}
             {!failure&&end?.questions && <Questions chat={chat} list={end.questions} interactive={waiting===end.seq}
               imageId={m.imageId} view={setPreview} values={answers}
               change={(index,answer)=>setValues({seq:end.seq,answers:{...answers,[index]:answer}})}/>}
             {failure&&<Failure end={end} saved={firstVersion!==undefined&&firstVersion<end.seq}/>}
-            {rev && revisionId && end?.status==='completed' && <button type="button" className="lc-version"
+            {!recovery && rev && revisionId && end?.status==='completed' && <button type="button" className="lc-version"
               aria-label={variant?'Открыть вариант '+variant+' редакции '+rev:undefined}
               onClick={()=>openVersion(revisionId)}>
               <Layers size={15}/>{variant?'Редакция '+rev+', вариант '+variant:'Редакция '+rev}<ArrowUpRight size={15}/>
@@ -326,7 +330,22 @@ export function Chat(chat:ChatProps) {
       {away && <button className="lc-latest" title="К последнему сообщению" aria-label="К последнему сообщению" onClick={latest}>
         <ArrowDown size={16}/>
       </button>}
-      {chat.paused&&<div className="live-paused" role="status">
+      {chat.paused&&recovery&&recovery.phase!=='waiting'&&<div className="live-paused live-recovery" role="status">
+        <strong>{recovery.phase==='blocked'?'Не удалось проверить рабочую модель':
+          recovery.checkpoint?'Рабочая модель сохранена':'Можно повторить запрос'}</strong>
+        <span>{recovery.phase==='blocked'?'Обновите страницу для повторной проверки.':
+          recovery.checkpoint?'Продолжите с этого места или добавьте уточнение в чате.':
+          'Повторно отправим исходное задание со всеми вложениями. Можно добавить уточнение.'}</span>
+        <div>
+          {recovery.phase==='paused'&&<button type="button" className="lc-resume" disabled={!ready||!!pins.length&&!canSend}
+            onClick={()=>void send('now',resume)}>{resume}</button>}
+          <button type="button" disabled={sending} onClick={chat.onStop}>
+            {firstVersion===undefined?'Начать заново':'Вернуться к сохранённой'}
+          </button>
+        </div>
+        <small>{firstVersion===undefined?'При новом старте':'При возврате'} очередь запросов будет отменена.</small>
+      </div>}
+      {chat.paused&&!recovery&&<div className="live-paused" role="status">
         <strong>Работа приостановлена</strong>
         <span>Следующее сообщение возобновит работу с учётом прежних запросов. {firstVersion===undefined?
           'Если начнёте заново, очередь запросов будет отменена.':'Чтобы начать с последней сохранённой редакции, отмените очередь.'}</span>
@@ -359,9 +378,9 @@ export function Chat(chat:ChatProps) {
           <button type="button" aria-label="Закрыть сообщение" onClick={()=>setError('')}><X size={15}/></button>
         </div>}
         {pending && <small role="status">Загружаю изображения…</small>}
-        <textarea aria-label="Сообщение агенту" ref={compose} rows={2} disabled={sending}
+        <textarea aria-label="Сообщение агенту" ref={compose} rows={2} disabled={sending||blocked}
           value={body} onChange={e=>setBody(e.target.value)}
-          placeholder={pins.length?'Общие пожелания к деталям…':chat.otherAssembly?'Что изменить в выбранной сборке?':
+          placeholder={blocked?'Отправка приостановлена':pins.length?'Общие пожелания к деталям…':recovery?'Добавьте уточнение…':chat.otherAssembly?'Что изменить в выбранной сборке?':
             active?'Добавьте уточнение…':empty?'Опишите изделие…':questions?'Ответьте своими словами…':
               failedStart?'Напишите сообщение…':'Что изменить в изделии?'}
           onPaste={e=>{
@@ -377,7 +396,7 @@ export function Chat(chat:ChatProps) {
           <input type="file" hidden ref={file} multiple accept={formats.join(',')}
             onChange={e=>{void attach(Array.from(e.target.files??[]));e.target.value='';}}/>
           <button className="icon" type="button" aria-label="Прикрепить фото" title="Прикрепить фото"
-            disabled={sending || pending} onClick={()=>file.current?.click()}><Paperclip/></button>
+            disabled={sending || pending || blocked} onClick={()=>file.current?.click()}><Paperclip/></button>
           {profiles.length>0 && <div className="lc-profile">
             {selectedProfile&&<div className="lc-profile-name" aria-hidden="true">
               {displayText(selectedProfile.title)}
@@ -391,11 +410,11 @@ export function Chat(chat:ChatProps) {
             </select>
             <ChevronDown size={13}/>
           </div>}
-          {active && <>
+          {active && recovery?.phase!=='waiting' && <>
             {!queuedAssembly&&<button className="icon" type="button" aria-label="В очередь" title="В очередь"
               disabled={!canSend} onClick={()=>void send('queue')}><Clock3/></button>}
             <button className="lc-stop" type="button" aria-label="Остановить" title="Остановить"
-              disabled={stopping} onClick={chat.onStop}><Square fill="currentColor" size={12}/></button>
+              disabled={stopping||sending} onClick={chat.onStop}><Square fill="currentColor" size={12}/></button>
           </>}
           <button className="lc-send" type="submit" disabled={!canSend} aria-label={action} title={action}>
             {sending?<LoaderCircle className="lc-spin" size={17}/>:<ArrowUp size={19}/>}

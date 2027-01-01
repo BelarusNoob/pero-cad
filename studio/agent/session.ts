@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import type { Message, UserMessage } from '@earendil-works/pi-ai';
 import type { SessionArchive, TrialFile } from './archive.js';
 import { installationReport } from './installation-report.js';
@@ -28,6 +29,8 @@ type Run = {kind:'start';jobId:string;id:string;cancelled?:boolean};
 type End = {kind:'end';jobId:string;status:'cancelled'|'unknown'|'completed'|'questions'|'failed';
   answer?:string; hasAssembly?:boolean; assemblyCleared?:boolean; carriedJobId?:string; heldJobId?:string;
   issue?:ProviderIssue;
+  providerPaused?:boolean;recoveryBlocked?:boolean;recoveryRef?:string;recoverySeq?:number;recoveryRevisionId?:string;
+  recoveryInputs?:{id:string;index:number}[];
   mountPlanRef?:string;mountPending?:boolean;
   revisionId?:string; parentId?:string|null; ref?:string; questions?:Questions; discardPending?:boolean};
 type Checkpoint = {kind:'checkpoint';jobId:string;ref:string;revisionId:string;stage?:WorkStage};
@@ -74,6 +77,8 @@ function state(entries:Entry[]) {
   let stop=false;
   let paused:string|undefined;
   const inputs=new Map<string,Posted>();
+  const pausedRuns=new Map<string,End>();
+  const points=new Map<number,Checkpoint>();
   const queue=new Map<string,Posted>();
   const unapplied:Posted[]=[];
   const revisions=new Map<string,Revision & {ref:string}>();
@@ -87,7 +92,14 @@ function state(entries:Entry[]) {
       case 'input':
         inputs.set(event.id,event);
         if(!event.join){
-          queue.set(event.id,event);
+          // Только явное решение по текущей паузе запускается перед теми,
+          // кто уже ждал. Старые сообщения не подтверждают новый вызов.
+          if(paused&&event.resumeJobId===paused&&pausedRuns.has(paused)){
+            const waiting=[...queue.values()];
+            queue.clear();
+            queue.set(event.id,event);
+            for(const p of waiting)queue.set(p.id,p);
+          }else queue.set(event.id,event);
           paused=undefined;
         }
         break;
@@ -101,9 +113,17 @@ function state(entries:Entry[]) {
           calls.set(event.jobId,ids);
         }
         break;
-      case 'checkpoint': draft=event; draftSeq=row.seq; break;
+      case 'checkpoint': draft=event; draftSeq=row.seq; points.set(row.seq,event); break;
       case 'end':
         if(event.discardPending){
+          if(paused&&pausedRuns.has(paused)){
+            const origin=selectedBy(unapplied[0],visible);
+            latest=origin&&(origin.jobId?completed.get(origin.jobId):completed.get(revisions.get(origin.revisionId)?.jobId??''));
+            visible=origin;
+            head=origin?.revisionId??null;
+            draft=undefined;
+          }
+          if(active?.jobId===event.jobId)active=undefined;
           queue.clear();
           unapplied.length=0;
           paused=undefined;
@@ -111,6 +131,10 @@ function state(entries:Entry[]) {
         }
         // Задание, уже стоявшее в очереди, не подтверждает повтор платного хода.
         if(event.status==='unknown' && active?.jobId===event.jobId)paused=event.jobId;
+        if(event.status==='failed'&&event.providerPaused&&active?.jobId===event.jobId&&!event.ref){
+          paused=event.jobId;
+          pausedRuns.set(event.jobId,event);
+        }
         if(event.ref){
           const id=event.revisionId;
           if(id&&event.status==='completed')completed.set(event.jobId,event);
@@ -150,10 +174,17 @@ function state(entries:Entry[]) {
     }
   }
   const branch=selectedBy(active&&inputs.get(active.id),selectedBy(unapplied[0],visible));
-  return {seq:entries.at(-1)?.seq??0,turnSeq,branch,inputs,queue,active,latest,stop,paused,unapplied,draft,draftSeq,revisions,completed,calls,head};
+  const retry=paused??(active?inputs.get(active.id):queue.values().next().value)?.resumeJobId;
+  const recovery=retry?pausedRuns.get(retry):undefined;
+  return {seq:entries.at(-1)?.seq??0,turnSeq,branch,recovery,points,inputs,queue,active,latest,stop,paused,unapplied,draft,draftSeq,revisions,completed,calls,head};
 }
 
 type State=ReturnType<typeof state>;
+
+function workingPoint(s:State){
+  if(s.active&&s.draft?.jobId===s.active.jobId&&s.draftSeq>s.turnSeq)return s.draft;
+  return s.recovery?.recoverySeq?s.points.get(s.recovery.recoverySeq):undefined;
+}
 type Write={key:string; event:Event};
 
 function revision(s:State,id:string) {
@@ -183,11 +214,31 @@ export class DesignSession {
     }
   }
 
+  // Запись прогресса подтверждает показанные байты. Закрытая копия
+  // содержит ещё историю Pi и роли установленных узлов для продолжения.
+  private async recoveryData(s:State){
+    const pause=s.recovery;
+    if(!pause?.recoverySeq||!pause.recoveryRef||!pause.recoveryInputs)return;
+    const point=s.points.get(pause.recoverySeq);
+    if(!point?.stage||point.revisionId!==pause.recoveryRevisionId||
+       (point.jobId!==pause.jobId&&point.jobId!==pause.heldJobId&&point.stage!=='shape'))return;
+    const [frame,saved]=await Promise.all([point.ref,pause.recoveryRef].map(ref=>
+      this.services.archive.load(this.scope,ref).catch(()=>undefined)));
+    if(!saved?.snapshot||!frame?.snapshot||!saved.history.length||
+       saved.snapshot.id!==point.revisionId||frame.snapshot.id!==point.revisionId||
+       saved.snapshot.artifact.hashes.b3d!==frame.snapshot.artifact.hashes.b3d||
+       stageOf(saved.trial)!==point.stage||saved.trial?.callId!==frame.trial?.callId||
+       saved.trial?.sha256!==frame.trial?.sha256)return;
+    if(saved.trial&&(!s.calls.get(point.jobId)?.has(saved.trial.callId)||pause.heldJobId!==point.jobId))return;
+    return {...saved,snapshot:saved.snapshot};
+  }
+
   private async readWorking(s:State,jobId:string,seq:number){
-    const point=s.draft;
-    if(s.stop||s.active?.jobId!==jobId||!point?.stage||point.jobId!==jobId||
-       s.draftSeq!==seq||seq<=s.turnSeq)return;
-    const data=await this.services.archive.load(this.scope,point.ref).catch(()=>undefined);
+    if(s.stop)return;
+    const point=workingPoint(s);
+    if(!point?.stage||point.jobId!==jobId||s.points.get(seq)!==point)return;
+    const data=s.recovery?.recoverySeq===seq?await this.recoveryData(s)
+      :await this.services.archive.load(this.scope,point.ref).catch(()=>undefined);
     if(!data?.snapshot||data.snapshot.id!==point.revisionId)return;
     const {snapshot,trial}=data;
     if(point.stage!==stageOf(trial))return;
@@ -259,23 +310,25 @@ export class DesignSession {
       if(delivered(s))return;
       // Ход в другой вкладке мог начаться или завершиться во время чтения файла.
       if(screen&&(screen.turnSeq!==s.turnSeq||
-        (screen.source==='working'&&(s.stop||s.draftSeq!==screen.checkpointSeq||s.active?.jobId!==screen.jobId))||
+        (screen.source==='working'&&(s.stop||!screen.checkpointSeq||workingPoint(s)!==s.points.get(screen.checkpointSeq)))||
         (!baseRevisionId&&!s.active&&!s.paused&&mode==='now'&&s.queue.size)))throw new ScreenConflict();
       // Повтор доставленного сообщения не возобновляет новую паузу. Для новых команд
       // сотрудник должен видеть именно тот остановленный ход, который будет продолжен.
       if(s.paused!==resumeJobId)throw new PauseConflict();
+      if(s.paused&&s.recovery&&(s.recovery.recoveryBlocked||mode!=='now'||baseRevisionId!==undefined||baseJobId!==undefined||
+          (screen&&screen.source!=='working')))throw new PauseConflict();
       const first=s.active && s.inputs.get(s.active.id);
       const join=baseRevisionId===undefined && mode==='now' && !s.stop && first?.profile===profile && first.userId===userId
         ? s.active?.jobId??null : null;
-      return {key:'input/'+id,event:{kind:'input',id,profile,mode,userId,join,ref,digest,input:visible,baseRevisionId,baseJobId}};
+      return {key:'input/'+id,event:{kind:'input',id,profile,mode,userId,join,ref,digest,input:visible,baseRevisionId,baseJobId,...(s.recovery&&resumeJobId&&{resumeJobId})}};
     });
   }
 
   async events(after=0) {
     const rows=await this.services.journal.read(this.scope,after);
     return rows.map(({seq,at,event})=>{
-      const {ref,digest,carriedJobId,heldJobId,mountPlanRef,...visible}=event;
-      return {seq,at,...visible,...(visible.kind==='end'&&!visible.hasAssembly&&carriedJobId?{assemblyJobId:carriedJobId}:{})};
+      const {ref,digest,carriedJobId,heldJobId,mountPlanRef,recoveryRef,recoveryRevisionId,recoveryInputs,...visible}=event;
+      return {seq,at,...visible,...(visible.kind==='end'&&visible.status!=='failed'&&!visible.hasAssembly&&carriedJobId?{assemblyJobId:carriedJobId}:{})};
     });
   }
 
@@ -378,8 +431,11 @@ export class DesignSession {
         if(signal?.aborted)return;
         // Повтор записи в журнал после сбоя не делает исход отправки известным.
         const provider=execution.provider;
+        const invalid=!provider&&!!(await this.current()).recovery;
         await this.update(s=>!signal?.aborted && s.active?.jobId===claimed.jobId ?
-          {key:'end/'+claimed.jobId,event:failedEnd(claimed.jobId,provider,s.stop)}:undefined);
+          {key:'end/'+claimed.jobId,event:invalid&&!s.stop
+            ?{kind:'end',jobId:claimed.jobId,status:'failed',providerPaused:true,recoveryBlocked:true}
+            :failedEnd(claimed.jobId,provider,s.stop)}:undefined);
         return;
       } finally {controllers.delete(claimed.jobId);}
     }
@@ -417,13 +473,44 @@ export class DesignSession {
     for(const {userId} of previous){
       if(!authors.has(userId))authors.set(userId,await this.mayRun(userId));
     }
-    const unapplied=previous.filter(m=>authors.get(m.userId));
-    const base=first.baseRevisionId??unapplied[0]?.baseRevisionId;
-    const baseJob=first.baseJobId??unapplied[0]?.baseJobId;
-    const prior=await this.restoreFrom(start,base,baseJob);
+    const pausing=start.recovery;
+    const resumed=pausing?.recoverySeq?await this.recoveryData(start):undefined;
+    // Если пропала исходная запись, повторно выполнять оплаченный ход
+    // или отдавать другой контекст нельзя. Удерживаем паузу до отмены.
+    if(pausing&&(pausing.recoverySeq!==undefined||pausing.recoveryRef!==undefined)&&!resumed){
+      await this.update(s=>s.active?.jobId===jobId?{key:'end/'+jobId,
+        event:{kind:'end',jobId,status:'failed',providerPaused:true,recoveryBlocked:true}}:undefined);
+      return;
+    }
+    if(pausing&&previous.some(post=>!authors.get(post.userId))){
+      await this.update(s=>s.active?.jobId===jobId?{key:'end/'+jobId,
+        event:{kind:'end',jobId,status:'cancelled',discardPending:true}}:undefined);
+      return;
+    }
+    const screens=new ScreenViews();
+    const sent=new Map<UserMessage,string>();
+    const consumed=new Set<string>();
+    if(resumed){
+      // Для кадра используем исходное вложение сотрудника, без записи
+      // снимков интерфейса в текст диалога или в список референсов.
+      for(const {id,index} of pausing!.recoveryInputs!){
+        const post=previous.find(p=>p.id===id);
+        const message=resumed.history[index];
+        if(!post||consumed.has(id)||message?.role!=='user'||sent.has(message))throw new PauseConflict();
+        const original=await this.services.archive.load(this.scope,post.ref);
+        if(!isDeepStrictEqual(message,original.history[0]))throw new PauseConflict();
+        screens.attach(message,original.screen);
+        sent.set(message,id);
+        consumed.add(id);
+      }
+    }
+    const unapplied=previous.filter(m=>authors.get(m.userId)&&!consumed.has(m.id));
+    const base=first.baseRevisionId??previous[0]?.baseRevisionId;
+    const baseJob=first.baseJobId??previous[0]?.baseJobId;
+    const prior=resumed??await this.restoreFrom(start,base,baseJob);
     // Вопросы и консультации не создают новую сборку. Привязка следует
     // за выбранной ветвью, даже если на той же редакции были другие варианты.
-    const previousEnd=baseJob?start.completed.get(baseJob):base?start.completed.get(revision(start,base).jobId):start.latest;
+    const previousEnd=resumed?pausing:baseJob?start.completed.get(baseJob):base?start.completed.get(revision(start,base).jobId):start.latest;
     let sourceJob=prior.trial?previousEnd?.jobId:previousEnd?.carriedJobId;
     if(!sourceJob&&!previousEnd?.mountPending&&prior.snapshot&&!previousEnd?.hasAssembly&&!previousEnd?.assemblyCleared){
       // Архив до появления ссылок на варианты. Используем только явно
@@ -470,10 +557,10 @@ export class DesignSession {
       }
     }
     prior.history.forEach(remember);
-    const screens=new ScreenViews();
     const incoming:UserMessage[]=[];
     for(const input of [...unapplied,first]){
       const msg=await this.readInput(input,screens);
+      sent.set(msg,input.id);
       incoming.push(msg);
       remember(msg);
     }
@@ -484,11 +571,11 @@ export class DesignSession {
     let cursor=start.seq;
     let trial:TrialFile|undefined;
     let progressFile:TrialFile|undefined;
-    let lastView:{revisionId:string;stage:WorkStage;sha256:string}|undefined;
+    let lastView:{revisionId:string;stage:WorkStage;callId:string;sha256:string}|undefined;
     let removed=false;
-    const held=previousEnd?.status==='questions'?previousEnd.heldJobId:undefined;
+    const held=resumed||previousEnd?.status==='questions'?previousEnd?.heldJobId:undefined;
     let attempted=false;
-    let cleared=previousEnd?.assemblyCleared?previousEnd.revisionId:undefined;
+    let cleared=previousEnd?.assemblyCleared?prior.snapshot?.id:undefined;
     const agent=createDesigner({provider,workspace,history:prior.history,priorTrial:priorTrial??plan?.trial,library:this.services.library,screens,
       onReplan:(snapshot,trial)=>{replan={snapshot,trial};},
       onPlacement:file=>{progressFile=file;},
@@ -534,7 +621,7 @@ export class DesignSession {
         const ref=await this.services.archive.save(this.scope,{history:[],snapshot,...(display&&{trial:display})});
         await this.update(s=>valid(s)?{key:'snapshot/'+randomUUID(),
           event:{kind:'checkpoint',jobId,ref,revisionId:snapshot.id,stage}}:undefined);
-        lastView=display?{revisionId:snapshot.id,stage,sha256:display.sha256}:undefined;
+        lastView=display?{revisionId:snapshot.id,stage,callId:display.callId,sha256:display.sha256}:undefined;
       },
     });
     const abort=()=>agent.abort();
@@ -552,16 +639,65 @@ export class DesignSession {
       const messages:UserMessage[]=[];
       for(const post of pending(s)){
         const user=await this.readInput(post,screens);
+        sent.set(user,post.id);
         remember(user);
         taken.add(post.id);
         messages.push(user);
       }
       return messages;
     };
+    // Сохраняем согласованную границу завершённой операции Pi. Внутренние
+    // примерки могут показываться во время расчёта, но не становятся выдачей.
+    type Saved={seq:number;history:Message[];snapshot:Snapshot;trial?:TrialFile;
+      plan?:typeof replan;cleared?:string;held?:string;carried?:string};
+    let stable:Saved|undefined=resumed?{snapshot:resumed.snapshot,trial:resumed.trial,
+      seq:pausing!.recoverySeq!,history:resumed.history,held,carried:previousEnd?.carriedJobId,cleared}:undefined;
+    const capture=(s:State)=>{
+      const point=s.draft;
+      if(!point||point.jobId!==jobId||s.draftSeq<=s.turnSeq)return;
+      const snapshot=workspace.current;
+      if(!snapshot||point.revisionId!==snapshot.id||point.stage!==stageOf(trial))return;
+      if(trial&&(!s.calls.get(jobId)?.has(trial.callId)||trial.callId!==lastView?.callId))return;
+      if(!trial&&point.stage==='shape'&&priorTrial?.revisionId===snapshot.id&&cleared!==snapshot.id)return;
+      const history=agent.state.messages.filter(m=>m.role!=='system');
+      stable={seq:s.draftSeq,snapshot,trial,history,plan:replan,cleared,
+        held:trial?jobId:undefined,
+        carried:trial&&priorTrial?.revisionId===snapshot.id?held??sourceJob:undefined};
+    };
+    const pause=async()=>{
+      const stop=failedEnd(jobId,provider);
+      stop.providerPaused=true;
+      if(stable){
+        const {seq,snapshot,trial,history,plan,cleared,held,carried}=stable;
+        stop.recoveryRef=await this.services.archive.save(this.scope,{history,snapshot,trial});
+        stop.recoverySeq=seq;
+        stop.recoveryRevisionId=snapshot.id;
+        stop.recoveryInputs=history.flatMap((message,index)=>{
+          const id=message.role==='user'?sent.get(message):undefined;
+          return id?[{id,index}]:[];
+        });
+        stop.heldJobId=held;
+        stop.carriedJobId=carried;
+        if(!trial&&cleared===snapshot.id)stop.assemblyCleared=true;
+        else if(!trial&&(plan||retained)){
+          stop.mountPending=true;
+          stop.mountPlanRef=plan?await this.services.archive.save(this.scope,{history:[],...plan}):retained;
+        }
+      }
+      await this.update(s=>!signal?.aborted&&s.active?.jobId===jobId?
+        {key:'end/'+jobId,event:s.stop?failedEnd(jobId,provider,true):stop}:undefined);
+    };
+    let declined=false;
     agent.subscribe(async event=>{
       if(event.type!=='turn_end')return;
       const s=await this.current();
       if(!valid(s) || provider.unconfirmed){agent.abort();return;}
+      if(event.message.role==='assistant'&&event.message.stopReason==='error'){
+        const issue=readProviderIssue(provider.issue);
+        declined=!!issue&&issue.kind!=='configuration'&&issue.kind!=='ledger';
+        return;
+      }
+      capture(s);
       for(const message of await collect(s))agent.steer(message);
     });
 
@@ -588,6 +724,7 @@ export class DesignSession {
             {key:'end/'+jobId,event:failedEnd(jobId,provider,s.stop)}:undefined);
           return;
         }
+        if(declined){await pause();return;}
         // Охватываем уточнения, пришедшие между завершением Pi и фиксацией редакции.
         prompts.push(...await collect(current));
         if(signal?.aborted)return;

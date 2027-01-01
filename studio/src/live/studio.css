@@ -39,6 +39,10 @@
 .live-error button{text-decoration:underline}
 .live-paused{display:grid;gap:6px;border:1px solid var(--line);border-radius:12px;padding:12px;font-size:13px;line-height:1.4;margin:0 12px 10px;background:var(--surface)}
 .live-paused button{font-weight:600;justify-self:start;padding:4px 0;color:var(--accent)}
+.live-recovery>div{display:flex;align-items:center;gap:4px 14px;flex-wrap:wrap}
+.live-recovery button{min-height:34px}
+.live-recovery .lc-resume{background:var(--accent);color:var(--page);border-radius:8px;padding:7px 12px}
+.live-recovery small{color:var(--sub);font-size:12px}
 .live-parent{padding:7px 20px;font-size:13px;background:var(--soft);color:var(--sub)}
 .live-list{background:var(--page);color:var(--text);border:1px solid var(--line);padding:0;box-shadow:0 15px 70px #17191e26;max-width:calc(100vw - 32px);width:540px;border-radius:20px}
 .live-list::backdrop{background:#19181152}

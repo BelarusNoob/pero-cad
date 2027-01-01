@@ -14,7 +14,7 @@ export type Activity = {type:'turn'|'text'|'tool_start'|'tool_end'|'error';id?:s
 export type EventRow = {seq:number;at:string;kind:'input'|'start'|'stop'|'end'|'progress'|'checkpoint';
   stage?:import('../../agent/screen-types.js').WorkStage;
   id?:string;mode?:'now'|'queue';jobId?:string;revisionId?:string;status?:'questions'|'completed'|'failed'|'unknown'|'cancelled';
-  issue?:ProviderIssue;
+  issue?:ProviderIssue;providerPaused?:boolean;recoveryBlocked?:boolean;recoverySeq?:number;resumeJobId?:string;
   discardPending?:boolean; join?:string|null;
   hasAssembly?:boolean;baseJobId?:string;assemblyJobId?:string;assemblyCleared?:boolean;mountPending?:boolean;
   input?:Omit<Input,'images'> & {images?:{index:number;mimeType:string}[]};activity?:Activity;
@@ -67,7 +67,9 @@ export type Inspection={
 };
 export type InspectionActions={artifact:LiveArtifact&AssemblyRef;current?:Inspection;show:(value:Inspection)=>void};
 export type CaptureView=(artifact:LiveArtifact)=>ViewFrame|undefined;
+export type RecoveryPhase='paused'|'waiting'|'active'|'blocked';
 export type ChatProps={
+  recovery?:{phase:RecoveryPhase;checkpoint?:{checkpointSeq:number}};
   inspection?:InspectionActions;
   onPreview?:(ref:AssemblyRef)=>void;
   assemblyJobId?:string;otherAssembly?:boolean;
@@ -84,11 +86,12 @@ export type ChatProps={
   partLabel?:(id:string,revisionId:string)=>string;
 };
 export type CanvasProps={
+  recoveryBlocked?:boolean;
   inspection?:Inspection;
   onEndInspection?:()=>void;
   capture?:{current:CaptureView|undefined};
   assembly?:{ref:AssemblyRef;label:string;showing:boolean;loading:boolean};
-  working?:{jobId:string;checkpointSeq:number;stage:import('../../agent/screen-types.js').WorkStage};
+  working?:{jobId:string;checkpointSeq:number;stage:import('../../agent/screen-types.js').WorkStage;paused?:boolean};
   canPin?:(part:LiveArtifact['parts'][number])=>boolean;
   itemId:string;
   viewer?:boolean;

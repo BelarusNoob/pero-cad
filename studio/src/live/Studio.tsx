@@ -10,6 +10,7 @@ import { leaveStudio } from './invitation';
 import { conversation } from './ChatThread';
 import { Canvas } from './Canvas';
 import {followMarker,mergeUpdates,prepareSend,recoverFollow} from './state';
+import {recoveryFor,recoveryScreen,resumeRequest} from './recovery';
 import {acceptCheckpoint,acceptPreview,activeCheckpoint,assemblyBase,assemblyFor,assemblyLabel,assemblyUrl,
   checkpointUrl,editingTarget,followedEnd,itemFile,mountPending,revisionUrl,revisionView,sameAssembly,screenFor,workingPreview,
   type AssemblyChoice,type AssemblyView,type RevisionView,type WorkingView} from './assembly';
@@ -310,7 +311,10 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   };
   const [active,setActive]=useState(false);
   const [paused,setPaused]=useState<string>();
+  const recovery=useMemo(()=>viewer?undefined:recoveryFor(events,paused,active),[events,paused,active,viewer]);
+  const workOnly=!!recovery?.checkpoint||recovery?.phase==='blocked';
   const [sending,setSending]=useState(false);
+  const [discarding,setDiscarding]=useState<string>();
   const [hidden,setHidden]=useState(false);
   const [width,setWidth]=useState<number|undefined>();
   const [pins,setPins]=useState<Pin[]>([]);
@@ -378,8 +382,24 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
         setLoaded(true);
         setActive(data.active);
         setPaused(data.pausedJobId);
+        setDiscarding(previous=>previous===data.pausedJobId?previous:undefined);
         setRevisions(prev=>prev.length===data.revisions.length?prev:data.revisions);
-        if(!after&&!limited&&selection.current===0){
+        const resume=!limited&&data.events.length?recoveryFor(merged,data.pausedJobId,data.active):undefined;
+        if(resume){
+          // При отказе от продолжения возвращаем ту же выдачу исходной ветки,
+          // даже если у этой редакции уже есть более поздние варианты.
+          const source=resume.origin;
+          if(source&&data.revisions.some(r=>r.id===source.revisionId)){
+            const target=assemblyFor(merged,data.revisions,source.revisionId,source.jobId);
+            setChosen(source.revisionId);
+            setAssembly(target?{target,automatic:false}:undefined);
+            setManual(true);
+          }
+          followTo(resume.messageId??false);
+          if(data.events.some(e=>e.kind==='end'&&e.jobId===data.pausedJobId)){
+            setHidden(false);setPins([]);retry.current=undefined;
+          }
+        }else if(!after&&!limited&&selection.current===0){
           const rev=startRevision??data.revisions.at(-1)?.id;
           const initial=startJob&&rev?{revisionId:rev,jobId:startJob}:assemblyFor(merged,data.revisions,rev);
           const resumed=recoverFollow(history.state,{itemId:id,userId,revisionId:startRevision,jobId:startJob},merged);
@@ -433,17 +453,23 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   const showing=requested&&acceptPreview(preview,requested)?preview:undefined;
   const pending=!!requested&&!showing&&!previewError;
   const label=requested&&assemblyLabel(events,requested);
-  const mountedUrl=previewJob?assemblyUrl(id,previewJob):undefined;
+  const mountedUrl=previewJob&&!workOnly?assemblyUrl(id,previewJob):undefined;
   const url=revision?revisionUrl(id,revision,viewer):'';
-  const checkpoint=useMemo(()=>activeCheckpoint(events,active&&!viewer,following),[events,active,viewer,following]);
-  const working=workingPreview(checkpoint,workImage);
-  const display={revisionId:revision,current,showing,candidate:editing,working,mountPending:unfinished};
-  const fromHistory=active&&manual&&!following;
-  const canDownload=!viewer&&(!active||fromHistory);
+  const checkpoint=useMemo(()=>recovery?recovery.checkpoint:activeCheckpoint(events,active&&!viewer,following),
+    [recovery,events,active,viewer,following]);
+  const step=useRef(checkpoint);
+  useLayoutEffect(()=>{step.current=checkpoint;},[checkpoint]);
+  const working=recovery&&recovery.phase!=='active'?
+    checkpoint&&acceptCheckpoint(workImage,checkpoint)?workImage:undefined:
+    workingPreview(checkpoint,workImage)??(recovery?.held&&acceptCheckpoint(workImage,recovery.held)?workImage:undefined);
+  const display={revisionId:revision,current:workOnly?null:current,showing:workOnly?undefined:showing,
+    candidate:editing,working,mountPending:!workOnly&&unfinished};
+  const fromHistory=!recovery&&active&&manual&&!following;
+  const canDownload=!viewer&&!recovery&&(!active||fromHistory);
   const file=itemFile(id,display,canDownload);
   // Отчёт может догрузиться после выбора другой редакции. Только явный выбор
   // пары в отчёте действующей сборки устанавливает положение её механизмов.
-  const inspected=!viewer&&!working&&showing===file.artifact?showing:undefined;
+  const inspected=!viewer&&!recovery&&!working&&showing===file.artifact?showing:undefined;
   const inspection=pose?.artifact===inspected?pose:undefined;
   useLayoutEffect(()=>{
     if(pose&&!inspection)setPose(undefined);
@@ -454,7 +480,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     if(narrow)setHidden(true);
   }
   useEffect(()=>{
-    if(!revision||!revisions.length||viewer&&imported)return;
+    if(workOnly||!revision||!revisions.length||viewer&&imported)return;
     const controller=new AbortController();
     setError('');
     void request<LiveArtifact>(url,{signal:controller.signal,cache:'no-store'}).then(value=>{
@@ -472,7 +498,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
       setError(errorText(e));
     });
     return ()=>controller.abort();
-  },[revision,url,id,loadKey,!!revisions.length,viewer,imported,onSessionLost,onAccessLost]);
+  },[revision,url,id,loadKey,!!revisions.length,viewer,imported,workOnly,onSessionLost,onAccessLost]);
   useEffect(()=>{
     if(!loaded&&!submitted)return;
     const params=new URLSearchParams({item:id});
@@ -508,22 +534,29 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   useEffect(()=>{
     setWorkError('');
     if(!workUrl||!checkpoint){setWorkImage(undefined);return;}
+    // При остановке доступ к этапу может смениться без изменения URL.
+    // Сохраняем уже загруженный вид, иначе повторяем чтение в статусе паузы.
+    if(acceptCheckpoint(workImage,checkpoint))return;
     const controller=new AbortController();
     const {signal}=controller;
-    const currentStep=()=>!signal.aborted&&activeCheckpoint(cursor.current,true,follow.current)?.checkpointSeq===checkpoint.checkpointSeq;
+    const currentStep=()=>!signal.aborted&&step.current?.checkpointSeq===checkpoint.checkpointSeq&&
+      step.current.jobId===checkpoint.jobId;
     void request<unknown>(workUrl,{signal,cache:'no-store'}).then(data=>{
       if(!currentStep())return;
       if(!acceptCheckpoint(data,checkpoint))throw Error('Рабочая версия не соответствует текущему заданию.');
       setWorkImage(data);
     }).catch(e=>{
-      if(!currentStep()||e instanceof RequestError&&[404,409].includes(e.status))return;
+      if(!currentStep())return;
       if(e instanceof RequestError&&e.status===401){onSessionLost();return;}
+      if(e instanceof RequestError&&e.status===403){onAccessLost();return;}
+      if(e instanceof RequestError&&[404,409].includes(e.status)&&!workOnly)return;
       setWorkError('Не удалось показать следующий этап работы.');
     });
     return ()=>controller.abort();
-  },[workUrl,workAttempt,onSessionLost]);
+  },[workUrl,workAttempt,workOnly,paused,onSessionLost]);
 
   function select(rev:string,target?:AssemblyRef){
+    if(recovery)return;
     selection.current++;
     setPose(undefined);
     followTo(false);
@@ -542,13 +575,19 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     select(target.revisionId,target);
   }
   async function send(input:Input,mode:'now'|'queue'){
-    if(sending)throw new Error('Сообщение уже отправляется.');
+    if(sending||discarding)throw new Error('Сообщение уже отправляется.');
     const initialSelection=selection.current;
     setSending(true);
     setError('');
     try{
       const continuing=active&&(mode==='now'||!!follow.current);
-      const envelope=prepareSend({input,mode,profile,resumeJobId:paused},
+      if(recovery&&(cursor.current!==events||recovery.phase==='waiting'||recovery.phase==='blocked'))
+        throw Error('Состояние задания изменилось. Обновите изделие.');
+      const envelope=recovery&&paused?
+        resumeRequest(events,paused,input,profile,{working,capture:capture.current,previous:retry.current}):
+        recovery?prepareSend({input,mode,profile},()=>undefined,retry.current,
+          ()=>recoveryScreen(recovery,working,capture.current)):
+        prepareSend({input,mode,profile,resumeJobId:paused},
         ()=>assemblyBase(revisions,revision,events,editing?.target,continuing,editing?.automatic,manual,fromHistory),
         retry.current,()=>{
           if(!fresh&&!loaded)throw Error('Дождитесь загрузки изделия.');
@@ -572,14 +611,17 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     finally{setSending(false);}
   }
   async function stop(){
+    if(sending||discarding||recovery?.phase==='waiting')return;
+    if(paused)setDiscarding(paused);
     try{
       await request(base+'/stop',{method:'POST',body:paused?JSON.stringify({discardJobId:paused}):undefined});
+      if(paused){retry.current=undefined;followTo(false);}
       refresh(k=>k+1);
-    }catch(e){setError(errorText(e));}
+    }catch(e){setDiscarding(undefined);setError(errorText(e));refresh(k=>k+1);}
   }
   const pinned=revision&&revisions.at(-1)?.id!==revision;
   const {activeImageId,waiting}=conversation(events);
-  const otherAssembly=fromHistory||!working&&(active||waiting!==undefined)&&(editing?!sameAssembly(events,editing.target):
+  const otherAssembly=fromHistory||!recovery&&!working&&(active||waiting!==undefined)&&(editing?!sameAssembly(events,editing.target):
     !!revision&&manual&&revisions.some(v=>v.id===revision)&&
     !!assemblyBase(revisions,revision,events,undefined,true,false,true));
   const lastPhoto=activeImageId?events.find(e=>e.kind==='input' && e.id===activeImageId):undefined;
@@ -602,19 +644,20 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
       {!readOnly&&!denied&&<aside className="live-panel" aria-label="Обсуждение" style={width?{width}:undefined}>
         <div className="desk-title">
           <Tool icon={PanelLeft} label="Изделия" onClick={onBrowse}/>
-          <strong>{current?.title||title||'Новое изделие'}</strong>
+          <strong>{working?.title||current?.title||title||'Новое изделие'}</strong>
           <Tool icon={SquarePen} label="Новое изделие" onClick={onCreate}/>
           <Tool icon={X} label="Скрыть чат" onClick={()=>setHidden(true)}/>
         </div>
-        {working?null:editing&&label?<div className="live-parent" role="status">
+        {working||recovery?null:editing&&label?<div className="live-parent" role="status">
           {pending?'Загружаем сборку ':'Правки к сборке '}
           {label} редакции {revisions.findIndex(r=>r.id===revision)+1}
           {otherAssembly&&(active?'. Выполним после текущего задания.':'. Вопросы агента относятся к другой сборке.')}
         </div>:pinned&&<div className="live-parent">Изменения создадут вариант от редакции {revisions.findIndex(r=>r.id===revision)+1}</div>}
-        <Chat itemId={id} events={events} active={active} paused={!!paused} sending={sending} pins={pins} profiles={profiles}
+        <Chat itemId={id} events={events} active={active} paused={!!paused} recovery={recovery}
+          sending={sending||!!discarding} pins={pins} profiles={profiles}
           profile={profile} onProfile={changeProfile} onRemovePin={pin=>setPins(p=>p.filter(v=>!equal(v,pin)))}
           onSend={send} onStop={()=>void stop()} imageUrl={(msg,i)=>base+'/images/'+encodeURIComponent(msg)+'/'+i}
-          onPreview={viewer?undefined:chooseAssembly} assemblyJobId={working?undefined:showing?.jobId} otherAssembly={otherAssembly}
+          onPreview={viewer||recovery?undefined:chooseAssembly} assemblyJobId={working?undefined:showing?.jobId} otherAssembly={otherAssembly}
           inspection={inspected?{artifact:inspected,current:inspection,show:showPose}:undefined}
           onRevision={select} onView={mode=>{setView({mode,seq:(view?.seq??0)+1});if(narrow)setHidden(true);}}
           version={revisions.findIndex(r=>r.id===revision)+1||undefined}
@@ -643,14 +686,15 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           </div>}
         </>}
         <Canvas itemId={viewer&&imported?imported.sha256:id} capture={viewer?undefined:capture}
+          recoveryBlocked={recovery?.phase==='blocked'}
           inspection={inspection} onEndInspection={()=>setPose(undefined)}
           artifact={viewer&&imported?imported:file.artifact} dark={dark}
-          assembly={!working&&requested&&label?{ref:requested,label,showing:!!showing,loading:pending}:undefined}
-          working={working&&{stage:working.stage,jobId:working.jobId,checkpointSeq:working.checkpointSeq}}
-          canPin={working?()=>false:showing?part=>!!current?.parts.some(p=>p.sourceId===part.sourceId&&p.id===part.id):undefined}
-          loading={!working&&(pending||!requested&&!(viewer&&imported)&&!!revision&&!current&&!error)}
+          assembly={!workOnly&&!working&&requested&&label?{ref:requested,label,showing:!!showing,loading:pending}:undefined}
+          working={working&&{stage:working.stage,jobId:working.jobId,checkpointSeq:working.checkpointSeq,paused:!!paused}}
+          canPin={working||recovery?()=>false:showing?part=>!!current?.parts.some(p=>p.sourceId===part.sourceId&&p.id===part.id):undefined}
+          loading={!working&&(workOnly?!!checkpoint&&!workError:pending||!requested&&!(viewer&&imported)&&!!revision&&!current&&!error)}
           active={active&&!(viewer&&imported)}
-          revisions={viewer&&imported?[]:revisions} revisionId={viewer&&imported?imported.sha256:file.revisionId} onRevision={select}
+          revisions={viewer&&imported||recovery?[]:revisions} revisionId={viewer&&imported?imported.sha256:file.revisionId} onRevision={select}
           openFile={viewer?()=>uploadInput.current?.click():undefined} importing={importing}
           closingFile={viewer&&imported?()=>{setImported(undefined);setImportError('');}:undefined}
           onPin={pin=>{setPins(old=>old.some(v=>equal(v,pin))?old:old.concat(pin));showChat();}}

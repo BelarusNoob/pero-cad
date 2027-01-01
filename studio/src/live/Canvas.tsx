@@ -96,7 +96,7 @@ function Details({ artifact, onSelect, onPin, assembly, viewer, stage }: {
       <PanelMaterials value={artifact.panelSheet} viewer={viewer}/>
       {artifact.geometryReview && <ReviewDetails review={artifact.geometryReview} parts={artifact.parts}
         motions={artifact.motions} onSelect={onSelect} onPin={onPin} />}
-      <p>{stage?'Агент продолжает работу. Модель можно повернуть, открыть и обсудить в чате.':
+      <p>{stage?'Это рабочая модель. Её можно повернуть, открыть и обсудить в чате.':
         assembly?'До изготовления проверьте монтаж, присадку и комплектность.':artifact.sourceFormat?'Файл открыт для просмотра. Исходная модель сохранена без изменений.':
         'Показаны габариты с выступающими деталями. Для изготовления ещё нужно проверить конструкцию, фурнитуру и присадку.'}</p>
       <p>Деталей в модели — {artifact.parts.length}. Подвижных групп — {artifact.motions.length}.</p>
@@ -166,16 +166,17 @@ function References({ urls, active, waitingForReply, chatHidden, onToggleChat }:
   );
 }
 
-function Waiting({ active, loading, missing, viewer }: {
-  active: boolean; loading: boolean; missing: boolean; viewer?: boolean;
+function Waiting({ active, loading, missing, viewer, blocked }: {
+  active: boolean; loading: boolean; missing: boolean; viewer?: boolean; blocked?: boolean;
 }) {
-  const title = loading ? 'Открываем модель' : active ? 'Агент работает'
+  const title = blocked ? 'Рабочая модель недоступна' : loading ? 'Открываем модель' : active ? 'Агент работает'
     : missing ? 'Модель недоступна' : 'Здесь появится 3D-модель';
   return (
     <div className="lc-wait" role="status">
       <span className="lc-figure">{active || loading ? <LoaderCircle className="lc-spin" /> : <Box />}</span>
       <strong>{title}</strong>
-      {!loading && <span>{viewer ? 'Выберите готовую модель в списке изделий.'
+      {!loading && <span>{blocked ? 'Посмотрите сообщение в чате.'
+        : viewer ? 'Выберите готовую модель в списке изделий.'
         : active ? 'Следить за работой и уточнять задание можно в чате.'
         : missing ? 'Выберите другую редакцию или обновите страницу.'
         : 'Опишите изделие в чате или прикрепите изображение.'}</span>}
@@ -400,7 +401,7 @@ function ItemCanvas(props: CanvasProps) {
   const inspection = !viewer && !working && assembly?.showing && !assembly.loading &&
     props.inspection && artifact === props.inspection.artifact && assembly.ref.jobId === props.inspection.artifact.jobId &&
     revisionId === props.inspection.artifact.revisionId ? props.inspection : undefined;
-  const stage = working && stages[working.stage];
+  const stage = working && (working.paused?'Работа приостановлена':stages[working.stage]);
   const saved = !working && revisions.some(v => v.id === revisionId);
   const [menu, setMenu] = useState<Menu | null>(null);
   const dismiss = useCallback(() => setMenu(null), []);
@@ -459,7 +460,7 @@ function ItemCanvas(props: CanvasProps) {
         : !viewer && !loading && !revisions.length && props.referenceUrls?.length
           ? <References urls={props.referenceUrls} active={active} waitingForReply={props.waitingForReply}
               chatHidden={chatHidden} onToggleChat={onToggleChat} />
-          : <Waiting active={active} loading={loading} missing={!!revisions.length} viewer={viewer} />}
+          : <Waiting active={active} loading={loading} missing={!!revisions.length} viewer={viewer} blocked={props.recoveryBlocked} />}
       <div className="lc-top">
         {viewer ? <button className="lc-chat" onClick={onToggleChat} aria-label="Изделия" title="Изделия">
           <PanelLeft size={18} />

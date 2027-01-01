@@ -1,7 +1,7 @@
 import type { EventRow, Input, Revision } from './types.js';
 import type {ScreenContext} from '../../agent/screen-types.js';
 
-type Envelope={id:string;content:string;body:string;baseRevisionId?:string;baseJobId?:string};
+type Envelope={id:string;content:string;body:string;baseRevisionId?:string;baseJobId?:string;resumeJobId?:string};
 type Source={baseRevisionId:string;baseJobId:string};
 // После потери HTTP-ответа новый статус задания не должен менять повторяемую команду.
 export function prepareSend(request:{input:Input;mode:'now'|'queue';profile:string;resumeJobId?:string},
@@ -22,7 +22,7 @@ export function prepareSend(request:{input:Input;mode:'now'|'queue';profile:stri
   }
   if(body.length>maxBytes/3 && new Blob([body]).size>maxBytes)
     throw Error('Сообщение с вложениями превышает 64 МиБ. Уменьшите изображения и повторите отправку.');
-  return {id,content,...link,body};
+  return {id,content,...link,body,...(request.resumeJobId&&{resumeJobId:request.resumeJobId})};
 }
 
 type FollowRoute={itemId:string;userId?:string;revisionId?:string;jobId?:string};
