@@ -6,44 +6,27 @@ import { Tool } from '../controls';
 import { Chat } from './Chat';
 import { Expenses } from './Expenses';
 import { Sharing } from './Sharing';
-import { ItemsList } from './ItemsList';
 import { SignIn } from './SignIn';
 import { leaveStudio } from './invitation';
-import { conversation } from './ChatThread';
+import { ItemsList } from './ItemsList';
 import { Canvas } from './Canvas';
-import {followMarker,mergeUpdates,prepareSend,recoverFollow} from './state';
-import {recoveryFor,recoveryScreen,resumeRequest} from './recovery';
-import {acceptCheckpoint,acceptPreview,activeCheckpoint,assemblyBase,assemblyFor,assemblyLabel,assemblyUrl,
-  checkpointUrl,editingTarget,followedEnd,itemFile,mountPending,revisionUrl,revisionView,sameAssembly,screenFor,workingPreview,
-  type AssemblyChoice,type AssemblyView,type RevisionView,type WorkingView} from './assembly';
-import type {CaptureView,Inspection} from './types';
-import type { AgentProfile, AssemblyRef, CanvasProps, EventRow, Input, ItemSummary, LiveArtifact, Pin, Revision } from './types';
+import {followMarker} from './state';
+import {acceptCheckpoint,acceptPreview,checkpointUrl} from './assembly';
+import {useStore} from '../app/data/store';
+import {RequestError,errorText,itemsEndpoint,request} from '../app/data/client';
+import {createWork,deriveWork,type WorkState} from '../app/data/work';
+import type { AgentProfile, CaptureView, ItemSummary, LiveArtifact } from './types';
 import './studio.css';
 import './viewer.css';
 
 const routes=['Главная','Просмотр','Создать'] as const;
 type Page=typeof routes[number];
 const icons=[House,Box,PenTool];
-const endpoint='studio-api/items';
-class RequestError extends Error {
-  constructor(readonly status:number,message:string){super(message);}
-}
+const endpoint=itemsEndpoint;
 const idPattern=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 function valid(id:string|null){return id && idPattern.test(id)?id:undefined;}
-function errorText(e:unknown){return e instanceof Error ? e.message : 'Не удалось получить ответ от студии.';}
-async function request<T>(url:string,options:RequestInit={}):Promise<T>{
-  let result:Response;
-  try {result=await fetch(url,{...options,headers:{'X-Pero-Request':'1',...(options.body?{'content-type':'application/json'}:{})}});}
-  catch{throw new Error('Нет связи со студией. Проверьте подключение.');}
-  const parsed=await result.json().catch(()=>null);
-  if(!result.ok || !parsed)throw new RequestError(result.status,parsed?.error||'Студия не ответила. Попробуйте ещё раз.');
-  return parsed;
-}
-type Detail={events:EventRow[];revisions:Revision[];active:boolean;pausedJobId?:string;access?:ItemSummary['access']};
-const equal=(a:Pin,b:Pin)=>a.revisionId===b.revisionId&&a.partId===b.partId;
 function readSetting(k:string){try{return localStorage.getItem('pero.live.'+k);}catch{return null;}}
 function storeSetting(k:string,value:string){try{localStorage.setItem('pero.live.'+k,value);}catch{/* Локальные настройки необязательны. */}}
-
 type Principal={userId:string;admin:boolean};
 type Directory={items:ItemSummary[];profiles:AgentProfile[];team:boolean;admin:boolean;principal?:Principal};
 type Selection={id:string;fresh:boolean;startRevision?:string;startJob?:string;instance:number};
@@ -235,274 +218,92 @@ type WorkProps={id:string;title?:string;dark:boolean;viewer:boolean;onBrowse:()=
   initiallyReadOnly:boolean;onReadOnly:(v:boolean)=>void;fresh:boolean;startRevision?:string;startJob?:string;userId?:string;
   onSessionLost:()=>void;onAccessLost:()=>void;
   openChat:()=>void;profiles:AgentProfile[];profile:string;changeProfile:(v:string)=>void};
+const whole=(s:WorkState)=>s;
+
 function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profiles,profile,changeProfile,
   initiallyReadOnly,onReadOnly,fresh,startRevision,startJob,userId,onSessionLost,onAccessLost}:WorkProps){
-  const accessLost=useRef(false);
-  const [submitted,setSubmitted]=useState(false);
-  const [readOnly,setReadOnly]=useState(initiallyReadOnly);
-  const [denied,setDenied]=useState(false);
-  const viewer=fromViewer||readOnly||denied;
-  const empty=fresh&&!submitted;
-  const base=endpoint+'/'+id;
-  const [events,setEvents]=useState<EventRow[]>([]);
-  const uploadInput=useRef<HTMLInputElement>(null);
-  const [imported,setImported]=useState<LiveArtifact>();
-  const [importing,setImporting]=useState(false);
-  const [importError,setImportError]=useState('');
-  const [dragging,setDragging]=useState(false);
-  const transfer=useRef<AbortController|null>(null);
-  useEffect(()=>()=>{transfer.current?.abort();},[]);
-  const upload=async(file:File|undefined)=>{
-    if(!file || !viewer || transfer.current)return;
-    const format=file.name.split('.').at(-1)?.toLowerCase();
-    if(!file.name.includes('.') || (format!=='b3d' && format!=='skp')){
-      setImportError('Поддерживаются файлы БАЗИСа (.b3d) и SketchUp (.skp).');return;
-    }
-    if(!file.size || file.size>250*1024*1024){setImportError('Выберите непустой файл размером до 250 МБ.');return;}
-    setImportError('');
-    const operation=new AbortController();
-    transfer.current=operation;
-    setImporting(true);
-    try{
-      const response=await fetch('studio-api/view/'+format,{method:'POST',headers:{
-        'content-type':'application/octet-stream','x-pero-request':'1'},body:file,signal:operation.signal});
-      const data=await response.json();
-      if(!response.ok)throw new Error(data.error||'Файл не открылся.');
-      if(!operation.signal.aborted)setImported({...data,title:file.name.slice(0,-4)||data.title});
-    }catch(error){
-      if(!operation.signal.aborted)setImportError(errorText(error));
-    }finally{
-      if(transfer.current===operation){setImporting(false);transfer.current=null;}
-    }
-  };
-  const [active,setActive]=useState(false);
-  const [paused,setPaused]=useState<string>();
-  const recovery=useMemo(()=>viewer?undefined:recoveryFor(events,paused,active),[events,paused,active,viewer]);
-  const workOnly=!!recovery?.checkpoint||recovery?.phase==='blocked';
-  const [sending,setSending]=useState(false);
-  const [discarding,setDiscarding]=useState<string>();
-  const [hidden,setHidden]=useState(false);
-  const [width,setWidth]=useState<number|undefined>();
-  const [pins,setPins]=useState<Pin[]>([]);
-  const [view,setView]=useState<CanvasProps['requestedView']>();
-  const [revisions,setRevisions]=useState<Revision[]>([]);
-  const [chosen,setChosen]=useState(startRevision);
-  const [assembly,setAssembly]=useState<AssemblyChoice>();
-  const [manual,setManual]=useState(!!startRevision);
-  const [loaded,setLoaded]=useState(false);
+  // Свойства и колбэки меняются каждую отрисовку: хранилище читает их свежие значения через ссылки.
+  const latest=useRef({fromViewer,userId,profile,narrow:matchMedia('(max-width:760px)').matches});
+  latest.current.fromViewer=fromViewer;latest.current.userId=userId;latest.current.profile=profile;
+  const callbacks=useRef({onReadOnly,onSessionLost,onAccessLost});
+  callbacks.current={onReadOnly,onSessionLost,onAccessLost};
   const capture=useRef<CaptureView|undefined>(undefined);
-  const [preview,setPreview]=useState<AssemblyView>();
-  const [pose,setPose]=useState<Inspection>();
-  const [previewError,setPreviewError]=useState<{message:string;allowFile:boolean}>();
-  const [previewAttempt,retryPreview]=useState(0);
-  const [workImage,setWorkImage]=useState<WorkingView>();
-  const [workError,setWorkError]=useState('');
-  const [workAttempt,retryWork]=useState(0);
-  const selection=useRef(0);
-  const [artifact,setArtifact]=useState<RevisionView>();
-  const [error,setError]=useState('');
-  const [syncError,setSyncError]=useState('');
-  const [tick,refresh]=useState(0);
-  const [loadKey,reload]=useState(0);
-  const cursor=useRef<EventRow[]>([]);
-  const follow=useRef<boolean|string>(false);
-  const [following,setFollowing]=useState<boolean|string>(false);
-  const followTo=useCallback((value:boolean|string)=>{follow.current=value;setFollowing(value);},[]);
-  const labels=useRef(new Map<string,string>());
-  const retry=useRef<ReturnType<typeof prepareSend>|undefined>(undefined);
-  const [narrow,setNarrow]=useState(matchMedia('(max-width:760px)').matches);
+  const uploadInput=useRef<HTMLInputElement>(null);
+  const [work]=useState(()=>createWork({id,startRevision,startJob,fresh,readOnly:initiallyReadOnly,
+    userId:()=>latest.current.userId,narrow:()=>latest.current.narrow,viewer:()=>latest.current.fromViewer,
+    capture:()=>capture.current,profile:()=>latest.current.profile,historyState:()=>history.state,
+    onReadOnly:value=>callbacks.current.onReadOnly(value),onSessionLost:()=>callbacks.current.onSessionLost(),
+    onAccessLost:()=>callbacks.current.onAccessLost()}));
+  const s=useStore(work.state,whole);
+  const d=useMemo(()=>deriveWork(s,{id,fromViewer}),[s,id,fromViewer]);
+  const {viewer,recovery,workOnly,revision,working,editing,label,showing,pending,mountedUrl,
+    inspection,inspected,file,canDownload,checkpoint,referenceUrls,otherAssembly}=d;
+  const {events,revisions,active,pausedJobId:paused,sending,discarding,pins,hidden,width,view,imported,importError,importing,
+    dragging,error,syncError,previewError,workError}=s;
+  useEffect(()=>{work.start();return ()=>work.dispose();},[work]);
   useEffect(()=>{
     const mq=matchMedia('(max-width:760px)');
-    const onResize=()=>setNarrow(mq.matches);
+    const onResize=()=>{latest.current.narrow=mq.matches;work.set({narrow:mq.matches});};
+    latest.current.narrow=mq.matches;
     mq.addEventListener('change',onResize);
     return ()=>mq.removeEventListener('change',onResize);
-  },[]);
+  },[work]);
   useEffect(()=>{
-    if(empty)return;
-    const forgetChat=()=>{
-      cursor.current=[];
-      followTo(false);
-      retry.current=undefined;
-      setEvents([]);setPins([]);setActive(false);setPaused(undefined);
-      setAssembly(undefined);setPreview(undefined);setPreviewError(undefined);setWorkImage(undefined);
-    };
-    let cancelled=false;
-    const controller=new AbortController();
-    let timer:number;
-    async function read(){
-      let delay=2700;
-      try{
-        const after=cursor.current.at(-1)?.seq??0;
-        const data=await request<Detail>(base+'?after='+after,{signal:controller.signal});
-        if(cancelled)return;
-        const limited=data.access==='viewer';
-        if(limited && cursor.current.length)forgetChat();
-        setReadOnly(limited);
-        onReadOnly(limited);
-        accessLost.current=false;
-        setDenied(false);
-        const merged=mergeUpdates(cursor.current,data.events);
-        setSyncError('');
-        cursor.current=merged;
-        setEvents(merged);
-        setLoaded(true);
-        setActive(data.active);
-        setPaused(data.pausedJobId);
-        setDiscarding(previous=>previous===data.pausedJobId?previous:undefined);
-        setRevisions(prev=>prev.length===data.revisions.length?prev:data.revisions);
-        const resume=!limited&&data.events.length?recoveryFor(merged,data.pausedJobId,data.active):undefined;
-        if(resume){
-          // При отказе от продолжения возвращаем ту же выдачу исходной ветки,
-          // даже если у этой редакции уже есть более поздние варианты.
-          const source=resume.origin;
-          if(source&&data.revisions.some(r=>r.id===source.revisionId)){
-            const target=assemblyFor(merged,data.revisions,source.revisionId,source.jobId);
-            setChosen(source.revisionId);
-            setAssembly(target?{target,automatic:false}:undefined);
-            setManual(true);
-          }
-          followTo(resume.messageId??false);
-          if(data.events.some(e=>e.kind==='end'&&e.jobId===data.pausedJobId)){
-            setHidden(false);setPins([]);retry.current=undefined;
-          }
-        }else if(!after&&!limited&&selection.current===0){
-          const rev=startRevision??data.revisions.at(-1)?.id;
-          const initial=startJob&&rev?{revisionId:rev,jobId:startJob}:assemblyFor(merged,data.revisions,rev);
-          const resumed=recoverFollow(history.state,{itemId:id,userId,revisionId:startRevision,jobId:startJob},merged);
-          if(initial)setAssembly({target:initial,automatic:!!resumed||!startRevision});
-          if(resumed){followTo(resumed);setManual(false);}
-          else if(data.active&&!startRevision&&!history.state?.studioFollow)followTo(true);
-        }
-        if(data.active)delay=650;
-        if(data.events.length && follow.current && (!data.active || after>0 || typeof follow.current==='string')){
-          const queued=typeof follow.current==='string'?follow.current:undefined;
-          const end=followedEnd(merged,data.events,queued);
-          if(end?.revisionId && (end.status==='completed'||end.status==='questions'&&end.assemblyCleared)){
-            setChosen(end.revisionId);
-            setManual(false);
-            const source=end.hasAssembly?end.jobId:end.assemblyJobId;
-            const next=source&&!limited?assemblyFor(merged,data.revisions,end.revisionId,source):undefined;
-            setAssembly(prior=>{
-              if(end.assemblyCleared||end.mountPending)return;
-              if(next)return {target:next,automatic:true};
-              return prior?.target.revisionId===end.revisionId?prior:undefined;
-            });
-            if(narrow&&end.status==='completed')setHidden(true);
-          }
-          if((end&&queued)||!data.active)followTo(false);
-        }else if(!after && !data.events.length)setHidden(false);
-      }catch(e){
-        if(cancelled)return;
-        if(e instanceof RequestError && [401,403,404].includes(e.status)){
-          forgetChat();
-          labels.current.clear();
-          setArtifact(undefined);setRevisions([]);setChosen(undefined);setError('');
-          setDenied(true);onReadOnly(true);
-          if(e.status===401)onSessionLost();
-          else if(!accessLost.current){accessLost.current=true;onAccessLost();}
-        }
-        setSyncError(errorText(e));
-      }finally{if(!cancelled)timer=window.setTimeout(read,delay);}
-    }
-    void read();
-    return ()=>{cancelled=true; controller.abort();window.clearTimeout(timer);};
-  },[base,id,userId,tick,narrow,empty,startJob,startRevision,onReadOnly,onSessionLost,onAccessLost,followTo]);
-  const revision=chosen??revisions.at(-1)?.id;
-  const current=revisionView(revision,viewer,artifact);
-  const unfinished=useMemo(()=>!viewer&&mountPending(events,revision),[viewer,events,revision]);
-  const candidate=!viewer&&assembly&&assembly.target.revisionId===revision&&(!unfinished||!assembly.automatic)?assembly:undefined;
-  const editing=useMemo(()=>viewer?undefined:
-    editingTarget(candidate,assemblyFor(events,revisions,revision)),[viewer,revision,candidate,events,revisions]);
-  const requested=editing?.target;
-  const previewJob=requested?.jobId;
-  const previewSHA=requested?.sha256;
-  const showing=requested&&acceptPreview(preview,requested)?preview:undefined;
-  const pending=!!requested&&!showing&&!previewError;
-  const label=requested&&assemblyLabel(events,requested);
-  const mountedUrl=previewJob&&!workOnly?assemblyUrl(id,previewJob):undefined;
-  const url=revision?revisionUrl(id,revision,viewer):'';
-  const checkpoint=useMemo(()=>recovery?recovery.checkpoint:activeCheckpoint(events,active&&!viewer,following),
-    [recovery,events,active,viewer,following]);
-  const step=useRef(checkpoint);
-  useLayoutEffect(()=>{step.current=checkpoint;},[checkpoint]);
-  const working=recovery&&recovery.phase!=='active'?
-    checkpoint&&acceptCheckpoint(workImage,checkpoint)?workImage:undefined:
-    workingPreview(checkpoint,workImage)??(recovery?.held&&acceptCheckpoint(workImage,recovery.held)?workImage:undefined);
-  const display={revisionId:revision,current:workOnly?null:current,showing:workOnly?undefined:showing,
-    candidate:editing,working,mountPending:!workOnly&&unfinished};
-  const fromHistory=!recovery&&active&&manual&&!following;
-  const canDownload=!viewer&&!recovery&&(!active||fromHistory);
-  const file=itemFile(id,display,canDownload);
-  // Отчёт может догрузиться после выбора другой редакции. Только явный выбор
-  // пары в отчёте действующей сборки устанавливает положение её механизмов.
-  const inspected=!viewer&&!recovery&&!working&&showing===file.artifact?showing:undefined;
-  const inspection=pose?.artifact===inspected?pose:undefined;
-  useLayoutEffect(()=>{
-    if(pose&&!inspection)setPose(undefined);
-  },[pose,inspection]);
-  function showPose(value:Inspection){
-    if(value.artifact!==inspected)return;
-    setPose(value);
-    if(narrow)setHidden(true);
-  }
-  useEffect(()=>{
-    if(workOnly||!revision||!revisions.length||viewer&&imported)return;
-    const controller=new AbortController();
-    setError('');
-    void request<LiveArtifact>(url,{signal:controller.signal,cache:'no-store'}).then(value=>{
-      if(controller.signal.aborted)return;
-      for(const part of value.parts)labels.current.set(revision+'|'+part.sourceId,part.name);
-      setArtifact({id:revision,value,viewer});
-    }).catch(e=>{
-      if(controller.signal.aborted)return;
-      setArtifact(undefined);
-      if(e instanceof RequestError&&e.status===401){onSessionLost();return;}
-      if(e instanceof RequestError&&[403,404].includes(e.status)&&!accessLost.current){
-        accessLost.current=true;
-        onAccessLost();
-      }
-      setError(errorText(e));
-    });
-    return ()=>controller.abort();
-  },[revision,url,id,loadKey,!!revisions.length,viewer,imported,workOnly,onSessionLost,onAccessLost]);
-  useEffect(()=>{
-    if(!loaded&&!submitted)return;
+    if(!s.loaded&&!s.submitted)return;
     const params=new URLSearchParams({item:id});
     if(revision)params.set('revision',revision);
-    if(previewJob)params.set('assembly',previewJob);
-    const marker=followMarker({itemId:id,userId,revisionId:revision,jobId:previewJob},events,
-      !viewer&&active&&following);
+    const jobId=d.previewJob;
+    if(jobId)params.set('assembly',jobId);
+    const marker=followMarker({itemId:id,userId,revisionId:revision,jobId},events,!viewer&&active&&s.following);
     history.replaceState(marker,'','?'+params);
-  },[id,userId,revision,previewJob,loaded,submitted,events,viewer,active,following]);
+  },[id,userId,revision,d.previewJob,s.loaded,s.submitted,events,viewer,active,s.following]);
+  const step=useRef(checkpoint);
+  useLayoutEffect(()=>{step.current=checkpoint;},[checkpoint]);
+  useEffect(()=>{
+    if(workOnly||!revision||!revisions.length||viewer&&!!imported)return;
+    const controller=new AbortController();
+    work.set({error:''});
+    void request<LiveArtifact>(d.url,{signal:controller.signal,cache:'no-store'}).then(value=>{
+      if(controller.signal.aborted)return;
+      for(const part of value.parts)work.labels.set(revision+'|'+part.sourceId,part.name);
+      work.set({artifact:{id:revision,value,viewer}});
+    }).catch(e=>{
+      if(controller.signal.aborted)return;
+      if(e instanceof RequestError&&e.status===401){work.sessionLost();return;}
+      if(e instanceof RequestError&&[403,404].includes(e.status))work.accessLost();
+      work.set({artifact:undefined,error:errorText(e)});
+    });
+    return ()=>controller.abort();
+  },[revision,d.url,id,s.loadKey,!!revisions.length,viewer,imported,workOnly,work]);
   useLayoutEffect(()=>{
-    setPreview(undefined);
-    setPreviewError(undefined);
-    if(!mountedUrl||!previewJob||!revision||!loaded)return;
+    if(s.preview||s.previewError)work.set({preview:undefined,previewError:undefined});
+    if(!mountedUrl||!d.previewJob||!revision||!s.loaded)return;
     const controller=new AbortController();
     const {signal}=controller;
-    const target={jobId:previewJob,revisionId:revision,sha256:previewSHA};
+    const target={jobId:d.previewJob,revisionId:revision,sha256:d.previewSHA};
     void request<unknown>(mountedUrl+'/preview',{signal,cache:'no-store'}).then(data=>{
       if(signal.aborted)return;
       if(!acceptPreview(data,target))throw Error('Сборка не соответствует выбранному ответу.');
-      setPreview(data);
+      work.set({preview:data});
     }).catch(e=>{
       if(signal.aborted)return;
-      if(e instanceof RequestError&&e.status===401){onSessionLost();return;}
-      if(e instanceof RequestError&&e.status===403)onAccessLost();
-      setPreviewError({message:errorText(e),allowFile:e instanceof RequestError&&e.status===422});
+      if(e instanceof RequestError&&e.status===401){work.sessionLost();return;}
+      if(e instanceof RequestError&&e.status===403)work.accessLost();
+      work.set({previewError:{message:errorText(e),allowFile:e instanceof RequestError&&e.status===422}});
     });
     return ()=>controller.abort();
-  },[mountedUrl,previewJob,previewSHA,revision,onSessionLost,onAccessLost,loaded,previewAttempt]);
+  },[mountedUrl,d.previewJob,d.previewSHA,revision,s.loaded,s.previewAttempt,work]);
 
   // Пока следующий этап в пути, не снимаем с экрана уже открытый вид
   // этого хода. При смене задания, выборе истории или завершении он гасится.
   const workUrl=checkpoint&&checkpointUrl(id,checkpoint);
   useEffect(()=>{
-    setWorkError('');
-    if(!workUrl||!checkpoint){setWorkImage(undefined);return;}
+    const none=!workUrl||!checkpoint;
+    if(s.workError||none&&s.workImage)work.set(previous=>({workError:'',workImage:none?undefined:previous.workImage}));
+    if(none)return;
     // При остановке доступ к этапу может смениться без изменения URL.
     // Сохраняем уже загруженный вид, иначе повторяем чтение в статусе паузы.
-    if(acceptCheckpoint(workImage,checkpoint))return;
+    if(acceptCheckpoint(s.workImage,checkpoint))return;
     const controller=new AbortController();
     const {signal}=controller;
     const currentStep=()=>!signal.aborted&&step.current?.checkpointSeq===checkpoint.checkpointSeq&&
@@ -510,162 +311,94 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     void request<unknown>(workUrl,{signal,cache:'no-store'}).then(data=>{
       if(!currentStep())return;
       if(!acceptCheckpoint(data,checkpoint))throw Error('Рабочая версия не соответствует текущему заданию.');
-      setWorkImage(data);
+      work.set({workImage:data});
     }).catch(e=>{
       if(!currentStep())return;
-      if(e instanceof RequestError&&e.status===401){onSessionLost();return;}
-      if(e instanceof RequestError&&e.status===403){onAccessLost();return;}
+      if(e instanceof RequestError&&e.status===401){work.sessionLost();return;}
+      if(e instanceof RequestError&&e.status===403){work.accessLost();return;}
       if(e instanceof RequestError&&[404,409].includes(e.status)&&!workOnly)return;
-      setWorkError('Не удалось показать следующий этап работы.');
+      work.set({workError:'Не удалось показать следующий этап работы.'});
     });
     return ()=>controller.abort();
-  },[workUrl,workAttempt,workOnly,paused,onSessionLost]);
-
-  function select(rev:string,target?:AssemblyRef){
-    if(recovery)return;
-    selection.current++;
-    setPose(undefined);
-    followTo(false);
-    setManual(true);
-    setWorkImage(undefined);
-    if(previewError)retryPreview(v=>v+1);
-    retry.current=undefined;
-    setChosen(rev);
-    const chosenFile=target??assemblyFor(cursor.current,revisions,rev);
-    setAssembly(chosenFile?{target:chosenFile,automatic:false}:undefined);
-    setHidden(narrow||hidden);
-    if(rev!==revision)setPins([]);
-  }
-  function chooseAssembly(target:AssemblyRef){
-    if(viewer||!assemblyFor(cursor.current,revisions,target.revisionId,target.jobId))return;
-    select(target.revisionId,target);
-  }
-  async function send(input:Input,mode:'now'|'queue'){
-    if(sending||discarding)throw new Error('Сообщение уже отправляется.');
-    const initialSelection=selection.current;
-    setSending(true);
-    setError('');
-    try{
-      const continuing=active&&(mode==='now'||!!follow.current);
-      if(recovery&&(cursor.current!==events||recovery.phase==='waiting'||recovery.phase==='blocked'))
-        throw Error('Состояние задания изменилось. Обновите изделие.');
-      const envelope=recovery&&paused?
-        resumeRequest(events,paused,input,profile,{working,capture:capture.current,previous:retry.current}):
-        recovery?prepareSend({input,mode,profile},()=>undefined,retry.current,
-          ()=>recoveryScreen(recovery,working,capture.current)):
-        prepareSend({input,mode,profile,resumeJobId:paused},
-        ()=>assemblyBase(revisions,revision,events,editing?.target,continuing,editing?.automatic,manual,fromHistory),
-        retry.current,()=>{
-          if(!fresh&&!loaded)throw Error('Дождитесь загрузки изделия.');
-          return screenFor(events,{...display,capture:capture.current});
-        });
-      retry.current=envelope;
-      await request(base+'/messages',{method:'POST',body:envelope.body});
-      setSubmitted(true);
-      retry.current=undefined;
-      setPins([]);
-      if(initialSelection===selection.current)
-        followTo(working&&mode==='now'&&following?following:envelope.id);
-      // URL и привязка текущего задания обновляются вместе в эффекте навигации.
-      setActive(true);
-      refresh(k=>k+1);
-    }catch(e){
-      if(e instanceof RequestError && e.status===409){retry.current=undefined;refresh(k=>k+1);}
-      setError(errorText(e));throw e;
-    }
-    finally{setSending(false);}
-  }
-  async function stop(){
-    if(sending||discarding||recovery?.phase==='waiting')return;
-    if(paused)setDiscarding(paused);
-    try{
-      await request(base+'/stop',{method:'POST',body:paused?JSON.stringify({discardJobId:paused}):undefined});
-      if(paused){retry.current=undefined;followTo(false);}
-      refresh(k=>k+1);
-    }catch(e){setDiscarding(undefined);setError(errorText(e));refresh(k=>k+1);}
-  }
-  const pinned=revision&&revisions.at(-1)?.id!==revision;
-  const {activeImageId,waiting}=conversation(events);
-  const otherAssembly=fromHistory||!recovery&&!working&&(active||waiting!==undefined)&&(editing?!sameAssembly(events,editing.target):
-    !!revision&&manual&&revisions.some(v=>v.id===revision)&&
-    !!assemblyBase(revisions,revision,events,undefined,true,false,true));
-  const lastPhoto=activeImageId?events.find(e=>e.kind==='input' && e.id===activeImageId):undefined;
-  const referenceUrls=lastPhoto?.input?.images?.map(img=>base+'/images/'+encodeURIComponent(lastPhoto.id!)+'/'+img.index);
-  function showChat(){openChat();setHidden(false);}
+  },[workUrl,s.workAttempt,workOnly,paused,work]);
+  useLayoutEffect(()=>{
+    if(s.pose&&!inspection)work.set({pose:undefined});
+  },[s.pose,inspection,work]);
+  function showChat(){openChat();work.set({hidden:false});}
   return <>
     {(error||syncError)&&<div className="live-error" role="alert">
-      {error||syncError}<button onClick={()=>{setError('');reload(k=>k+1);refresh(k=>k+1);}}>Обновить</button>
+      {error||syncError}<button onClick={()=>{work.set(previous=>({error:'',loadKey:previous.loadKey+1}));work.refresh();}}>Обновить</button>
     </div>}
     {!working&&!viewer&&mountedUrl&&previewError&&<div className="live-error" role="alert">
       {previewError.message}
-      <button type="button" onClick={()=>retryPreview(v=>v+1)}>Повторить загрузку</button>
+      <button type="button" onClick={()=>work.set(previous=>({previewAttempt:previous.previewAttempt+1}))}>Повторить загрузку</button>
       {previewError.allowFile&&canDownload&&<a href={mountedUrl+'/b3d'} download>Скачать B3D</a>}
     </div>}
     {checkpoint&&workError&&<div className="live-error" role="alert">
-      {workError}<button type="button" onClick={()=>retryWork(v=>v+1)}>Повторить загрузку</button>
+      {workError}<button type="button" onClick={()=>work.set(previous=>({workAttempt:previous.workAttempt+1}))}>Повторить загрузку</button>
     </div>}
     {file.mountPending&&<div className="live-parent" role="status">Монтаж не завершён. Можно продолжить в чате.</div>}
     <main className={'live-work'+(viewer||hidden?' hide-thread':'')}>
-      {!readOnly&&!denied&&<aside className="live-panel" aria-label="Обсуждение" style={width?{width}:undefined}>
+      {!s.readOnly&&!s.denied&&<aside className="live-panel" aria-label="Обсуждение" style={width?{width}:undefined}>
         <div className="desk-title">
           <Tool icon={PanelLeft} label="Изделия" onClick={onBrowse}/>
-          <strong>{working?.title||current?.title||title||'Новое изделие'}</strong>
+          <strong>{working?.title||d.current?.title||title||'Новое изделие'}</strong>
           <Tool icon={SquarePen} label="Новое изделие" onClick={onCreate}/>
-          <Tool icon={X} label="Скрыть чат" onClick={()=>setHidden(true)}/>
+          <Tool icon={X} label="Скрыть чат" onClick={()=>work.set({hidden:true})}/>
         </div>
         {working||recovery?null:editing&&label?<div className="live-parent" role="status">
           {pending?'Загружаем сборку ':'Правки к сборке '}
           {label} редакции {revisions.findIndex(r=>r.id===revision)+1}
           {otherAssembly&&(active?'. Выполним после текущего задания.':'. Вопросы агента относятся к другой сборке.')}
-        </div>:pinned&&<div className="live-parent">Изменения создадут вариант от редакции {revisions.findIndex(r=>r.id===revision)+1}</div>}
+        </div>:d.pinned&&<div className="live-parent">Изменения создадут вариант от редакции {revisions.findIndex(r=>r.id===revision)+1}</div>}
         <Chat itemId={id} events={events} active={active} paused={!!paused} recovery={recovery}
           sending={sending||!!discarding} pins={pins} profiles={profiles}
-          profile={profile} onProfile={changeProfile} onRemovePin={pin=>setPins(p=>p.filter(v=>!equal(v,pin)))}
-          onSend={send} onStop={()=>void stop()} imageUrl={(msg,i)=>base+'/images/'+encodeURIComponent(msg)+'/'+i}
-          onPreview={viewer||recovery?undefined:chooseAssembly} assemblyJobId={working?undefined:showing?.jobId} otherAssembly={otherAssembly}
-          inspection={inspected?{artifact:inspected,current:inspection,show:showPose}:undefined}
-          onRevision={select} onView={mode=>{setView({mode,seq:(view?.seq??0)+1});if(narrow)setHidden(true);}}
+          profile={profile} onProfile={changeProfile} onRemovePin={work.removePin}
+          onSend={work.send} onStop={()=>void work.stopJob()} imageUrl={(msg,i)=>endpoint+'/'+id+'/images/'+encodeURIComponent(msg)+'/'+i}
+          onPreview={viewer||recovery?undefined:work.chooseAssembly} assemblyJobId={working?undefined:showing?.jobId} otherAssembly={otherAssembly}
+          inspection={inspected?{artifact:inspected,current:inspection,show:work.showPose}:undefined}
+          onRevision={work.select} onView={work.view}
           version={revisions.findIndex(r=>r.id===revision)+1||undefined}
-          partLabel={(part,rev)=>labels.current.get(rev+'|'+part)??'Выбранная деталь'}/>
+          partLabel={work.partLabel}/>
         <div className="live-resize" role="separator" aria-label="Ширина чата" aria-orientation="vertical"
           tabIndex={0} onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
-          onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))setWidth(Math.min(innerWidth*.54,Math.max(320,e.clientX)));}}
-          onKeyDown={e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft')setWidth(Math.min(innerWidth*.54,Math.max(320,
-            (width??innerWidth*.305)+(e.key==='ArrowLeft'?-32:32))));}}/>
+          onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))work.set({width:Math.min(innerWidth*.54,Math.max(320,e.clientX))});}}
+          onKeyDown={e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft')work.set({width:Math.min(innerWidth*.54,Math.max(320,
+            (width??innerWidth*.305)+(e.key==='ArrowLeft'?-32:32)))});}}/>
       </aside>}
       <section className="live-visual" onDragOver={e=>{
-        if(e.dataTransfer.types.includes('Files')){e.preventDefault();if(viewer)setDragging(true);}
-      }} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDragging(false);}}
-        onDrop={e=>{e.preventDefault();setDragging(false);void upload(e.dataTransfer.files[0]);}}>
+        if(e.dataTransfer.types.includes('Files')){e.preventDefault();if(viewer)work.set({dragging:true});}
+      }} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))work.set({dragging:false});}}
+        onDrop={e=>{e.preventDefault();work.set({dragging:false});void work.upload(e.dataTransfer.files[0]);}}>
         {viewer&&<>
           <input type="file" hidden ref={uploadInput} aria-label="Файл B3D или SKP" accept=".b3d,.skp"
-            onChange={e=>{void upload(e.target.files?.[0]);e.target.value='';}}/>
+            onChange={e=>{void work.upload(e.target.files?.[0]);e.target.value='';}}/>
           {importError&&<div role="alert" className="upload-error">{importError}
-            <button type="button" aria-label="Закрыть ошибку просмотра" onClick={()=>setImportError('')}><X size={16}/></button>
+            <button type="button" aria-label="Закрыть ошибку просмотра" onClick={()=>work.set({importError:''})}><X size={16}/></button>
           </div>}
           {(dragging||importing)&&<div className="upload-drop" role="status">
             <Box size={36}/>
             <strong>{importing?'Открываем файл…':'Перетащите модель сюда'}</strong>
             <span>БАЗИС B3D или SketchUp SKP</span>
-            {importing&&<button onClick={()=>{transfer.current?.abort();}}>Отменить</button>}
+            {importing&&<button onClick={work.cancelUpload}>Отменить</button>}
           </div>}
         </>}
         <Canvas itemId={viewer&&imported?imported.sha256:id} capture={viewer?undefined:capture}
           recoveryBlocked={recovery?.phase==='blocked'}
-          inspection={inspection} onEndInspection={()=>setPose(undefined)}
+          inspection={inspection} onEndInspection={()=>work.set({pose:undefined})}
           artifact={viewer&&imported?imported:file.artifact} dark={dark}
-          assembly={!workOnly&&!working&&requested&&label?{ref:requested,label,showing:!!showing,loading:pending}:undefined}
+          assembly={!workOnly&&!working&&d.requested&&label?{ref:d.requested,label,showing:!!showing,loading:pending}:undefined}
           working={working&&{stage:working.stage,jobId:working.jobId,checkpointSeq:working.checkpointSeq,paused:!!paused}}
-          canPin={working||recovery?()=>false:showing?part=>!!current?.parts.some(p=>p.sourceId===part.sourceId&&p.id===part.id):undefined}
-          loading={!working&&(workOnly?!!checkpoint&&!workError:pending||!requested&&!(viewer&&imported)&&!!revision&&!current&&!error)}
+          canPin={working||recovery?()=>false:showing?part=>!!d.current?.parts.some(p=>p.sourceId===part.sourceId&&p.id===part.id):undefined}
+          loading={!working&&(workOnly?!!checkpoint&&!workError:pending||!d.requested&&!(viewer&&imported)&&!!revision&&!d.current&&!error)}
           active={active&&!(viewer&&imported)}
-          revisions={viewer&&imported||recovery?[]:revisions} revisionId={viewer&&imported?imported.sha256:file.revisionId} onRevision={select}
+          revisions={viewer&&imported||recovery?[]:revisions} revisionId={viewer&&imported?imported.sha256:file.revisionId} onRevision={work.select}
           openFile={viewer?()=>uploadInput.current?.click():undefined} importing={importing}
-          closingFile={viewer&&imported?()=>{setImported(undefined);setImportError('');}:undefined}
-          onPin={pin=>{setPins(old=>old.some(v=>equal(v,pin))?old:old.concat(pin));showChat();}}
+          closingFile={viewer&&imported?()=>work.set({imported:undefined,importError:''}):undefined}
+          onPin={pin=>{work.addPin(pin);showChat();}}
           downloadUrl={file.downloadUrl} requestedView={view} chatHidden={viewer||hidden}
           referenceUrls={referenceUrls} waitingForReply={events.at(-1)?.status==='questions'}
-          viewer={viewer} onToggleChat={viewer?()=>{setImported(undefined);onBrowse();}:hidden?showChat:()=>setHidden(true)}/>
+          viewer={viewer} onToggleChat={viewer?()=>{work.set({imported:undefined});onBrowse();}:hidden?showChat:()=>work.set({hidden:true})}/>
       </section>
     </main>
   </>;
