@@ -27,7 +27,7 @@ jobs:
         run: |
           npm exec -- tsc --project scripts/ci/tsconfig.json
           npm run typecheck --workspace @bazis/web
-          npm run studio:build
+          npm run frontend:build
           npm exec -- tsc --project studio/kernel/tsconfig.json
           npm exec -- tsc --project studio/usage/tsconfig.json
           npm exec -- tsc --project studio/provider/tsconfig.json

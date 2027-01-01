@@ -128,7 +128,7 @@ const index=z.object({
     installation:installation.optional()}).strict())
     .min(1).max(4096),
 }).strict();
-const webRoots=['../dist','../../apps/web/dist'].map(dir=>fileURLToPath(new URL(dir,import.meta.url)));
+const webRoots=['../../apps/frontend/dist','../../apps/web/dist'].map(dir=>fileURLToPath(new URL(dir,import.meta.url)));
 const definitions=new WeakMap<HardwareCatalog,Map<string,HardwareDefinition>>();
 const unavailable=()=>Error('Не удалось проверить закрытый каталог фурнитуры.');
 function ensure(ok:unknown):asserts ok {if(!ok)throw unavailable();}

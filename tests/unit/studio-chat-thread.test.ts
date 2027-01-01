@@ -1,6 +1,6 @@
 import { describe,expect,it } from 'vitest';
-import { conversation } from '../../studio/src/live/ChatThread.js';
-import type { EventRow } from '../../studio/src/live/types.js';
+import { conversation } from '../../apps/frontend/src/live/ChatThread.js';
+import type { EventRow } from '../../apps/frontend/src/live/types.js';
 
 function journal(...rows:Omit<EventRow,'seq'|'at'>[]) {
   return conversation(rows.map((row,i)=>({...row,seq:i+1,at:'2026-12-29T13:00:00Z'})));

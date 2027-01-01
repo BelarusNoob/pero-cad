@@ -1,9 +1,9 @@
 import { strict as assert } from 'node:assert';
 import { Box3, DataTexture, Mesh, MeshStandardMaterial, Raycaster, Vector3 } from 'three';
 import { test } from 'vitest';
-import { createCabinet, selectablePart, slide } from '../../studio/src/scene/cabinet.js';
-import { decorate } from '../../studio/src/scene/studioLight.js';
-import { partNames, type ViewProps } from '../../studio/src/types.js';
+import { createCabinet, selectablePart, slide } from '../../apps/frontend/src/scene/cabinet.js';
+import { decorate } from '../../apps/frontend/src/scene/studioLight.js';
+import { partNames, type ViewProps } from '../../apps/frontend/src/types.js';
 
 test('В закрытый габарит комода входят свесы, опоры и рейлинги', () => {
   const model = createCabinet();

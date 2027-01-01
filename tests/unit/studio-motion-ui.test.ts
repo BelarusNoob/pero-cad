@@ -1,7 +1,7 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it,vi} from 'vitest';
-import {Measurements} from '../../studio/src/live/RunnerMeasurements';
+import {Measurements} from '../../apps/frontend/src/live/RunnerMeasurements';
 
 const ids={itemId:'demo-item',jobId:'demo-job',revisionId:'demo-revision',sha256:'a'.repeat(64)};
 const hardware={items:[{maker:'Цех',article:'А1',title:'Ручка',key:'test',panel:'Фасад',axes:2}],

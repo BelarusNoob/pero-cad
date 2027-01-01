@@ -2,8 +2,8 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
 import type {PanelBand,PanelCard,PanelSheet} from '../../studio/kernel/panel-sheet-types.js';
-import {Measurements} from '../../studio/src/live/RunnerMeasurements.js';
-import {PanelMaterials} from '../../studio/src/live/PanelMaterials.js';
+import {Measurements} from '../../apps/frontend/src/live/RunnerMeasurements.js';
+import {PanelMaterials} from '../../apps/frontend/src/live/PanelMaterials.js';
 
 const band:PanelBand={segment:0,material:'Лента дуб',thicknessMm:0.8,widthMm:22,clip:true,
   allowanceMm:0.4,overhungMm:2,lengthMm:317.45,holes:2};

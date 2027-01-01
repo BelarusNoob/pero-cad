@@ -1,7 +1,7 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
-import {Measurements} from '../../studio/src/live/RunnerMeasurements';
+import {Measurements} from '../../apps/frontend/src/live/RunnerMeasurements';
 
 const sha256='a'.repeat(64),other='b'.repeat(64);
 const row={maker:'Фабрика',article:'M-16',title:'Держатель',panel:'Верхний фасад',count:2,

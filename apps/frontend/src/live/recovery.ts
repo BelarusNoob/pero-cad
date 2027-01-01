@@ -1,6 +1,6 @@
 import {acceptCheckpoint,type Checkpoint,type WorkingView} from './assembly.js';
 import type {EventRow,CaptureView,Input,RecoveryPhase} from './types.js';
-import type {ScreenContext} from '../../agent/screen-types.js';
+import type {ScreenContext} from '../../../../studio/agent/screen-types.js';
 import {prepareSend} from './state.js';
 
 type Origin={revisionId:string;jobId?:string};

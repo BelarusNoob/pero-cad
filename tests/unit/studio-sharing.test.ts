@@ -1,5 +1,5 @@
 import {afterEach,expect,it,vi} from 'vitest';
-import {directory, updateAccess, visibleMembers} from '../../studio/src/live/SharingData.js';
+import {directory, updateAccess, visibleMembers} from '../../apps/frontend/src/live/SharingData.js';
 
 const members=[
   {userId:'employee:anya',name:'Анна',role:null},

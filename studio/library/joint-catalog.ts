@@ -68,7 +68,7 @@ export type JointCard=z.infer<typeof schemeCard>&{hardware:readonly Hardware[]};
 export type JointCatalog={templates:readonly JointCard[];recheck:()=>Promise<void>};
 
 const unavailable=()=>Error('Не удалось проверить закрытый каталог крепежа.');
-const webRoots=['../dist','../public','../../apps/web/dist','../../apps/web/public']
+const webRoots=['../../apps/frontend/dist','../../apps/frontend/public','../../apps/web/dist','../../apps/web/public']
   .map(dir=>fileURLToPath(new URL(dir,import.meta.url)));
 const kits=new WeakMap<JointCatalog,JointKit>();
 function ensure(ok:unknown):asserts ok {if(!ok)throw unavailable();}

@@ -2,8 +2,8 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
 import type {ProviderIssue} from '../../studio/provider/issue.js';
-import {Chat} from '../../studio/src/live/Chat.js';
-import type {ChatProps,EventRow} from '../../studio/src/live/types.js';
+import {Chat} from '../../apps/frontend/src/live/Chat.js';
+import type {ChatProps,EventRow} from '../../apps/frontend/src/live/types.js';
 
 const reasons:Record<ProviderIssue['kind'],RegExp>={
   authentication:/не принял данные для подключения/iu,access:/отказал.*доступ/iu,

@@ -13,8 +13,8 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "studio:dev": "npm run dev --workspace @pero/studio",
-    "studio:build": "npm run build --workspace @pero/studio",
+    "frontend:dev": "npm run dev --workspace @pero/frontend",
+    "frontend:build": "npm run build --workspace @pero/frontend",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:source": "vitest run --project source",

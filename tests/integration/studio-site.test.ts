@@ -62,7 +62,7 @@ describe.skipIf(!db)('Студия по приглашениям сайта',()=
     await mkdir(scratch,{recursive:true});
     root=await mkdtemp(join(scratch,'studio-site-'));
     directory=join(root,'objects');
-    const page=join(root,'studio','dist');
+    const page=join(root,'apps','frontend','dist');
     await mkdir(join(page,'assets'),{recursive:true});
     await mkdir(join(root,'apps','web','dist'),{recursive:true});
     await writeFile(join(root,'apps','web','dist','index.html'),'Действующий сайт');

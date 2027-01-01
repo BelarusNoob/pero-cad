@@ -7,7 +7,7 @@ import type { Artifact, ArtifactViewProps } from '../artifacts.js';
 import type { prepareArtifact } from './artifact-model.js';
 import { grainTexture } from './studioLight.js';
 import { artifactAxes } from './artifact-model.js';
-import { copyProjectiveTexture } from '../../../apps/web/src/three-projective-texture.js';
+import { copyProjectiveTexture } from '../../../web/src/three-projective-texture.js';
 
 type Model = ReturnType<typeof prepareArtifact>;
 

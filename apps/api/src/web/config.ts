@@ -100,7 +100,7 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
   const local = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(publicOrigin);
   const workspaceId = local ? 'pero-staging' : studioSite(publicUrl)?.workspaceId;
   const studio: WebOptions['studio'] = env.PERO_STUDIO_ENABLED === '1' && workspaceId && cadObjectRoot
-    ? { workspaceId, staticRoot: resolve(root, 'studio/dist'), exporter, skpConverter: env.BAZIS_SKP_IMPORTER || undefined }
+    ? { workspaceId, staticRoot: resolve(root, 'apps/frontend/dist'), exporter, skpConverter: env.BAZIS_SKP_IMPORTER || undefined }
     : undefined;
   if (studio && cadObjectRoot) checkCadObjectPaths(cadObjectRoot, studio.staticRoot);
   const roots = { staticRoot, brandFontsRoot, cadObjectRoot };

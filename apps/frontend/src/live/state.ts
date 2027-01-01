@@ -1,5 +1,5 @@
 import type { EventRow, Input, Revision } from './types.js';
-import type {ScreenContext} from '../../agent/screen-types.js';
+import type {ScreenContext} from '../../../../studio/agent/screen-types.js';
 
 type Envelope={id:string;content:string;body:string;baseRevisionId?:string;baseJobId?:string;resumeJobId?:string};
 type Source={baseRevisionId:string;baseJobId:string};

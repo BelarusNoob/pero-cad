@@ -24,13 +24,6 @@
 !studio/
 studio/**
 !studio/package.json
-!studio/index.html
-!studio/tsconfig.json
-!studio/src/
-studio/src/**
-!studio/src/**/*.ts
-!studio/src/**/*.tsx
-!studio/src/**/*.css
 !studio/agent/
 studio/agent/**
 !studio/agent/*.ts

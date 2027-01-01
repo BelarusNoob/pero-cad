@@ -2,7 +2,7 @@ import {createElement} from 'react';
 import type {ComponentProps} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
-import {Measurements} from '../../studio/src/live/RunnerMeasurements';
+import {Measurements} from '../../apps/frontend/src/live/RunnerMeasurements';
 
 function pivotView(sites:unknown[],unverifiedPivotPairs?:number){
   const items=sites.map((pivot,i)=>({key:'slot-private-'+i,id:'part-private',maker:'Поставщик',article:'S-1',

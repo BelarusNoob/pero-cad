@@ -1,8 +1,8 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
-import {Measurements} from '../../studio/src/live/RunnerMeasurements';
-import {readSites} from '../../studio/src/live/RunnerSites';
+import {Measurements} from '../../apps/frontend/src/live/RunnerMeasurements';
+import {readSites} from '../../apps/frontend/src/live/RunnerSites';
 
 const sha256='d'.repeat(64),article='R-7';
 const runner={maker:'Фабрика',article,drawers:1};

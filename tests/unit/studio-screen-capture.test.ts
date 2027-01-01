@@ -1,6 +1,6 @@
 import {it,expect,vi} from 'vitest';
-import { captureJpeg, viewDetails, sceneCapture } from '../../studio/src/scene/screen-capture.js';
-import type { CaptureView, LiveArtifact } from '../../studio/src/live/types.js';
+import { captureJpeg, viewDetails, sceneCapture } from '../../apps/frontend/src/scene/screen-capture.js';
+import type { CaptureView, LiveArtifact } from '../../apps/frontend/src/live/types.js';
 
 function sample():LiveArtifact {
   return {

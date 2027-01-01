@@ -1,7 +1,7 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
-import {Measurements} from '../../studio/src/live/RunnerMeasurements';
+import {Measurements} from '../../apps/frontend/src/live/RunnerMeasurements';
 
 const unselected={referenceMm:18,thicknessMm:22.5,diameterMm:5,status:'unselected'};
 const proposed={...unselected,status:'proposed',variantId:'private-id',name:'Винт <отдельно>',

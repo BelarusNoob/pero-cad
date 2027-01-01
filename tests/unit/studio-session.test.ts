@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { addEntry, changeFinish, initialSession, restoreSession, switchVersion } from '../../studio/src/session.js';
+import { addEntry, changeFinish, initialSession, restoreSession, switchVersion } from '../../apps/frontend/src/session.js';
 
 test('демонстрация начинается с одного дубового изделия без пометок', () => {
   assert.deepEqual(initialSession(), {

@@ -1,7 +1,7 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
-import {Measurements} from '../../studio/src/live/RunnerMeasurements';
+import {Measurements} from '../../apps/frontend/src/live/RunnerMeasurements';
 
 const joints={connections:2,owners:4,axes:10,sha256:'4'.repeat(64)};
 const cup={entry:[559,69,53],diameterMm:15,depthMm:12,outward:[-1,0,0],axisBlocked:false};
