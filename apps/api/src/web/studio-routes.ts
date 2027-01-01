@@ -5,6 +5,7 @@ import type { Pool } from 'pg';
 import { registerApi } from '../../../../studio/server/api.js';
 import { CadObjects } from './cad-objects.js';
 import { assertCadObjectRoot, type WebOptions } from './config.js';
+import { studioLocation } from './studio-entry.js';
 import type { Session } from './storage.js';
 
 const prefix='/api/web/studio/';
@@ -18,13 +19,16 @@ export async function registerStudioRoutes(app:FastifyInstance,pool:Pool,options
   currentSession:(request:FastifyRequest)=>Promise<Session|null>){
   const {studio,publicOrigin,cadObjectRoot,invites,systemAdministratorOwners}=options;
   if(!studio || !publicOrigin || !cadObjectRoot)return;
-  const {staticRoot,exporter,skpConverter}=studio;
+  const {staticRoot,exporter,skpConverter,workspaceId}=studio;
   await assertCadObjectRoot(cadObjectRoot,staticRoot);
   const privateArchive=join(cadObjectRoot,'studio-private');
   // Никакой раздачи файлов с тома. Проверяем права и отсутствие перехода по ссылке до первого импорта.
   await new CadObjects(privateArchive).prepare();
 
-  const html=(await readFile(join(staticRoot,'index.html'),'utf8')).replace('</head>','<meta name="pero-live" content="team"></head>');
+  // Фрагмент старой клиентской ссылки видит только браузер. Проверяем его до запуска Студии.
+  const html=(await readFile(join(staticRoot,'index.html'),'utf8'))
+    .replace('<head>','<head><script src="/assets/pero-client-entry.js"></script>')
+    .replace('</head>','<meta name="pero-live" content="team"></head>');
   const assets=join(staticRoot,'assets');
   const files=new Map<string,Buffer>();
   for(const entry of await readdir(assets,{withFileTypes:true})){
@@ -33,8 +37,8 @@ export async function registerStudioRoutes(app:FastifyInstance,pool:Pool,options
   }
 
   app.get('/studio',async(request,reply)=>{
-    const query=request.url.indexOf('?');
-    return reply.redirect(prefix+(query===-1?'':request.url.slice(query)),308);
+    reply.header('Referrer-Policy','no-referrer');
+    return reply.redirect(studioLocation(request.url),308);
   });
   app.register(async studioApp=>{
     studioApp.addHook('onRequest',async(request,reply)=>{
@@ -53,7 +57,7 @@ export async function registerStudioRoutes(app:FastifyInstance,pool:Pool,options
     });
 
     registerApi(studioApp,{
-      execution:'external',workspaceId:'pero-staging',origin:publicOrigin+prefix,skpConverter,
+      execution:'external',workspaceId,origin:publicOrigin+prefix,skpConverter,
       team:{invites,systemAdministratorOwners,currentSession},
       backend:{pool,privateArchive,exporter},
       profiles:efforts.map(reasoning=>({id:'deepseek-'+reasoning,title:'DeepSeek V4.1 Flash 1214',reasoning})),

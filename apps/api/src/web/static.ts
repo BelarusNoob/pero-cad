@@ -4,6 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import brandFonts from '../../../web/pwa/brand-fonts.json' with { type: 'json' };
+import { clientEntry, retireShell, studioLocation } from './studio-entry.js';
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -43,7 +44,7 @@ async function readBrandFont(file: string, font: (typeof brandFonts)[number]) {
   return data;
 }
 
-export function registerWebStatic(app: FastifyInstance, staticRoot: string, brandFontsRoot?: string) {
+export function registerWebStatic(app: FastifyInstance, staticRoot: string, brandFontsRoot?: string, studioEnabled = false) {
   async function sendFile(reply: FastifyReply, file: string, cache: string) {
     const type = MIME_TYPES[extname(file).toLowerCase()];
     const info = type ? await stat(file).catch(() => null) : null;
@@ -52,12 +53,20 @@ export function registerWebStatic(app: FastifyInstance, staticRoot: string, bran
   }
 
   const config = { webEndpoint: true };
-  // Старый service worker берёт главную страницу из кэша. Второй адрес открывает сайт из сети.
-  for (const url of ['/', '/api/web/furniture']) {
-    app.get(url, { config }, async (_request, reply) => {
+  const pages = ['/', '/api/web/furniture'];
+  if (studioEnabled) {
+    pages.push('/api/web/client');
+    app.get('/assets/pero-client-entry.js', { config }, async (_, reply) =>
+      staticResponse(reply, MIME_TYPES['.js'], 'no-store').send(clientEntry));
+  }
+  for (const url of pages) {
+    app.get(url, { config }, async (request, reply) => {
       reply.header('Referrer-Policy', 'no-referrer');
       reply.header('Content-Security-Policy', "frame-ancestors 'none'");
       reply.header('X-Frame-Options', 'DENY');
+      if (studioEnabled && url !== '/api/web/client') {
+        return reply.header('Cache-Control', 'no-store').redirect(studioLocation(request.url), 302);
+      }
       return sendFile(reply, join(staticRoot, 'index.html'), 'no-cache');
     });
   }
@@ -78,6 +87,7 @@ export function registerWebStatic(app: FastifyInstance, staticRoot: string, bran
   for (const [url, file] of Object.entries(publicFiles)) {
     app.get(url, { config }, async (_request, reply) => {
       reply.header('X-Robots-Tag', 'noindex, nofollow');
+      if (studioEnabled && url === '/sw.js') return staticResponse(reply, MIME_TYPES['.js'], 'no-store').send(retireShell);
       return sendFile(reply, join(staticRoot, file), 'no-cache');
     });
   }
