@@ -1,0 +1,12 @@
+.ui-kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--soft);
+  color: var(--muted);
+  font: 500 12px/1 'Segoe UI', Arial, sans-serif;
+  flex-shrink: 0;
+}

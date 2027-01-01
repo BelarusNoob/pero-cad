@@ -1,0 +1,69 @@
+/* Служебные окна: скругление 16 и отступ 15, тень панели; окно до 388 или 94 % ширины. */
+.ui-panel {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 15px;
+  box-shadow: var(--shadow-panel);
+}
+.ui-popover {
+  position: absolute;
+  z-index: 30;
+  min-width: 180px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 15px;
+  box-shadow: var(--shadow-panel);
+  outline: none;
+  animation: ui-popover-in 190ms ease-out;
+}
+@keyframes ui-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.ui-modal {
+  width: min(388px, 94vw);
+  max-height: calc(100dvh - 40px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--shadow-panel);
+  overflow: hidden;
+}
+.ui-modal[open] {
+  display: flex;
+  flex-direction: column;
+  animation: ui-popover-in 190ms ease-out;
+}
+.ui-modal::backdrop {
+  background: #201d1366;
+  backdrop-filter: blur(2px);
+}
+.ui-modal__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 15px 0 20px;
+  flex-shrink: 0;
+}
+.ui-modal__title {
+  margin: 0;
+  font: 500 18px/1.25 var(--font-serif);
+  letter-spacing: -0.2px;
+}
+.ui-modal__body {
+  padding: 14px 20px 20px;
+  overflow: auto;
+  scrollbar-width: thin;
+  min-height: 0;
+}

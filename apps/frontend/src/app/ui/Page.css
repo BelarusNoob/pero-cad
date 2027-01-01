@@ -1,0 +1,55 @@
+/* Страница «Кабинета»: максимальная ширина 875, отступы 26 сверху и 46 по бокам на широком экране. */
+.ui-page {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 26px 46px 40px;
+  scrollbar-width: thin;
+}
+.ui-page > * {
+  max-width: 875px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.ui-page__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  margin-bottom: 14px;
+  color: var(--muted);
+  font-size: 14px;
+  text-decoration: none;
+  border-radius: 8px;
+}
+.ui-page__back:hover {
+  color: var(--ink);
+}
+.ui-page__header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.ui-page__title {
+  margin: 0;
+  font: 400 clamp(29px, 3vw, 39px)/1.15 var(--font-serif);
+  letter-spacing: -0.5px;
+}
+.ui-page__meta {
+  color: var(--muted);
+  font-size: 13px;
+  padding-bottom: 6px;
+}
+.ui-section-title {
+  margin: 26px 0 10px;
+  font: 400 23px/1.2 var(--font-serif);
+  letter-spacing: -0.3px;
+}
+@container (max-width: 640px) {
+  .ui-page {
+    padding: 18px 16px 28px;
+  }
+}
