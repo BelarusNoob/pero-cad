@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { comparisonRows, defaultBase, selectRows } from '../../studio/src/live/Changes.js';
+import { comparisonRows, defaultBase, selectRows } from '../../apps/frontend/src/live/Changes.js';
 
 const revisions = [
   {id:'root',parentId:null}, {id:'red',parentId:'root'}, {id:'red-2',parentId:'red'}, {id:'blue',parentId:'root'},

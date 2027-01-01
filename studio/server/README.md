@@ -4,7 +4,7 @@
 
 ## Подключение на компьютере разработки
 
-Соберите фронтенд командой `npm run studio:build`. Для сборки вычислителя следуйте [инструкции ВМ](../kernel/vm/README.md), для поискового снимка — [инструкции библиотеки](../library/README.md). При запуске передайте сервису готовый `StudioBackend` из `studio/agent/service.ts`. Приложение получает список доступных моделей от сервера.
+Соберите фронтенд командой `npm run frontend:build` (пакет `@pero/frontend` в `apps/frontend`, результат в `apps/frontend/dist`). Для сборки вычислителя следуйте [инструкции ВМ](../kernel/vm/README.md), для поискового снимка — [инструкции библиотеки](../library/README.md). При запуске передайте сервису готовый `StudioBackend` из `studio/agent/service.ts`. Приложение получает список доступных моделей от сервера.
 
 ```ts
 import { resolve } from 'node:path'
@@ -12,7 +12,7 @@ import { localStudio } from './studio/server/local.js'
 import { registerApi } from './studio/server/api.js'
 
 const port = 5191
-const app = await localStudio(port, resolve('studio/dist'), server => {
+const app = await localStudio(port, resolve('apps/frontend/dist'), server => {
   registerApi(server, {workspaceId, userId, profiles, backend, onReport})
 })
 await app.listen({host: '127.0.0.1', port})

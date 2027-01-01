@@ -1,6 +1,6 @@
 import {parentToSend} from './state';
 import type {AssemblyRef,CaptureView,EventRow,LiveArtifact,Revision} from './types';
-import type {ScreenContext,WorkStage} from '../../agent/screen-types.js';
+import type {ScreenContext,WorkStage} from '../../../../studio/agent/screen-types.js';
 
 export const assemblyUrl=(itemId:string,jobId:string)=>
   'studio-api/items/'+encodeURIComponent(itemId)+'/jobs/'+encodeURIComponent(jobId)+'/runners';

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createCadImportConverter } from '../../apps/api/src/web/cad-import-process.js';
 import type { Scene } from '../../packages/web-model/src/spec.js';
 import {panelBounds} from '../kernel/dimensions.js';
-import type { LiveArtifact } from '../src/live/types.js';
+import type { LiveArtifact } from '../../apps/frontend/src/live/types.js';
 
 type Format='b3d'|'skp';
 

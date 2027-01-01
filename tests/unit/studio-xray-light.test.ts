@@ -1,6 +1,6 @@
 import {it,expect} from 'vitest';
 import {ACESFilmicToneMapping,DirectionalLight,GridHelper,HemisphereLight,Light,LinearToneMapping,Scene} from 'three';
-import {xrayLight} from '../../studio/src/scene/xray-light.js';
+import {xrayLight} from '../../apps/frontend/src/scene/xray-light.js';
 
 it('подсвечивает рентген без перекраски материалов и полностью возвращает освещение студии',()=>{
   const scene=new Scene(),grid=new GridHelper(1000,10);

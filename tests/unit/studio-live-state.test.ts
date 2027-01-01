@@ -1,6 +1,6 @@
 import { expect,it,vi } from 'vitest';
-import { mergeUpdates, parentToSend, prepareSend, followMarker, recoverFollow } from '../../studio/src/live/state.js';
-import type { EventRow } from '../../studio/src/live/types.js';
+import { mergeUpdates, parentToSend, prepareSend, followMarker, recoverFollow } from '../../apps/frontend/src/live/state.js';
+import type { EventRow } from '../../apps/frontend/src/live/types.js';
 
 const row=(seq:number):EventRow=>({seq,kind:'input',at:'2026-01-01'});
 const message={input:{text:'Сохрани ручку'},mode:'now' as const,profile:'astra'};

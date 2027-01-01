@@ -1,11 +1,11 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it,vi} from 'vitest';
-import {Home} from '../../studio/src/live/Home.js';
-import {initialSelection} from '../../studio/src/live/Studio.js';
-import {SignIn} from '../../studio/src/live/SignIn.js';
+import {Home} from '../../apps/frontend/src/live/Home.js';
+import {initialSelection} from '../../apps/frontend/src/live/Studio.js';
+import {SignIn} from '../../apps/frontend/src/live/SignIn.js';
 
-vi.mock('../../studio/src/App.js',()=>({Brand:()=>null}));
+vi.mock('../../apps/frontend/src/App.js',()=>({Brand:()=>null}));
 
 const item='40000000-0000-4000-8000-000000000001';
 const revision='40000000-0000-4000-8000-000000000002';

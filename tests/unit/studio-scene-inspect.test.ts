@@ -1,9 +1,9 @@
 import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Raycaster, Vector3 } from 'three';
 import { expect, it } from 'vitest';
-import { paintModel } from '../../studio/src/scene/artifact-light.js';
-import { prepareArtifact } from '../../studio/src/scene/artifact-model.js';
-import { OrbitMemory, pickPart } from '../../studio/src/scene/artifact-inspect.js';
-import type { Artifact } from '../../studio/src/artifacts.js';
+import { paintModel } from '../../apps/frontend/src/scene/artifact-light.js';
+import { prepareArtifact } from '../../apps/frontend/src/scene/artifact-model.js';
+import { OrbitMemory, pickPart } from '../../apps/frontend/src/scene/artifact-inspect.js';
+import type { Artifact } from '../../apps/frontend/src/artifacts.js';
 
 function fixture() {
   const root = new Group();

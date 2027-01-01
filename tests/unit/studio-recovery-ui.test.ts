@@ -1,11 +1,11 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it,vi} from 'vitest';
-import {Chat} from '../../studio/src/live/Chat.js';
-import {recoveryFor,recoveryScreen,resumeRequest} from '../../studio/src/live/recovery.js';
-import {prepareSend} from '../../studio/src/live/state.js';
-import type {WorkingView} from '../../studio/src/live/assembly.js';
-import type {ChatProps,EventRow} from '../../studio/src/live/types.js';
+import {Chat} from '../../apps/frontend/src/live/Chat.js';
+import {recoveryFor,recoveryScreen,resumeRequest} from '../../apps/frontend/src/live/recovery.js';
+import {prepareSend} from '../../apps/frontend/src/live/state.js';
+import type {WorkingView} from '../../apps/frontend/src/live/assembly.js';
+import type {ChatProps,EventRow} from '../../apps/frontend/src/live/types.js';
 
 const row=(seq:number,value:Omit<EventRow,'seq'|'at'>):EventRow=>({...value,seq,at:''});
 const failed=(seq:number,jobId:string,recoverySeq?:number)=>row(seq,{kind:'end',jobId,status:'failed',

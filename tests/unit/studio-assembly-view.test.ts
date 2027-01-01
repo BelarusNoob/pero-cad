@@ -1,12 +1,12 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
-import {Measurements} from '../../studio/src/live/RunnerMeasurements.js';
-import {Chat} from '../../studio/src/live/Chat.js';
+import {Measurements} from '../../apps/frontend/src/live/RunnerMeasurements.js';
+import {Chat} from '../../apps/frontend/src/live/Chat.js';
 import {assemblyBase,assemblyFor,acceptPreview,assemblyUrl,assemblyLabel,followedEnd,editingTarget,screenFor,mountPending,sameAssembly,
-  activeCheckpoint,acceptCheckpoint,workingPreview,itemFile,checkpointUrl,revisionView,revisionUrl,type AssemblyView} from '../../studio/src/live/assembly.js';
-import {prepareSend} from '../../studio/src/live/state.js';
-import type {EventRow,Revision} from '../../studio/src/live/types.js';
+  activeCheckpoint,acceptCheckpoint,workingPreview,itemFile,checkpointUrl,revisionView,revisionUrl,type AssemblyView} from '../../apps/frontend/src/live/assembly.js';
+import {prepareSend} from '../../apps/frontend/src/live/state.js';
+import type {EventRow,Revision} from '../../apps/frontend/src/live/types.js';
 
 const sha256='c'.repeat(64);
 const versions:Revision[]=['one','two'].map((id,i)=>({id,jobId:'job-'+i,seq:i+1,parentId:i?'one':null}));

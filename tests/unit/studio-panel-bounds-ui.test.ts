@@ -1,9 +1,9 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
-import {Canvas} from '../../studio/src/live/Canvas.js';
-import {acceptCheckpoint,acceptPreview,revisionView,workingPreview} from '../../studio/src/live/assembly.js';
-import type {CanvasProps,LiveArtifact} from '../../studio/src/live/types.js';
+import {Canvas} from '../../apps/frontend/src/live/Canvas.js';
+import {acceptCheckpoint,acceptPreview,revisionView,workingPreview} from '../../apps/frontend/src/live/assembly.js';
+import type {CanvasProps,LiveArtifact} from '../../apps/frontend/src/live/types.js';
 
 const panels:LiveArtifact['bounds']={min:[-300,20,0],max:[300,320,520]};
 const artifact:LiveArtifact={

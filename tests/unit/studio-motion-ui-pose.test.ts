@@ -1,10 +1,10 @@
 import {expect,it} from 'vitest';
 import {BoxGeometry,Group,LineSegments,Mesh,MeshStandardMaterial,Texture} from 'three';
-import type {LiveArtifact} from '../../studio/src/live/types.js';
-import {openingAt} from '../../studio/src/scene/ArtifactView.js';
-import {viewDetails} from '../../studio/src/scene/screen-capture.js';
-import {prepareArtifact} from '../../studio/src/scene/artifact-model.js';
-import {paintModel} from '../../studio/src/scene/artifact-light.js';
+import type {LiveArtifact} from '../../apps/frontend/src/live/types.js';
+import {openingAt} from '../../apps/frontend/src/scene/ArtifactView.js';
+import {viewDetails} from '../../apps/frontend/src/scene/screen-capture.js';
+import {prepareArtifact} from '../../apps/frontend/src/scene/artifact-model.js';
+import {paintModel} from '../../apps/frontend/src/scene/artifact-light.js';
 
 function sample():LiveArtifact{
   return {title:'Проверка',issues:[],glb:'',b3d:'',sourceFormat:'b3d',sha256:'c'.repeat(64),

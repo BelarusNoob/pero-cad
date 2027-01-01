@@ -1,9 +1,9 @@
 import { strict as assert } from 'node:assert';
 import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Vector3 } from 'three';
 import { test } from 'vitest';
-import { artifactGrid, artifactPart, prepareArtifact } from '../../studio/src/scene/artifact-model.js';
-import { paintModel } from '../../studio/src/scene/artifact-light.js';
-import type { Artifact } from '../../studio/src/artifacts.js';
+import { artifactGrid, artifactPart, prepareArtifact } from '../../apps/frontend/src/scene/artifact-model.js';
+import { paintModel } from '../../apps/frontend/src/scene/artifact-light.js';
+import type { Artifact } from '../../apps/frontend/src/artifacts.js';
 
 function sample() {
   const root = new Group();

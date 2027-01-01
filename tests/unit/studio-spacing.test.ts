@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {spacing} from '../../studio/src/live/spacing.js';
+import {spacing} from '../../apps/frontend/src/live/spacing.js';
 const left={min:[0,0,-12],max:[18,740,380]} as const;
 it('измеряет чистый проём между габаритами без толщины боковин',()=>{
   const right={min:[462,0,0],max:[480,740,380]} as const;

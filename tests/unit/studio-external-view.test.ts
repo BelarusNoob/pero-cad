@@ -1,10 +1,10 @@
 import { BoxGeometry, BufferGeometry, Group, LineBasicMaterial, LineSegments, Mesh,
   MeshStandardMaterial, Raycaster, Texture, Vector3 } from 'three';
 import { expect, it } from 'vitest';
-import type { Artifact, Point3 } from '../../studio/src/artifacts.js';
-import { prepareArtifact, artifactDirection } from '../../studio/src/scene/artifact-model.js';
-import { paintModel } from '../../studio/src/scene/artifact-light.js';
-import { pickPart } from '../../studio/src/scene/artifact-inspect.js';
+import type { Artifact, Point3 } from '../../apps/frontend/src/artifacts.js';
+import { prepareArtifact, artifactDirection } from '../../apps/frontend/src/scene/artifact-model.js';
+import { paintModel } from '../../apps/frontend/src/scene/artifact-light.js';
+import { pickPart } from '../../apps/frontend/src/scene/artifact-inspect.js';
 
 type Input = Pick<Artifact, 'sourceFormat'|'referenceView'|'parts'|'motions'|'bounds'>;
 const record = (id:string) => ({

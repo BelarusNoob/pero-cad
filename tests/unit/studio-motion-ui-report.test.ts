@@ -1,10 +1,10 @@
 import {expect,it} from 'vitest';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {MotionResults} from '../../studio/src/live/AssemblyMotion';
-import type {AssemblyView} from '../../studio/src/live/assembly';
-import {inspectedPose,motionReport} from '../../studio/src/live/assembly-motion';
-import type {MountReport} from '../../studio/src/live/types';
+import {MotionResults} from '../../apps/frontend/src/live/AssemblyMotion';
+import type {AssemblyView} from '../../apps/frontend/src/live/assembly';
+import {inspectedPose,motionReport} from '../../apps/frontend/src/live/assembly-motion';
+import type {MountReport} from '../../apps/frontend/src/live/types';
 
 const target={jobId:'job',revisionId:'revision',sha256:'c'.repeat(64)};
 function sample():MountReport{

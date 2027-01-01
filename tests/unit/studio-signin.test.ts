@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {enterStudio, leaveStudio} from '../../studio/src/live/invitation.js';
+import {enterStudio, leaveStudio} from '../../apps/frontend/src/live/invitation.js';
 
 describe('Вход по приглашению в студию',()=>{
   afterEach(()=>{vi.unstubAllGlobals();});

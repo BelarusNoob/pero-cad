@@ -1,6 +1,6 @@
 import {useMemo,useState} from 'react';
 import {ChevronDown,ChevronLeft,ChevronRight} from 'lucide-react';
-import {grainAxis,panelDecor,type PanelBand,type PanelCard,type PanelSheet} from '../../kernel/panel-sheet-types.js';
+import {grainAxis,panelDecor,type PanelBand,type PanelCard,type PanelSheet} from '../../../../studio/kernel/panel-sheet-types.js';
 import {displayText} from './ChatText';
 
 type Props={value?:unknown;part?:{id:string;sourceId:string};assembly?:boolean;viewer?:boolean};

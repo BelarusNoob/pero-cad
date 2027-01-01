@@ -1,9 +1,9 @@
 import {BoxGeometry,BufferGeometry,Float32BufferAttribute,Group,LineBasicMaterial,LineSegments,
   Mesh,MeshStandardMaterial,Texture,type Object3D} from 'three';
 import {expect,it} from 'vitest';
-import type {Artifact} from '../../studio/src/artifacts.js';
-import {prepareArtifact} from '../../studio/src/scene/artifact-model.js';
-import {paintModel} from '../../studio/src/scene/artifact-light.js';
+import type {Artifact} from '../../apps/frontend/src/artifacts.js';
+import {prepareArtifact} from '../../apps/frontend/src/scene/artifact-model.js';
+import {paintModel} from '../../apps/frontend/src/scene/artifact-light.js';
 
 const normal={xray:false,dark:false,selected:null};
 const xray={...normal,xray:true};

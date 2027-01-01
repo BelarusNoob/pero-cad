@@ -52,7 +52,7 @@ it.each([
   ['http://127.0.0.1:8787','pero-staging'],['https://localhost:8787','pero-staging'],
 ])('включает сайт %s со своей очередью только по флагу и с отдельным хранилищем', (url,workspaceId)=>{
   const root=resolve('.tmp/app');
-  expect(webConfig(env,root,url).studio).toMatchObject({workspaceId,staticRoot:join(root,'studio/dist')});
+  expect(webConfig(env,root,url).studio).toMatchObject({workspaceId,staticRoot:join(root,'apps/frontend/dist')});
   expect(webConfig({...env,PERO_STUDIO_ENABLED:'0'},root,url).studio).toBeUndefined();
   expect(webConfig({PERO_STUDIO_ENABLED:'1'},root,url).studio).toBeUndefined();
 });

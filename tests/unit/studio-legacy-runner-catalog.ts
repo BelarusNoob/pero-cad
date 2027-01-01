@@ -21,7 +21,7 @@ type Pair={sample:Buffer;ref:RunnerReference;manifest:RunnerManifest};
 // В контекст проектировщика идёт только карточка. Даже сериализация всего каталога
 // не должна раскрывать путь, содержимое файлов, внутренние оси или таблицу крепежа.
 const pairs=new WeakMap<RunnerCatalog,Map<string,Pair>>();
-const webRoots=['../../studio/dist','../../apps/web/dist'].map(dir=>fileURLToPath(new URL(dir,import.meta.url)));
+const webRoots=['../../apps/frontend/dist','../../apps/web/dist'].map(dir=>fileURLToPath(new URL(dir,import.meta.url)));
 const unavailable=()=>Error('Не удалось проверить закрытый каталог направляющих.');
 
 export async function loadRunnerCatalog(root:string,indexSha256:string):Promise<RunnerCatalog>{

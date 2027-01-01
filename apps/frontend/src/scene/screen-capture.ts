@@ -1,4 +1,4 @@
-import type { ViewFrame } from '../../agent/screen-types.js';
+import type { ViewFrame } from '../../../../studio/agent/screen-types.js';
 import type { ArtifactViewProps } from '../artifacts.js';
 import type { CaptureView, LiveArtifact } from '../live/types.js';
 

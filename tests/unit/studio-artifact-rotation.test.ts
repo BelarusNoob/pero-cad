@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BoxGeometry, Group, Mesh, Vector3 } from 'three';
 import { test } from 'vitest';
-import { prepareArtifact } from '../../studio/src/scene/artifact-model.js';
-import type { Artifact, Point3 } from '../../studio/src/artifacts.js';
+import { prepareArtifact } from '../../apps/frontend/src/scene/artifact-model.js';
+import type { Artifact, Point3 } from '../../apps/frontend/src/artifacts.js';
 
 function example() {
   const root = new Group();
@@ -98,7 +98,7 @@ test('Нулевая ось и повторное движение детали 
 });
 
 test('Пакет просмотра сохраняет разделение и метки групп после чтения B3D',async()=>{
-  const {packArtifact}=await import(new URL('../../studio/view-pack.mjs',import.meta.url).href);
+  const {packArtifact}=await import(new URL('../../apps/frontend/view-pack.mjs',import.meta.url).href);
   const {data}=example();
   const directory=await mkdtemp(join(tmpdir(),'studio-motion-'));
   const scene=JSON.stringify({...data,name:'Образец',panels:data.parts.map(p=>({...p,materialId:'oak'})),

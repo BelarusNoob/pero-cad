@@ -36,4 +36,4 @@ const portable = html
   .replace(entry, () => attachments + tag);
 await mkdir(join(root, 'dist'), { recursive: true });
 await writeFile(join(root, 'dist', 'pero-studio.html'), portable);
-console.log('Готово: studio/dist/pero-studio.html');
+console.log('Готово: apps/frontend/dist/pero-studio.html');

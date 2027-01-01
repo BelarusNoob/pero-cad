@@ -1,10 +1,10 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
-import {Canvas} from '../../studio/src/live/Canvas.js';
-import {Chat} from '../../studio/src/live/Chat.js';
-import {transferPartState} from '../../studio/src/scene/screen-capture.js';
-import type {CanvasProps,ChatProps,LiveArtifact} from '../../studio/src/live/types.js';
+import {Canvas} from '../../apps/frontend/src/live/Canvas.js';
+import {Chat} from '../../apps/frontend/src/live/Chat.js';
+import {transferPartState} from '../../apps/frontend/src/scene/screen-capture.js';
+import type {CanvasProps,ChatProps,LiveArtifact} from '../../apps/frontend/src/live/types.js';
 
 const artifact: LiveArtifact = {
   title:'Комод',sha256:'a'.repeat(64),b3d:'',glb:'AA==',issues:[],bounds:{min:[0,0,0],max:[600,720,400]},

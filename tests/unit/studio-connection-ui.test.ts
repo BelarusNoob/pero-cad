@@ -1,7 +1,7 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect,it} from 'vitest';
-import {Measurements} from '../../studio/src/live/RunnerMeasurements';
+import {Measurements} from '../../apps/frontend/src/live/RunnerMeasurements';
 
 const sha256='d'.repeat(64),other='e'.repeat(64);
 const panel=(name:string,holes=1)=>({sourceId:'id of '+name,name,holes});

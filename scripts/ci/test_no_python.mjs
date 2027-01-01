@@ -18,29 +18,30 @@ test('Вне отдельного геометрического ядра нет
     /(?:^|\/)(?:pyproject\.toml|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock|requirements(?:[-_.][^\/]*)?\.txt)$/iu.test(path));
   assert.deepEqual(files.filter(path => !kernelSource(path)), []);
   assert.ok(kernelSource('studio/kernel/pero_geometry/scene.py'));
-  for (const file of ['apps/api/model.py','studio/src/model.py','studio/kernel/pyproject.toml',
+  for (const file of ['apps/api/model.py','studio/server/model.py','studio/kernel/pyproject.toml',
     'studio/kernel/tests/pkg.whl','studio/kernel/pero_geometry/cache.pyc','studio/kernel/../web/tools.py'])
     assert.ok(!kernelSource(file), file);
 });
 
-test('Веб-сборка получает исходники студии из явного списка, содержимое ВМ и тестовые данные исключены', () => {
+test('Веб-сборка получает серверные исходники студии из явного списка, фронтенд — из apps/frontend, содержимое ВМ и тестовые данные исключены', () => {
   const directories=['agent','library','provider','usage','server','kernel','kernel/runtime'];
   const docker = readFileSync(join(root, 'infra/Dockerfile.web'), 'utf8');
   assert.deepEqual(docker.split(/\r?\n/u).filter(line => /^COPY .*studio/iu.test(line)),
     ['COPY studio/package.json ./studio/',
-      ...directories.map(dir=>'COPY studio/'+dir+'/*.ts /source/studio/'+dir+'/'),
-      'COPY studio/index.html studio/tsconfig.json ./studio/', 'COPY studio/src/ ./studio/src/',
-      'COPY --from=site /app/studio/dist/ ./studio/dist/']);
-  assert.match(docker,/vite build --base=\.\//u);
+      ...directories.map(dir=>'COPY studio/'+dir+'/*.ts /source/studio/'+dir+'/')]);
+  assert.ok(docker.includes('COPY apps/frontend/package.json ./apps/frontend/'));
+  assert.ok(docker.includes('COPY --from=site /app/apps/frontend/dist/ ./apps/frontend/dist/'));
+  assert.match(docker,/--workspace @pero\/frontend -- vite build --base=\.\//u);
   for (const file of ['.dockerignore', 'infra/Dockerfile.web.dockerignore']) {
     const lines = readFileSync(join(root, file), 'utf8').split(/\r?\n/u)
       .map(line => line.trim()).filter(line => line && !line.startsWith('#'));
     // Последнее правило имеет приоритет. Последующий !**/*.py открыл бы исходники.
-    const files=['!studio/', 'studio/**', '!studio/package.json', '!studio/index.html','!studio/tsconfig.json',
-      '!studio/src/','studio/src/**', '!studio/src/**/*.ts', '!studio/src/**/*.tsx', '!studio/src/**/*.css',
+    const files=['!studio/', 'studio/**', '!studio/package.json',
       ...directories.flatMap(dir=>['!studio/'+dir+'/','studio/'+dir+'/**', '!studio/'+dir+'/*.ts']),
       'studio/**/node_modules','studio/**/dist','studio/**/.tmp','studio/**/.*'];
     assert.deepEqual(lines.slice(-files.length),files);
+    // Исходники фронтенда приходят общим списком apps/, как и прежний веб-клиент.
+    assert.ok(lines.includes('!apps/') && lines.includes('!apps/**'), file);
   }
 });
 
