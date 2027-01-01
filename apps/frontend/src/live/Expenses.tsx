@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Download, RefreshCw, X } from 'lucide-react';
+import { Button, ButtonLink, IconButton, SelectField, TextField } from '../app/ui';
 import './expenses.css';
 
 type Props={onClose:()=>void;onOpen:(itemId:string,revisionId?:string)=>void};
@@ -129,29 +130,29 @@ export function Expenses({onClose,onOpen}:Props){
     <div>
       <header>
         <h2 id="xp-title">Расходы на ИИ</h2>
-        {ready&&<a href={'studio-api/expenses.csv'+query} download title="Скачать расходы за выбранный период"><Download size={15}/>CSV</a>}
-        <button aria-label="Обновить отчёт" onClick={()=>setAttempt(n=>n+1)} disabled={busy&&!invalid}><RefreshCw size={16}/></button>
-        <button aria-label="Закрыть расходы" onClick={onClose}><X size={19}/></button>
+        {ready&&<ButtonLink size="sm" href={'studio-api/expenses.csv'+query} download title="Скачать расходы за выбранный период" icon={<Download size={15}/>}>CSV</ButtonLink>}
+        <IconButton icon={<RefreshCw size={16}/>} label="Обновить отчёт" onClick={()=>setAttempt(n=>n+1)} disabled={busy&&!invalid}/>
+        <IconButton icon={<X size={19}/>} label="Закрыть расходы" onClick={onClose}/>
       </header>
       <div className="xp-filters">
-        <label>Начало периода<input type="date" value={filters.from} onChange={change('from')}/></label>
-        <label>Конец периода<input type="date" value={filters.to} onChange={change('to')}/></label>
-        <label>Сотрудник<select value={filters.userId} onChange={change('userId')}>
+        <TextField type="date" label="Начало периода" value={filters.from} onChange={change('from')}/>
+        <TextField type="date" label="Конец периода" value={filters.to} onChange={change('to')}/>
+        <SelectField label="Сотрудник" value={filters.userId} onChange={change('userId')}>
           <option value="">Все сотрудники</option>
           {filters.userId&&!options?.users.includes(filters.userId)&&<option value={filters.userId}>{account(filters.userId)}</option>}
           {options?.users.map(id=><option key={id} value={id}>{account(id)}</option>)}
-        </select></label>
-        <label>Модель<select value={filters.model} onChange={change('model')}>
+        </SelectField>
+        <SelectField label="Модель" value={filters.model} onChange={change('model')}>
           <option value="">Все модели</option>
           {selectedModel&&!options?.models.some(m=>modelId(m)===filters.model)&&<option value={filters.model}>{selectedModel[1]} ({selectedModel[0]})</option>}
           {options?.models.map(m=><option key={modelId(m)} value={modelId(m)}>{m.key} ({m.provider})</option>)}
-        </select></label>
-        <label>Изделие<select value={filters.itemId} onChange={change('itemId')}>
+        </SelectField>
+        <SelectField label="Изделие" value={filters.itemId} onChange={change('itemId')}>
           <option value="">Все изделия</option>
           {filters.itemId&&!options?.items.some(i=>i.key===filters.itemId)&&<option value={filters.itemId}>Изделие {filters.itemId.slice(0,8)}</option>}
           {options?.items.map(i=><option key={i.key} value={i.key}>{i.title} ({i.key.slice(0,8)})</option>)}
-        </select></label>
-        <button onClick={()=>setFilters(initial)} disabled={!query}>Сбросить</button>
+        </SelectField>
+        <Button variant="ghost" size="sm" onClick={()=>setFilters(initial)} disabled={!query}>Сбросить</Button>
       </div>
       {invalid?<p role="alert">Укажите дату начала не позднее даты окончания.</p>
         :busy?<p role="status">Считаем расходы…</p>
@@ -167,7 +168,7 @@ export function Expenses({onClose,onOpen}:Props){
           {!!(data.total.unknownAmounts||data.total.unknownUsage||data.total.started)&&
             <div className="xp-incomplete">Учтены только известные значения.<Gaps data={data.total}/></div>}
           <div className="xp-groups" role="group" aria-label="Группировка расходов">
-            {(Object.keys(groups) as Group[]).map(k=><button key={k} aria-pressed={group===k} onClick={()=>setGroup(k)}>{groups[k]}</button>)}
+            {(Object.keys(groups) as Group[]).map(k=><Button key={k} variant="ghost" aria-pressed={group===k} onClick={()=>setGroup(k)}>{groups[k]}</Button>)}
           </div>
           <Details data={data} group={group} open={(id,revision)=>{onClose();onOpen(id,revision);}}/>
         </>}

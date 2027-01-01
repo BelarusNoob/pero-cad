@@ -1,0 +1,18 @@
+/* Образцы вариантов: цвет 41 × 28, иллюстрация 58 × 45. */
+.ui-swatch {
+  display: inline-block;
+  width: 41px;
+  height: 28px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px #201d1322;
+}
+.ui-thumb {
+  display: block;
+  width: 58px;
+  height: 45px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: var(--soft);
+  flex-shrink: 0;
+}

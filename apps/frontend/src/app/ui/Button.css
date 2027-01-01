@@ -1,0 +1,80 @@
+/* Кнопки: смена фона и цвета за 140–160 мс, как в утверждённом макете. */
+.ui-btn,
+.ui-iconbtn {
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  background: none;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+.ui-btn {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.ui-btn_sm {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+.ui-btn_primary {
+  background: var(--ink);
+  color: var(--paper);
+}
+.ui-btn_primary:hover {
+  opacity: 0.88;
+}
+.ui-btn_secondary {
+  background: var(--paper);
+  border-color: var(--line);
+}
+.ui-btn_secondary:hover {
+  background: var(--soft);
+}
+.ui-btn_ghost {
+  background: transparent;
+}
+.ui-btn_ghost:hover {
+  background: var(--soft);
+}
+.ui-btn_danger {
+  background: var(--ac-bad);
+  color: var(--paper);
+}
+.ui-btn_danger:hover {
+  opacity: 0.9;
+}
+.ui-btn:disabled,
+.ui-iconbtn:disabled {
+  cursor: default;
+  opacity: 0.46;
+}
+.ui-btn__icon svg,
+.ui-iconbtn__icon svg {
+  display: block;
+}
+.ui-iconbtn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.ui-iconbtn:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+.ui-iconbtn[aria-pressed='true'],
+.ui-iconbtn[aria-expanded='true'] {
+  background: var(--soft);
+  color: var(--accent);
+}

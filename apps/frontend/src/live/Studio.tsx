@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Box, ChartColumn, House, LogOut, Moon, PanelLeft, PenTool, Search, SquarePen, Sun, UsersRound, X } from 'lucide-react';
+import { Box, ChartColumn, House, LogOut, Moon, PanelLeft, PenTool, SquarePen, Sun, X } from 'lucide-react';
 import { Home } from './Home';
 import { Brand } from '../App';
 import { Tool } from '../controls';
 import { Chat } from './Chat';
 import { Expenses } from './Expenses';
 import { Sharing } from './Sharing';
+import { ItemsList } from './ItemsList';
 import { SignIn } from './SignIn';
 import { leaveStudio } from './invitation';
 import { conversation } from './ChatThread';
@@ -53,15 +54,6 @@ export function initialSelection(search:string):Selection|undefined{
   const startRevision=valid(params.get('revision'));
   return {id,fresh:false,startRevision,startJob:startRevision?valid(params.get('assembly')):undefined,
     instance:0};
-}
-
-function Preview({item}:{item:ItemSummary}){
-  const [unavailable,setUnavailable]=useState(false);
-  return <span className="live-preview">
-    {item.revisionId&&!unavailable
-      ? <img loading="lazy" alt="" src={endpoint+'/'+item.id+'/revisions/'+item.revisionId+'/thumbnail'} onError={()=>setUnavailable(true)}/>
-      : <Box size={18}/>}
-  </span>;
 }
 
 export function Studio({teamPage=false}:{teamPage?:boolean}){
@@ -195,7 +187,6 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
     else setTab(next);
   }
   const browse=()=>{setFilter('');drawer.current?.showModal();void refresh();};
-  const shown=items.filter(i=>i.title.toLowerCase().includes(filter.trim().toLowerCase()));
   const theme='app live'+(teamPage?' team':'')+(dark?' dark':'');
   if(teamPage&&invitation!==undefined)return <div className={theme}>
     <SignIn notice={invitation} onSuccess={()=>refresh(true)}/>
@@ -231,32 +222,10 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
         changeProfile={value=>{storeSetting('profile',value);setProfile(value);}}
         openChat={()=>navigate('Создать')}/>
     </div>}
-    {opened&&<dialog className="live-list" ref={drawer} aria-labelledby="live-list-heading" onClick={e=>{if(e.target===drawer.current)drawer.current?.close();}}>
-      <div>
-        <header><h2 id="live-list-heading">Изделия</h2><Tool icon={X} label="Закрыть список" onClick={()=>drawer.current?.close()}/></header>
-        <label><Search size={16}/><input autoFocus value={filter} onChange={e=>setFilter(e.target.value)}
-          placeholder="Поиск по изделиям" aria-label="Поиск по изделиям"/></label>
-        {page!=='Просмотр'&&<button className="live-create" onClick={()=>create()}><SquarePen size={16}/>Новое изделие</button>}
-        <section>
-          {shown.map(i=><div key={i.id} className="live-item">
-            <button className="live-select" onClick={()=>choose(i.id)} aria-current={i.id===opened?.id?'true':undefined}>
-              <Preview key={i.revisionId} item={i}/>
-              <span className="live-caption">
-                <strong title={i.title}>{i.title}</strong>
-                <small>{new Date(i.updatedAt).toLocaleDateString('ru-RU')}
-                  {i.access==='viewer'&&<span>Только просмотр</span>}
-                  {i.access==='editor'&&<span>Можно изменять</span>}
-                </small>
-              </span>
-            </button>
-            {team&&(i.access==='owner'||i.access==='admin')&&
-              <button className="live-share" aria-label={'Доступ к изделию «'+i.title+'»'}
-                onClick={()=>{drawer.current?.close();setSharing(i);}}><UsersRound size={16}/><span>Доступ</span></button>}
-          </div>)}
-          {!shown.length&&<p>{items.length?'Ничего не найдено':'Здесь появятся созданные изделия.'}</p>}
-        </section>
-      </div>
-    </dialog>}
+    {opened&&<ItemsList dialogRef={drawer} items={items} filter={filter} onFilter={setFilter} currentId={opened.id}
+      onChoose={choose} onClose={()=>drawer.current?.close()}
+      onCreate={page!=='Просмотр'?()=>create():undefined}
+      onShare={team?(i:ItemSummary)=>{drawer.current?.close();setSharing(i);}:undefined}/>}
     {team&&sharing&&<Sharing itemId={sharing.id} title={sharing.title} onClose={()=>setSharing(undefined)}/>}
     {admin&&expenses&&<Expenses onClose={()=>setExpenses(false)} onOpen={choose}/>}
   </div>;

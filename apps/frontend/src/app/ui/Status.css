@@ -1,0 +1,61 @@
+/* Статус: значок и текст, цвет — только дополнение к подписи. */
+.ui-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.ui-status__icon {
+  display: grid;
+  place-items: center;
+}
+.ui-status_progress .ui-status__icon {
+  color: var(--accent);
+  animation: ui-spin 1.2s linear infinite;
+}
+.ui-status_good {
+  color: var(--ac-good);
+}
+.ui-status_bad {
+  color: var(--ac-bad);
+}
+@keyframes ui-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.ui-notice {
+  display: flex;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.ui-notice__icon {
+  color: var(--muted);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.ui-notice__body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.ui-notice__title {
+  font-weight: 600;
+}
+.ui-notice__reason {
+  margin: 0;
+  color: var(--muted);
+}
+.ui-notice__action {
+  margin-top: 6px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
