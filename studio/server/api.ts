@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { Thumbnails } from './thumbnails.js';
 import { StudioAccess, teamMayRun, type Access, type Actor, type TeamRoster } from './access.js';
 import { registerExpenses } from './expenses.js';
+import { isSiteWorkspace } from './site.js';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { userMessage } from '../agent/dialog.js';
@@ -475,7 +476,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
         return true;
       };
       try{
-        const accepted=service.execution==='external' && workspaceId==='pero-staging'
+        const accepted=service.execution==='external' && isSiteWorkspace(workspaceId)
           ? await withReleaseGate(backend.pool,save):await save();
         if(accepted===null)return reply.code(503).send({error:'Сайт обновляется. Повторите запрос через минуту.'});
         if(!accepted)return missing(reply);

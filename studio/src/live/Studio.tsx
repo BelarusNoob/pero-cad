@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Box, ChartColumn, House, LogOut, Moon, PanelLeft, PenTool, Search, SquarePen, Sun, UsersRound, X } from 'lucide-react';
+import { Box, ChartColumn, House, LogOut, Moon, PanelLeft, PenTool, Search, SquarePen, Sun, UsersRound, X } from 'lucide-react';
+import { Home } from './Home';
 import { Brand } from '../App';
 import { Tool } from '../controls';
 import { Chat } from './Chat';
@@ -19,7 +20,7 @@ import type { AgentProfile, AssemblyRef, CanvasProps, EventRow, Input, ItemSumma
 import './studio.css';
 import './viewer.css';
 
-const routes=['Главная','Просмотр','Создание'] as const;
+const routes=['Главная','Просмотр','Создать'] as const;
 type Page=typeof routes[number];
 const icons=[House,Box,PenTool];
 const endpoint='studio-api/items';
@@ -45,13 +46,12 @@ function storeSetting(k:string,value:string){try{localStorage.setItem('pero.live
 type Principal={userId:string;admin:boolean};
 type Directory={items:ItemSummary[];profiles:AgentProfile[];team:boolean;admin:boolean;principal?:Principal};
 type Selection={id:string;fresh:boolean;startRevision?:string;startJob?:string;instance:number};
-function initialSelection(items:ItemSummary[]):Selection{
-  const params=new URLSearchParams(location.search);
-  const target=valid(params.get('item'));
-  const last=valid(readSetting('last'));
-  const id=target??items.find(i=>i.id===last)?.id??items[0]?.id;
-  const startRevision=target?valid(params.get('revision')):undefined;
-  return {id:id??crypto.randomUUID(),fresh:!id,startRevision,startJob:startRevision?valid(params.get('assembly')):undefined,
+export function initialSelection(search:string):Selection|undefined{
+  const params=new URLSearchParams(search);
+  const id=valid(params.get('item'));
+  if(!id)return;
+  const startRevision=valid(params.get('revision'));
+  return {id,fresh:false,startRevision,startJob:startRevision?valid(params.get('assembly')):undefined,
     instance:0};
 }
 
@@ -68,7 +68,7 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
   const [invitation,setInvitation]=useState<string>();
   const [leaving,setLeaving]=useState(false);
   const [leaveError,setLeaveError]=useState('');
-  const [tab,setTab]=useState<Page>('Создание');
+  const [tab,setTab]=useState<Exclude<Page,'Главная'>>('Создать');
   const [dark,setDark]=useState(readSetting('theme')==='dark');
   const [directory,setDirectory]=useState<Directory>();
   const {items=[],profiles=[],admin,team}=directory??{};
@@ -90,10 +90,9 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
     setDirectory(undefined);setOpened(undefined);setReadOnly(undefined);
     setSharing(undefined);setExpenses(false);setFilter('');setProfile('');
     setLeaveError('');
-    storeSetting('last','');
     // Ссылка из отчёта должна открыть нужную редакцию после первоначального входа.
     if(hadSession||!teamPage)history.replaceState(null,'',location.pathname);
-    if(teamPage){setInvitation(notice);setTab('Создание');setErr('');}
+    if(teamPage){setInvitation(notice);setTab('Создать');setErr('');}
     else setErr(notice);
   },[teamPage]);
   const refresh=useCallback(async(afterLogin=false)=>{
@@ -112,8 +111,9 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
       setInvitation(undefined);
       setDirectory(data);
       setProfile(prev=>data.profiles.some(p=>p.id===prev)?prev:data.profiles[0]?.id??'');
+      const link=initialSelection(location.search);
       setOpened(prev=>{
-        if(!prev)return initialSelection(data.items);
+        if(!prev)return link;
         if(prev.fresh&&data.items.some(i=>i.id===prev.id))return {...prev,fresh:false};
         return prev;
       });
@@ -165,7 +165,10 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
   const initiallyReadOnly=!!opened&&!opened.fresh&&(!selected||selected.access==='viewer');
   useEffect(()=>setReadOnly(undefined),[initiallyReadOnly]);
   const viewer=readOnly??initiallyReadOnly;
-  const page=viewer&&tab==='Создание'?'Просмотр':tab;
+  const page:Page=!opened?'Главная':viewer?'Просмотр':tab;
+  useEffect(()=>{
+    if(directory&&!opened&&(location.search||location.hash))history.replaceState(null,'',location.pathname);
+  },[directory,opened]);
   function choose(id:string,startRevision?:string){
     drawer.current?.close();
     if(id===opened?.id&&!expenses)return;
@@ -173,19 +176,22 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
     const target=items.find(i=>i.id===id);
     setOpened(prev=>({id,startRevision,fresh:false,instance:(prev?.instance??0)+(expenses?1:0)}));
     setReadOnly(undefined);
-    setTab(target?.access==='viewer'?'Просмотр':expenses?'Создание':page);
-    storeSetting('last',id);
+    setTab(target?.access==='viewer'||!expenses&&page==='Просмотр'?'Просмотр':'Создать');
     history.replaceState(null,'','?item='+id+(startRevision?'&revision='+startRevision:''));
   }
-  function create(){
+  function create(mode:'Просмотр'|'Создать'='Создать'){
     drawer.current?.close();
     const id=crypto.randomUUID();
-    setTab('Создание');setReadOnly(undefined);
+    setTab(mode);setReadOnly(undefined);
     setOpened({id,fresh:true,instance:0});
     history.replaceState(null,'',location.pathname);
   }
   function navigate(next:Page){
-    if(next==='Создание'&&viewer)create();
+    if(next==='Главная'){
+      drawer.current?.close();
+      setOpened(undefined);setReadOnly(undefined);
+      history.replaceState(null,'',location.pathname);
+    }else if(!opened||next==='Создать'&&viewer)create(next);
     else setTab(next);
   }
   const browse=()=>{setFilter('');drawer.current?.showModal();void refresh();};
@@ -194,21 +200,20 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
   if(teamPage&&invitation!==undefined)return <div className={theme}>
     <SignIn notice={invitation} onSuccess={()=>refresh(true)}/>
   </div>;
-  if(teamPage&&!directory)return <div className={theme}>
+  if(!directory)return <div className={theme}>
     {err?<div className="live-error" role="alert">{err}<button onClick={()=>void refresh()}>Повторить</button></div>
       :<div className="loading">Открываем студию…</div>}
   </div>;
   const logo=<><Brand/>PERO <span>CAD</span></>;
   return <div className={theme}>
-    <header className="top">
-      {teamPage?<a className="logo" href="/" title="К основному интерфейсу" aria-label="К основному интерфейсу PERO CAD">{logo}</a>
+    <header className={'top'+(opened?'':' live-home-top')}>
+      {opened?<button type="button" className="logo" aria-label="PERO CAD, на главную" onClick={()=>navigate('Главная')}>{logo}</button>
         :<div className="logo">{logo}</div>}
-      <nav aria-label="Разделы">{routes.map((r,i)=>{
+      {opened&&<nav aria-label="Разделы">{routes.map((r,i)=>{
         const Icon=icons[i];
         return <button key={r} aria-current={page===r?'page':undefined} onClick={()=>navigate(r)}><Icon size={16}/>{r}</button>;
-      })}</nav>
+      })}</nav>}
       <div className="system">
-        {directory&&!team&&<span className="prototype">Локальная студия</span>}
         {admin&&<Tool icon={ChartColumn} label="Расходы на ИИ" onClick={()=>setExpenses(true)}/>}
         <Tool icon={dark?Sun:Moon} label={dark?'Светлая тема':'Тёмная тема'} onClick={()=>setDark(!dark)}/>
         {teamPage&&team&&<Tool icon={LogOut} label="Выйти" onClick={()=>void signOut()} disabled={leaving}/>}
@@ -216,30 +221,22 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
     </header>
     {leaveError&&<div className="live-error" role="alert">{leaveError}<button onClick={()=>void signOut()}>Повторить выход</button></div>}
     {err&&<div className="live-error" role="alert">{err}<button onClick={()=>void refresh()}>Повторить</button></div>}
-    {page==='Главная'&&<main className="home"><div>
-      <h1>Мебель PERO</h1>
-      <div className="home-links">{routes.slice(1).map((r,i)=>{
-        const Icon=icons[i+1];
-        return <button key={r} onClick={()=>navigate(r)}><Icon/><ArrowUpRight/><strong>{r}</strong>
-          <span>{i?'Покажите эскиз или расскажите, какую мебель вы хотите.':'Откройте сохранённое изделие, проверьте размеры и движение.'}</span></button>;
-      })}</div>
-    </div></main>}
-    {!directory&&!err&&<div className="loading">Открываем студию…</div>}
-    {directory&&opened&&<div className="work-pane" hidden={page==='Главная'}>
+    {!opened&&<Home onView={()=>navigate('Просмотр')} onCreate={()=>create()}/>}
+    {opened&&<div className="work-pane">
       <Work key={opened.id+'/'+opened.instance+'/'+initiallyReadOnly} id={opened.id} title={selected?.title}
         startRevision={opened.startRevision} startJob={opened.startJob} userId={directory.principal?.userId}
         fresh={opened.fresh&&!selected} initiallyReadOnly={initiallyReadOnly}
         onReadOnly={setReadOnly} onSessionLost={expire} onAccessLost={refresh} dark={dark} viewer={page==='Просмотр'}
-        onBrowse={browse} onCreate={create} profiles={profiles} profile={profile}
+        onBrowse={browse} onCreate={()=>create()} profiles={profiles} profile={profile}
         changeProfile={value=>{storeSetting('profile',value);setProfile(value);}}
-        openChat={()=>navigate('Создание')}/>
+        openChat={()=>navigate('Создать')}/>
     </div>}
-    <dialog className="live-list" ref={drawer} aria-labelledby="live-list-heading" onClick={e=>{if(e.target===drawer.current)drawer.current?.close();}}>
+    {opened&&<dialog className="live-list" ref={drawer} aria-labelledby="live-list-heading" onClick={e=>{if(e.target===drawer.current)drawer.current?.close();}}>
       <div>
         <header><h2 id="live-list-heading">Изделия</h2><Tool icon={X} label="Закрыть список" onClick={()=>drawer.current?.close()}/></header>
         <label><Search size={16}/><input autoFocus value={filter} onChange={e=>setFilter(e.target.value)}
           placeholder="Поиск по изделиям" aria-label="Поиск по изделиям"/></label>
-        {page!=='Просмотр'&&<button className="live-create" onClick={create}><SquarePen size={16}/>Новое изделие</button>}
+        {page!=='Просмотр'&&<button className="live-create" onClick={()=>create()}><SquarePen size={16}/>Новое изделие</button>}
         <section>
           {shown.map(i=><div key={i.id} className="live-item">
             <button className="live-select" onClick={()=>choose(i.id)} aria-current={i.id===opened?.id?'true':undefined}>
@@ -259,7 +256,7 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
           {!shown.length&&<p>{items.length?'Ничего не найдено':'Здесь появятся созданные изделия.'}</p>}
         </section>
       </div>
-    </dialog>
+    </dialog>}
     {team&&sharing&&<Sharing itemId={sharing.id} title={sharing.title} onClose={()=>setSharing(undefined)}/>}
     {admin&&expenses&&<Expenses onClose={()=>setExpenses(false)} onOpen={choose}/>}
   </div>;
@@ -600,7 +597,6 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
       setPins([]);
       if(initialSelection===selection.current)
         followTo(working&&mode==='now'&&following?following:envelope.id);
-      storeSetting('last',id);
       // URL и привязка текущего задания обновляются вместе в эффекте навигации.
       setActive(true);
       refresh(k=>k+1);

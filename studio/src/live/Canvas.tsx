@@ -176,7 +176,7 @@ function Waiting({ active, loading, missing, viewer, blocked }: {
       <span className="lc-figure">{active || loading ? <LoaderCircle className="lc-spin" /> : <Box />}</span>
       <strong>{title}</strong>
       {!loading && <span>{blocked ? 'Посмотрите сообщение в чате.'
-        : viewer ? 'Выберите готовую модель в списке изделий.'
+        : viewer ? 'Откройте файл B3D или SKP либо выберите изделие из списка.'
         : active ? 'Следить за работой и уточнять задание можно в чате.'
         : missing ? 'Выберите другую редакцию или обновите страницу.'
         : 'Опишите изделие в чате или прикрепите изображение.'}</span>}

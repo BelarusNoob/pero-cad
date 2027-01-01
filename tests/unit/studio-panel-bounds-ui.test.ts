@@ -17,6 +17,12 @@ const render=(input:LiveArtifact,extra:Partial<CanvasProps>={})=>renderToStaticM
   revisionId:'r',onRevision:()=>{},onPin:()=>{},chatHidden:false,onToggleChat:()=>{},...extra,
 }));
 
+it('предлагает оба способа открыть изделие при пустом просмотре',()=>{
+  const html=render(artifact,{artifact:undefined,revisionId:undefined,revisions:[],viewer:true});
+  expect(html).toContain('Откройте файл B3D или SKP');
+  expect(html).toContain('выберите изделие из списка');
+});
+
 it('показывает размеры панелей и полную глубину на разных строках, не приписывает выступы ручкам',()=>{
   const measured={...artifact,panelBounds:panels,...target};
   expect(acceptPreview(measured,target)).toBe(true);

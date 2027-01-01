@@ -47,6 +47,19 @@ function fixture(sequence:(Call|string)[],library?:Library,onTrial?:()=>void) {
   return {api,build,render,updates,contexts};
 }
 
+it('задаёт глубину по фасаду без ручки, учитывает прямое пожелание и отдельно проверяет нишу',async()=>{
+  for(const text of ['Глубина 520 мм','Глубина 520 мм вместе с ручкой','Влезет в нишу 520 мм?']){
+    const {api,contexts}=fixture(['Проверю размер.']);
+    await api.prompt({role:'user',timestamp:0,content:text});
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0].messages.at(-1)?.content).toBe(text);
+    expect(api.state.systemPrompt).toContain('с фасадом, без выступающих ручек');
+    expect(api.state.systemPrompt).toContain('с ручками только по явной просьбе');
+    expect(api.state.systemPrompt).toContain('Для ниши');
+    expect(api.state.systemPrompt).toContain('Не приписывай любой выступ ручке');
+  }
+});
+
 it('передаёт фото без подписи в Pi, результат измерения и вид возвращаются в цикл, правка не требует повторения программы',async()=>{
   const {api,build,contexts,updates,render}=fixture([
     ['build_model',{source:'private-code',params:{w:520}}],

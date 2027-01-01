@@ -5,7 +5,7 @@ import {withStudio} from './studio-compose.mjs';
 const file=readFileSync(new URL('./staging.compose.yaml',import.meta.url),'utf8');
 const image='sha256:'+'1'.repeat(64);
 
-test('подключает расчёт только к staging, без доступа к Docker, ключам ИИ и сети из ВМ',()=>{
+test('подключает расчёт к staging, без доступа к Docker, ключам ИИ и сети из ВМ',()=>{
   const text=withStudio(file,image);
   assert.match(text,/PERO_STUDIO_ENABLED: "1"/);
   assert.ok(text.includes('./studio-315/designs:/run/pero-designs:ro'));
@@ -20,4 +20,21 @@ test('подключает расчёт только к staging, без дост
   assert.throws(()=>withStudio(text,image));
   assert.throws(()=>withStudio(file,'latest'));
   assert.throws(()=>withStudio(readFileSync(new URL('./compose.yaml',import.meta.url),'utf8'),image));
+});
+
+test('явно подключает основной сайт и его закрытую библиотеку, не меняет службы и адреса',()=>{
+  const base=readFileSync(new URL('./compose.yaml',import.meta.url),'utf8').replaceAll('\r','');
+  const prod=withStudio(base,image,'production');
+  assert.match(prod,/^name: pero-cad\nservices:/);
+  assert.match(prod,/PERO_STUDIO_ENABLED: "1"/);
+  assert.match(prod,/studio-361\/designs:\/run\/pero-designs:ro/);
+  assert.ok(prod.includes('./studio-361/run:/run/pero:ro'));
+  assert.ok(prod.includes('./secrets/studio.env'));
+  assert.ok(prod.includes('10.203.0.115:8787:8787'));
+  assert.equal(prod.split('volumes:\n  cadobjects:').length,2);
+  assert.doesNotMatch(prod,/studio-315|cad-staging|docker\.sock|privileged:/);
+  assert.doesNotMatch(prod.split('  studio-worker:\n')[1],/secrets\/web.env/);
+  assert.throws(()=>withStudio(file,image,'production'));
+  assert.throws(()=>withStudio(prod,image,'production'));
+  assert.throws(()=>withStudio(base,image,'other'));
 });

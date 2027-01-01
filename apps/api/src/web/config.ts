@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { studioSite, type SiteWorkspace } from '../../../../studio/server/site.js';
 import type { callModel } from '../../../../packages/web-model/src/go.js';
 import { approvalProfileConfig, type ApprovalProfileConfig } from './approval3d-model-profiles.js';
 import { productionKitConfig, type ProductionKitProvider } from './approval3d-production-catalog.js';
@@ -23,7 +24,7 @@ export interface WebOptions {
   staticRoot: string;
   brandFontsRoot?: string;
   cadObjectRoot?: string;
-  studio?: { staticRoot: string; exporter: string; skpConverter?: string };
+  studio?: { workspaceId: SiteWorkspace; staticRoot: string; exporter: string; skpConverter?: string };
   convertCadImport?: CadImportConvert;
   readCadNativeCamera?: CadNativeCameraReader;
   assemblyPush?: AssemblyPushOptions;
@@ -96,10 +97,10 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
   if (configuredObjectRoot !== undefined) checkCadObjectPaths(configuredObjectRoot, staticRoot);
   const brandFontsRoot = configuredBrandFontsRoot ? resolve(root, configuredBrandFontsRoot) : undefined;
   const cadObjectRoot = configuredObjectRoot === undefined ? undefined : resolve(configuredObjectRoot);
-  const studioHost = publicOrigin === 'https://cad-staging.peromebel.by' ||
-    /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(publicOrigin);
-  const studio = env.PERO_STUDIO_ENABLED === '1' && studioHost && cadObjectRoot
-    ? { staticRoot: resolve(root, 'studio/dist'), exporter, skpConverter: env.BAZIS_SKP_IMPORTER || undefined }
+  const local = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(publicOrigin);
+  const workspaceId = local ? 'pero-staging' : studioSite(publicUrl)?.workspaceId;
+  const studio: WebOptions['studio'] = env.PERO_STUDIO_ENABLED === '1' && workspaceId && cadObjectRoot
+    ? { workspaceId, staticRoot: resolve(root, 'studio/dist'), exporter, skpConverter: env.BAZIS_SKP_IMPORTER || undefined }
     : undefined;
   if (studio && cadObjectRoot) checkCadObjectPaths(cadObjectRoot, studio.staticRoot);
   const roots = { staticRoot, brandFontsRoot, cadObjectRoot };
