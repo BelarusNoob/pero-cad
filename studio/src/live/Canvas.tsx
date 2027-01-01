@@ -96,7 +96,7 @@ function Details({ artifact, onSelect, onPin, assembly, viewer, stage }: {
       <PanelMaterials value={artifact.panelSheet} viewer={viewer}/>
       {artifact.geometryReview && <ReviewDetails review={artifact.geometryReview} parts={artifact.parts}
         motions={artifact.motions} onSelect={onSelect} onPin={onPin} />}
-      <p>{stage?'Агент продолжает работу. Модель можно повернуть, открыть и обсудить в чате.':
+      <p>{stage?'Это рабочая модель. Её можно повернуть, открыть и обсудить в чате.':
         assembly?'До изготовления проверьте монтаж, присадку и комплектность.':artifact.sourceFormat?'Файл открыт для просмотра. Исходная модель сохранена без изменений.':
         'Показаны габариты с выступающими деталями. Для изготовления ещё нужно проверить конструкцию, фурнитуру и присадку.'}</p>
       <p>Деталей в модели — {artifact.parts.length}. Подвижных групп — {artifact.motions.length}.</p>
@@ -400,7 +400,7 @@ function ItemCanvas(props: CanvasProps) {
   const inspection = !viewer && !working && assembly?.showing && !assembly.loading &&
     props.inspection && artifact === props.inspection.artifact && assembly.ref.jobId === props.inspection.artifact.jobId &&
     revisionId === props.inspection.artifact.revisionId ? props.inspection : undefined;
-  const stage = working && stages[working.stage];
+  const stage = working && (working.paused?'Работа приостановлена':stages[working.stage]);
   const saved = !working && revisions.some(v => v.id === revisionId);
   const [menu, setMenu] = useState<Menu | null>(null);
   const dismiss = useCallback(() => setMenu(null), []);
