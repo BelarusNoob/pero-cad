@@ -39,8 +39,10 @@ m-request, m-choice, m-result, m-history, m-review, m-stop, m-motion).
   (администратору), владельца изделия и права.
 - Сервер не поддерживает: личные аккаунты для студии (только код приглашения), проекты, паузу
   по запросу, независимое ревью и допуск к выдаче, клиентские ссылки и комментарии, личные
-  расходы, администрирование сотрудников / моделей ИИ / знаний, контракт зависимых ящиков,
-  делегирование вопроса. Подробно — в файле требований к серверу.
+  расходы, администрирование сотрудников / моделей ИИ / знаний, явную связь фасада ящика с
+  коробом, подтверждённые источником зависимости движения и событие завершения движения
+  (сама последовательность доступов `requiresOpen` на сервере есть), делегирование вопроса.
+  Подробно — в файле требований к серверу.
 
 **Решения владельца по объёму.** Фронтенд — в `apps/frontend`. Только интерфейс: где сервер
 уже поддерживает — интегрировать сразу; где нет — сделать интерфейс с явным состоянием
@@ -51,7 +53,8 @@ m-request, m-choice, m-result, m-history, m-review, m-stop, m-motion).
 ## Принципы
 
 1. Меняем только приложение «Диалог» в `apps/frontend`: `src/app/*`, общие `style.css`,
-   `controls.tsx`, `scene/ArtifactView.tsx` и его помощники. Автономный прототип
+   `controls.tsx`, `scene/ArtifactView.tsx` и его помощники, а также существующие модули
+   `src/live/*` — они переносятся в `src/app` или удаляются по мере задач. Автономный прототип
    (`App/Desk/Brief/ProofViewer`, `portable.mjs`, `pero-studio.html`) переносится в №363 как
    есть и дальше не трогается.
 2. Никаких новых полей, маршрутов, миграций и правок `studio/server` / `apps/api` (кроме пути
@@ -84,15 +87,16 @@ apps/frontend/                  фронтенд «Диалог» — пакет
     main.tsx                    точка входа: приложение или прототип по <meta name="pero-live">
     style.css                   токены и глобальные стили; controls.tsx — Tool, useDismiss
     scene/                      three.js: ArtifactView, artifact-*, dimensions, screen-capture, xray-light, ortho.ts
-    live/                       логика без UI: types, state, recovery, assembly, ChatThread…
+    live/                       логика без UI: types, state, recovery, assembly, ChatThread, ChatText…
     App.tsx, Desk.tsx, Brief.tsx, ProofViewer.tsx…   автономный прототип (не трогаем)
     app/                        приложение «Диалог»
       Studio.tsx                корень: сессия → Shell → маршрут
       ui/     Button Field Surface Menu Tabs Status Notice Swatch Avatar List Page Kbd Split
       data/   client store journal capabilities + адаптеры items/expenses/shares/accounts/…
-      shell/  Nav Shell Session route.ts
-      work/   Work Start ChatPane Thread Message Questions VersionCard Mention Composer
-              ScenePane SceneFrame SelectionCard Toolbar Opening History ItemInfo Findings WorkState Viewer
+      shell/  Nav Shell Session SignIn route.ts
+      work/   Work Start ChatPane Thread Message ActionsSummary Questions VersionCard Mention
+              Composer ScenePane SceneFrame SelectionCard Toolbar Opening History ItemInfo
+              Findings WorkState Viewer
       pages/  Items Profile ExpensesTeam ExpensesOwn Users Models Knowledge Guest
 tests/unit/studio-*.test.ts     импортируют ../../apps/frontend/src/...
 ```
@@ -142,7 +146,7 @@ CSS — по компоненту (`Component.css` рядом), классы с 
 | № | Задача | Ключевые файлы | Проверка RED→GREEN |
 |---|---|---|---|
 | 362 | Сохранить план, внести задачи в IMPROVEMENTS_PLAN.md, описать требования к серверу | `UI_DIALOG_PLAN.md`, `IMPROVEMENTS_PLAN.md`, `docs/ui-dialog-server-requirements.md` | документация; CRC архива; номера сверены |
-| 363 | Перенести фронтенд в `apps/frontend` (`@pero/frontend`) | `git mv studio/src apps/frontend/src`, `index.html`, `tsconfig.json`, `package.json` (frontend-зависимости; в `studio/` остаются серверные), `portable.mjs`, `view-pack.mjs`, `studio/README.md` → `apps/frontend/README.md`; `apps/api/src/web/config.ts` (staticRoot), `infra/Dockerfile.web`, `.dockerignore`, `Dockerfile.web.dockerignore`, корневой `package.json` (скрипты `frontend:dev/build`, lock без обновления версий), `.github/workflows/checks.yml`, `scripts/ci/test_no_python.mjs`, импорты `../web/src/…` в `scene/`, 36 unit-тестов, `studio/server/README.md` | новый `studio-frontend-location.test.ts` (путь staticRoot, нет ссылок на `studio/src`, `studio/dist`) → RED; после переноса: полный unit, integration (`studio-site`, `studio-api`), сборка, `node --test scripts/ci`, образ `infra/Dockerfile.web`, локальный запуск |
+| 363 | Перенести фронтенд в `apps/frontend` (`@pero/frontend`) | `git mv studio/src apps/frontend/src`, `index.html`, `tsconfig.json`, `package.json` (frontend-зависимости; в `studio/` остаются серверные), `portable.mjs`, `view-pack.mjs`, `studio/README.md` → `apps/frontend/README.md`; `apps/api/src/web/config.ts` (staticRoot), `infra/Dockerfile.web`, `.dockerignore`, `infra/Dockerfile.web.dockerignore`, корневой `package.json` (скрипты `frontend:dev/build`, lock без обновления версий), `.github/workflows/checks.yml`, `scripts/ci/test_no_python.mjs`, импорты `../web/src/…` в `scene/`, 36 unit-тестов, `studio/server/README.md` | новый `studio-frontend-location.test.ts` (путь staticRoot, нет ссылок на `studio/src`, `studio/dist`) → RED; после переноса: полный unit, integration (`studio-site`, `studio-api`), сборка, `node --test scripts/ci`, образ `infra/Dockerfile.web`, локальный запуск |
 | 364 | Ввести токены визуальной системы DESIGN.md | `style.css`: `--bg --paper --side --soft --ink --muted --line --accent --ac-good --ac-bad`, свет/тьма, 14/1.45, Segoe UI + Georgia, тени, фокус 2/3, reduced-motion; старые имена — псевдонимы | `studio-tokens.test.ts` |
 | 365 | Выделить переиспользуемый набор элементов | `app/ui/*`; `controls.tsx` (Tool, useDismiss → фокус и возврат); внедрить в список изделий и расходы | SSR элементов, `studio-ui.test.ts` |
 | 366 | Вынести данные из компонентов | `app/data/{client,store,journal,capabilities}.ts`; опрос и производные состояния вне React; `Work` подписывается селекторами | `studio-journal`, `studio-client`, `studio-store` тесты |
