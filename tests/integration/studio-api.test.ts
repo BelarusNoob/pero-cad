@@ -1217,6 +1217,158 @@ describe.skipIf(!db)('Локальный API студии', () => {
     return {...seed,shape,mounted,append,get,post,server};
   }
 
+  const pauseIssue={kind:'rate',httpStatus:429};
+  function resumeInput(id:string,resumeJobId?:string){
+    return {kind:'input',id,resumeJobId,profile:profile.id,userId:'employee:designer',
+      mode:'now',join:null,input:{text:'Продолжи с сохранённой точки.'}};
+  }
+  function installed(jobId:string,tool:string,id:string){
+    return {kind:'progress',jobId,activity:{type:'tool_end',tool,id,ok:true}};
+  }
+
+  it.skipIf(!hasB3dExporter)('пауза поставщика не открывает файл и не даёт захватить чужое изделие при продолжении',async()=>{
+    const {scope,jobId,revisionId,get,post,server,append,ref,mounted,trial,callId}=await sharedButton();
+    try{
+      const payload={...command('Продолжи'),resumeJobId:jobId};
+      const missing=randomUUID();
+      expect((await server.inject({method:'POST',url:url(missing)+'/messages',headers:{cookie:'designer'},payload})).statusCode).toBe(404);
+      expect((await pool.query('SELECT 1 FROM studio_items WHERE workspace_id=$1 AND item_id=$2',
+        [scope.workspaceId,missing])).rowCount).toBe(0);
+      await append({kind:'start',id:'seed',jobId});
+      await append(installed(jobId,'mount_hardware',callId));
+      const recoverySeq=await append({kind:'checkpoint',jobId,stage:'hardware',revisionId,ref:mounted});
+      const end=await append({kind:'end',jobId,status:'failed',issue:pauseIssue,providerPaused:true,
+        recoveryRef:ref,recoverySeq,recoveryRevisionId:revisionId,recoveryInputs:[],heldJobId:jobId});
+      const state=await (await get('','editor')).json();
+      expect(state.events.at(-1)).toMatchObject({kind:'end',status:'failed',providerPaused:true,recoverySeq,issue:pauseIssue});
+      expect(state.revisions).toEqual([]);
+      expect(JSON.stringify(state)).not.toMatch(/recoveryRef|recoveryInputs|recoveryRevisionId|heldJobId|carriedJobId|"ref"|digest/);
+      expect(JSON.stringify(state)).not.toContain(ref);
+      expect((await (await get('','guest')).json()).events).toEqual([]);
+      const path='/jobs/'+jobId+'/runners';
+      const point='/jobs/'+jobId+'/checkpoints/'+recoverySeq;
+      expect((await get(point,'guest')).status).toBe(403);
+      expect(await (await get(point,'editor')).json()).toMatchObject({jobId,checkpointSeq:recoverySeq,sha256:trial.sha256,b3d:''});
+      for(const suffix of [path,path+'/preview',path+'/motion',path+'/b3d',
+        '/revisions/'+revisionId+'/display','/revisions/'+revisionId+'/b3d'])expect((await get(suffix)).status).toBe(404);
+      expect((await post('/messages',payload,'guest')).status).toBe(403);
+      expect((await post('/messages',payload,'outsider')).status).toBe(404);
+      for(const change of [{mode:'queue'},{baseRevisionId:revisionId},{baseJobId:jobId},{resumeJobId:randomUUID()}])
+        expect([400,404,409]).toContain((await post('/messages',{...payload,...change})).status);
+      expect((await post('/messages',payload)).status).toBe(202);
+      const accepted=await (await get('?after='+end)).json();
+      expect(accepted.events).toEqual([expect.objectContaining({kind:'input',id:payload.id,resumeJobId:jobId})]);
+      const next=randomUUID();
+      await journal.append(scope,end+1,randomUUID(),{kind:'start',jobId:next,id:payload.id});
+      await journal.append(scope,end+2,randomUUID(),{kind:'end',jobId:next,revisionId,status:'completed',parentId:null,
+        heldJobId:jobId,hasAssembly:true,ref});
+      const published='/jobs/'+next+'/runners';
+      expect((await get(path+'/b3d')).status).toBe(404);
+      expect((await get(point)).status).toBe(404);
+      expect((await get(published+'/b3d','guest')).status).toBe(403);
+      expect((await get(published+'/b3d','outsider')).status).toBe(404);
+      const result=await get(published+'/b3d','editor');
+      expect(result.status).toBe(200);
+      expect(Buffer.from(await result.arrayBuffer())).toEqual(trial.b3d);
+      expect(await (await get(published+'/preview')).json()).toMatchObject({sha256:trial.sha256,revisionId,jobId:next});
+      expect(await (await get('/revisions/'+revisionId+'/display','guest')).json()).toMatchObject({sha256:trial.sha256,b3d:''});
+    }finally{await server.close();}
+  },30000);
+
+  it.skipIf(!hasB3dExporter)('пауза поставщика сохраняет одну сборку через два отказа и вопрос без повторного монтажа',async()=>{
+    const {jobId,revisionId,get,server,append,ref,mounted,trial,callId}=await sharedButton();
+    try{
+      await append({kind:'start',id:'seed',jobId});
+      await append(installed(jobId,'mount_hardware',callId));
+      const recoverySeq=await append({kind:'checkpoint',jobId,stage:'hardware',revisionId,ref:mounted});
+      const paused={kind:'end',status:'failed',issue:pauseIssue,providerPaused:true,recoveryRef:ref,
+        recoverySeq,recoveryRevisionId:revisionId,recoveryInputs:[],heldJobId:jobId};
+      await append({...paused,jobId});
+      const second=randomUUID(),question=randomUUID(),final=randomUUID();
+      for(const [id,resume] of [[second,jobId],[question,second],[final,undefined]]as const){
+        await append(resumeInput(id,resume));
+        await append({kind:'start',jobId:id,id});
+        if(id===second)await append({...paused,jobId:id});
+        else await append({kind:'end',jobId:id,ref,revisionId,parentId:null,heldJobId:jobId,
+          ...(id===question?{status:'questions',questions:[{question:'Оставить ручку?'}]}:{status:'completed',hasAssembly:true})});
+      }
+      for(const hidden of [jobId,second,question])expect((await get('/jobs/'+hidden+'/runners/b3d')).status).toBe(404);
+      const path='/jobs/'+final+'/runners';
+      const result=await get(path);
+      expect(result.status).toBe(200);
+      expect(await result.json()).toMatchObject({revisionId,hardware:{sha256:trial.sha256},boring:{matched:1}});
+      expect(Buffer.from(await (await get(path+'/b3d')).arrayBuffer())).toEqual(trial.b3d);
+    }finally{await server.close();}
+  },30000);
+
+  it.skipIf(!hasB3dExporter)('пауза поставщика не подтверждает чужую точку, подмену сборки или другую ветвь',async()=>{
+    const {scope,revisionId,get,server,append,ref,mounted,callId,trial,snapshot}=await sharedButton();
+    try{
+      const altered=await new SessionArchive(directory).save(scope,{snapshot,history:[],trial:{...trial,callId:'another'}});
+      for(const change of ['нет согласия','другая ветвь','иной этап','чужая точка','иная редакция','иной вызов',
+        'подмена архива','неуспешная установка','новая точка','нет отказа','очередь отменена']){
+        const first=randomUUID(),next=randomUUID(),other=randomUUID();
+        await append(resumeInput(first));
+        await append({kind:'start',id:first,jobId:first});
+        const operation=installed(first,'mount_hardware',callId);
+        if(change==='неуспешная установка')operation.activity.ok=false;
+        await append(operation);
+        const point={kind:'checkpoint',jobId:change==='чужая точка'?other:first,revisionId,
+          stage:change==='иной этап'?'shape':'hardware',ref:change==='иной вызов'?altered:mounted};
+        const recoverySeq=await append(point);
+        if(change==='новая точка')await append({...point,ref:altered});
+        await append({kind:'end',jobId:first,status:change==='нет отказа'?'unknown':'failed',issue:pauseIssue,
+          providerPaused:true,recoveryRef:change==='подмена архива'?altered:ref,recoverySeq,
+          recoveryRevisionId:change==='иная редакция'?other:revisionId,recoveryInputs:[],heldJobId:first});
+        if(change==='очередь отменена')await append({kind:'end',jobId:first,status:'cancelled',discardPending:true});
+        if(change==='другая ветвь'){
+          await append(resumeInput(other,first));
+          await append({kind:'start',id:other,jobId:other});
+          await append({kind:'end',jobId:other,status:'cancelled'});
+        }
+        await append(resumeInput(next,change==='нет согласия'?undefined:first));
+        await append({kind:'start',id:next,jobId:next});
+        await append({kind:'end',jobId:next,ref,revisionId,status:'completed',heldJobId:first,hasAssembly:true});
+        expect((await get('/jobs/'+next+'/runners/b3d')).status,change).toBe(404);
+      }
+    }finally{await server.close();}
+  },30000);
+
+  it.skipIf(!hasB3dExporter)('пауза поставщика позволяет добавить стяжки к направляющим из подтверждённой точки',async()=>{
+    const {scope,jobId,revisionId,get,server,append}=await sharedButton();
+    try{
+      const {snapshot,library}=await mountSetup();
+      snapshot.id=revisionId;
+      const archive=new SessionArchive(directory);
+      const first=mountTurn(snapshot,library);
+      await first.run('assess_runner','r',rails);
+      const saved=first.file!;
+      const point=await archive.save(scope,{snapshot,history:[],trial:saved});
+      const recoveryRef=await archive.save(scope,{snapshot,trial:saved,history:first.history});
+      await append({kind:'start',id:'seed',jobId});
+      await append(installed(jobId,'assess_runner','r'));
+      const recoverySeq=await append({kind:'checkpoint',jobId,revisionId,ref:point,stage:'runners'});
+      await append({kind:'end',jobId,status:'failed',issue:pauseIssue,providerPaused:true,
+        recoveryRef,recoverySeq,recoveryRevisionId:revisionId,recoveryInputs:[],heldJobId:jobId});
+      const resumed=mountTurn(snapshot,library,[...first.history],saved);
+      await resumed.run('join_panels','j',layout);
+      const trial=resumed.file!;
+      expect(trial.sha256).not.toBe(saved.sha256);
+      const ref=await archive.save(scope,{snapshot,trial,history:resumed.history});
+      const next=randomUUID();
+      await append(resumeInput(next,jobId));
+      await append({kind:'start',id:next,jobId:next});
+      await append(installed(next,'join_panels','j'));
+      await append({kind:'end',jobId:next,status:'completed',revisionId,ref,hasAssembly:true,carriedJobId:jobId});
+      const path='/jobs/'+next+'/runners';
+      const result=await get(path);
+      expect(result.status).toBe(200);
+      expect(await result.json()).toMatchObject({revisionId,joints:{sha256:trial.sha256,runner:{drawers:1}}});
+      expect(Buffer.from(await (await get(path+'/b3d')).arrayBuffer())).toEqual(trial.b3d);
+      expect((await get('/jobs/'+jobId+'/runners/b3d')).status).toBe(404);
+    }finally{await server.close();}
+  },30000);
+
   it.skipIf(!hasB3dExporter).each(['при выдаче','после осмотра','при дополнении карты'])(
     'возвращает крепление направляющих для исходного B3D %s',async mode=>{
       const {scope,jobId,revisionId,get,server,append}=await sharedButton();

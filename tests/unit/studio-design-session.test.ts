@@ -670,7 +670,7 @@ it.each([
   expect(end.issue).toEqual(JSON.stringify(issue).includes('external-secret')?undefined:issue);
   expect(JSON.stringify(entries)).not.toContain('external-secret');
   expect(entries.some(r=>r.event.kind!=='end'&&r.event.issue!==undefined)).toBe(false);
-  expect((await api.dispatchState()).paused===true).toBe(expected==='unknown');
+  expect((await api.dispatchState()).paused===true).toBe(expected==='unknown'||end.issue!==undefined);
 });
 
 it('при успешном завершении не оставляет прежнюю диагностику поставщика',async()=>{
@@ -685,12 +685,13 @@ it('при успешном завершении не оставляет пре�
 });
 
 it.each(['обрыв ответа','сбой записи расхода','обрыв и сбой записи статуса','отказ до отправки','отказ поставщика'])(
-  'различает ошибки в очереди платных ходов и приостанавливает только неопределённые, %s',async reason=>{
+  'различает ошибки в очереди и ждёт подтверждения после отказа или неизвестного исхода, %s',async reason=>{
     const {createProvider}=await import('../../studio/provider/agent.js');
     const {session,entries,provider,journal}=setup([]);
     const current=session();
     const lostStatus=reason==='обрыв и сбой записи статуса';
     const unknown=reason==='обрыв ответа'||reason==='сбой записи расхода'||lostStatus;
+    const paused=unknown||reason==='отказ поставщика';
     if(lostStatus){
       const append=journal.append;
       let first=true;
@@ -730,9 +731,9 @@ it.each(['обрыв ответа','сбой записи расхода','об�
     await current.work();
     await session().work();
     expect(entries.filter(e=>e.event.kind==='end').map(e=>e.event.status))
-      .toEqual(unknown?['unknown']:['failed','failed']);
-    expect(!!(await current.dispatchState()).paused).toBe(unknown);
-    expect(fetchImpl).toHaveBeenCalledTimes(unknown?1:reason==='отказ поставщика'?2:0);
+      .toEqual(unknown?['unknown']:paused?['failed']:['failed','failed']);
+    expect(!!(await current.dispatchState()).paused).toBe(paused);
+    expect(fetchImpl).toHaveBeenCalledTimes(paused?1:0);
     if(reason==='обрыв ответа')expect(finish.mock.calls[0][2].status).toBe('unknown');
     if(reason==='сбой записи расхода')expect(finish.mock.calls[0][2].status).toBe('answered');
   });

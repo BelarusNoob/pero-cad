@@ -26,6 +26,7 @@ import { runnerReceipts, visibleTrial, visibleJoints, visibleHardware, inheritCa
 import {bearingReceipt} from './bearing-receipts.js';
 import {mountHistory} from '../agent/finish-history.js';
 import {laterRunnerInspection} from './runner-inspections.js';
+import {assemblySource,providerPause} from './recovery.js';
 import { SessionJournal, type Entry, type SessionKey } from '../agent/journal.js';
 import { openItem, openStoredItem, type StudioBackend, type StudioStorage } from '../agent/service.js';
 import type { Snapshot } from '../agent/workspace.js';
@@ -101,6 +102,8 @@ const eventRow = z.object({
   revisionId:z.string().optional(), parentId:z.string().nullable().optional(), baseRevisionId:z.string().optional(),
   discardPending:z.boolean().optional(),
   issue:providerIssue.optional(),
+  providerPaused:z.literal(true).optional(),recoveryBlocked:z.literal(true).optional(),recoverySeq:z.number().int().safe().positive().optional(),
+  resumeJobId:uuid.optional(),
   baseJobId:uuid.optional(),hasAssembly:z.boolean().optional(),mountPending:z.boolean().optional(),
   assemblyJobId:uuid.optional(),assemblyCleared:z.boolean().optional(),
   join:z.string().nullable().optional(),
@@ -423,7 +426,13 @@ export function registerApi(app:FastifyInstance, service:Service) {
             ? original.content.filter(p=>p.type==='image').map(({mimeType},index)=>({index,mimeType})) : undefined;
           row.input={text:row.text,images};
         }
-        const assemblyJobId=row.kind==='end'&&!row.hasAssembly?row.carriedJobId:undefined;
+        const assemblyJobId=row.kind==='end'&&(row.status==='questions'||row.status==='completed')&&!row.hasAssembly
+          ?row.carriedJobId:undefined;
+        const recoveryBlocked=row.kind==='end'&&row.status==='failed'&&row.providerPaused===true&&row.recoveryBlocked===true?true:undefined;
+        const providerPaused=providerPause(row)||recoveryBlocked?true:undefined;
+        const recoverySeq=providerPaused&&typeof row.recoverySeq==='number'&&Number.isSafeInteger(row.recoverySeq)&&
+          row.recoverySeq>0&&row.recoverySeq<seq?row.recoverySeq:undefined;
+        const resumeJobId=row.kind==='input'?uuid.safeParse(row.resumeJobId).data:undefined;
         const issue=row.kind==='end'&&(row.status==='failed'||row.status==='unknown')
           ?readProviderIssue(row.issue):undefined;
         // Не показываем содержимое ошибки и неподтверждённый ответ
@@ -431,7 +440,8 @@ export function registerApi(app:FastifyInstance, service:Service) {
         const failed=row.kind==='end'&&['failed','unknown','cancelled'].includes(String(row.status));
         const error=row.kind==='progress'&&row.activity!==null&&typeof row.activity==='object'&&
           'type'in row.activity&&row.activity.type==='error';
-        events.push(eventRow.parse({...row,seq,at,assemblyJobId,issue,stage:row.kind==='checkpoint'?row.stage:undefined,
+        events.push(eventRow.parse({...row,seq,at,assemblyJobId,issue,providerPaused,recoveryBlocked,recoverySeq,resumeJobId,
+          stage:row.kind==='checkpoint'?row.stage:undefined,
           ...(failed&&{answer:undefined,questions:undefined}),...(error&&{activity:{type:'error'}})}));
       }
       return {events,revisions,active:!!active||queued,pausedJobId,paused:paused||undefined,access:service.team?access:undefined};
@@ -445,7 +455,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const data=message.parse(request.body);
       if(data.baseJobId!==undefined&&!data.baseRevisionId)return invalid(reply);
       if(!profiles.some(p=>p.id===data.profile))return invalid(reply);
-      if(service.team && !roles.has(request) && (data.baseRevisionId || data.screen || data.input.notes?.length))return missing(reply);
+      if(service.team && !roles.has(request) && (data.resumeJobId || data.baseRevisionId || data.screen || data.input.notes?.length))return missing(reply);
       try {userMessage(data.input,Date.now());} catch {return invalid(reply);}
       for(const image of data.input.images??[])if(!await imageBytes(image))return invalid(reply);
       const jpeg=data.screen?.frame?.jpeg;
@@ -497,19 +507,13 @@ export function registerApi(app:FastifyInstance, service:Service) {
         typeof end.ref!=='string'||!uuid.safeParse(end.revisionId).success)return;
       const data=await archive.load(scope,end.ref).catch(()=>undefined);
       if(!data?.snapshot||data.snapshot.id!==end.revisionId)return;
-      // Вопросы не дают прав на скачивание. Если завершённый ответ
-      // продолжил ровно ту же сборку, сверяем исходный закрытый файл
-      // и считаем результаты действий из того же изделия до уточнения.
+      // Вопрос и пауза сами по себе не дают прав на скачивание.
       let proof=events;
       if(typeof end.heldJobId==='string'){
-        const earlier=log.filter(r=>r.seq<events[0].seq&&r.event.jobId===end.heldJobId);
-        const held=earlier.at(-1)?.event;
-        if(!data.trial||earlier[0]?.event.kind!=='start'||held?.kind!=='end'||held.status!=='questions'||
-          held.heldJobId!==end.heldJobId||held.revisionId!==end.revisionId||typeof held.ref!=='string')return;
-        const source=await archive.load(scope,held.ref).catch(()=>undefined);
-        if(!source?.trial||source.trial.sha256!==data.trial.sha256||source.trial.sourceSha!==data.trial.sourceSha||
-           source.trial.callId!==data.trial.callId)return;
-        proof=earlier;
+        if(!data.trial)return;
+        const source=await assemblySource(archive,scope,log,end.heldJobId,events[0],data.trial,'held');
+        if(!source)return;
+        proof=source.events;
       }
       const calls=new Set<string>(),jointCalls=new Set<string>(),mountCalls=new Set<string>();
       for(const {event} of proof){
@@ -525,16 +529,11 @@ export function registerApi(app:FastifyInstance, service:Service) {
       if(!calls.size&&!jointCalls.size&&!mountCalls.size)return;
       const records=mountHistory(data.history);
       if(data.trial&&typeof end.carriedJobId==='string'){
-        const source=log.find(row=>row.event.jobId===end.carriedJobId&&row.event.kind==='end'&&
-          (row.event.status==='completed'||row.event.status==='questions'&&row.event.heldJobId===end.carriedJobId)&&
-          row.event.revisionId===end.revisionId&&row.seq<proof[0].seq)?.event;
-        if(typeof source?.ref==='string'){
-          const prior=await archive.load(scope,source.ref).catch(()=>undefined);
-          if(prior?.trial){
-            const inherited=inheritCalls(records,data.trial,prior.trial,jointCalls,mountCalls);
-            if(inherited.joint)jointCalls.add(inherited.joint);
-            if(inherited.runner)calls.add(inherited.runner);
-          }
+        const prior=await assemblySource(archive,scope,log,end.carriedJobId,proof[0],data.trial,'carried');
+        if(prior){
+          const inherited=inheritCalls(records,data.trial,prior.trial,jointCalls,mountCalls);
+          if(inherited.joint)jointCalls.add(inherited.joint);
+          if(inherited.runner)calls.add(inherited.runner);
         }
       }
       const receipts=runnerReceipts(records,calls,data.snapshot);
@@ -700,7 +699,11 @@ export function registerApi(app:FastifyInstance, service:Service) {
         // Конвертация может закончиться после закрытия хода или появления
         // следующего состояния. Повторно читаем только хвост журнала.
         const changes=await journal.read(scope,checkpointSeq);
-        if(changes.some(({event:e})=>e.kind==='start'||e.kind==='stop'||e.kind==='end'||e.kind==='checkpoint'))return;
+        if(changes.some(({event:e})=>e.kind==='start'||e.kind==='stop'||e.kind==='end'||e.kind==='checkpoint')){
+          const latest=await open(scope.itemId).session.working(jobId,checkpointSeq);
+          if(!latest||latest.stage!==point.stage||latest.snapshot.id!==snapshot.id||
+            (latest.trial?.sha256??latest.snapshot.artifact.hashes.b3d)!==view.sha256)return;
+        }
         return {...view,jobId,revisionId:snapshot.id,checkpointSeq,stage};
       });
     });
