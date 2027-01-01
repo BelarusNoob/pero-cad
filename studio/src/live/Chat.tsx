@@ -189,6 +189,7 @@ export function Chat(chat:ChatProps) {
     return counts;
   },[events]);
   const {recovery}=chat;
+  const blocked=recovery?.phase==='blocked';
   const resume=recovery?.checkpoint?'Продолжить':'Повторить запрос';
   const waiting=chat.otherAssembly||recovery?undefined:pendingQuestions;
   const queuedAssembly=active&&!recovery&&chat.otherAssembly;
@@ -209,7 +210,7 @@ export function Chat(chat:ChatProps) {
   const processing=useRef(false);
   const questions=events.find(e=>e.seq===waiting)?.questions;
   const stopping=messages.some(m=>m.kind==='reply' && !m.end && m.stopping);
-  const ready=!pending && !sending && !stopping && recovery?.phase!=='blocked' && recovery?.phase!=='waiting';
+  const ready=!pending && !sending && !stopping && !blocked && recovery?.phase!=='waiting';
   const hasText=!!body.trim();
   const canSend=ready && (pins.length?pins.every(p=>notes[pinKey(p)]?.trim()||hasText):
     hasText || uploads.length>0 || Object.values(answers).some(v=>v.trim()));
@@ -239,7 +240,7 @@ export function Chat(chat:ChatProps) {
   },[pins]);
 
   async function attach(files:File[]){
-    if(!files.length || pending || sending)return;
+    if(!files.length || pending || sending || blocked)return;
     if(files.some(f=>!formats.includes(f.type))){
       setError('Выберите фото в формате JPEG, PNG или WebP.');return;
     }
@@ -281,7 +282,7 @@ export function Chat(chat:ChatProps) {
     (entry.status==='failed'||entry.status==='unknown'||entry.status==='cancelled');
   return (
     <div className="live-chat" onDragOver={e=>{
-      if(e.dataTransfer.types.includes('Files')){e.preventDefault();setDrag(true);}
+      if(e.dataTransfer.types.includes('Files')){e.preventDefault();if(!blocked)setDrag(true);}
     }} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDrag(false);}}
        onDrop={e=>{e.preventDefault();setDrag(false);void attach(Array.from(e.dataTransfer.files));}}>
       <div ref={scroll} className="lc-messages" role="log" aria-label="История обсуждения" aria-live="off"
@@ -377,9 +378,9 @@ export function Chat(chat:ChatProps) {
           <button type="button" aria-label="Закрыть сообщение" onClick={()=>setError('')}><X size={15}/></button>
         </div>}
         {pending && <small role="status">Загружаю изображения…</small>}
-        <textarea aria-label="Сообщение агенту" ref={compose} rows={2} disabled={sending}
+        <textarea aria-label="Сообщение агенту" ref={compose} rows={2} disabled={sending||blocked}
           value={body} onChange={e=>setBody(e.target.value)}
-          placeholder={pins.length?'Общие пожелания к деталям…':recovery?'Добавьте уточнение…':chat.otherAssembly?'Что изменить в выбранной сборке?':
+          placeholder={blocked?'Отправка приостановлена':pins.length?'Общие пожелания к деталям…':recovery?'Добавьте уточнение…':chat.otherAssembly?'Что изменить в выбранной сборке?':
             active?'Добавьте уточнение…':empty?'Опишите изделие…':questions?'Ответьте своими словами…':
               failedStart?'Напишите сообщение…':'Что изменить в изделии?'}
           onPaste={e=>{
@@ -395,7 +396,7 @@ export function Chat(chat:ChatProps) {
           <input type="file" hidden ref={file} multiple accept={formats.join(',')}
             onChange={e=>{void attach(Array.from(e.target.files??[]));e.target.value='';}}/>
           <button className="icon" type="button" aria-label="Прикрепить фото" title="Прикрепить фото"
-            disabled={sending || pending} onClick={()=>file.current?.click()}><Paperclip/></button>
+            disabled={sending || pending || blocked} onClick={()=>file.current?.click()}><Paperclip/></button>
           {profiles.length>0 && <div className="lc-profile">
             {selectedProfile&&<div className="lc-profile-name" aria-hidden="true">
               {displayText(selectedProfile.title)}

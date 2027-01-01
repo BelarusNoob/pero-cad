@@ -166,16 +166,17 @@ function References({ urls, active, waitingForReply, chatHidden, onToggleChat }:
   );
 }
 
-function Waiting({ active, loading, missing, viewer }: {
-  active: boolean; loading: boolean; missing: boolean; viewer?: boolean;
+function Waiting({ active, loading, missing, viewer, blocked }: {
+  active: boolean; loading: boolean; missing: boolean; viewer?: boolean; blocked?: boolean;
 }) {
-  const title = loading ? 'Открываем модель' : active ? 'Агент работает'
+  const title = blocked ? 'Рабочая модель недоступна' : loading ? 'Открываем модель' : active ? 'Агент работает'
     : missing ? 'Модель недоступна' : 'Здесь появится 3D-модель';
   return (
     <div className="lc-wait" role="status">
       <span className="lc-figure">{active || loading ? <LoaderCircle className="lc-spin" /> : <Box />}</span>
       <strong>{title}</strong>
-      {!loading && <span>{viewer ? 'Выберите готовую модель в списке изделий.'
+      {!loading && <span>{blocked ? 'Посмотрите сообщение в чате.'
+        : viewer ? 'Выберите готовую модель в списке изделий.'
         : active ? 'Следить за работой и уточнять задание можно в чате.'
         : missing ? 'Выберите другую редакцию или обновите страницу.'
         : 'Опишите изделие в чате или прикрепите изображение.'}</span>}
@@ -459,7 +460,7 @@ function ItemCanvas(props: CanvasProps) {
         : !viewer && !loading && !revisions.length && props.referenceUrls?.length
           ? <References urls={props.referenceUrls} active={active} waitingForReply={props.waitingForReply}
               chatHidden={chatHidden} onToggleChat={onToggleChat} />
-          : <Waiting active={active} loading={loading} missing={!!revisions.length} viewer={viewer} />}
+          : <Waiting active={active} loading={loading} missing={!!revisions.length} viewer={viewer} blocked={props.recoveryBlocked} />}
       <div className="lc-top">
         {viewer ? <button className="lc-chat" onClick={onToggleChat} aria-label="Изделия" title="Изделия">
           <PanelLeft size={18} />

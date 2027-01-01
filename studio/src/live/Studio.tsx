@@ -534,6 +534,9 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   useEffect(()=>{
     setWorkError('');
     if(!workUrl||!checkpoint){setWorkImage(undefined);return;}
+    // При остановке доступ к этапу может смениться без изменения URL.
+    // Сохраняем уже загруженный вид, иначе повторяем чтение в статусе паузы.
+    if(acceptCheckpoint(workImage,checkpoint))return;
     const controller=new AbortController();
     const {signal}=controller;
     const currentStep=()=>!signal.aborted&&step.current?.checkpointSeq===checkpoint.checkpointSeq&&
@@ -550,7 +553,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
       setWorkError('Не удалось показать следующий этап работы.');
     });
     return ()=>controller.abort();
-  },[workUrl,workAttempt,onSessionLost]);
+  },[workUrl,workAttempt,workOnly,paused,onSessionLost]);
 
   function select(rev:string,target?:AssemblyRef){
     if(recovery)return;
@@ -683,6 +686,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           </div>}
         </>}
         <Canvas itemId={viewer&&imported?imported.sha256:id} capture={viewer?undefined:capture}
+          recoveryBlocked={recovery?.phase==='blocked'}
           inspection={inspection} onEndInspection={()=>setPose(undefined)}
           artifact={viewer&&imported?imported:file.artifact} dark={dark}
           assembly={!workOnly&&!working&&requested&&label?{ref:requested,label,showing:!!showing,loading:pending}:undefined}

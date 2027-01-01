@@ -86,6 +86,7 @@ export type ChatProps={
   partLabel?:(id:string,revisionId:string)=>string;
 };
 export type CanvasProps={
+  recoveryBlocked?:boolean;
   inspection?:Inspection;
   onEndInspection?:()=>void;
   capture?:{current:CaptureView|undefined};
