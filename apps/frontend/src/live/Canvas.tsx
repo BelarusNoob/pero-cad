@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Blend, Box, Check, ChevronDown, ClipboardPenLine, Columns2, Download, Eye, EyeOff, Grid2X2, History, RotateCcw, TriangleAlert,
-  Info, Layers, LoaderCircle, MessageSquare, Minus, PanelLeft, PanelLeftClose, Plus, Ruler, Scan, Search, X,
+  Blend, Box, Check, ChevronDown, ClipboardPenLine, Columns2, Download, EyeOff, History, RotateCcw, TriangleAlert,
+  Info, LoaderCircle, MessageSquare, PanelLeft, PanelLeftClose, Search, X,
 } from 'lucide-react';
 import type { Point3 } from '../artifacts';
 import type { CameraAction } from '../types';
@@ -10,7 +10,8 @@ import type { CanvasProps, LiveArtifact, Revision } from './types';
 import { Changes } from './Changes';
 import { Measure } from './Measure';
 import { ReviewDetails, reviewNotice } from './GeometryReview';
-import { motionLabels, motionSummary } from './MotionChecks';
+import { openingGroups, Opening } from '../app/work/Opening';
+import { Toolbar } from '../app/work/Toolbar';
 import { positionLabel } from './assembly-motion';
 import { displayText } from './ChatText';
 import { PartContacts } from './PartContacts';
@@ -193,7 +194,7 @@ function useDisplaySettings() {
 }
 
 function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, canPin, viewer, capture, display,
-  chatHidden, onToggleChat, requestedView, menu, toggle, dismiss, inspection, onEndInspection }: {
+  requestedView, menu, toggle, dismiss, inspection, onEndInspection }: {
   artifact: LiveArtifact; itemId: string; revisions: Revision[]; selected: string | null; pick: (sourceId: string | null) => void;
   dark: boolean; revisionId: string; onPin: CanvasProps['onPin']; viewer?: boolean; canPin?: CanvasProps['canPin'];
   chatHidden: boolean; onToggleChat: () => void; requestedView?: CanvasProps['requestedView'];
@@ -256,20 +257,25 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
 
   const { motions } = artifact;
   const caption = inspection && positionLabel(inspection.finding, motions.find(m => m.id === inspection.finding.motionId));
-  const labels = motionLabels(motions);
+  const groups = useMemo(() => openingGroups(artifact), [artifact]);
   const part = artifact.parts.find(p => p.id === selected);
   const contacts = artifact.geometryReview?.contacts;
-  const moving = part && motions.find(m => m.tracks.some(t => t.partIds.includes(part.id)));
-  const allOpen = motions.every(m => opened.has(m.id));
-  const next = allOpen ? 'Закрыть' : 'Открыть';
-  const multi = motions.length > 1;
+  const moving = part && groups.find(g => g.partIds.has(part.id));
   function toggleMotion(id: string) {
+    if (!groups.some(g => g.id === id && !g.reason)) return;
     const result = new Set(opened);
     if (result.has(id)) result.delete(id);
     else result.add(id);
     setOpened(result);
   }
-
+  function toggleAll(open: boolean) {
+    const next = new Set(opened);
+    for(const g of groups) if(!g.reason) {
+      if(open) next.add(g.id);
+      else next.delete(g.id);
+    }
+    setOpened(next);
+  }
   return <>
     <div className="lc-viewport">
       <Suspense fallback={<div className="loading">Загружаем модель…</div>}>
@@ -279,29 +285,17 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
           hiddenIds={hidden} transparentIds={transparent} measuredIds={measuredIds} viewKey={itemId} />
       </Suspense>
     </div>
-    <div className="lc-side">
-      <div className="lc-bar lc-stack" data-menu="">
-        <Tool icon={Layers} label="Детали" active={menu === 'parts'} onClick={() => toggle('parts')} />
-        {menu === 'parts' && <PartList artifact={artifact} selected={selected}
-          hiddenIds={hidden} transparentIds={transparent} pick={id => {
-            select(id);
-            dismiss();
-          }} />}
-        <Tool icon={Grid2X2} label="Сетка" active={grid} onClick={() => setGrid(!grid)} />
-        <Tool icon={Eye} label="Рентген" active={xray} onClick={() => setXray(!xray)} />
-        {(hiddenIds.size > 0 || transparentIds.size > 0) && <Tool icon={RotateCcw} label="Показать все детали" onClick={() => {
-          setHiddenIds(new Set());
-          setTransparentIds(new Set());
-          setXray(false);
-        }} />}
-      </div>
-      <div className="lc-bar lc-stack">
-        <Tool icon={Plus} label="Приблизить" onClick={() => move('zoom-in')} />
-        <Tool icon={Minus} label="Отдалить" onClick={() => move('zoom-out')} />
-        <Tool icon={Scan} label="Вписать модель" onClick={() => move('home')} />
-        {!viewer && !chatHidden && <Tool icon={PanelLeftClose} label="Развернуть модель" onClick={onToggleChat} />}
-      </div>
-    </div>
+    {menu === 'parts' && <div className="work-parts" data-menu="">
+      {(hiddenIds.size > 0 || transparentIds.size > 0) && <button className="work-restore" onClick={()=>{
+        setHiddenIds(new Set());
+        setTransparentIds(new Set());
+        setXray(false);
+      }}><RotateCcw size={16}/>Показать все детали</button>}
+      <PartList artifact={artifact} selected={selected} hiddenIds={hidden} transparentIds={transparent}
+        pick={id => {select(id);dismiss();}}/>
+    </div>}
+    {menu === 'motions' && <Opening groups={groups} opened={opened} onMotion={toggleMotion} onAll={toggleAll}
+      onParts={()=>toggle('parts')} onClose={dismiss}/>}
     {menu === 'changes' && <Changes itemId={itemId} revisionId={revisionId} revisions={revisions}
       onSelect={sourceId => select(artifact.parts.find(p => p.sourceId === sourceId)?.id ?? null)} onClose={dismiss} />}
     {part && <div className="lc-part lc-bar" role="group" aria-label="Выбранная деталь" hidden={!!menu || !!inspection}>
@@ -329,7 +323,9 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
             else ids.add(part.id);
             setTransparentIds(ids);
           }} />
-        {moving && <button className="lc-action" onClick={() => toggleMotion(moving.id)}>
+        {moving?.reason && <button className="lc-action" data-menu="" title={moving.reason}
+          aria-description={moving.reason} onClick={()=>toggle('motions')}>Ограничение</button>}
+        {moving && !moving.reason && <button className="lc-action" onClick={() => toggleMotion(moving.id)}>
           {opened.has(moving.id) ? 'Закрыть' : 'Открыть'}
         </button>}
         {!viewer && (!canPin||canPin(part)) && <button className="lc-action lc-pin" title="Добавить пометку" aria-label="Добавить пометку"
@@ -358,34 +354,9 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
         </div>
         <Tool icon={X} label="Выйти из проверки открывания" onClick={() => onEndInspection?.()} />
       </div>}
-      <div className="lc-bar lc-dock" data-menu="">
-        <button className="lc-view" onClick={() => toggle('camera')} aria-label="Ракурс" aria-expanded={menu === 'camera'}>
-          <Box size={17} /><span>Ракурс</span><ChevronDown size={14} />
-        </button>
-        {menu === 'camera' && <div className="lc-menu lc-angles" role="group" aria-label="Ракурсы">
-          <button onClick={() => move('home')}>Перспектива</button>
-          <button onClick={() => move('front')}>Фасад</button>
-          <button onClick={() => move('side')}>Справа</button>
-          <button onClick={() => move('top')}>Сверху</button>
-        </div>}
-        <Tool label="Размеры" text icon={Ruler} active={measure} onClick={() => setMeasure(!measure)} />
-        {motions.length > 0 && <button className={'lc-open' + (multi ? ' lc-all' : '')} onClick={() => {
-          setOpened(new Set(allOpen ? [] : motions.map(m => m.id)));
-          dismiss();
-        }}>{next} {multi ? 'все' : motions[0].kind === 'door' ? 'дверь' : 'ящик'}</button>}
-        {multi && <button className="lc-open lc-choose" aria-label="Выбрать, что открыть"
-          aria-expanded={menu === 'motions'} onClick={() => toggle('motions')}>
-          <ChevronDown size={16} />
-        </button>}
-        {menu === 'motions' && <div className="lc-menu lc-motion" role="group" aria-label="Открывание">
-          {motions.map((m,i) => <button key={m.id} aria-label={labels[i]} aria-pressed={opened.has(m.id)}
-            onClick={() => toggleMotion(m.id)}>
-            <span>{labels[i]}<small>{motionSummary(m)}</small></span>
-            <span>{opened.has(m.id) ? 'Закрыть' : 'Открыть'}</span>
-          </button>)}
-        </div>}
-      </div>
-      <p>Потяните для вращения. Нажмите на деталь, чтобы выбрать.</p>
+      <Toolbar groups={groups} opened={opened} grid={grid} xray={xray} measure={measure} menu={menu}
+        move={move} toggle={toggle} onMotion={toggleMotion} onGrid={()=>setGrid(!grid)}
+        onXray={()=>setXray(!xray)} onMeasure={()=>setMeasure(!measure)}/>
     </div>
   </>;
 }
@@ -467,6 +438,8 @@ function ItemCanvas(props: CanvasProps) {
         </button> : chatHidden && <button className="lc-chat" onClick={() => { beforeChat(); onToggleChat(); }} aria-label="Показать чат" title="Показать чат">
           <MessageSquare size={18} />
         </button>}
+        {!viewer && !chatHidden && visible && <button className="lc-chat" onClick={onToggleChat}
+          aria-label="Развернуть модель" title="Развернуть модель"><PanelLeftClose size={18}/></button>}
         {visible && <div className="lc-name">
           <h1 title={artifact.title}>{artifact.title}</h1>
           <div className="lc-info">
