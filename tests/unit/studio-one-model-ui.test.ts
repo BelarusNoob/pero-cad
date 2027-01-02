@@ -93,8 +93,8 @@ it('различает два варианта в истории одной ре
       seq:i+1,at:'',kind:'end',jobId,status:'completed',revisionId:'r1',hasAssembly:true,
     }))};
   const html=renderToStaticMarkup(createElement(Chat,chat));
-  expect(html).toContain('Открыть вариант №1 редакции 1');
-  expect(html).toContain('Открыть вариант №2 редакции 1');
+  expect(html).toContain('Открыть вариант №1 версии 1');
+  expect(html).toContain('Открыть вариант №2 версии 1');
   expect(html.match(/Сборка и присадка/g)).toHaveLength(2);
   expect(html).not.toMatch(/download=|Скачать B3D/);
 });

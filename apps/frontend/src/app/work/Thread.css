@@ -47,7 +47,7 @@
 .lc-actions summary span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .lc-actions summary:hover { color:var(--ink); }
 .lc-actions[open] summary span { white-space:normal; }
-.lc-previous, .lc-version, .thread-file-note { font-size: 13px; color: var(--sub); }
+.lc-previous, .thread-file-note { font-size: 13px; color: var(--sub); }
 .thread-file-note { margin:8px 0; line-height:1.45; }
 .lc-actions summary, .lc-actions > div, .lc-working {
   display: flex; align-items: center; gap: 7px; line-height: 1.5;

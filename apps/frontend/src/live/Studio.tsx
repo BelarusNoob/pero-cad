@@ -361,9 +361,9 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
         </div>}
         {working||recovery?null:editing&&label?<div className="live-parent" role="status">
           {pending?'Загружаем сборку ':'Правки к сборке '}
-          {label} редакции {revisions.findIndex(r=>r.id===revision)+1}
+          {label} версии {revisions.findIndex(r=>r.id===revision)+1}
           {otherAssembly&&(active?'. Выполним после текущего задания.':'. Вопросы агента относятся к другой сборке.')}
-        </div>:d.pinned&&<div className="live-parent">Изменения создадут вариант от редакции {revisions.findIndex(r=>r.id===revision)+1}</div>}
+        </div>:d.pinned&&<div className="live-parent">Изменения создадут новую версию на основе версии {revisions.findIndex(r=>r.id===revision)+1}. Последующие версии сохранятся.</div>}
         <Chat fresh={start} itemId={id} events={events} active={active} paused={!!paused} recovery={recovery}
           findings={findings}
           stage={working?.stage} onShowModel={geometry&&s.narrow?()=>work.set({hidden:true}):undefined}
@@ -373,7 +373,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           onPreview={viewer||recovery?undefined:work.chooseAssembly} assemblyJobId={working?undefined:showing?.jobId} otherAssembly={otherAssembly}
           inspection={chatInspection}
           onRevision={work.select} onView={work.view}
-          version={revisions.findIndex(r=>r.id===revision)+1||undefined}
+          revisions={revisions} version={revisions.findIndex(r=>r.id===revision)+1||undefined}
           partLabel={partLabel}/>
         {scene&&<Split area={area} controls="work-chat"/>}
       </aside>}

@@ -85,6 +85,7 @@ export type ChatProps={
   onView:(view:'front'|'top'|'corner'|'side')=>void;
   onRevision:(id:string)=>void;
   version?:number;
+  revisions?:Revision[];
   partLabel?:(id:string,revisionId:string)=>string;
 };
 export type CanvasProps={

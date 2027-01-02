@@ -34,6 +34,11 @@
   max-height: min(65cqh, 600px);
   font-size: 13px;
 }
+.lc-editions header {display:flex;align-items:center;justify-content:space-between}
+.lc-editions header h2 {margin-block:0;font-size:14px;font-weight:600;color:var(--ink)}
+.lc-editions strong {font-weight:600}
+.lc-editions .history-change {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lc-editions p {font-size:12px;color:var(--muted);margin:8px 10px}
 .scene-files, .scene-access {
   margin-left: auto;
   display: flex;
