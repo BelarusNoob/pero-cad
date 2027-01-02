@@ -1,7 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import {
   Box3, GridHelper, LineSegments, LoadingManager, MathUtils, Mesh, PCFSoftShadowMap,
-  OrthographicCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Color, type Group,
+  Matrix4, OrthographicCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Color, type Group,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -11,7 +11,7 @@ import { applyGlbProjectiveTextures } from '../../../web/src/three-projective-te
 import { disposeScene, readGlbNativeEdges, type GlbNativeEdges } from '../../../web/src/three-assets.js';
 import { xrayLight } from './xray-light.js';
 import { OrbitMemory, pickPart, type Preset } from './artifact-inspect.js';
-import { fitExtent, frameOrtho, keepPivot, lineThreshold, minZoom, maxZoom, zoomStep } from './ortho.js';
+import { fitExtent, frameOrtho, keepPivot, lineThreshold, minZoom, maxZoom, phoneFrame, projectBounds, zoomStep } from './ortho.js';
 import { illuminate, paintModel } from './artifact-light.js';
 import { dimensionLines } from './dimensions.js';
 import { captureJpeg, viewDetails, type CaptureSlot } from './screen-capture.js';
@@ -98,16 +98,30 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   }
   const tracks = artifact.motions.flatMap(m => m.tracks);
   const moving = new Set(tracks.flatMap(track => track.partIds));
+  const travelMeshes = primitives.filter(({part})=>moving.has(part.id)).map(({mesh})=>mesh);
   const steps = tracks.reduce((n, track) =>
     track.type === 'hinge' ? Math.max(n, Math.ceil(Math.abs(track.angleDegrees) / 15)) : n, 1);
+  const distance = radius * 4;
+  controls.target.copy(center);
+  camera.position.copy(artifactDirection(artifact,'home')).setLength(distance).add(center);
+  controls.update();
+  camera.updateMatrixWorld();
   model.pose(0);
   includeBounds(new Box3().setFromObject(frame, true));
+  const closed = projectBounds(camera,meshes);
+  const travel = closed.clone(), matrix = new Matrix4(), corners = new Box3();
   for (let i = 1; i <= steps && moving.size; i++) {
     model.pose(i / steps);
     frame.updateMatrixWorld();
     const box = new Box3();
-    for (const { mesh, part } of primitives) {
-      if (moving.has(part.id)) box.expandByObject(mesh);
+    for (const mesh of travelMeshes) {
+      box.expandByObject(mesh);
+      // Для запаса на движение достаточно габаритов каждого узла. Общее
+      // положение корпуса зафиксировано до начала прохода и не пересчитывается.
+      if (mesh.geometry.boundingBox) {
+        matrix.multiplyMatrices(camera.matrixWorldInverse,mesh.matrixWorld);
+        travel.union(corners.copy(mesh.geometry.boundingBox).applyMatrix4(matrix));
+      }
     }
     includeBounds(box);
   }
@@ -119,10 +133,8 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   const fadeMs = (parseFloat(duration)||0) * (duration.endsWith('ms')?1:1000);
   let firstFrame:number|undefined;
   const lighting = xrayLight(scene, renderer, grid);
-  const distance = radius * 4;
-  controls.target.copy(center);
-  camera.position.copy(artifactDirection(artifact,'home')).setLength(distance).add(center);
-  controls.update();
+  const phone = window.matchMedia('(max-width:780px)');
+  const mobileFrame = phoneFrame(closed,travel);
   const extent = fitExtent(camera, targets);
   let state = initial;
   let pending = 0;
@@ -174,7 +186,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     renderer.setSize(w, h, false);
     labels.width = Math.round(w * dpr);
     labels.height = Math.round(h * dpr);
-    frameOrtho(camera, extent, w, h, pan);
+    frameOrtho(camera, extent, w, h, pan, phone.matches?mobileFrame:undefined);
     schedule();
   }
   function view(mode: ArtifactViewProps['camera']['mode']) {
@@ -193,7 +205,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     const direction = artifactDirection(artifact,mode);
     camera.position.copy(direction).setLength(distance).add(controls.target);
     controls.update();
-    if (camera.view) frameOrtho(camera,extent,camera.view.fullWidth,camera.view.fullHeight,pan);
+    if (camera.view) frameOrtho(camera,extent,camera.view.fullWidth,camera.view.fullHeight,pan,phone.matches?mobileFrame:undefined);
   }
   function update(next: ArtifactViewProps) {
     if (state.camera.seq !== next.camera.seq) view(next.camera.mode);
@@ -254,6 +266,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
 
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
+  phone.addEventListener('change',resize);
   function changeView() {
     keepPivot(camera,center,controls.target,pan);
     schedule();
@@ -290,6 +303,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
       memory.orbit.save(initial.viewKey, size, preset, camera.position, controls.target, camera.zoom, pan);
       if (painted) memory.finishes=paint.finishes();
       observer.disconnect();
+      phone.removeEventListener('change',resize);
       cancelAnimationFrame(pending);
       controls.removeEventListener('change', changeView);
       controls.dispose();

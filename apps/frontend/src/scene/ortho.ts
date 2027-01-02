@@ -1,4 +1,4 @@
-import {MathUtils, Vector2, type Vector3, type OrthographicCamera} from 'three';
+import {Box3, MathUtils, Matrix4, Vector2, Vector3, type LineSegments, type Mesh, type OrthographicCamera} from 'three';
 
 export const minZoom = .1, maxZoom = 16;
 
@@ -18,12 +18,41 @@ export function fitExtent(camera: OrthographicCamera, targets: Vector3[]) {
   return extent;
 }
 
-export function frameOrtho(camera: OrthographicCamera, extent: Vector2, width: number, height: number, pan: Vector2) {
-  const scale = Math.max(extent.x / (width * .9), extent.y / (height * (height < 460 ? .6 : .78)));
-  camera.right = width * scale / 2;
-  camera.left = -camera.right;
-  camera.top = height * scale / 2;
-  camera.bottom = -camera.top;
+// Для закрытого изделия нужны крайние вершины в плоскости камеры. У общего
+// параллелепипеда угловой кухни крайние углы могут находиться в пустоте.
+export function projectBounds(camera: OrthographicCamera, meshes: (Mesh|LineSegments)[]) {
+  const bounds = new Box3(), matrix = new Matrix4(), point = new Vector3();
+  for (const mesh of meshes) {
+    matrix.multiplyMatrices(camera.matrixWorldInverse, mesh.matrixWorld);
+    const position = mesh.geometry.getAttribute('position');
+    for (let i=0; i<position.count; i++)
+      bounds.expandByPoint(point.fromBufferAttribute(position,i).applyMatrix4(matrix));
+  }
+  return bounds;
+}
+
+export function phoneFrame(closed: Box3, travel: Box3) {
+  const center=closed.getCenter(new Vector3());
+  return {
+    center, halfWidth:Math.max(center.x-travel.min.x,travel.max.x-center.x,.5),
+    above:Math.max(.5,travel.max.y-center.y), below:Math.max(.5,center.y-travel.min.y),
+  };
+}
+
+export function frameOrtho(camera: OrthographicCamera, extent: Vector2, width: number, height: number,
+  pan: Vector2, phone?: ReturnType<typeof phoneFrame>) {
+  // Высота холста уже исключает шапку и основное действие. Оставляем место
+  // для габаритов и панели инструментов. Ручной сдвиг задаётся отдельно.
+  const scale = phone ? Math.max(
+    phone.halfWidth/(width*.45),
+    phone.above/(height/2-Math.min(76,height*.21)),
+    phone.below/(height/2-Math.min(76,height*.24)),
+  ) : Math.max(extent.x / (width * .9), extent.y / (height * (height < 460 ? .6 : .78)));
+  const x = phone?.center.x ?? 0, y = phone?.center.y ?? 0;
+  camera.right = x + width * scale / 2;
+  camera.left = x - width * scale / 2;
+  camera.top = y + height * scale / 2;
+  camera.bottom = y - height * scale / 2;
   camera.setViewOffset(width, height, pan.x, pan.y, width, height);
 }
 
