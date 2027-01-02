@@ -534,7 +534,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
     }
 
     type RunnerRequest={Params:{id:string;job:string}};
-    async function runners(request:FastifyRequest<RunnerRequest>,reply:FastifyReply,action:'detail'|'file'|'preview'|'motion'){
+    async function runners(request:FastifyRequest<RunnerRequest>,reply:FastifyReply,action:'detail'|'preview'|'motion'){
       const scope={workspaceId,itemId:uuid.parse(request.params.id)};
       const jobId=uuid.parse(request.params.job);
       const log=await journal.read(scope);
@@ -565,43 +565,37 @@ export function registerApi(app:FastifyInstance, service:Service) {
         }catch{
           if(stop.signal.aborted)return;
           const error=action==='motion'?'Не удалось подтвердить результаты проверки открывания.'
-            :'Не удалось проверить 3D сборки. Можно скачать файл из этого ответа.';
+            :'Не удалось проверить 3D сборки. Повторите открытие модели.';
           return reply.code(422).send({error});
         }finally{reply.raw.off('close',abort);}
       }
-      if(action==='detail'){
-        const runnerSites=file&&expected!==undefined
-          ?(await laterRunnerInspection(archive,scope,log,jobId,file))??proof.runnerSites:undefined;
-        const result={revisionId,receipts,trial,joints,hardware,installation:proof.installation,runnerSites};
-        if(expected===undefined||!file)return result;
-        if(reply.raw.destroyed)return;
-        const controller=new AbortController();
-        const cancel=()=>controller.abort();
-        reply.raw.once('close',cancel);
-        try{
-          const audit=await boringQueue.get(file,controller.signal);
-          if(controller.signal.aborted)return;
-            const findings=audit.access?explainAccess(audit.access,snapshot):undefined;
-            const access={
-              coverage:findings?.coverage??'unavailable',examined:findings?.examined??0,
-              implicitRotation:audit.implicitRotation,
-              issues:(findings?.issues??[]).map(h=>({
-                ownerId:h.ownerId,panelId:h.panelId,panel:h.panel,matePanel:h.matePanel,
-                kind:h.kind,obstacleId:h.obstacleId,obstaclePanel:h.obstaclePanel,
-                distanceMm:h.distanceMm,overlapMm:h.overlapMm,cup:h.cup,
-              })),
-            };
-          const connections={sha256:file.sha256,...connectionReport(audit,snapshot,expected,proof.contacts)};
-          return {...result,access,connections,boring:boringReport(audit,expected,snapshot),
-            panelSheet:linkSheet(audit.panelSheet,snapshot.result.scene.panels,expected)};
-        }finally{reply.raw.off('close',cancel);}
-      }
-      if(expected===undefined||!file)return missing(reply);
-      return reply.type('application/octet-stream').header('X-Content-Type-Options','nosniff')
-        .header('Content-Disposition','attachment; filename="PERO-trial-'+revisionId+'.b3d"').send(file.b3d);
+      const runnerSites=file&&expected!==undefined
+        ?(await laterRunnerInspection(archive,scope,log,jobId,file))??proof.runnerSites:undefined;
+      const result={revisionId,receipts,trial,joints,hardware,installation:proof.installation,runnerSites};
+      if(expected===undefined||!file)return result;
+      if(reply.raw.destroyed)return;
+      const controller=new AbortController();
+      const cancel=()=>controller.abort();
+      reply.raw.once('close',cancel);
+      try{
+        const audit=await boringQueue.get(file,controller.signal);
+        if(controller.signal.aborted)return;
+        const findings=audit.access?explainAccess(audit.access,snapshot):undefined;
+        const access={
+          coverage:findings?.coverage??'unavailable',examined:findings?.examined??0,
+          implicitRotation:audit.implicitRotation,
+          issues:(findings?.issues??[]).map(h=>({
+            ownerId:h.ownerId,panelId:h.panelId,panel:h.panel,matePanel:h.matePanel,
+            kind:h.kind,obstacleId:h.obstacleId,obstaclePanel:h.obstaclePanel,
+            distanceMm:h.distanceMm,overlapMm:h.overlapMm,cup:h.cup,
+          })),
+        };
+        const connections={sha256:file.sha256,...connectionReport(audit,snapshot,expected,proof.contacts)};
+        return {...result,access,connections,boring:boringReport(audit,expected,snapshot),
+          panelSheet:linkSheet(audit.panelSheet,snapshot.result.scene.panels,expected)};
+      }finally{reply.raw.off('close',cancel);}
     }
     routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners',(req,rep)=>runners(req,rep,'detail'));
-    routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners/b3d',(req,rep)=>runners(req,rep,'file'));
     routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners/preview',(req,rep)=>runners(req,rep,'preview'));
     routes.get<RunnerRequest>(root+'/:id/jobs/:job/runners/motion',(req,rep)=>runners(req,rep,'motion'));
 
@@ -737,27 +731,13 @@ export function registerApi(app:FastifyInstance, service:Service) {
       };
     });
 
-    routes.get<{Params:{id:string;rev:string}}>(root+'/:id/revisions/:rev/b3d',async(request,reply)=>{
-      const id=uuid.parse(request.params.id), revision=uuid.parse(request.params.rev);
-      const item=open(id);
-      const scope={workspaceId,itemId:id};
-      const log=await journal.read(scope);
-      if(!(await item.session.revisions(log)).some(r=>r.id===revision))return missing(reply);
-      // Только явное перепроектирование меняет выдачу этой редакции.
-      // Обычная консультация не снимает ожидание, а прежние файлы остаются доступны.
-      const closed=closedFor(log,revision);
-      let bytes:Buffer|undefined;
-      if(closed.some(({event:e})=>e.mountPending===true)){
-        const last=closed.find(row=>row.event.mountPending===true||assemblyDecision(row))!.event;
-        if(!last.assemblyCleared){
-          const confirmed=last.mountPending?undefined:await publishedView(scope,revision,log).catch(()=>undefined);
-          if(!confirmed?.file)return reply.code(409).send({error:'Монтаж этой редакции ещё не подтверждён. Завершите установку фурнитуры перед скачиванием.'});
-          bytes=confirmed.file.b3d;
-        }
-      }
-      bytes??=await item.download(revision);
-      return reply.type('application/octet-stream')
-        .header('Content-Disposition','attachment; filename="PERO-'+revision+'.b3d"').send(bytes);
+    // Сейчас нет независимого заключения, привязанного к точным байтам сборки.
+    // Одинаковый отказ для любых версий и вариантов монтажа до чтения архива.
+    // Оба пути уже прошли проверку сессии и прав на изделие в preHandler.
+    const unavailable=(_:FastifyRequest,reply:FastifyReply)=>reply.code(403).send({
+      error:'Скачивание B3D закрыто до положительного инженерного заключения по этой сборке.',
     });
+    routes.get(root+'/:id/revisions/:rev/b3d',{exposeHeadRoute:true},unavailable);
+    routes.get(root+'/:id/jobs/:job/runners/b3d',{exposeHeadRoute:true},unavailable);
   });
 }

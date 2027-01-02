@@ -173,6 +173,14 @@ describe.skipIf(!db)('Студия по приглашениям сайта',()=
         for(const who of [owner,chief]){
           expect((await get(who,items)).body).toContain(title);
           expect((await get(who,image)).rawPayload).toEqual(bytes);
+          for(const suffix of ['/revisions/'+randomUUID()+'/b3d','/jobs/'+randomUUID()+'/runners/b3d']){
+            for(const method of ['GET','HEAD'] as const){
+              const blocked=await site.inject({method,url:path+suffix,headers:{cookie:who}});
+              expect(blocked.statusCode).toBe(403);
+              expect(blocked.headers['content-disposition']).toBeUndefined();
+              if(method==='HEAD')expect(blocked.rawPayload).toHaveLength(0);
+            }
+          }
           expect((await get(who,path+'/access')).statusCode).toBe(404);
           expect((await post(who,path+'/access',{userId:'employee:eve',role:'viewer'})).statusCode).toBe(404);
         }
