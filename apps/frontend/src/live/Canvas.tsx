@@ -1,14 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  Blend, Box, Check, EyeOff, LoaderCircle, RotateCcw, Search, X,
-} from 'lucide-react';
-import type { Point3 } from '../artifacts';
+import { Box, LoaderCircle, X } from 'lucide-react';
 import type { CameraAction } from '../types';
 import { Tool, useDismiss } from '../controls';
 import type { CanvasProps, LiveArtifact, Revision } from './types';
 import { Changes } from './Changes';
 import { Measure } from './Measure';
-import { ReviewDetails, reviewNotice } from './GeometryReview';
+import { partLookup, reviewNotice } from './GeometryReview';
+import { ItemInfo, dimensions } from '../app/work/ItemInfo';
 import { openingGroups, Opening } from '../app/work/Opening';
 import { Toolbar } from '../app/work/Toolbar';
 import { SceneFrame, type SceneMenu } from '../app/work/SceneFrame';
@@ -28,9 +26,6 @@ const stages = {
   joints: 'Добавлен крепёж', hardware: 'Добавлена фурнитура',
 } satisfies Record<NonNullable<CanvasProps['working']>['stage'], string>;
 
-function dimensions({ min, max }: { min: Point3; max: Point3 }) {
-  return [0, 2, 1].map(i => format.format(max[i] - min[i])).join(' × ') + ' мм';
-}
 
 function SizeCaption({bounds,panelBounds}: Pick<LiveArtifact,'bounds'|'panelBounds'>) {
   const full = dimensions(bounds);
@@ -55,55 +50,6 @@ function SizeCaption({bounds,panelBounds}: Pick<LiveArtifact,'bounds'|'panelBoun
   return <span aria-label="Габариты изделия" title="Общие габариты, включая выступающие детали">{full}</span>;
 }
 
-type Part = LiveArtifact['parts'][number];
-function Details({ artifact, onSelect, onPin, assembly, viewer, stage }: {
-  artifact: LiveArtifact; onSelect: (part: Part) => void; onPin?: (part: Part) => void; assembly?: boolean; viewer?: boolean;
-  stage?: string;
-}) {
-  return (
-    <div className="lc-menu lc-details" data-menu="">
-      <h2>{stage ?? (viewer?'Сведения о файле':'Модель для согласования')}</h2>
-      <PanelMaterials value={artifact.panelSheet} viewer={viewer}/>
-      {artifact.geometryReview && <ReviewDetails review={artifact.geometryReview} parts={artifact.parts}
-        motions={artifact.motions} onSelect={onSelect} onPin={onPin} />}
-      <p>{stage?'Это рабочая модель. Её можно повернуть, открыть и обсудить в чате.':
-        assembly?'До изготовления проверьте монтаж, присадку и комплектность.':artifact.sourceFormat?'Файл открыт для просмотра. Исходная модель сохранена без изменений.':
-        'Показаны габариты с выступающими деталями. Для изготовления ещё нужно проверить конструкцию, фурнитуру и присадку.'}</p>
-      <p>Деталей в модели — {artifact.parts.length}. Подвижных групп — {artifact.motions.length}.</p>
-      {artifact.issues.length > 0 && <ul>
-        {artifact.issues.map((warning, i) => <li key={i}>{warning}</li>)}
-      </ul>}
-    </div>
-  );
-}
-
-function PartList({ artifact, selected, pick, hiddenIds, transparentIds }: {
-  artifact: LiveArtifact; selected: string | null; pick: (id: string) => void;
-  hiddenIds: ReadonlySet<string>; transparentIds: ReadonlySet<string>;
-}) {
-  const [query, setQuery] = useState('');
-  const term = query.trim().toLocaleLowerCase('ru-RU');
-  const matches = term ? artifact.parts.filter(p =>
-    [p.name, p.material, p.sourceId].some(v => v.toLocaleLowerCase('ru-RU').includes(term))) : artifact.parts;
-  return (
-    <div className="lc-menu lc-parts" role="group" aria-label="Детали изделия">
-      <label><Search size={16} />
-        <input aria-label="Поиск по деталям" placeholder="Деталь или материал" type="search"
-          value={query} onChange={event => setQuery(event.target.value)} />
-      </label>
-      {matches.map(p => (
-        <button key={p.id} aria-pressed={p.id === selected} onClick={() => pick(p.id)}
-          title={hiddenIds.has(p.id) ? 'Показать и выбрать деталь' : undefined}>
-          <span>{p.name}<small>{p.material}<br />{dimensions(p)}</small></span>
-          {hiddenIds.has(p.id) ? <EyeOff size={16} aria-label="Скрыта" />
-            : transparentIds.has(p.id) ? <Blend size={16} aria-label="Прозрачная" />
-            : p.id === selected && <Check size={16} />}
-        </button>
-      ))}
-      {!matches.length && <p>Ничего не найдено</p>}
-    </div>
-  );
-}
 
 function References({ urls, active, waitingForReply, chatHidden, onToggleChat }: {
   urls: string[]; active: boolean; waitingForReply?: boolean; chatHidden: boolean; onToggleChat: () => void;
@@ -162,12 +108,13 @@ function useDisplaySettings() {
   return { grid, setGrid, xray, setXray, measure, setMeasure, pose, setPose };
 }
 
-function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, canPin, viewer, capture, display,
+function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, canPin, viewer, capture, display, stage, allowReviewPin,
   requestedView, menu, toggle, dismiss, inspection, onEndInspection }: {
   artifact: LiveArtifact; itemId: string; revisions: Revision[]; selected: string | null; pick: (sourceId: string | null) => void;
   dark: boolean; revisionId: string; onPin: CanvasProps['onPin']; viewer?: boolean; canPin?: CanvasProps['canPin'];
   chatHidden: boolean; onToggleChat: () => void; requestedView?: CanvasProps['requestedView'];
   capture?: CanvasProps['capture'];
+  stage?:string; allowReviewPin:boolean;
   inspection?: CanvasProps['inspection']; onEndInspection?: CanvasProps['onEndInspection'];
   display: ReturnType<typeof useDisplaySettings>;
   menu: Menu | null; toggle: (menu: Menu) => void; dismiss: () => void;
@@ -228,6 +175,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   const caption = inspection && positionLabel(inspection.finding, motions.find(m => m.id === inspection.finding.motionId));
   const groups = useMemo(() => openingGroups(artifact), [artifact]);
   const part = artifact.parts.find(p => p.id === selected);
+  const label = useMemo(()=>part&&partLookup(artifact.parts)(part.sourceId)?.label,[part,artifact.parts]);
   const contacts = artifact.geometryReview?.contacts;
   const moving = part && groups.find(g => g.partIds.has(part.id));
   function toggleMotion(id: string) {
@@ -254,20 +202,18 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
           hiddenIds={hidden} transparentIds={transparent} measuredIds={measuredIds} viewKey={itemId} />
       </Suspense>
     </div>
-    {menu === 'parts' && <div className="work-parts" data-menu="">
-      {(hiddenIds.size > 0 || transparentIds.size > 0) && <button className="work-restore" onClick={()=>{
-        setHiddenIds(new Set());
-        setTransparentIds(new Set());
-        setXray(false);
-      }}><RotateCcw size={16}/>Показать все детали</button>}
-      <PartList artifact={artifact} selected={selected} hiddenIds={hidden} transparentIds={transparent}
-        pick={id => {select(id);dismiss();}}/>
-    </div>}
+    {(menu==='parts'||menu==='details')&&<ItemInfo artifact={artifact} viewer={viewer} selected={selected}
+      stage={stage} overview={menu==='details'} hiddenIds={hidden} transparentIds={transparent} onClose={dismiss}
+      onSelect={p=>{select(p.id);dismiss();}}
+      onRestore={()=>{setHiddenIds(new Set());setTransparentIds(new Set());setXray(false);}}
+      onPin={!allowReviewPin?undefined:p=>{
+        select(p.id);dismiss();onPin({revisionId,partId:p.sourceId,name:partLookup(artifact.parts)(p.sourceId)?.label??p.name});
+      }}/>}
     {menu === 'motions' && <Opening groups={groups} opened={opened} onMotion={toggleMotion} onAll={toggleAll}
       onParts={()=>toggle('parts')} onClose={dismiss}/>}
     {menu === 'changes' && <Changes itemId={itemId} revisionId={revisionId} revisions={revisions}
       onSelect={sourceId => select(artifact.parts.find(p => p.sourceId === sourceId)?.id ?? null)} onClose={dismiss} />}
-    {part && <SelectionCard name={part.name} hidden={!!menu||!!inspection} onClear={()=>select(null)}
+    {part && <SelectionCard name={label??part.name} hidden={!!menu||!!inspection} onClear={()=>select(null)}
       onHide={()=>{
         setHiddenIds(new Set(hiddenIds).add(part.id));
         const transparent=new Set(transparentIds);
@@ -284,7 +230,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
       motion={moving&&{open:opened.has(moving.id),reason:moving.reason,
         onClick:()=>moving.reason?toggle('motions'):toggleMotion(moving.id)}}
       onPin={!viewer&&(!canPin||canPin(part))
-        ?()=>onPin({revisionId,partId:part.sourceId,name:part.name}):undefined}>
+        ?()=>onPin({revisionId,partId:part.sourceId,name:label??part.name}):undefined}>
       <div className="lc-part-text">
         <div className="lc-material">
           <span className="lc-sample" aria-hidden="true" style={{ backgroundColor: part.color }} />
@@ -375,16 +321,13 @@ function ItemCanvas(props: CanvasProps) {
   const matches = visible && sourceId ? artifact.parts.filter(p => p.sourceId === sourceId) : [];
   const selected = matches.length === 1 ? matches[0].id : null;
   const notice = reviewNotice(artifact?.geometryReview, artifact?.motions.length);
-  function show(part: Part) {
-    pick(part.sourceId);
-    dismiss();
-  }
   useEffect(() => {
     if (visible && !selected && choice) setChoice(undefined);
   }, [visible, selected, choice]);
   return (
     <section className="live-canvas" aria-label="3D-модель">
       {visible ? <Model key={revisionId} {...props} revisionId={revisionId} artifact={artifact} capture={screen} onPin={pin}
+        stage={stage} allowReviewPin={!viewer&&saved&&!assembly?.showing}
         inspection={inspection} display={display} canPin={saved?props.canPin:()=>false}
         selected={selected} pick={pick} menu={menu} toggle={toggle} dismiss={dismiss} />
         : !viewer && !loading && !revisions.length && props.referenceUrls?.length
@@ -396,13 +339,7 @@ function ItemCanvas(props: CanvasProps) {
         chatHidden={chatHidden} onToggleChat={()=>{beforeChat();onToggleChat();}}
         active={active} openFile={props.openFile} closingFile={props.closingFile} importing={props.importing}
         events={props.events} revisions={revisions} revisionId={saved?revisionId:undefined} onRevision={onRevision}
-        dimensions={visible&&<SizeCaption bounds={artifact.bounds} panelBounds={artifact.panelBounds}/>}>
-        {visible&&menu==='details'&&<Details artifact={artifact} assembly={assembly?.showing} viewer={viewer}
-          stage={stage} onSelect={show} onPin={viewer||!saved||assembly?.showing?undefined:part=>{
-            show(part);
-            pin({revisionId,partId:part.sourceId,name:part.name});
-          }}/>}
-      </SceneFrame>
+        dimensions={visible&&<SizeCaption bounds={artifact.bounds} panelBounds={artifact.panelBounds}/>}/>
     </section>
   );
 }

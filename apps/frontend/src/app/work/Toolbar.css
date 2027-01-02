@@ -38,8 +38,6 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
-.work-parts { gap: 0; padding: 6px; }
-.work-restore { padding: 8px; font-size: 13px; color: var(--accent); }
 .work-opening header, .work-opening footer { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .work-opening footer { flex-wrap: wrap; }
 .work-opening h2 { margin: 0; font-size: 16px; }
