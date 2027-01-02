@@ -140,7 +140,7 @@ export function activeCheckpoint(events:EventRow[],active:boolean,follow:boolean
   }
 }
 
-function validModel(value:unknown):value is LiveArtifact{
+export function validModel(value:unknown):value is LiveArtifact{
   if(!value||typeof value!=='object')return false;
   const data=value as LiveArtifact;
   const point=(vector:number[])=>Array.isArray(vector)&&vector.length===3&&vector.every(Number.isFinite);

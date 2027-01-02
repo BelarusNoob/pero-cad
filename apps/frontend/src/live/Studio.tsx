@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Box, PanelLeft, SquarePen, X } from 'lucide-react';
+import { PanelLeft, SquarePen, X } from 'lucide-react';
 import {Shell} from '../app/shell/Shell';
 import {availableItems,pageHash,readPage,type Page} from '../app/shell/route';
 import {IconButton,Split} from '../app/ui';
@@ -17,7 +17,7 @@ import {RequestError,errorText,itemsEndpoint,request} from '../app/data/client';
 import {createWork,deriveWork,type WorkState} from '../app/data/work';
 import type { AgentProfile, CaptureView, FindingFocus, ItemSummary, LiveArtifact } from './types';
 import './studio.css';
-import './viewer.css';
+import {Viewer} from '../app/work/Viewer';
 
 const endpoint=itemsEndpoint;
 const idPattern=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -229,8 +229,8 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   const d=useMemo(()=>deriveWork(s,{id,fromViewer}),[s,id,fromViewer]);
   const {viewer,recovery,workOnly,revision,working,editing,label,showing,pending,mountedUrl,
     inspection,inspected,file,checkpoint,referenceUrls,otherAssembly}=d;
-  const {events,revisions,active,pausedJobId:paused,sending,discarding,pins,hidden,view,imported,importError,importing,
-    dragging,error,syncError,previewError,workError}=s;
+  const {events,revisions,active,pausedJobId:paused,sending,discarding,pins,hidden,view,imported,importing,
+    error,syncError,previewError,workError}=s;
   const [shownModel,setShownModel]=useState(false);
   const [finding,setFinding]=useState<FindingFocus>();
   const reviewed=!viewer&&!working&&!recovery&&file.artifact?.geometryReview?file.artifact:undefined;
@@ -386,23 +386,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           partLabel={partLabel}/>
         {scene&&<Split area={area} controls="work-chat"/>}
       </aside>}
-      {scene&&<section className="live-visual" onDragOver={e=>{
-        if(e.dataTransfer.types.includes('Files')){e.preventDefault();if(viewer)work.set({dragging:true});}
-      }} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))work.set({dragging:false});}}
-        onDrop={e=>{e.preventDefault();work.set({dragging:false});void work.upload(e.dataTransfer.files[0]);}}>
-        {viewer&&<>
-          <input type="file" hidden ref={uploadInput} aria-label="Файл B3D или SKP" accept=".b3d,.skp"
-            onChange={e=>{void work.upload(e.target.files?.[0]);e.target.value='';}}/>
-          {importError&&<div role="alert" className="upload-error">{importError}
-            <button type="button" aria-label="Закрыть ошибку просмотра" onClick={()=>work.set({importError:''})}><X size={16}/></button>
-          </div>}
-          {(dragging||importing)&&<div className="upload-drop" role="status">
-            <Box size={36}/>
-            <strong>{importing?'Открываем файл…':'Перетащите модель сюда'}</strong>
-            <span>БАЗИС B3D или SketchUp SKP</span>
-            {importing&&<button onClick={work.cancelUpload}>Отменить</button>}
-          </div>}
-        </>}
+      {scene&&<Viewer enabled={viewer} work={work} input={uploadInput}>
         <Canvas itemId={viewer&&imported?imported.sha256:id} capture={viewer?undefined:capture}
           finding={finding} onFocus={reviewed?focusFinding:undefined}
           recoveryBlocked={recovery?.phase==='blocked'}
@@ -414,13 +398,13 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           loading={!working&&(workOnly?!!checkpoint&&!workError:pending||!d.requested&&!(viewer&&imported)&&!!revision&&!d.current&&!error)}
           active={active&&!(viewer&&imported)}
           revisions={viewer&&imported||recovery?[]:revisions} revisionId={viewer&&imported?imported.sha256:file.revisionId} onRevision={work.select}
-          openFile={viewer?()=>uploadInput.current?.click():undefined} importing={importing}
+          openFile={viewer?()=>uploadInput.current?.click():undefined} createItem={viewer?onCreate:undefined} importing={importing}
           closingFile={viewer&&imported?()=>work.set({imported:undefined,importError:''}):undefined}
           onPin={pin=>{work.addPin(pin);showChat();}}
           events={events} requestedView={view} chatHidden={viewer||hidden}
           referenceUrls={referenceUrls} waitingForReply={events.at(-1)?.status==='questions'}
           viewer={viewer} onToggleChat={viewer?()=>{work.set({imported:undefined});onBrowse();}:hidden?showChat:()=>work.set({hidden:true})}/>
-      </section>}
+      </Viewer>}
     </main>
     </MentionScope>
   </>;

@@ -8,6 +8,7 @@ import { Measure } from './Measure';
 import { partLookup, reviewNotice } from './GeometryReview';
 import { ItemInfo, dimensions } from '../app/work/ItemInfo';
 import { visibleFocus } from '../app/work/Findings';
+import { ViewerStart } from '../app/work/Viewer';
 import { useMentions } from '../app/work/Mention';
 import { workStages } from '../app/work/WorkState';
 import { openingGroups, Opening } from '../app/work/Opening';
@@ -336,7 +337,8 @@ function ItemCanvas(props: CanvasProps) {
   };
   const matches = visible && sourceId ? artifact.parts.filter(p => p.sourceId === sourceId) : [];
   const selected = linked?linked.selected??null:matches.length===1?matches[0].id:null;
-  const notice = reviewNotice(artifact?.geometryReview, artifact?.motions.length);
+  const notice = viewer&&artifact?.issues.length?'Ограничения импорта ('+artifact.issues.length+')':
+    reviewNotice(artifact?.geometryReview, artifact?.motions.length);
   useEffect(() => {
     if (visible && !selected && choice) setChoice(undefined);
   }, [visible, selected, choice]);
@@ -346,6 +348,8 @@ function ItemCanvas(props: CanvasProps) {
         stage={stage} allowReviewPin={!viewer&&saved&&!assembly?.showing}
         inspection={inspection} display={display} canPin={saved?props.canPin:()=>false}
         selected={selected} pick={pick} menu={menu} toggle={toggle} dismiss={dismiss} />
+        : viewer&&!loading&&!revisions.length&&!props.recoveryBlocked
+          ? <ViewerStart choose={props.openFile} browse={onToggleChat}/>
         : !viewer && !loading && !revisions.length && props.referenceUrls?.length
           ? <References urls={props.referenceUrls} active={active} waitingForReply={props.waitingForReply}
               chatHidden={chatHidden} onToggleChat={onToggleChat} />
@@ -353,7 +357,7 @@ function ItemCanvas(props: CanvasProps) {
       <SceneFrame menu={menu} toggle={toggle} title={visible?artifact.title:undefined}
         stage={stage} notice={notice} format={artifact?.sourceFormat} viewer={viewer}
         chatHidden={chatHidden} onToggleChat={()=>{beforeChat();onToggleChat();}}
-        active={active} openFile={props.openFile} closingFile={props.closingFile} importing={props.importing}
+        active={active} openFile={props.openFile} createItem={props.createItem} closingFile={props.closingFile} importing={props.importing}
         events={props.events} revisions={revisions} revisionId={saved?revisionId:undefined} onRevision={onRevision}
         dimensions={visible&&<SizeCaption bounds={artifact.bounds} panelBounds={artifact.panelBounds}/>}/>
     </section>

@@ -1,5 +1,5 @@
 import type {ReactNode} from 'react';
-import {Box,ClipboardCheck,Link2,PanelLeft,PanelLeftClose,TriangleAlert,X} from 'lucide-react';
+import {FileUp,SquarePen,ClipboardCheck,Link2,PanelLeft,PanelLeftClose,TriangleAlert,X} from 'lucide-react';
 import type {CanvasProps} from '../../live/types';
 import {Button,IconButton} from '../ui';
 import {History,type HistoryProps} from './History';
@@ -7,7 +7,7 @@ export {versionDate} from './History';
 import './SceneFrame.css';
 
 export type SceneMenu='versions'|'changes'|'details'|'share'|'production';
-type Props=HistoryProps&Pick<CanvasProps,'openFile'|'closingFile'|'importing'|'active'|'viewer'|'chatHidden'|'onToggleChat'>&{
+type Props=HistoryProps&Pick<CanvasProps,'openFile'|'createItem'|'closingFile'|'importing'|'active'|'viewer'|'chatHidden'|'onToggleChat'>&{
   menu:string|null;toggle:(id:SceneMenu)=>void;title?:string;stage?:string;notice?:string;
   dimensions?:ReactNode;children?:ReactNode;format?:string;
 };
@@ -17,19 +17,22 @@ const reasons={
   production:'Подготовка пока недоступна. Для выдачи B3D нужно положительное заключение независимого инженера именно по этой сборке.',
 };
 export function SceneFrame({menu,toggle,title,stage,notice,dimensions,children,format,viewer,chatHidden,onToggleChat,
-  active,openFile,closingFile,importing,...history}:Props){
-  const status=stage??(active?'Агент работает':viewer&&format?format.toUpperCase():'Модель для осмотра');
+  active,openFile,createItem,closingFile,importing,...history}:Props){
+  const status=stage??(viewer&&format?(format==='skp'?'Статичная модель SKP':'B3D для осмотра'):
+    active?'Агент работает':'Модель для осмотра');
   const editable=!viewer&&!!dimensions;
   const explanation=menu==='production'||menu==='share'?menu:undefined;
   const chatLabel=viewer?'Изделия':chatHidden?'Показать чат':'Развернуть модель';
   return <>
     <header className="scene-header" aria-label={title||'Модель'}>
-      <IconButton icon={viewer||chatHidden?<PanelLeft size={17}/>:<PanelLeftClose size={17}/>} label={chatLabel} onClick={onToggleChat}/>
+      {viewer&&createItem?<Button variant="ghost" size="sm" onClick={createItem}
+        icon={<SquarePen size={16}/>}>Создать</Button>:
+        <IconButton icon={viewer||chatHidden?<PanelLeft size={17}/>:<PanelLeftClose size={17}/>} label={chatLabel} onClick={onToggleChat}/>}
       {history.revisions.length>0&&<History {...history} active={menu==='versions'} toggle={()=>toggle('versions')}
         compare={dimensions&&history.revisionId&&history.revisions.length>1?()=>toggle('changes'):undefined}/>}
       {viewer&&title&&<strong className="scene-filename" title={title}>{title}</strong>}
       {openFile&&<div className="scene-files">
-        <Button size="sm" variant="primary" icon={<Box size={16}/>} onClick={openFile} disabled={importing}
+        <Button size="md" variant="primary" icon={<FileUp size={16}/>} onClick={openFile} disabled={importing}
           aria-label="Открыть файл" title="Открыть файл B3D или SKP">Открыть файл</Button>
         {closingFile&&<IconButton icon={<X size={16}/>} label="Закрыть файл" onClick={closingFile}/>}
       </div>}

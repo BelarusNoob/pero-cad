@@ -1,5 +1,0 @@
-.live .upload-drop{display:flex;position:absolute;inset:10px;z-index:10;align-items:center;justify-content:center;flex-direction:column;gap:12px;background:color-mix(in srgb,var(--page) 94%,transparent);pointer-events:none;border:1px dashed var(--accent);border-radius:16px}
-.live .upload-drop strong{font:normal clamp(21px,3vw,34px)/1.2 Georgia,serif}
-.live .upload-drop span{color:var(--sub)}
-.live .upload-drop button{pointer-events:auto;padding:8px 18px;border:1px solid var(--line);border-radius:9px}
-.live .upload-error{position:absolute;z-index:11;left:50%;top:106px;transform:translateX(-50%);width:max-content;max-width:90%;display:flex;align-items:center;gap:12px;padding:12px 16px;color:var(--accent);background:var(--page);border:1px solid var(--line);border-radius:11px;box-shadow:var(--shadow)}

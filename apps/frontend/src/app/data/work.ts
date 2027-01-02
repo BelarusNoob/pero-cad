@@ -3,7 +3,7 @@ import {RequestError,errorText,request,itemsEndpoint} from './client.js';
 import {followMarker,mergeUpdates,prepareSend,recoverFollow} from '../../live/state.js';
 import {recoveryFor,recoveryScreen,resumeRequest,type Recovery} from '../../live/recovery.js';
 import {acceptCheckpoint,acceptPreview,activeCheckpoint,assemblyBase,assemblyFor,assemblyLabel,assemblyUrl,
-  checkpointUrl,editingTarget,followedEnd,itemFile,mountPending,revisionUrl,revisionView,sameAssembly,screenFor,workingPreview,
+  checkpointUrl,editingTarget,followedEnd,itemFile,mountPending,revisionUrl,revisionView,sameAssembly,screenFor,validModel,workingPreview,
   type AssemblyChoice,type AssemblyView,type Checkpoint,type RevisionView,type ScreenSelection,type WorkingView} from '../../live/assembly.js';
 import {conversation} from '../../live/ChatThread.js';
 import type {AssemblyRef,CaptureView,CanvasProps,EventRow,Input,Inspection,LiveArtifact,Pin,Revision} from '../../live/types.js';
@@ -370,20 +370,26 @@ export function createWork(input:WorkInput):WorkStore{
     if(!file.name.includes('.')||(format!=='b3d'&&format!=='skp')){
       set({importError:'Поддерживаются файлы БАЗИСа (.b3d) и SketchUp (.skp).'});return;
     }
-    if(!file.size||file.size>250*1024*1024){set({importError:'Выберите непустой файл размером до 250 МБ.'});return;}
+    if(!file.size||file.size>250*1024*1024){set({importError:'Выберите непустой файл размером до 250 МиБ.'});return;}
     const operation=new AbortController();
     transfer=operation;
     set({importError:'',importing:true});
     try{
       const response=await fetch('studio-api/view/'+format,{method:'POST',headers:{
         'content-type':'application/octet-stream','x-pero-request':'1'},body:file,signal:operation.signal});
-      const data=await response.json();
-      if(!response.ok)throw new RequestError(response.status,data.error||'Файл не открылся.');
-      if(!operation.signal.aborted)set({imported:{...data,title:file.name.slice(0,-4)||data.title}});
+      if(!response.ok)throw new RequestError(response.status,'Файл не открылся.');
+      const data:unknown=await response.json();
+      if(!validModel(data)||data.sourceFormat!==format)throw new RequestError(422,'Нет доступной модели.');
+      if(!operation.signal.aborted)set({imported:{...data,title:file.name.slice(0,-4)||data.title,
+        motions:format==='skp'?[]:data.motions}});
     }catch(error){
       if(operation.signal.aborted)return;
       if(error instanceof RequestError&&error.status===401){input.onSessionLost();return;}
-      set({importError:errorText(error)});
+      const status=error instanceof RequestError?error.status:0;
+      set({importError:status===413?'Размер файла превышает 250 МиБ.':
+        status===422?'Проверьте содержимое файла '+format.toUpperCase()+' и поддержку его версии.':
+        status===503?'Хранилище студии временно недоступно. Повторите попытку позже.':
+        status?errorText(error):'Не удалось получить модель. Проверьте подключение и повторите попытку.'});
     }finally{
       if(transfer===operation){set({importing:false});transfer=null;}
     }
@@ -404,7 +410,11 @@ export function createWork(input:WorkInput):WorkStore{
     addPin(pin){state.set(s=>s.pins.some(v=>samePin(v,pin))?s:{...s,pins:s.pins.concat(pin)});},
     removePin(pin){state.set(s=>({...s,pins:s.pins.filter(v=>!samePin(v,pin))}));},
     view(mode){set(s=>({view:{mode,seq:(s.view?.seq??0)+1},hidden:s.narrow?true:s.hidden}));},
-    upload,cancelUpload(){transfer?.abort();},
+    upload,cancelUpload(){
+      if(!transfer)return;
+      transfer.abort();transfer=null;
+      set({importing:false,dragging:false});
+    },
     partLabel:(part,revision)=>labels.get(revision+'|'+part)??'Выбранная деталь',
     sessionLost(){input.onSessionLost();},
     accessLost(){if(!accessLost){accessLost=true;input.onAccessLost();}},
