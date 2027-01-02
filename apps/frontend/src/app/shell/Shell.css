@@ -1,0 +1,38 @@
+.dialog-shell,.shell-content,.shell-nav,.shell-rail{display:flex;min-height:0;min-width:0}
+.dialog-shell{position:relative;flex:1}
+.shell-content{flex:1;flex-direction:column;container:page / inline-size}
+.shell-nav,.shell-rail{position:relative;z-index:5;flex:none;flex-direction:column;background:var(--side);border-right:1px solid var(--line);color:var(--ink)}
+.shell-rail{width:44px;padding:11px 0 7px;align-items:center;gap:4px}
+.shell-rail>.ui-iconbtn:first-child{margin-bottom:8px;color:var(--ink)}
+.shell-rail>.ui-iconbtn:nth-child(2){background:var(--soft);border-radius:50%;width:29px;height:29px;margin-bottom:3px}
+.shell-space{flex:1}
+.shell-nav{width:clamp(224px,19.5vw,284px);padding:0 11px 10px;gap:2px}
+.shell-brand{display:flex;align-items:center;gap:9px;min-height:57px;padding-left:9px;font-size:15px;letter-spacing:1px;font-weight:700}
+.shell-brand span{font-size:11px;font-weight:400;letter-spacing:.3px;margin-left:-5px;color:var(--muted)}
+.shell-brand .ui-iconbtn{margin-left:auto;color:var(--ink)}
+.shell-nav .ui-search{min-height:31px;border-radius:8px;background:var(--bg);margin:4px 1px 7px;font-size:13px;padding-left:10px}
+.shell-nav>.ui-btn,.shell-account .ui-btn{justify-content:flex-start;font-weight:500;min-height:34px;padding:0 9px;border-radius:7px;flex-shrink:0}
+.shell-nav [aria-current=page],.shell-rail [aria-current=page],.shell-history button:hover,.shell-user:hover{background:var(--soft)}
+.shell-history{flex:1;overflow:auto;scrollbar-width:thin;padding:0 0 12px}
+.shell-history h2{color:var(--muted);font-size:12px;font-weight:500;margin:23px 8px 7px}
+.shell-history p{color:var(--muted);font-size:13px;margin:12px 8px}
+.shell-history button{display:block;width:100%;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:34px;height:34px;font-size:13px;border-radius:7px;padding:0 9px}
+.shell-history button:focus-visible{outline-offset:-2px}
+.shell-account{position:relative;min-width:0}
+.shell-user{display:flex;width:100%;border-radius:9px;min-height:36px;font-size:13px;font-weight:600;justify-content:flex-start}
+.shell-user .ui-avatar{width:30px;height:30px}
+.shell-user>span:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shell-footer{display:flex;align-items:center;padding-left:8px;gap:4px}
+.shell-footer .shell-account{flex:1}
+.shell-user svg{margin-left:auto}
+.shell-account .ui-popover{left:0;bottom:calc(100% + 6px);display:grid;width:min(215px,75vw);gap:4px;padding:8px}
+.shell-account .ui-popover strong{font-size:13px;overflow-wrap:anywhere;padding:8px}
+.shell-overlay{position:fixed;inset:0 auto 0 0;padding:0;margin:0;height:100dvh;max-height:none;max-width:none;border:0;background:var(--side);box-shadow:var(--shadow-panel)}
+.shell-overlay::backdrop{background:#201d1340}
+.shell-overlay .shell-nav{width:min(290px,86vw);height:100%;padding-bottom:max(10px,env(safe-area-inset-bottom))}
+@media(max-width:780px){
+  .shell-rail{position:absolute;top:7px;left:8px;width:34px;height:34px;padding:0;border:0;background:transparent}
+  .shell-rail>:not(:first-child),.dialog-shell .desk-title>button:first-child{display:none}
+  .dialog-shell .live-panel .desk-title{padding-left:48px}
+  .dialog-shell .lc-top{left:48px}
+}

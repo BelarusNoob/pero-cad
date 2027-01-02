@@ -11,7 +11,7 @@ const item='40000000-0000-4000-8000-000000000001';
 const revision='40000000-0000-4000-8000-000000000002';
 const assembly='40000000-0000-4000-8000-000000000003';
 
-it('открывает главную без рабочего места, если адрес не указывает конкретное изделие',()=>{
+it('не выбирает сохранённое изделие, если адрес не содержит его корректного идентификатора',()=>{
   for(const query of ['','?item=wrong','?revision='+revision,'?assembly='+assembly,'?item=&revision='+revision])
     expect(initialSelection(query)).toBeUndefined();
 });
@@ -38,6 +38,11 @@ it('на главной только два крупных действия с �
 it('оставляет вход по приглашению без ссылки в прежний CAD',()=>{
   const form=renderToStaticMarkup(createElement(SignIn,{notice:'',onSuccess:async()=>{}}));
   expect(form).not.toMatch(/К основному интерфейсу|studio-back/);
+  expect(form).toContain('Вход в PERO CAD');
+  expect(form).toMatch(/type="email"[^>]*disabled/);
+  expect(form).toContain('Электронная почта');
+  expect(form).toContain('Пароль');
+  expect(form).toContain('Вход по почте пока недоступен');
   expect(form).toContain('Код приглашения');
   expect(form).toContain('Войти');
 });
