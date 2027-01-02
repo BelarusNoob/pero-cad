@@ -1,0 +1,42 @@
+.account-page {
+  flex:1;
+  min-height:0;
+  overflow:auto;
+  color:var(--ink);
+  background:var(--bg);
+  scrollbar-width:thin;
+  overscroll-behavior:contain;
+}
+.account-body {
+  width:min(100%,875px);
+  margin:0 auto;
+  padding:26px 46px 48px;
+  overflow-wrap:anywhere;
+}
+.account-body nav { display:flex; justify-content:space-between; margin-bottom:28px; }
+.account-back { padding:0; color:var(--muted); font-size:13px; min-height:34px; }
+.account-back:hover { color:var(--ink); }
+.account-body .ui-page__title { margin-bottom:22px; }
+.account-owner, .account-profile, .account-links button {
+  display:flex;
+  align-items:center;
+  gap:14px;
+  padding:17px 0;
+  border-bottom:1px solid var(--line);
+  text-align:left;
+}
+.account-profile { justify-content:space-between; flex-wrap:wrap; }
+.account-profile strong, .account-links span { font-weight:500; }
+.account-owner span, .account-note, .account-roles span { display:block; font-size:13px; color:var(--muted); }
+.account-links { margin:12px 0 24px; }
+.account-links button { width:100%; justify-content:flex-start; }
+.account-links button:hover { color:var(--accent); }
+.account-links button svg:last-child { margin-left:auto; }
+.account-roles { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-bottom:20px; }
+.account-roles div { display:grid; gap:7px; padding:16px; border-radius:14px; background:var(--paper); border:1px solid var(--line); }
+.account-body .ui-notice { margin:20px 0; }
+@container page (max-width:740px) {
+  .account-body { padding:10px 16px 30px; }
+  .account-body nav { margin-left:38px; margin-bottom:20px; }
+  .account-roles { grid-template-columns:1fr; }
+}

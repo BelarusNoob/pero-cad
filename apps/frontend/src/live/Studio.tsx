@@ -6,7 +6,8 @@ import {availableItems,pageHash,readPage,type Page} from '../app/shell/route';
 import {IconButton,Split} from '../app/ui';
 import {MentionScope} from '../app/work/Mention';
 import { Chat } from './Chat';
-import { Expenses } from './Expenses';
+import {Profile} from '../app/pages/Profile';
+import {initialFilters} from '../app/data/expenses';
 import { SignIn } from './SignIn';
 import { leaveStudio } from './invitation';
 import {Items} from '../app/pages/Items';
@@ -51,7 +52,8 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
   const [filter,setFilter]=useState('');
   const [opened,setOpened]=useState<Selection>();
   const [readOnly,setReadOnly]=useState<boolean>();
-  const expenses=page.panel==='expenses'&&!!admin;
+  const cabinet=page.panel==='items'?undefined:page.panel;
+  const [expenseFilters,setExpenseFilters]=useState(initialFilters);
   const selectVersion=useRef<((id:string)=>void)|null>(null);
   const lookup=useRef<AbortController|null>(null);
   const signedIn=useRef<Principal|undefined>(undefined);
@@ -60,7 +62,7 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
     signedIn.current=undefined;
     lookup.current?.abort();
     setDirectory(undefined);setOpened(undefined);setReadOnly(undefined);
-    setFilter('');
+    setFilter('');setExpenseFilters(initialFilters);
     setLeaveError('');
     // Ссылка из отчёта должна открыть нужную редакцию после первоначального входа.
     if(hadSession||!teamPage){history.replaceState(null,'',location.pathname);setPage({viewer:false});}
@@ -152,7 +154,7 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
   },[expire,refresh]);
   function choose(id:string,startRevision?:string){
     navigate({viewer:false});
-    if(id===opened?.id&&!expenses){
+    if(id===opened?.id){
       if(startRevision&&initialSelection(location.search)?.startRevision!==startRevision)selectVersion.current?.(startRevision);
       return;
     }
@@ -180,15 +182,16 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
       :<div className="loading">Открываем студию…</div>}
   </div>;
   return <div className={theme}>
-    <Shell items={items} id={opened.id} viewer={viewing} fresh={opened.fresh} dark={dark}
+    <Shell items={items} id={opened.id} viewer={viewing} fresh={!cabinet&&opened.fresh} dark={dark}
       account={principal?.userId.replace(/^employee:/u,'')} onCreate={create} onRefresh={()=>void refresh()}
       onView={()=>navigate({viewer:!page.viewer})} onItems={browse} onChoose={choose} onTheme={()=>setDark(v=>!v)}
       onLeave={teamPage&&team?()=>void signOut():undefined}
+      onProfile={()=>navigate({viewer:page.viewer,panel:'profile'})}
       onExpenses={admin?()=>navigate({viewer:page.viewer,panel:'expenses'}):undefined}>
     {err&&<div className="live-error" role="alert">{err}<button onClick={()=>void refresh()}>Повторить</button></div>}
-    {team&&!opened.fresh&&!selected?<div className="live-error" role="alert">Изделие недоступно.
+    {team&&!opened.fresh&&!selected?<div hidden={!!cabinet} className="live-error" role="alert">Изделие недоступно.
       <button onClick={browse}>Мои изделия</button><button onClick={create}>Новое изделие</button>
-    </div>:<div className="work-pane">
+    </div>:<div className="work-pane" hidden={!!cabinet}>
       <Work key={opened.id+'/'+opened.instance+'/'+initiallyReadOnly} id={opened.id} title={selected?.title}
         startRevision={opened.startRevision} startJob={opened.startJob} userId={directory.principal?.userId}
         fresh={opened.fresh&&!selected} initiallyReadOnly={initiallyReadOnly}
@@ -196,10 +199,15 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
         onBrowse={browse} onCreate={create} profiles={profiles} profile={profile} selectVersion={selectVersion}
         openChat={()=>navigate({viewer:false})}/>
     </div>}
+    {cabinet&&<Profile section={cabinet} admin={!!admin} dark={dark} profiles={profiles}
+      name={principal?.userId.replace(/^employee:/u,'')??'Локальная студия'}
+      onClose={()=>navigate({viewer:page.viewer})} onChange={panel=>navigate({viewer:page.viewer,panel})}
+      onOpen={choose} onDenied={denied} onTheme={()=>setDark(v=>!v)}
+      filters={expenseFilters} onFilters={setExpenseFilters}
+      onLeave={teamPage&&team?()=>void signOut():undefined}/>}
     </Shell>
     {page.panel==='items'&&<Items items={items} admin={admin} filter={filter} onFilter={setFilter} currentId={opened.id}
       onChoose={choose} onClose={()=>navigate({viewer:page.viewer})} onCreate={create} onDenied={denied}/>}
-    {expenses&&<Expenses onClose={()=>navigate({viewer:page.viewer})} onOpen={choose}/>}
   </div>;
 }
 
