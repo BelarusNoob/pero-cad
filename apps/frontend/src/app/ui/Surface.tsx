@@ -12,27 +12,30 @@ export function Popover({
   label, onClose, className, children, id,
 }: { label: string; onClose: () => void; className?: string; children: ReactNode; id?: string }) {
   const ref = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLElement|null>(null);
   // Фокус захватывается и возвращается один раз; обработчик закрытия всегда свежий.
   const close = useRef(onClose);
   close.current = onClose;
   useLayoutEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    ref.current?.focus();
+    trigger.current=opener;
+    (ref.current?.querySelector<HTMLElement>('button:enabled,input:enabled,a[href],[tabindex="0"]')??ref.current)?.focus();
     return () => opener?.focus();
   }, []);
   useLayoutEffect(() => {
     function keyboard(e: KeyboardEvent) {
-      if (e.key !== 'Escape') return;
-      e.stopPropagation();
+      if (e.key !== 'Escape'||e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
       close.current();
     }
     function outside(e: PointerEvent) {
-      if (e.target instanceof Node && !ref.current?.contains(e.target)) close.current();
+      if (e.target instanceof Node && !ref.current?.contains(e.target) && !trigger.current?.contains(e.target)) close.current();
     }
-    document.addEventListener('keydown', keyboard);
+    document.addEventListener('keydown', keyboard,true);
     document.addEventListener('pointerdown', outside);
     return () => {
-      document.removeEventListener('keydown', keyboard);
+      document.removeEventListener('keydown', keyboard,true);
       document.removeEventListener('pointerdown', outside);
     };
   }, []);
@@ -61,7 +64,7 @@ export function Modal({
     if (!dialog) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!dialog.open) dialog.showModal();
-    (dialog.querySelector<HTMLElement>('.ui-modal__body input, .ui-modal__body select, .ui-modal__body textarea, .ui-modal__body button') ?? dialog.querySelector<HTMLElement>('button'))?.focus();
+    (dialog.querySelector<HTMLElement>('.ui-modal__body :is(input, select, textarea, button):enabled') ?? dialog.querySelector<HTMLElement>('button:enabled'))?.focus();
     return () => {
       dialog.close();
       opener?.focus();

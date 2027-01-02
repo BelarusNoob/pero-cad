@@ -28,8 +28,10 @@
   .live-visual .scene-summary .scene-status {font-size:11.5px}
 }
 @media(min-width:380px) and (max-width:470px){
-  .phone-tabs ~ .live-visual .work-toolbar .work-motion {width:auto;padding-inline:7px;gap:4px;font-size:12px}
+  .phone-tabs ~ .live-visual .work-toolbar {gap:4px}
+  .phone-tabs ~ .live-visual .work-toolbar .work-motion {width:auto;padding-inline:6px;gap:4px;font-size:12px}
+  .phone-tabs ~ .live-visual .work-motion:not([aria-expanded]) .ui-btn__icon {display:none}
   .phone-tabs ~ .live-visual .work-motion .ui-btn__label {display:inline}
   .phone-tabs ~ .live-visual .work-tools .ui-iconbtn:not(.work-angles),
-  .phone-tabs ~ .live-visual .work-tools .work-front {width:clamp(24px, (100cqw - 166px)/9,30px)}
+  .phone-tabs ~ .live-visual .work-tools .work-front {width:clamp(24px, (100cqw - 172px)/9,30px)}
 }

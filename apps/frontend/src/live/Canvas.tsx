@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, LoaderCircle, X } from 'lucide-react';
 import type { CameraAction } from '../types';
-import { Tool, useDismiss } from '../controls';
+import { Tool } from '../controls';
 import type { CanvasProps, LiveArtifact, Revision } from './types';
 import { Changes } from './Changes';
 import { Measure } from './Measure';
@@ -13,7 +13,8 @@ import { useMentions } from '../app/work/Mention';
 import { workStages } from '../app/work/WorkState';
 import { openingGroups, Opening } from '../app/work/Opening';
 import { Toolbar } from '../app/work/Toolbar';
-import { SceneFrame, type SceneMenu } from '../app/work/SceneFrame';
+import { SceneFrame } from '../app/work/SceneFrame';
+import { useSceneMenu,type Menu } from '../app/work/useSceneMenu';
 import { SelectionCard } from '../app/work/SelectionCard';
 import { positionLabel } from './assembly-motion';
 import { displayText } from './ChatText';
@@ -23,7 +24,6 @@ import { sceneCapture, transferPartState } from '../scene/screen-capture';
 import './canvas.css';
 
 const View = lazy(() => import('../scene/ArtifactView').then(m => ({ default: m.ArtifactView })));
-type Menu = SceneMenu | 'camera' | 'motions' | 'parts';
 const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
 
 
@@ -293,10 +293,7 @@ function ItemCanvas(props: CanvasProps) {
     revisionId === props.inspection.artifact.revisionId ? props.inspection : undefined;
   const stage = working && (working.paused?'Работа приостановлена':workStages[working.stage]);
   const saved = !working && revisions.some(v => v.id === revisionId);
-  const [menu, setMenu] = useState<Menu | null>(null);
-  const dismiss = useCallback(() => setMenu(null), []);
-  const toggle = (id: Menu) => setMenu(previous => previous === id ? null : id);
-  useDismiss(dismiss);
+  const {root,menu,toggle,dismiss}=useSceneMenu();
   useEffect(dismiss, [revisionId, working?.jobId, assembly?.ref.jobId, inspection, dismiss]);
 
   // Идентификаторы сцены БАЗИСа могут измениться при каждой записи файла.
@@ -344,7 +341,7 @@ function ItemCanvas(props: CanvasProps) {
     if (visible && !selected && choice) setChoice(undefined);
   }, [visible, selected, choice]);
   return (
-    <section className="live-canvas" aria-label="3D-модель">
+    <section ref={root} className="live-canvas" aria-label="3D-модель">
       {visible ? <Model key={revisionId} {...props} revisionId={revisionId} artifact={artifact} capture={screen} onPin={pin}
         stage={stage} allowReviewPin={!viewer&&saved&&!assembly?.showing}
         inspection={inspection} display={display} canPin={saved?props.canPin:()=>false}

@@ -15,7 +15,7 @@
 .work-tools .ui-iconbtn { color: var(--ink); padding: 0; }
 .work-tools .ui-iconbtn:is([aria-expanded=true],[aria-pressed=true]) { color: var(--accent); }
 .work-tools .work-front { padding: 0 3px 0 8px; gap: 5px; height: 34px; }
-.work-tools .work-angles { width: 21px; }
+.work-tools .work-angles { width: 24px; }
 .work-tools .work-views { left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); width: 160px; }
 .work-toolbar .work-motion { font-size: 13px; font-weight: 500; }
 .work-toolbar .work-motion:hover, .work-toolbar .work-motion[aria-expanded=true] { background:var(--soft); }
@@ -77,7 +77,7 @@
 @container model (max-width: 310px) {
   .work-tools { padding: 2px; }
   .work-toolbar { gap: 3px; }
-  .work-tools .work-angles { width: 16px; }
+  .work-tools .ui-iconbtn:not(.work-angles), .work-tools .work-front { width: clamp(20px, (100cqw - 76px) / 9, 24px); }
   .work-toolbar .work-motion { width: 32px; }
 }
 @container model (max-height: 460px) {

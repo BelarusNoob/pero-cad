@@ -27,6 +27,7 @@ export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItem
   const [focusSearch,setFocusSearch]=useState(false);
   const overlay=useRef<HTMLDialogElement>(null);
   const shell=useRef<HTMLDivElement>(null);
+  const railTrigger=useRef<'menu'|'search'|null>(null);
   const list=useRef<HTMLDivElement>(null);
   const scrollTop=useRef(0);
   const shown=visibleItems(items,filter);
@@ -38,6 +39,7 @@ export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItem
     setExpanded(false);setProfile(false);setFocusSearch(false);
   }
   function open(search=false){
+    railTrigger.current=search?'search':'menu';
     setFocusSearch(search);setExpanded(true);onRefresh();
   }
   function choose(action:()=>void){
@@ -65,11 +67,17 @@ export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItem
     return ()=>mq.removeEventListener('change',resize);
   },[]);
   useLayoutEffect(()=>{
-    if(!expanded)return;
+    if(!expanded){
+      const last=railTrigger.current;
+      railTrigger.current=null;
+      if(last)shell.current?.querySelector<HTMLElement>('[data-rail="'+last+'"]')?.focus({preventScroll:true});
+      return;
+    }
     const dialog=overlay.current;
     dialog?.showModal();
     if(list.current)list.current.scrollTop=scrollTop.current;
     if(focusSearch)document.getElementById('shell-search')?.focus();
+    else if(!compact&&railTrigger.current)shell.current?.querySelector<HTMLElement>('.shell-brand button')?.focus();
     return ()=>dialog?.close();
   },[expanded,compact,focusSearch]);
   const profileButton=<div className="shell-account">
@@ -83,7 +91,8 @@ export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItem
       {onLeave&&<Button variant="ghost" icon={<LogOut size={17}/>} onClick={()=>choose(onLeave)}>Выйти</Button>}
     </Popover>}
   </div>;
-  const menu=expanded&&<aside className="shell-nav" aria-label="Навигация">
+  const menu=expanded&&<aside className="shell-nav" aria-label="Навигация"
+    onKeyDown={e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!profile){e.preventDefault();close();}}}>
     <div className="shell-brand"><Mark/>PERO <span>CAD</span>
       <IconButton label="Свернуть меню" icon={<PanelLeftClose size={17}/>} onClick={close}/>
     </div>
@@ -101,9 +110,9 @@ export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItem
   </aside>;
   return <div className="dialog-shell" ref={shell}>
     {(!expanded||compact)&&<aside className="shell-rail" aria-label="Разделы">
-      <IconButton label="Открыть меню" icon={<PanelLeft size={17}/>} onClick={()=>open()}/>
+      <IconButton data-rail="menu" label="Открыть меню" icon={<PanelLeft size={17}/>} onClick={()=>open()}/>
       <IconButton label="Новое изделие" icon={<Plus size={18}/>} onClick={onCreate}/>
-      <IconButton label="Поиск" icon={<Search size={17}/>} onClick={()=>open(true)}/>
+      <IconButton data-rail="search" label="Поиск" icon={<Search size={17}/>} onClick={()=>open(true)}/>
       <IconButton label="Мои изделия" icon={<FolderOpen size={17}/>} onClick={onItems}/>
       <IconButton label="Просмотр" icon={<Box size={17}/>} onClick={onView} aria-current={viewer?'page':undefined}/>
       <div className="shell-space"/>

@@ -36,6 +36,9 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+  .ui-status_progress .ui-status__icon, .ui-popover, .ui-menu, .ui-modal[open] {
+    animation: none !important;
+  }
 }
 button,
 input,
@@ -62,6 +65,8 @@ button:disabled {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible,
 textarea:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--accent);
