@@ -7,6 +7,7 @@ import { Changes } from './Changes';
 import { Measure } from './Measure';
 import { partLookup, reviewNotice } from './GeometryReview';
 import { ItemInfo, dimensions } from '../app/work/ItemInfo';
+import { workStages } from '../app/work/WorkState';
 import { openingGroups, Opening } from '../app/work/Opening';
 import { Toolbar } from '../app/work/Toolbar';
 import { SceneFrame, type SceneMenu } from '../app/work/SceneFrame';
@@ -21,10 +22,6 @@ import './canvas.css';
 const View = lazy(() => import('../scene/ArtifactView').then(m => ({ default: m.ArtifactView })));
 type Menu = SceneMenu | 'camera' | 'motions' | 'parts';
 const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
-const stages = {
-  shape: 'Собрана форма', runners: 'Добавлены направляющие',
-  joints: 'Добавлен крепёж', hardware: 'Добавлена фурнитура',
-} satisfies Record<NonNullable<CanvasProps['working']>['stage'], string>;
 
 
 function SizeCaption({bounds,panelBounds}: Pick<LiveArtifact,'bounds'|'panelBounds'>) {
@@ -277,7 +274,7 @@ function ItemCanvas(props: CanvasProps) {
   const inspection = !viewer && !working && assembly?.showing && !assembly.loading &&
     props.inspection && artifact === props.inspection.artifact && assembly.ref.jobId === props.inspection.artifact.jobId &&
     revisionId === props.inspection.artifact.revisionId ? props.inspection : undefined;
-  const stage = working && (working.paused?'Работа приостановлена':stages[working.stage]);
+  const stage = working && (working.paused?'Работа приостановлена':workStages[working.stage]);
   const saved = !working && revisions.some(v => v.id === revisionId);
   const [menu, setMenu] = useState<Menu | null>(null);
   const dismiss = useCallback(() => setMenu(null), []);

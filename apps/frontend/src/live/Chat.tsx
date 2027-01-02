@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronRight, Clock3, Eye, Layers,
   LoaderCircle, Plus, PenLine, Square, TriangleAlert, X } from 'lucide-react';
 import {Start} from '../app/work/Start';
+import {WorkState,StopDialog,stopTarget} from '../app/work/WorkState';
 import type { ChatProps, EventRow, ImageData, Input, Pin, Question } from './types';
 import { conversation, type Reply } from './ChatThread';
 import { ChatText, displayText } from './ChatText';
@@ -174,7 +175,7 @@ function Questions({list,interactive,values,change,imageId,view,chat}:{
   </section>;
 }
 
-export function Chat(chat:ChatProps & {fresh?:boolean}) {
+export function Chat(chat:ChatProps & {fresh?:boolean;stage?:EventRow['stage'];onShowModel?:()=>void}) {
   const {events,active,sending,pins,profiles,profile}=chat;
   const selectedProfile=profiles.find(p=>p.id===profile);
   const model=selectedProfile&&displayText(selectedProfile.title);
@@ -192,6 +193,12 @@ export function Chat(chat:ChatProps & {fresh?:boolean}) {
   const resume=recovery?.checkpoint?'Продолжить':'Повторить запрос';
   const waiting=chat.otherAssembly||recovery?undefined:pendingQuestions;
   const queuedAssembly=active&&!recovery&&chat.otherAssembly;
+  const target=stopTarget(events);
+  const [confirm,setConfirm]=useState<number>();
+  const [deferred,setDeferred]=useState<number>();
+  const queue=active&&(!!queuedAssembly||deferred===target);
+  const commands=useMemo(()=>messages.flatMap(m=>m.kind==='user'&&m.queued?
+    [m.event.input?.text?.trim()||'Сообщение '+m.seq]:[]),[messages]);
   const [values,setValues]=useState<{seq?:number;answers:Answers}>({answers:{}});
   const answers=values.seq===waiting?values.answers:{};
   const [body,setBody]=useState('');
@@ -268,14 +275,15 @@ export function Chat(chat:ChatProps & {fresh?:boolean}) {
     }));
     if(uploads.length)input.images=uploads.map(f=>f.image);
     try{
-      await chat.onSend(input,queuedAssembly?'queue':mode);
+      await chat.onSend(input,queue?'queue':mode);
+      setDeferred(undefined);
       setValues({answers:{}});setUploads([]);setBody('');setError('');setNotes({});
       latest();compose.current?.focus();
     }catch{
       // Приложение показывает ошибку и сохраняет идентификатор для повтора.
     }finally{processing.current=false;}
   }
-  const action=queuedAssembly?'В очередь для выбранной сборки':active?'Отправить уточнение':questions?'Отправить ответы':'Отправить';
+  const action=queuedAssembly?'В очередь для выбранной сборки':queue?'Отправить в очередь':active?'Отправить уточнение':questions?'Отправить ответы':'Отправить';
   const empty=chat.fresh!==false&&!events.length&&!active;
   const failedStart=firstVersion===undefined&&entry?.kind==='end'&&
     (entry.status==='failed'||entry.status==='unknown'||entry.status==='cancelled');
@@ -334,7 +342,7 @@ export function Chat(chat:ChatProps & {fresh?:boolean}) {
         <div>
           {recovery.phase==='paused'&&<button type="button" className="lc-resume" disabled={!ready||!!pins.length&&!canSend}
             onClick={()=>void send('now',resume)}>{resume}</button>}
-          <button type="button" disabled={sending} onClick={chat.onStop}>
+          <button type="button" disabled={sending} onClick={()=>setConfirm(target)}>
             {firstVersion===undefined?'Начать заново':'Вернуться к сохранённой'}
           </button>
         </div>
@@ -344,10 +352,15 @@ export function Chat(chat:ChatProps & {fresh?:boolean}) {
         <strong>Работа приостановлена</strong>
         <span>Следующее сообщение возобновит работу с учётом прежних запросов. {firstVersion===undefined?
           'Если начнёте заново, очередь запросов будет отменена.':'Чтобы начать с последней сохранённой редакции, отмените очередь.'}</span>
-        <button type="button" disabled={sending} onClick={chat.onStop}>
+        <button type="button" disabled={sending} onClick={()=>setConfirm(target)}>
           {firstVersion===undefined?'Начать заново':'Отменить очередь'}
         </button>
       </div>}
+      <WorkState active={active&&recovery?.phase!=='waiting'&&!stopping} stage={chat.stage}
+        onShowModel={chat.onShowModel} queue={queue} queued={commands.length} locked={sending}
+        onQueue={queuedAssembly?undefined:value=>setDeferred(value?target:undefined)}/>
+      {confirm===target&&(active||chat.paused)&&!stopping&&<StopDialog discard={!!chat.paused} commands={commands}
+        onCancel={()=>setConfirm(undefined)} onConfirm={()=>{setConfirm(undefined);chat.onStop();}}/>}
       <Start empty={empty} model={model}>
       <form className="lc-compose" onSubmit={e=>{e.preventDefault();void send('now');}}>
         {pins.length>0 && <div className="lc-pins" aria-label="Пометки">
@@ -395,10 +408,8 @@ export function Chat(chat:ChatProps & {fresh?:boolean}) {
             disabled={sending || pending || blocked} onClick={()=>file.current?.click()}><Plus/></button>
           {!empty&&<span className="lc-profile" title={model}>{model}</span>}
           {active && recovery?.phase!=='waiting' && <>
-            {!queuedAssembly&&<button className="icon" type="button" aria-label="В очередь" title="В очередь"
-              disabled={!canSend} onClick={()=>void send('queue')}><Clock3/></button>}
             <button className="lc-stop" type="button" aria-label="Остановить" title="Остановить"
-              disabled={stopping||sending} onClick={chat.onStop}><Square fill="currentColor" size={12}/></button>
+              disabled={stopping||sending} onClick={()=>setConfirm(target)}><Square fill="currentColor" size={12}/></button>
           </>}
           <button className="lc-send" type="submit" disabled={!canSend} aria-label={action} title={action}>
             {sending?<LoaderCircle className="lc-spin" size={17}/>:<ArrowUp size={19}/>}

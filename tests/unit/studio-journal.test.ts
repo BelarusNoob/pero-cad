@@ -66,7 +66,7 @@ it('опрос добавляет только новые события, без
   expect(polls().split(' ')).toHaveLength(4);
 });
 
-it('задание завершилось во время слежения: версия и сборка выбраны, слежение снято, на узком экране чат скрыт',async()=>{
+it('после завершения версия и сборка выбраны, на узком экране остаётся чат',async()=>{
   const end=row(3,{kind:'end',jobId:'j1',revisionId:'r2',status:'completed',hasAssembly:true});
   const details:Detail[]=[
     {events:journal,revisions,active:true},
@@ -84,7 +84,7 @@ it('задание завершилось во время слежения: ве
   expect(done.following).toBe(false);
   expect(done.assembly?.automatic).toBe(true);
   expect(done.assembly?.target.revisionId).toBe('r2');
-  expect(done.hidden).toBe(true);
+  expect(done.hidden).toBe(false);
   work.dispose();
 });
 
@@ -105,7 +105,7 @@ it('потеря связи показывает текст и продолжа�
   expect(gone.denied).toBe(true);
   expect(gone.events).toEqual([]);
   expect(gone.revisions).toEqual([]);
-  expect(gone.syncError).toBe('Отказ');
+  expect(gone.syncError).toContain('Войдите');
   expect(onSessionLost).toHaveBeenCalledTimes(1);
   expect(onReadOnly).toHaveBeenLastCalledWith(true);
   answer=failure(403);
@@ -240,9 +240,38 @@ it('сообщение отправляется, задание включает
   expect(sent.error).toBe('');
   status=409;
   await expect(work.send({text:'Ещё'},'queue')).rejects.toMatchObject({status:409});
-  expect(work.state.get().error).toBe('Отказ');
+  expect(work.state.get().error).toContain('изменил');
   expect(polls()).toContain('?after=2');
   expect(work.state.get().sending).toBe(false);
+  work.dispose();
+});
+
+it('при обрыве первой отправки сверяет журнал с исходным номером и не повторяет POST',async()=>{
+  let messageId='';
+  let posts=0;
+  const {work}=setup((_,init)=>{
+    if(init?.method==='POST'){
+      posts++;
+      messageId=JSON.parse(String(init.body)).id;
+      throw new TypeError('Network');
+    }
+    return ok({events:[row(1,{kind:'input',id:messageId,mode:'now'})],active:true,revisions:[]});
+  },{fresh:true});
+  work.start();
+  await work.send({text:'Тумба'},'now');
+  await advance(0);
+  expect(work.state.get().submitted).toBe(true);
+  expect(posts).toBe(1);
+  work.dispose();
+});
+
+it('при истечении сессии во время отправки закрывает данные и просит повторный вход',async()=>{
+  const {work,onSessionLost}=setup((_,init)=>init?.method==='POST'?failure(401):ok({events:journal,active:false,revisions:[]}));
+  work.start();
+  await advance(0);
+  await expect(work.send({text:'Тумба'},'now')).rejects.toMatchObject({status:401});
+  expect(onSessionLost).toHaveBeenCalledOnce();
+  expect(work.state.get().events).toEqual([]);
   work.dispose();
 });
 
