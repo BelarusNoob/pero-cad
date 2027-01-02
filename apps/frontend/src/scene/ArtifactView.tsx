@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import {
   Box3, GridHelper, LineSegments, LoadingManager, MathUtils, Mesh, PCFSoftShadowMap,
-  PerspectiveCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Group,
+  OrthographicCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Group,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -11,6 +11,7 @@ import { applyGlbProjectiveTextures } from '../../../web/src/three-projective-te
 import { disposeScene, readGlbNativeEdges, type GlbNativeEdges } from '../../../web/src/three-assets.js';
 import { xrayLight } from './xray-light.js';
 import { OrbitMemory, pickPart, type Preset } from './artifact-inspect.js';
+import { fitExtent, frameOrtho, keepPivot, lineThreshold, minZoom, maxZoom, zoomStep } from './ortho.js';
 import { illuminate, paintModel } from './artifact-light.js';
 import { dimensionLines } from './dimensions.js';
 import { captureJpeg, viewDetails, type CaptureSlot } from './screen-capture.js';
@@ -63,11 +64,13 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   renderer.shadowMap.type = PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
   const scene = new Scene();
-  const radius = size.length();
-  const camera = new PerspectiveCamera(20, 1, radius * 0.02, radius * 20);
+  const radius = Math.max(1, size.length());
+  const camera = new OrthographicCamera(-1, 1, 1, -1, 0, radius * 20);
+  const center = new Vector3(0, size.y / 2, 0);
+  const pan = new Vector2();
   const controls = new OrbitControls(camera, canvas);
-  controls.minDistance = radius * 0.7;
-  controls.maxDistance = radius * 9;
+  controls.minZoom = minZoom;
+  controls.maxZoom = maxZoom;
   controls.rotateSpeed = 0.72;
   const gridSize = artifactGrid(radius);
   const grid = new GridHelper(gridSize.span, gridSize.divisions, 0x7d7a72, 0x938e85);
@@ -82,6 +85,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   // При открывании и смене выделения камера остаётся на месте.
   const targets: Vector3[] = [];
   function includeBounds(box: Box3) {
+    if (box.isEmpty()) return;
     for (let i = 0; i < 8; i++) {
       targets.push(new Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y,
         i & 4 ? box.max.z : box.min.z));
@@ -104,7 +108,11 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   }
   const paint = paintModel(model, nativeEdges);
   const lighting = xrayLight(scene, renderer, grid);
-  const distance = radius * 2.6;
+  const distance = radius * 4;
+  controls.target.copy(center);
+  camera.position.copy(artifactDirection(artifact,'home')).setLength(distance).add(center);
+  controls.update();
+  const extent = fitExtent(camera, targets);
   let state = initial;
   let pending = 0;
   const fractions = new Map<string, number>();
@@ -143,7 +151,6 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
       dimensionLines(labels, camera, state.dark, size);
   }
 
-  let fittedWidth = 0, fittedHeight = 0;
   let preset: Preset = 'home';
   function resize() {
     const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -153,35 +160,26 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     renderer.setSize(w, h, false);
     labels.width = Math.round(w * dpr);
     labels.height = Math.round(h * dpr);
-    const narrow = w < 610, short = h < 460;
-    camera.setViewOffset(w, h, narrow ? 14 : 0, short ? h * 0.14 : 0, w, h);
-    const span = Math.max(fittedWidth / (narrow ? 0.72 : 0.76) / camera.aspect,
-      fittedHeight / (short ? 0.53 : 0.72));
-    camera.fov = MathUtils.radToDeg(2 * Math.atan(span / (2 * distance)));
-    camera.updateProjectionMatrix();
+    frameOrtho(camera, extent, w, h, pan);
     schedule();
   }
   function view(mode: ArtifactViewProps['camera']['mode']) {
     if (mode === 'zoom-in' || mode === 'zoom-out') {
-      camera.position.sub(controls.target).multiplyScalar(mode === 'zoom-in' ? 0.82 : 1 / 0.82)
-        .add(controls.target);
+      camera.zoom = zoomStep(camera.zoom,mode);
+      camera.updateProjectionMatrix();
       controls.update();
       return;
     }
     preset = mode;
-    controls.target.set(0, size.y / 2, 0);
+    if (mode === 'home') {
+      camera.zoom = 1;
+      pan.set(0,0);
+    }
+    controls.target.copy(center);
     const direction = artifactDirection(artifact,mode);
     camera.position.copy(direction).setLength(distance).add(controls.target);
     controls.update();
-    camera.updateMatrixWorld();
-    fittedWidth = fittedHeight = 0;
-    for (const p of targets) {
-      const v = p.clone().applyMatrix4(camera.matrixWorldInverse);
-      const scale = 2 * distance / -v.z;
-      fittedWidth = Math.max(fittedWidth, Math.abs(v.x) * scale);
-      fittedHeight = Math.max(fittedHeight, Math.abs(v.y) * scale);
-    }
-    resize();
+    if (camera.view) frameOrtho(camera,extent,camera.view.fullWidth,camera.view.fullHeight,pan);
   }
   function update(next: ArtifactViewProps) {
     if (state.camera.seq !== next.camera.seq) view(next.camera.mode);
@@ -220,7 +218,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     canvas.style.cursor = 'grabbing';
   }
   function move(event: PointerEvent) {
-    if (press && Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) > 5) press = null;
+    if (press && Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) > 4) press = null;
   }
   function cancel() {
     press = null;
@@ -236,26 +234,32 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     ray.setFromCamera(new Vector2(2 * (event.clientX - rect.left) / rect.width - 1,
       1 - 2 * (event.clientY - rect.top) / rect.height), camera);
     // Three.js измеряет порог линий в локальных метрах GLB без масштаба родительской группы.
-    ray.params.Line.threshold=6*Math.tan(MathUtils.degToRad(camera.fov)/2)
-      *camera.position.distanceTo(controls.target)/(rect.height*1000);
+    ray.params.Line.threshold=lineThreshold(camera,rect.height);
     state.onSelect(pickPart(ray, meshes, state.transparentIds));
   }
 
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
-  controls.addEventListener('change', schedule);
+  function changeView() {
+    keepPivot(camera,center,controls.target,pan);
+    schedule();
+  }
+  controls.addEventListener('change', changeView);
   canvas.addEventListener('webglcontextrestored', schedule);
   canvas.addEventListener('pointerdown', down);
   canvas.addEventListener('pointermove', move);
   canvas.addEventListener('pointerup', pick);
   canvas.addEventListener('pointercancel', cancel);
   const previous = lastOrbit.restore(initial.viewKey, size);
-  view(previous?.mode ?? 'home');
   if (previous) {
+    preset = previous.mode;
+    camera.zoom = previous.zoom;
+    pan.copy(previous.pan);
     controls.target.copy(previous.target);
     camera.position.copy(previous.position);
     controls.update();
   } else if (state.camera.seq) view(state.camera.mode);
+  resize();
   update(initial);
 
   return {
@@ -267,10 +271,10 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
       return { fractions, jpeg: captureJpeg(canvas, state.dimensions ? labels : undefined, context, draw) };
     },
     dispose() {
-      lastOrbit.save(initial.viewKey, size, preset, camera.position, controls.target);
+      lastOrbit.save(initial.viewKey, size, preset, camera.position, controls.target, camera.zoom, pan);
       observer.disconnect();
       cancelAnimationFrame(pending);
-      controls.removeEventListener('change', schedule);
+      controls.removeEventListener('change', changeView);
       controls.dispose();
       canvas.removeEventListener('webglcontextrestored', schedule);
       canvas.removeEventListener('pointerdown', down);
@@ -292,15 +296,50 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   };
 }
 
-export function ArtifactView(props: ArtifactViewProps & { capture?: CaptureSlot }) {
+function sameIds(a?: ReadonlySet<string>, b?: ReadonlySet<string>) {
+  if (a === b) return true;
+  if (!a?.size || !b?.size) return !a?.size && !b?.size;
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
+function sameInspection(a: ArtifactViewProps['inspection'], b: ArtifactViewProps['inspection']) {
+  if (a === b) return true;
+  if (!a || !b || a.partIds[0] !== b.partIds[0] || a.partIds[1] !== b.partIds[1] ||
+    a.positions.size !== b.positions.size) return false;
+  for (const [id, value] of a.positions) if (b.positions.get(id) !== value) return false;
+  return true;
+}
+
+export function sceneEqual(a: ArtifactViewProps, b: ArtifactViewProps) {
+  return a.artifact === b.artifact && a.viewKey === b.viewKey && a.selected === b.selected &&
+    a.grid === b.grid && a.xray === b.xray && a.dark === b.dark && a.dimensions === b.dimensions &&
+    a.camera.seq === b.camera.seq && a.camera.mode === b.camera.mode &&
+    sameIds(a.opened,b.opened) && sameIds(a.hiddenIds,b.hiddenIds) &&
+    sameIds(a.transparentIds,b.transparentIds) && sameIds(a.measuredIds,b.measuredIds) &&
+    sameInspection(a.inspection,b.inspection);
+}
+
+type Props = ArtifactViewProps & { capture?: CaptureSlot };
+
+// Действия чата могут менять обработчик выбора, не меняя ни одного пикселя 3D.
+export function ArtifactView(props: Props) {
+  const select = useRef(props.onSelect);
+  useLayoutEffect(() => { select.current = props.onSelect; }, [props.onSelect]);
+  const onSelect = useCallback((id: string | null) => select.current(id), []);
+  return <ArtifactCanvas {...props} onSelect={onSelect}/>;
+}
+
+const ArtifactCanvas = memo(function ArtifactCanvas(props: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const labels = useRef<HTMLCanvasElement>(null);
   const latest = useRef(props);
   const instance = useRef<ReturnType<typeof mount> | null>(null);
   const [status, setStatus] = useState('');
   useLayoutEffect(() => {
+    if (!sceneEqual(latest.current,props)) instance.current?.update(props);
     latest.current = props;
-    instance.current?.update(props);
   }, [props]);
   useLayoutEffect(() => {
     const { capture, artifact } = props;
@@ -344,4 +383,4 @@ export function ArtifactView(props: ArtifactViewProps & { capture?: CaptureSlot 
       style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', opacity: status ? 0 : 1 }} />
     {status && <div role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center' }}>{status}</div>}
   </div>;
-}
+}, (a,b) => a.capture === b.capture && sceneEqual(a,b));

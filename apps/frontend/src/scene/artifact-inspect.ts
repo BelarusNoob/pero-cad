@@ -1,4 +1,4 @@
-import { Vector3, type LineSegments, type Mesh, type Raycaster } from 'three';
+import { Vector2, Vector3, type LineSegments, type Mesh, type Raycaster } from 'three';
 import type { CameraAction } from '../types.js';
 import { artifactPart } from './artifact-model.js';
 
@@ -20,9 +20,9 @@ export function pickPart(ray: Raycaster, meshes: (Mesh|LineSegments)[], transpar
 // При смене редакции компонент сцены иногда размонтирован до окончания
 // запроса. Для текущего изделия достаточно одного снимка без ссылок на 3D.
 export class OrbitMemory {
-  private last?: { key: string; mode: Preset; offset: Vector3; target: Vector3 };
+  private last?: { key: string; mode: Preset; offset: Vector3; target: Vector3; zoom: number; pan: Vector2 };
 
-  save(key: string | undefined, size: Vector3, mode: Preset, position: Vector3, target: Vector3) {
+  save(key: string | undefined, size: Vector3, mode: Preset, position: Vector3, target: Vector3, zoom=1, pan=new Vector2()) {
     const radius = size.length();
     if (!key || !radius) {
       this.last = undefined;
@@ -30,7 +30,7 @@ export class OrbitMemory {
     }
     const center = new Vector3(0, size.y / 2, 0);
     this.last = {
-      key, mode,
+      key, mode, zoom, pan:pan.clone(),
       offset: position.clone().sub(target).divideScalar(radius),
       target: target.clone().sub(center).divideScalar(radius),
     };
@@ -45,6 +45,6 @@ export class OrbitMemory {
     const radius = size.length();
     const target = new Vector3(0, size.y / 2, 0).addScaledVector(state.target, radius);
     const position = target.clone().addScaledVector(state.offset, radius);
-    return { mode: state.mode, target, position };
+    return { mode: state.mode, target, position, zoom:state.zoom, pan:state.pan.clone() };
   }
 }
