@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { PanelLeft, SquarePen, X } from 'lucide-react';
 import {Shell} from '../app/shell/Shell';
+import {ChatPane,phonePane} from '../app/work/ChatPane';
 import {availableItems,pageHash,readPage,type Page} from '../app/shell/route';
 import {IconButton,Split} from '../app/ui';
 import {MentionScope} from '../app/work/Mention';
@@ -220,6 +221,8 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   const capture=useRef<CaptureView|undefined>(undefined);
   const uploadInput=useRef<HTMLInputElement>(null);
   const area=useRef<HTMLElement>(null);
+  const beforeChat=useRef<(()=>void)|null>(null);
+  const desktopHidden=useRef(false);
   const [work]=useState(()=>createWork({id,startRevision,startJob,fresh,readOnly:initiallyReadOnly,
     userId:()=>latest.current.userId,narrow:()=>latest.current.narrow,viewer:()=>latest.current.fromViewer,
     capture:()=>capture.current,profile:()=>latest.current.profile,historyState:()=>history.state,
@@ -253,12 +256,17 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   // Между загрузками версий сохраняем рабочую область единственной сцены.
   useLayoutEffect(()=>{if(geometry)setShownModel(true);},[geometry]);
   const scene=viewer||geometry||shownModel;
+  const mobile=phonePane(innerWidth,scene,viewer);
   const start=fresh&&!s.submitted;
   useEffect(()=>{work.start();return ()=>work.dispose();},[work]);
   useEffect(()=>{if(s.submitted&&fresh)onRefresh();},[s.submitted,fresh,onRefresh]);
   useEffect(()=>{
     const mq=matchMedia('(max-width:780px)');
-    const onResize=()=>{latest.current.narrow=mq.matches;work.set({narrow:mq.matches});};
+    const onResize=()=>{
+      if(mq.matches)desktopHidden.current=work.state.get().hidden;
+      latest.current.narrow=mq.matches;
+      work.set({narrow:mq.matches,hidden:mq.matches?false:desktopHidden.current});
+    };
     latest.current.narrow=mq.matches;
     mq.addEventListener('change',onResize);
     return ()=>mq.removeEventListener('change',onResize);
@@ -361,7 +369,10 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     <MentionScope revisionId={viewer||working?undefined:revision} onOpen={openMention}
       artifact={viewer||working||recovery?null:file.artifact} source={showing?d.current:undefined}>
     <main ref={area} className={'live-work'+(!scene?' before-model':viewer||hidden?' hide-thread':'')}>
-      {!s.readOnly&&!s.denied&&<aside className="live-panel" id="work-chat" aria-label="Обсуждение">
+      {mobile&&<ChatPane model={hidden} onModel={()=>work.set({hidden:true})}
+        onChat={()=>{beforeChat.current?.();showChat();}}/>}
+      {!s.readOnly&&!s.denied&&<aside className="live-panel" id="work-chat" aria-label="Обсуждение"
+        role={mobile?'tabpanel':undefined} aria-labelledby={mobile?'work-chat-tab':undefined}>
         {!start&&<div className="desk-title">
           <IconButton icon={<PanelLeft size={17}/>} label="Изделия" onClick={onBrowse}/>
           <strong>{working?.title||d.current?.title||title||'Новое изделие'}</strong>
@@ -386,8 +397,8 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           partLabel={partLabel}/>
         {scene&&<Split area={area} controls="work-chat"/>}
       </aside>}
-      {scene&&<Viewer enabled={viewer} work={work} input={uploadInput}>
-        <Canvas itemId={viewer&&imported?imported.sha256:id} capture={viewer?undefined:capture}
+      {scene&&<Viewer enabled={viewer} work={work} input={uploadInput} tabPanel={mobile}>
+        <Canvas itemId={viewer&&imported?imported.sha256:id} capture={viewer?undefined:capture} beforeChat={beforeChat}
           finding={finding} onFocus={reviewed?focusFinding:undefined}
           recoveryBlocked={recovery?.phase==='blocked'}
           inspection={inspection} onEndInspection={()=>work.set({pose:undefined})}

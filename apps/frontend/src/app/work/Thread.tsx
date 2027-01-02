@@ -44,6 +44,15 @@ export const Thread=memo(function Thread({chat,thread,waiting,firstVersion,answe
     if(node){node.scrollTop=node.scrollHeight;setAway(false);}
   }
   useImperativeHandle(toLatest,()=>latest,[]);
+  // Уведомление о модели и клавиатура уменьшают место под ленту. Держим её
+  // у конца только если пользователь не читает историю и не отвечает на вопрос.
+  useLayoutEffect(()=>{
+    const node=scroll.current;
+    if(!node||away||waiting!==undefined)return;
+    const resize=new ResizeObserver(()=>{if(node.clientHeight)node.scrollTop=node.scrollHeight;});
+    resize.observe(node);
+    return ()=>resize.disconnect();
+  },[away,waiting]);
   useLayoutEffect(()=>{if(selected)latest();},[selected]);
   useLayoutEffect(()=>{
     if(away)return;
