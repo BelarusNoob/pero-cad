@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SessionJournal, type SessionKey } from '../../studio/agent/journal.js';
 import { openItem, type StudioBackend } from '../../studio/agent/service.js';
 import { dispatchOne } from '../../studio/server/dispatch.js';
+import { StudioAccess,teamMayRun } from '../../studio/server/access.js';
 
 const db=process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const migrations=fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url));
@@ -115,6 +116,21 @@ describe.skipIf(!db)('Отдельный диспетчер студии',()=>{
     expect((await journal.read(first)).at(-1)?.event).toMatchObject({kind:'end',status:'completed'});
     expect(waiting).toHaveBeenCalledTimes(1);
     expect(await dispatchOne(first.workspaceId,remote)).toBe(false);
+  });
+
+  it('отменяет уже поставленную в очередь команду прежнего редактора до обращения к модели',async()=>{
+    const key=scope(),queued=post(),owner='employee:owner';
+    const acl=new StudioAccess(pool);
+    await acl.claim({workspaceId:key.workspaceId,userId:owner,admin:false},key.itemId);
+    await pool.query('INSERT INTO studio_item_grants (workspace_id,item_id,user_id,role) VALUES ($1,$2,$3,$4)',
+      [key.workspaceId,key.itemId,queued.userId,'editor']);
+    await openItem(key,backend).session.send(queued);
+    const fetchImpl=vi.fn(answer);
+    const mayRun=teamMayRun(second,key.workspaceId,{invites:new Map([[queued.userId,'invited'],[owner,'owner']])});
+    expect(await dispatchOne(key.workspaceId,{...backend,pool:second,mayRun,fetchImpl})).toBe(true);
+    expect((await journal.read(key)).at(-1)?.event).toMatchObject({kind:'end',status:'cancelled'});
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await marker(key)).toBeUndefined();
   });
 
   it('восстанавливает незаконченный ход без нового обращения к модели',async()=>{

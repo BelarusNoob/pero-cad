@@ -271,7 +271,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
     }finally{await web.close();}
   });
 
-  it('проверяет приглашения на каждом запросе, разделяет просмотр, правки и отзыв',async()=>{
+  it('проверяет приглашения на каждом запросе, закрывает выдачу прав, старый доступ и чужой контекст',async()=>{
     const team=Fastify();
     const id=randomUUID();
     const staff=['author','colleague','boss'];
@@ -319,29 +319,29 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect((await withScreen(id,'colleague')).statusCode).toBe(404);
       expect((await team.inject({url:'/studio-api/items',headers:headers('colleague')})).json().items).toHaveLength(0);
       expect((await team.inject({url:'/studio-api/items',headers:headers('boss')})).json().items).toHaveLength(1);
-      expect((await members('author')).json().members).toContainEqual({userId:'employee:colleague',name:'colleague',role:null});
+      for(const actor of ['author','boss','colleague']){
+        expect((await members(actor)).statusCode).toBe(404);
+        for(const role of ['viewer','editor',null])expect((await change(actor,role)).statusCode).toBe(404);
+      }
+      const historical=['team',id,'employee:colleague'];
+      await pool.query('INSERT INTO studio_item_grants (workspace_id,item_id,user_id,role) VALUES ($1,$2,$3,$4)',[...historical,'editor']);
+      expect((await team.inject({url:'/studio-api/items',headers:headers('colleague')})).json().items).toHaveLength(0);
       expect((await details('colleague')).statusCode).toBe(404);
       expect((await submit('colleague')).statusCode).toBe(404);
-      expect((await change('author','viewer')).statusCode).toBe(200);
-      expect((await details('colleague')).json()).toMatchObject({access:'viewer',events:[]});
+      expect((await withScreen(id,'colleague')).statusCode).toBe(404);
+      expect((await team.inject({method:'POST',url:url(id)+'/stop',headers:headers('colleague')})).statusCode).toBe(404);
       expect(await mayRun(scope,'employee:colleague')).toBe(false);
-      expect((await submit('colleague')).statusCode).toBe(403);
-      expect((await withScreen(id,'colleague')).statusCode).toBe(403);
-      expect((await team.inject({method:'POST',url:url(id)+'/stop',headers:headers('colleague')})).statusCode).toBe(403);
-      expect((await change('author','editor')).statusCode).toBe(200);
-      expect(await mayRun(scope,'employee:colleague')).toBe(true);
       expect(await mayRun({...scope,workspaceId:'other'},'employee:boss')).toBe(false);
-      expect((await change('colleague','viewer')).statusCode).toBe(403);
-      expect((await submit('colleague')).statusCode).toBe(202);
+      expect((await submit('boss')).statusCode).toBe(202);
       await vi.waitFor(async()=>expect((await details('author')).json().active).toBe(false));
       expect((await details('author')).json().events.filter((e:{kind:string})=>e.kind==='input')).toHaveLength(2);
       const jobs=await pool.query('SELECT user_id FROM studio_usage_jobs WHERE workspace_id=$1 AND item_id=$2 ORDER BY user_id',['team',id]);
-      expect(jobs.rows).toEqual([{user_id:'employee:author'},{user_id:'employee:colleague'}]);
+      expect(jobs.rows).toEqual([{user_id:'employee:author'},{user_id:'employee:boss'}]);
       expect((await team.inject({url:'/studio-api/expenses',headers:headers('colleague')})).statusCode).toBe(403);
       expect((await team.inject({url:'/studio-api/expenses',headers:headers('boss')})).statusCode).toBe(200);
-      expect((await change('author',null)).statusCode).toBe(200);
-      expect((await details('colleague')).statusCode).toBe(404);
-      expect(await mayRun(scope,'employee:colleague')).toBe(false);
+      expect((await change('author',null)).statusCode).toBe(404);
+      expect((await pool.query('SELECT role FROM studio_item_grants WHERE workspace_id=$1 AND item_id=$2 AND user_id=$3',
+        historical)).rows).toEqual([{role:'editor'}]);
       invites.delete('employee:author');
       expect(await mayRun(scope,'employee:author')).toBe(false);
       expect(await mayRun(scope,'employee:boss')).toBe(true);
@@ -577,21 +577,21 @@ describe.skipIf(!db)('Локальный API студии', () => {
     const request=(name:string,path:string)=>server.inject({url:url(itemId)+path,headers:headers(name)});
     registerApi(server,{workspaceId:scope.workspaceId,execution:'external',profiles:[profile],
       backend:{pool,privateArchive:directory,exporter},
-      team:{invites:new Map(['owner','reader'].map(name=>['employee:'+name,'invite-'+name])),
+      team:{invites:new Map(['owner','reader','admin'].map(name=>['employee:'+name,'invite-'+name])),systemAdministratorOwners:new Set(['employee:admin']),
         currentSession:async req=>({kind:'invite',owner_key:'employee:'+req.headers.cookie,invite_hash:'invite-'+req.headers.cookie})}});
     try{
       expect((await request('reader','/revisions/'+latest)).statusCode).toBe(404);
       expect((await server.inject({method:'POST',url:url(itemId)+'/access',headers:headers('owner'),
-        payload:{userId:'employee:reader',role:'viewer'}})).statusCode).toBe(200);
-      expect((await request('reader','')).json()).toMatchObject({events:[],access:'viewer'});
+        payload:{userId:'employee:reader',role:'viewer'}})).statusCode).toBe(404);
+      expect((await request('reader','')).statusCode).toBe(404);
       const audit='/jobs/'+assessmentId+'/runners';
-      expect((await request('reader',audit)).statusCode).toBe(403);
+      expect((await request('reader',audit)).statusCode).toBe(404);
       expect((await request('owner','/jobs/'+randomUUID()+'/runners')).statusCode).toBe(404);
       const measured=await request('owner',audit);
       expect(measured.statusCode).toBe(200);
       expect(measured.json()).toEqual({revisionId:bad,receipts:[]});
       expect(measured.body).not.toContain(privateMarker);
-      const invalid=await request('reader','/revisions/'+bad);
+      const invalid=await request('owner','/revisions/'+bad);
       expect(invalid.statusCode).toBe(200);
       expect(invalid.json().geometryReview).toMatchObject({
         findings:expected.findings,contacts:{coverage:'unavailable',pairs:[],unconnected:[]},
@@ -599,13 +599,14 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(invalid.body).not.toContain(privateMarker);
       for(const revision of [latest,middle,old]){
         const path='/revisions/'+revision;
-        for(const who of ['owner','reader']){
+        for(const who of ['owner','admin']){
           const response=await request(who,path);
           expect(response.statusCode).toBe(200);
           expect(response.json().geometryReview).toEqual(expected);
           expect(response.body).not.toContain(privateMarker);
         }
-        expect((await request('reader',path+'/b3d')).statusCode).toBe(403);
+        expect((await request('reader',path)).statusCode).toBe(404);
+        expect((await request('reader',path+'/b3d')).statusCode).toBe(404);
       }
     }finally{await server.close();}
   });
@@ -919,7 +920,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
         expect(reply.status).toBe(200);
         return Buffer.from(await reply.arrayBuffer());
       };
-      expect((await post('/access',{userId:'employee:guest',role:'viewer'})).status).toBe(200);
+      expect((await post('/access',{userId:'employee:guest',role:'viewer'})).status).toBe(404);
       expect(await bytesFor(firstJob)).toEqual(original.b3d);
       if(flow==='replan'){
         const turn=async(payload:object,actions:Action[])=>{
@@ -952,12 +953,12 @@ describe.skipIf(!db)('Локальный API студии', () => {
           expect(JSON.parse(msg.content[0].text).previous).toMatchObject(expected);
         }
         expect((await get(model)).status).toBe(200);
-        expect((await get(model+'/display','guest')).status).toBe(200);
+        expect((await get(model+'/display','guest')).status).toBe(404);
         expect((await get(model+'/b3d')).status).toBe(409);
-        expect((await get(model+'/b3d','guest')).status).toBe(403);
+        expect((await get(model+'/b3d','guest')).status).toBe(404);
         expect((await get(fileKey(String(pending.jobId))+'/b3d')).status).toBe(404);
         expect(await bytesFor(firstJob)).toEqual(original.b3d);
-        expect((await (await get('/revisions/'+initial+'/display','guest')).json()).sha256).toBe(original.sha256);
+        expect((await (await get('/revisions/'+initial+'/display')).json()).sha256).toBe(original.sha256);
         const completed=await turn(command('Восстанови прежнюю фурнитуру и крепёж'),[
           {type:'toolCall',id:'restore-rail',name:'assess_runner',arguments:rails},
           {type:'toolCall',id:'restore-joints',name:'join_panels',arguments:{mode:'update',placements:[]}},
@@ -973,7 +974,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
         const result=await get(model+'/b3d');
         expect(result.status).toBe(200);
         expect(Buffer.from(await result.arrayBuffer())).toEqual(file);
-        expect((await (await get(model+'/display','guest')).json()).sha256).toBe(sha(file));
+        expect((await (await get(model+'/display')).json()).sha256).toBe(sha(file));
         expect(await bytesFor(firstJob)).toEqual(original.b3d);
         expect(kernel).toHaveBeenCalledOnce();
         return;
@@ -1001,7 +1002,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
             const view=await working.json();
             expect(view).toMatchObject({stage:'hardware',b3d:'',revisionId:point.revisionId});
             activeHash=view.sha256;
-            expect((await get(checkpoint,'guest')).status).toBe(403);
+            expect((await get(checkpoint,'guest')).status).toBe(404);
             expect((await get(fileKey(point.jobId)+'/b3d')).status).toBe(404);
           }
         }finally{release();await worker;}
@@ -1021,9 +1022,9 @@ describe.skipIf(!db)('Локальный API студии', () => {
           expect(fileHash).not.toBe(original.sha256);
           expect((await (await get('')).json()).revisions).toMatchObject([{id:initial},{id:revision,parentId:initial}]);
           expect((await post('/messages',{...command('Несовместимая пара'),baseRevisionId:initial,baseJobId:job})).status).toBe(404);
-          expect((await get(fileKey(job)+'/preview','guest')).status).toBe(403);
-          expect((await get(fileKey(job)+'/b3d','guest')).status).toBe(403);
-          const publicView=await (await get('/revisions/'+revision+'/display','guest')).json();
+          expect((await get(fileKey(job)+'/preview','guest')).status).toBe(404);
+          expect((await get(fileKey(job)+'/b3d','guest')).status).toBe(404);
+          const publicView=await (await get('/revisions/'+revision+'/display')).json();
           expect(publicView).toMatchObject({sha256:fileHash,b3d:''});
           expect(publicView).not.toHaveProperty('panelSheet');
         }
@@ -1213,7 +1214,8 @@ describe.skipIf(!db)('Локальный API студии', () => {
     }
     await append({kind:'input',id:'seed',profile:profile.id,userId:'employee:designer',input:{text:privateMarker}});
     for (const [member,role] of [['guest','viewer'],['editor','editor']])
-      expect((await post('/access',{userId:'employee:'+member,role})).status).toBe(200);
+      await pool.query('INSERT INTO studio_item_grants (workspace_id,item_id,user_id,role) VALUES ($1,$2,$3,$4)',
+        [scope.workspaceId,scope.itemId,'employee:'+member,role]);
     return {...seed,shape,mounted,append,get,post,server};
   }
 
@@ -1239,19 +1241,19 @@ describe.skipIf(!db)('Локальный API студии', () => {
       const recoverySeq=await append({kind:'checkpoint',jobId,stage:'hardware',revisionId,ref:mounted});
       const end=await append({kind:'end',jobId,status:'failed',issue:pauseIssue,providerPaused:true,
         recoveryRef:ref,recoverySeq,recoveryRevisionId:revisionId,recoveryInputs:[],heldJobId:jobId});
-      const state=await (await get('','editor')).json();
+      const state=await (await get('','admin')).json();
       expect(state.events.at(-1)).toMatchObject({kind:'end',status:'failed',providerPaused:true,recoverySeq,issue:pauseIssue});
       expect(state.revisions).toEqual([]);
       expect(JSON.stringify(state)).not.toMatch(/recoveryRef|recoveryInputs|recoveryRevisionId|heldJobId|carriedJobId|"ref"|digest/);
       expect(JSON.stringify(state)).not.toContain(ref);
-      expect((await (await get('','guest')).json()).events).toEqual([]);
+      for(const actor of ['guest','editor'])expect((await get('',actor)).status).toBe(404);
       const path='/jobs/'+jobId+'/runners';
       const point='/jobs/'+jobId+'/checkpoints/'+recoverySeq;
-      expect((await get(point,'guest')).status).toBe(403);
-      expect(await (await get(point,'editor')).json()).toMatchObject({jobId,checkpointSeq:recoverySeq,sha256:trial.sha256,b3d:''});
+      expect((await get(point,'guest')).status).toBe(404);
+      expect(await (await get(point,'admin')).json()).toMatchObject({jobId,checkpointSeq:recoverySeq,sha256:trial.sha256,b3d:''});
       for(const suffix of [path,path+'/preview',path+'/motion',path+'/b3d',
         '/revisions/'+revisionId+'/display','/revisions/'+revisionId+'/b3d'])expect((await get(suffix)).status).toBe(404);
-      expect((await post('/messages',payload,'guest')).status).toBe(403);
+      expect((await post('/messages',payload,'guest')).status).toBe(404);
       expect((await post('/messages',payload,'outsider')).status).toBe(404);
       for(const change of [{mode:'queue'},{baseRevisionId:revisionId},{baseJobId:jobId},{resumeJobId:randomUUID()}])
         expect([400,404,409]).toContain((await post('/messages',{...payload,...change})).status);
@@ -1265,13 +1267,13 @@ describe.skipIf(!db)('Локальный API студии', () => {
       const published='/jobs/'+next+'/runners';
       expect((await get(path+'/b3d')).status).toBe(404);
       expect((await get(point)).status).toBe(404);
-      expect((await get(published+'/b3d','guest')).status).toBe(403);
+      expect((await get(published+'/b3d','guest')).status).toBe(404);
       expect((await get(published+'/b3d','outsider')).status).toBe(404);
-      const result=await get(published+'/b3d','editor');
+      const result=await get(published+'/b3d','admin');
       expect(result.status).toBe(200);
       expect(Buffer.from(await result.arrayBuffer())).toEqual(trial.b3d);
       expect(await (await get(published+'/preview')).json()).toMatchObject({sha256:trial.sha256,revisionId,jobId:next});
-      expect(await (await get('/revisions/'+revisionId+'/display','guest')).json()).toMatchObject({sha256:trial.sha256,b3d:''});
+      expect(await (await get('/revisions/'+revisionId+'/display','admin')).json()).toMatchObject({sha256:trial.sha256,b3d:''});
     }finally{await server.close();}
   },30000);
 
@@ -1412,7 +1414,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
         await append({kind:'progress',jobId,activity:{type:'tool_end',tool:'assess_runner',id:'install',ok:true}});
         await append({kind:'end',jobId,revisionId,ref,status:'completed',parentId:null,hasAssembly:true});
         async function read(){
-          const r=await get(path,'editor');
+          const r=await get(path,'admin');
           expect(r.status).toBe(200);
           const body=await r.json();
           expect(body).toMatchObject({revisionId,trial:{sha256,runnerAxes:6},boring:{matched:6}});
@@ -1454,10 +1456,10 @@ describe.skipIf(!db)('Локальный API студии', () => {
         for(const row of box.hooks)expect(row).toMatchObject({diameterMm:6,depthMm:10,matched:true});
         for(const row of box.clips)expect(row).toMatchObject({frontMm:20,onMaterial:true});
         expect(JSON.stringify(report)).not.toMatch(/Подмена|TriData|PERO_MOUNT|ownerPart|contourPart|toolCallId|profilePart|sourceSha/u);
-        expect((await get(path,'guest')).status).toBe(403);
+        expect((await get(path,'guest')).status).toBe(404);
         expect((await get(path,'outsider')).status).toBe(404);
-        expect(Buffer.from(await (await get(path+'/b3d','editor')).arrayBuffer())).toEqual(trial.b3d);
-        const visible=await (await get('/revisions/'+revisionId+'/display','guest')).json();
+        expect(Buffer.from(await (await get(path+'/b3d','admin')).arrayBuffer())).toEqual(trial.b3d);
+        const visible=await (await get('/revisions/'+revisionId+'/display','admin')).json();
         expect(visible.sha256).toBe(sha256);
         expect(visible).not.toHaveProperty('runnerSites');
       }finally{await server.close();}
@@ -1500,7 +1502,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
       }
       await append({kind:'end',jobId,revisionId,ref,status:'completed',parentId:null,hasAssembly:true});
       const path='/jobs/'+jobId+'/runners';
-      const report=await get(path,'editor');
+      const report=await get(path,'admin');
       expect(report.status).toBe(200);
       const result=await report.json();
       expect(result.hardware.sha256).toBe(updated.sha256);
@@ -1509,12 +1511,12 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(JSON.stringify(result.hardware.bearings)).not.toMatch(/"key"|positionMm|sha256|toolCallId|"placements"/u);
       const measured=result.connections.groups[0].components.flat().filter((p:{bearingContacts?:number})=>p.bearingContacts);
       expect(measured).toEqual([{name:'Полка',sourceId:'deck',holes:0,bearingContacts:4}]);
-      expect((await get(path,'guest')).status).toBe(403);
+      expect((await get(path,'guest')).status).toBe(404);
       expect(Buffer.from(await (await get(path+'/b3d','designer')).arrayBuffer())).toEqual(trial.b3d);
     }finally{await server.close();}
   });
 
-  it.skipIf(!hasB3dExporter)('сохраняет опирание после загрузки архива и не выдаёт диагностику зрителю',async()=>{
+  it.skipIf(!hasB3dExporter)('сохраняет опирание после загрузки архива и не выдаёт диагностику коллеге',async()=>{
     const {scope,jobId,revisionId,get,server,append}=await sharedButton();
     try{
       const snapshot={...await bearingBlock(),id:revisionId};
@@ -1530,7 +1532,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
       await append({kind:'progress',jobId,activity:{type:'tool_end',tool:'mount_hardware',id:'add',ok:true}});
       await append({kind:'end',jobId,revisionId,ref,status:'completed',parentId:null,hasAssembly:true});
       const path='/jobs/'+jobId+'/runners';
-      const report=await get(path,'editor');
+      const report=await get(path,'admin');
       expect(report.status).toBe(200);
       const detail=await report.json();
       expect(detail.hardware.sha256).toBe(response.sha256);
@@ -1543,26 +1545,26 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(detail.connections.groups[0].components).toHaveLength(3);
       const measured=detail.connections.groups[0].components.flat().filter((p:{bearingContacts?:number})=>p.bearingContacts);
       expect(measured).toEqual([{name:'Полка',sourceId:'deck',holes:0,bearingContacts:4}]);
-      expect((await get(path,'guest')).status).toBe(403);
-      const shown=await get('/revisions/'+revisionId+'/display','guest');
+      expect((await get(path,'guest')).status).toBe(404);
+      const shown=await get('/revisions/'+revisionId+'/display','admin');
       expect(shown.status).toBe(200);
       const body=await shown.json();
       expect(body.sha256).toBe(trial.sha256);
       expect(body.parts).toHaveLength(7);
       expect(body).not.toHaveProperty('hardware');
       expect(body).not.toHaveProperty('bearings');
-      expect(Buffer.from(await (await get(path+'/b3d','editor')).arrayBuffer())).toEqual(trial.b3d);
+      expect(Buffer.from(await (await get(path+'/b3d','admin')).arrayBuffer())).toEqual(trial.b3d);
     }finally{await server.close();}
   });
 
-  it.skipIf(!hasB3dExporter)('сверяет сохранённые позиции петель и состав для сотрудника при одной модели у зрителя',async()=>{
+  it.skipIf(!hasB3dExporter)('сверяет сохранённые позиции петель и состав для сотрудника при одной модели для осмотра',async()=>{
     const {append,jobId,callId,revisionId,get,server,ref,trial}=await sharedButton(true,true);
     try{
       await append({kind:'start',id:'seed',jobId,profile:profile.id});
       await append({kind:'progress',jobId,activity:{type:'tool_end',tool:'mount_hardware',id:callId,ok:true}});
       await append({kind:'end',jobId,revisionId,ref,status:'completed',parentId:null,hasAssembly:true});
       const path='/jobs/'+jobId+'/runners';
-      const response=await get(path,'editor');
+      const response=await get(path,'admin');
       expect(response.status).toBe(200);
       const detail=await response.json();
       expect(detail.hardware).toMatchObject({sha256:trial.sha256,axes:12,items:[
@@ -1570,9 +1572,9 @@ describe.skipIf(!db)('Локальный API студии', () => {
           support:'Стойка',edge:'left',fromTopMm,kinematicsProven:false,plateArticle:'P1'}}))]});
       expect(JSON.stringify(detail)).not.toContain(privateMarker);
       expect(detail.boring).toMatchObject({coverage:'checked',matched:12,expected:12});
-      expect(Buffer.from(await (await get(path+'/b3d','editor')).arrayBuffer())).toEqual(trial.b3d);
-      expect((await get(path,'guest')).status).toBe(403);
-      for(const actor of ['designer','editor']){
+      expect(Buffer.from(await (await get(path+'/b3d','admin')).arrayBuffer())).toEqual(trial.b3d);
+      expect((await get(path,'guest')).status).toBe(404);
+      for(const actor of ['designer','admin']){
         const result=await get(path+'/motion',actor);
         expect(result.status).toBe(200);
         const info=await result.json();
@@ -1583,10 +1585,10 @@ describe.skipIf(!db)('Локальный API студии', () => {
         expect(JSON.stringify(info)).not.toMatch(/TriData|PERO_MOUNT_ID|PERO_MOUNT_SPEC|sourceSha|stepLabel|program|\.b3d|fastId/iu);
         expect(JSON.stringify(info)).not.toContain(privateMarker);
       }
-      expect((await get(path+'/motion','guest')).status).toBe(403);
+      expect((await get(path+'/motion','guest')).status).toBe(404);
       expect((await get(path+'/motion','outsider')).status).toBe(404);
       expect((await get('/jobs/'+randomUUID()+'/runners/motion','designer')).status).toBe(404);
-      const visible=await get('/revisions/'+revisionId+'/display','guest');
+      const visible=await get('/revisions/'+revisionId+'/display','admin');
       expect(visible.status).toBe(200);
       const view=await visible.json();
       expect(view.sha256).toBe(trial.sha256);
@@ -1619,10 +1621,10 @@ describe.skipIf(!db)('Локальный API студии', () => {
       await append({kind:'progress',jobId:second,activity:{type:'tool_end',tool:'mount_hardware',id:'select',ok:true}});
       await append({kind:'end',jobId:second,revisionId,ref,status:'completed',parentId:null,hasAssembly:true});
       const path='/jobs/'+second+'/runners';
-      const previous=await (await get(first,'editor')).json();
+      const previous=await (await get(first,'admin')).json();
       expect(previous.hardware.sha256).toBe(before.sha256);
       expect(previous.hardware.items[0].through).toMatchObject({status:'unselected',thicknessMm:16,referenceMm:18});
-      const report=await (await get(path,'editor')).json();
+      const report=await (await get(path,'admin')).json();
       expect(report.hardware.sha256).toBe(selected.sha256);
       expect(report.hardware.sha256).not.toBe(previous.hardware.sha256);
       expect(report.hardware.items[0].through).toMatchObject({status:'proposed',lengthMm:20,thicknessMm:16,
@@ -1632,8 +1634,8 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(JSON.stringify(report)).not.toMatch(/TriData|PERO_MOUNT_SPEC|М4×22/u);
       expect(Buffer.from(await (await get(path+'/b3d','designer')).arrayBuffer())).toEqual(trial.b3d);
       expect(Buffer.from(await (await get(first+'/b3d','designer')).arrayBuffer())).toEqual(old.b3d);
-      expect((await get(path,'guest')).status).toBe(403);
-      const shown=await (await get('/revisions/'+revisionId+'/display','guest')).json();
+      expect((await get(path,'guest')).status).toBe(404);
+      const shown=await (await get('/revisions/'+revisionId+'/display','admin')).json();
       expect(shown.sha256).toBe(trial.sha256);
       expect(shown).not.toHaveProperty('hardware');
       expect(shown).not.toHaveProperty('through');
@@ -1659,8 +1661,8 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(detail.connections).toMatchObject({coverage:'checked',panels:1,linkedOwners:0});
       const file=await get(path+'/b3d');
       expect(Buffer.from(await file.arrayBuffer())).toEqual(trial.b3d);
-      expect((await get(path,'guest')).status).toBe(403);
-      const publicScene=await get('/revisions/'+revisionId+'/display','guest');
+      expect((await get(path,'guest')).status).toBe(404);
+      const publicScene=await get('/revisions/'+revisionId+'/display','admin');
       expect(publicScene.status).toBe(200);
       const data=await publicScene.json();
       expect(data.parts).toHaveLength(2);
@@ -1681,7 +1683,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
       const list=await (await get('')).json();
       expect(list.events.at(-1)).toMatchObject({kind:'checkpoint',seq:first,stage:'shape',revisionId});
       expect(list.events.at(-1)).not.toHaveProperty('ref');
-      for(const actor of ['designer','editor','admin']){
+      for(const actor of ['designer','admin']){
         const response=await get(route(first),actor);
         expect(response.status).toBe(200);
         expect(response.headers.get('cache-control')).toContain('no-store');
@@ -1693,14 +1695,14 @@ describe.skipIf(!db)('Локальный API студии', () => {
         expect(view).not.toHaveProperty('panelSheet');
         expect(JSON.stringify(view)).not.toContain(privateMarker);
       }
-      expect((await get(route(first),'guest')).status).toBe(403);
+      expect((await get(route(first),'guest')).status).toBe(404);
       expect((await get(route(first),'outsider')).status).toBe(404);
       expect((await get(route(first,randomUUID()))).status).toBe(404);
       expect((await get('/revisions/'+revisionId+'/display','guest')).status).toBe(404);
       await append({kind:'progress',jobId,activity:{type:'tool_end',tool:'mount_hardware',id:callId,ok:true}});
       const second=await append({kind:'checkpoint',jobId,revisionId,stage:'hardware',ref:mounted});
       expect((await get(route(first))).status).toBe(404);
-      const response=await get(route(second),'editor');
+      const response=await get(route(second),'admin');
       expect(response.status).toBe(200);
       const view=await response.json();
       expect(view).toMatchObject({jobId,revisionId,stage:'hardware',checkpointSeq:second,sha256:trial.sha256,b3d:''});
@@ -1709,7 +1711,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(view.parts).toContainEqual(expect.objectContaining({name:'Кнопка'}));
       expect(view.glb.length).toBeGreaterThan(0);
       expect(JSON.stringify(view)).not.toMatch(/"history"|"trial"|"panelSheet"|"ref"|"receipts"|"placements"|do-not-send-private-info/);
-      expect((await get(route(second),'guest')).status).toBe(403);
+      expect((await get(route(second),'guest')).status).toBe(404);
       expect((await get('/jobs/'+jobId+'/runners/b3d')).status).toBe(404);
       const screen={source:'working',jobId,checkpointSeq:second,turnSeq,revisionId,sha256:trial.sha256};
       const send=(current:object)=>post('/messages',{...command('Оставь эту ручку'),screen:current});
@@ -1723,7 +1725,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
     } finally {await server.close();}
   });
 
-  it.skipIf(!hasB3dExporter)('зритель видит подтверждённую сборку редакции без закрытых данных, включая продолжение и снятие',async()=>{
+  it.skipIf(!hasB3dExporter)('администратор видит в просмотре подтверждённую сборку редакции без закрытых данных, включая продолжение и снятие',async()=>{
     const {jobId,revisionId,get,server,append,shape,ref,callId,artifact,trial}=await sharedButton();
     const route='/revisions/'+revisionId+'/display';
     const publication=async(job:string,extra:object)=>{
@@ -1732,7 +1734,7 @@ describe.skipIf(!db)('Локальный API студии', () => {
       await append({kind:'end',jobId:job,revisionId,ref:shape,status:'completed',parentId:null,...extra});
     };
     async function shown(){
-      const response=await get(route,'guest');
+      const response=await get(route,'admin');
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toContain('no-store');
       const value=await response.json();
@@ -1753,23 +1755,24 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(full.bounds.min[2]).toBeCloseTo(-3,4);
       expect(full.parts).toContainEqual(expect.objectContaining({name:'Кнопка'}));
       expect(full.motions[0].tracks.flatMap((t:{partIds:string[]})=>t.partIds)).toHaveLength(2);
-      for(const suffix of ['/revisions/'+revisionId+'/b3d','/jobs/'+jobId+'/runners','/jobs/'+jobId+'/runners/b3d','/jobs/'+jobId+'/runners/preview'])
-        expect((await get(suffix,'guest')).status).toBe(403);
+      for(const suffix of ['/revisions/'+revisionId,'/revisions/'+revisionId+'/display','/revisions/'+revisionId+'/thumbnail',
+        '/revisions/'+revisionId+'/b3d','/jobs/'+jobId+'/runners','/jobs/'+jobId+'/runners/b3d','/jobs/'+jobId+'/runners/preview'])
+        for(const actor of ['guest','editor'])expect((await get(suffix,actor)).status).toBe(404);
       await publication(randomUUID(),{assemblyCleared:true});
       expect((await shown()).sha256).toBe(artifact.hashes.b3d);
       await publication(randomUUID(),{carriedJobId:jobId});
       await publication(randomUUID(),{status:'failed',assemblyCleared:true});
       expect((await shown()).sha256).toBe(trial.sha256);
       await publication(randomUUID(),{hasAssembly:true,ref});
-      expect((await get(route,'guest')).status).toBe(422);
+      expect((await get(route,'admin')).status).toBe(422);
       await publication(randomUUID(),{hasAssembly:true,ref:'f'.repeat(64)});
-      const damaged=await get(route,'guest');
+      const damaged=await get(route,'admin');
       expect(damaged.status).toBe(422);
       expect(await damaged.text()).not.toContain(artifact.hashes.b3d);
     } finally {await server.close();}
   });
 
-  it.skipIf(!hasB3dExporter)('выдаёт отдельную установку кнопки по реальным байтам B3D и закрывает доступ зрителю',async()=>{
+  it.skipIf(!hasB3dExporter)('выдаёт отдельную установку кнопки по реальным байтам B3D и закрывает доступ коллеге',async()=>{
     const {itemId,revisionId,scope,artifact,ref,trial,callId,jobId,failedId,id,maker,title,article,hash}=await buttonFixture();
     await journal.append(scope,0,'input',{kind:'input',id:'seed',userId:'employee:designer',input:{text:privateMarker}});
     let seq=1;
@@ -1835,10 +1838,10 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(Buffer.from(await (await get('/revisions/'+revisionId+'/b3d')).arrayBuffer())).toEqual(artifact.b3d);
       expect((await get('/jobs/'+failedId+'/runners/b3d')).status).toBe(404);
       expect((await fetch(address+'/access',{method:'POST',headers:{cookie:'designer','Content-Type':'application/json'},
-        body:JSON.stringify({userId:'employee:guest',role:'viewer'})})).status).toBe(200);
-      expect((await get('/revisions/'+revisionId,'guest')).status).toBe(200);
-      expect(await (await get('/revisions/'+revisionId,'guest')).json()).not.toHaveProperty('panelSheet');
-      for(const suffix of ['','/b3d','/preview'])expect((await get(path+suffix,'guest')).status).toBe(403);
+        body:JSON.stringify({userId:'employee:guest',role:'viewer'})})).status).toBe(404);
+      expect((await get('/revisions/'+revisionId,'guest')).status).toBe(404);
+      expect(await (await get('/revisions/'+revisionId+'/display')).json()).not.toHaveProperty('panelSheet');
+      for(const suffix of ['','/b3d','/preview'])expect((await get(path+suffix,'guest')).status).toBe(404);
     }finally{await server.close();}
   });
 
@@ -1919,8 +1922,8 @@ describe.skipIf(!db)('Локальный API студии', () => {
       expect(Buffer.from(await initial.arrayBuffer())).toEqual(artifact.b3d);
       for(const id of [failed,unrelated])expect((await get(audit(id)+'/b3d')).status).toBe(404);
       expect((await fetch(address+'/access',{method:'POST',headers:{cookie:'owner','Content-Type':'application/json'},
-        body:JSON.stringify({userId:'employee:reader',role:'viewer'})})).status).toBe(200);
-      for(const suffix of ['', '/b3d'])expect((await get(path+suffix,'reader')).status).toBe(403);
+        body:JSON.stringify({userId:'employee:reader',role:'viewer'})})).status).toBe(404);
+      for(const suffix of ['', '/b3d'])expect((await get(path+suffix,'reader')).status).toBe(404);
     }finally{await server.close();}
   });
 

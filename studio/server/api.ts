@@ -337,9 +337,6 @@ export function registerApi(app:FastifyInstance, service:Service) {
         if(route.endsWith('/:id/messages'))return;
         return missing(reply);
       }
-      if(route.endsWith('/:id/access') && access!=='owner' && access!=='admin')return forbidden(reply);
-      if(access==='viewer' && (request.method==='POST' || route.endsWith('/b3d') || route.includes('/checkpoints/') ||
-        route.includes('/images/') || route.endsWith('/runners') || route.includes('/runners/')))return forbidden(reply);
       roles.set(request,access);
     });
     registerViewer(routes,{root:join(backend.privateArchive,'incoming',directory),skpConverter:service.skpConverter});
@@ -365,33 +362,15 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const items=rows.filter(row=>uuid.safeParse(row.item_id).success).map(row=>{
         const access=allowed?.get(row.item_id)??'owner';
         const cached=titles.get(row.item_id+'/'+row.revision);
-        const caption=cached ?? (access==='viewer'?'Общее изделие':row.title?.trim().replace(/\s+/gu,' ').slice(0,100));
+        const caption=cached ?? row.title?.trim().replace(/\s+/gu,' ').slice(0,100);
         return {id:row.item_id,title:caption||'Изделие по фото',updatedAt:row.updated.toISOString(),access,
           revisionId:row.revision??undefined};
       });
       return {items,profiles,admin:actor.admin && !!service.origin,team:!!team,principal:team?principal(actor):undefined};
     });
 
-    async function directoryFor(actor:Actor,id:string){
-      if(!service.team)return {members:[]};
-      const current=new Map((await security.grants(actor,id)).map(g=>[g.userId,g.role]));
-      const owner=await security.owner(actor,id);
-      const members=[...service.team.invites.keys()]
-        .filter(userId=>userId!==owner && !service.team?.systemAdministratorOwners?.has(userId))
-        .map(userId=>({userId,name:userId.replace(/^employee:/,''),role:current.get(userId)??null}));
-      return {members};
-    }
-    routes.get<{Params:{id:string}}>(root+'/:id/access',async req=>
-      directoryFor(people.get(req)!,req.params.id));
-    routes.post<{Params:{id:string}}>(root+'/:id/access',async(req,reply)=>{
-      const actor=people.get(req)!;
-      const {id}=req.params;
-      const {userId,role}=z.object({userId:z.string().min(1),role:z.enum(['viewer','editor']).nullable()}).strict().parse(req.body);
-      if(!service.team || !service.team.invites.has(userId) ||
-        service.team.systemAdministratorOwners?.has(userId) || userId===await security.owner(actor,id))return invalid(reply);
-      await security.grant(actor,id,userId,role);
-      return directoryFor(actor,id);
-    });
+    // Старая ссылка управления правами не раскрывает список сотрудников и не изменяет историю.
+    routes.route({method:['GET','POST'],url:root+'/:id/access',handler:(_,reply)=>missing(reply)});
     routes.get<{Params:{id:string;rev:string}}>(root+'/:id/revisions/:rev/thumbnail',async(req,reply)=>{
       const {id,rev}=req.params;
       const key=id+'/'+uuid.parse(rev);
@@ -411,7 +390,6 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const session=open(itemId).session;
       const after=index.parse(request.query.after??'0');
       const access=roles.get(request);
-      if(access==='viewer')return {events:[],active:false,revisions:await session.revisions(),access};
       const log=await journal.read(scope);
       // Список редакций и состояние задания относятся к тому же снимку журнала, что и сообщения.
       const {active,queued,paused,pausedJobId}=await session.dispatchState(log);
@@ -731,7 +709,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
         const {artifact}=data.snapshot;
         // Архив до введения нативной ориентации требует перевыпуска при
         // скачивании. Не показываем его прежние байты как ведомость выдачи.
-        const inspect=roles.get(request)!=='viewer'&&'nativeOrientation' in artifact&&
+        const inspect='nativeOrientation' in artifact&&
           artifact.nativeOrientation==='front-x-left-v1';
         const [result,audit]=await Promise.all([
           preview(data.snapshot,geometry,controller.signal),

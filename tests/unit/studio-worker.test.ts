@@ -70,16 +70,17 @@ it('заново проверяет приглашение, статус адм�
   const invites=new Map([[userId,'test']]);
   const admins=new Set<string>();
   const extra=vi.fn(async()=>true);
-  const role=vi.spyOn(StudioAccess.prototype,'permission').mockResolvedValue('viewer');
+  const role=vi.spyOn(StudioAccess.prototype,'permission').mockResolvedValue(null);
   const process=runStudioWorker({workspaceId,backend:{...backend,mayRun:extra},signal:config.signal,
     team:{invites,systemAdministratorOwners:admins}});
   await vi.advanceTimersByTimeAsync(0);
   stop.abort();await process;
   const check=dispatch.mock.calls[0][1].mayRun!;
   expect(await check(scope,userId)).toBe(false);
-  role.mockResolvedValue('editor');
+  role.mockResolvedValue('owner');
   expect(await check(scope,userId)).toBe(true);
   admins.add(userId);
+  role.mockResolvedValue('admin');
   extra.mockResolvedValue(false);
   expect(await check(scope,userId)).toBe(false);
   expect(role).toHaveBeenLastCalledWith({workspaceId,userId,admin:true},scope.itemId);
