@@ -95,57 +95,37 @@ describe.skipIf(!db)('Права на изделие в студии',()=>{
     expect(await acl.permission(winner,id)).toBe('owner');
   });
 
-  it('различает просмотр и изменение, немедленно применяет отзыв даже для нового процесса',async()=>{
+  it.each(['viewer','editor'])('игнорирует исторические разрешения %s, не меняет ни их, ни владельца',async role=>{
     const id=randomUUID();
     await acl.claim(alice,id);
-    await acl.grant(alice,id,bob.userId,'viewer');
-    expect(await acl.permission(bob,id)).toBe('viewer');
-    expect((await acl.list(bob)).get(id)).toBe('viewer');
-    expect(await acl.claim(bob,id)).toBe(false);
-    await acl.grant(chief,id,bob.userId,'editor');
-    expect(await acl.claim(bob,id)).toBe(true);
-    expect((await acl.list(bob)).get(id)).toBe('editor');
-    expect(await acl.grants(alice,id)).toEqual([{userId:bob.userId,role:'editor'}]);
-    expect(await acl.permission(alice,id)).toBe('owner');
-    await acl.grant(alice,id,bob.userId,null);
-    await acl.grant(alice,id,bob.userId,null);
-    expect(await new StudioAccess(pool).permission(bob,id)).toBeNull();
-    expect((await acl.list(bob)).has(id)).toBe(false);
-    expect(await acl.grants(chief,id)).toEqual([]);
+    await pool.query('INSERT INTO studio_item_grants (workspace_id,item_id,user_id,role) VALUES ($1,$2,$3,$4)',
+      [alice.workspaceId,id,bob.userId,role]);
+    const current=new StudioAccess(pool);
+    expect(await current.permission(bob,id)).toBeNull();
+    expect((await current.list(bob)).has(id)).toBe(false);
+    expect(await current.claim(bob,id)).toBe(false);
+    await expect(current.owner(bob,id)).rejects.toThrow();
+    expect(await current.owner(chief,id)).toBe(alice.userId);
+    expect(await current.permission(chief,id)).toBe('admin');
+    expect(await current.permission(alice,id)).toBe('owner');
+    const saved=await pool.query('SELECT role FROM studio_item_grants WHERE workspace_id=$1 AND item_id=$2',[alice.workspaceId,id]);
+    expect(saved.rows).toEqual([{role}]);
   });
 
-  it('не разрешает делегировать доступ редактору, менять владельца или управлять выдуманным изделием',async()=>{
-    const id=randomUUID();
-    await acl.claim(alice,id);
-    for(const role of ['viewer','editor'] as const){
-      await acl.grant(alice,id,bob.userId,role);
-      await expect(acl.grant(bob,id,'third','editor')).rejects.toThrow();
-      await expect(acl.grant(bob,id,bob.userId,'editor')).rejects.toThrow();
-      await expect(acl.grants(bob,id)).rejects.toThrow();
-      await expect(acl.owner(bob,id)).rejects.toThrow();
-    }
-    await expect(acl.grant(chief,id,alice.userId,'viewer')).rejects.toThrow();
-    await expect(acl.grant(chief,randomUUID(),'third','editor')).rejects.toThrow();
-    await expect(acl.grant(chief,id,'third','admin' as 'editor')).rejects.toThrow();
-    expect(await acl.permission(member('third'),id)).toBeNull();
-    expect(await acl.permission(alice,id)).toBe('owner');
-  });
-
-  it('разделяет владельцев и коллег двух областей даже для одинаковых идентификаторов',async()=>{
+  it('разделяет владельцев и администраторов двух областей даже для одинаковых идентификаторов',async()=>{
     const id=randomUUID();
     const other=member('employee:a','another');
     const remote=member('employee:admin','another',true);
     await acl.claim(alice,id);
-    await acl.grant(alice,id,bob.userId,'editor');
     expect(await acl.permission(other,id)).toBeNull();
     expect(await acl.permission(remote,id)).toBeNull();
     expect((await acl.list(remote)).has(id)).toBe(false);
-    await expect(acl.grants(remote,id)).rejects.toThrow();
-    await expect(acl.grant(remote,id,other.userId,'editor')).rejects.toThrow();
-    expect(await acl.claim(other,id)).toBe(true);
-    await acl.grant(remote,id,bob.userId,'viewer');
-    expect(await acl.permission(member(bob.userId,'another'),id)).toBe('viewer');
-    expect(await acl.permission(bob,id)).toBe('editor');
+    await expect(acl.owner(remote,id)).rejects.toThrow();
+    const writer=member(bob.userId,'another');
+    expect(await acl.claim(writer,id)).toBe(true);
+    expect(await acl.owner(remote,id)).toBe(writer.userId);
+    expect(await acl.owner(chief,id)).toBe(alice.userId);
+    expect(await acl.permission(bob,id)).toBeNull();
   });
 
   it('отклоняет недопустимые идентификаторы до резервирования изделия',async()=>{

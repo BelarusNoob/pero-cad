@@ -14,15 +14,13 @@ export function teamMayRun(pool:Pool,workspaceId:string,team:TeamRoster,extra?:C
     if(scope.workspaceId!==workspaceId || !team.invites.has(userId))return false;
     const admin=team.systemAdministratorOwners?.has(userId)===true;
     const role=await security.permission({workspaceId,userId,admin},scope.itemId);
-    if(!role || role==='viewer')return false;
+    if(role!=='owner'&&role!=='admin')return false;
     return extra?extra(scope,userId):true;
   };
 }
 
 export type Actor={workspaceId:string;userId:string;admin:boolean};
-export type Access='owner'|'editor'|'viewer'|'admin';
-type Role='viewer'|'editor';
-type Grant={userId:string;role:Role};
+export type Access='owner'|'admin';
 
 function check(actor:Actor,...ids:string[]){
   if(typeof actor.admin!=='boolean' || [actor.workspaceId,actor.userId,...ids].some(
@@ -35,20 +33,16 @@ function denied():never {
 }
 
 const visible=`
-  SELECT i.item_id, CASE
-      WHEN i.owner_id=$2 THEN 'owner'
-      WHEN $3::boolean THEN 'admin'
-      ELSE g.role END AS access
+  SELECT i.item_id, CASE WHEN i.owner_id=$2 THEN 'owner' ELSE 'admin' END AS access
   FROM studio_items i
-  LEFT JOIN studio_item_grants g ON g.workspace_id=i.workspace_id AND g.item_id=i.item_id AND g.user_id=$2
-  WHERE i.workspace_id=$1 AND (i.owner_id=$2 OR $3::boolean OR g.user_id IS NOT NULL)`;
+  WHERE i.workspace_id=$1 AND (i.owner_id=$2 OR $3::boolean)`;
 
 const managed=`
   SELECT workspace_id, item_id, owner_id FROM studio_items
   WHERE workspace_id=$1 AND item_id=$2 AND (owner_id=$3 OR $4::boolean)`;
 
 // Пользователь, рабочая область и признак администратора приходят из проверенной сессии сервера.
-// Таблица прав хранит только исключения для коллег. Права владельца и администратора не делегируются.
+// Прежние разрешения коллег сохраняются в БД для истории и не дают прав на изделие.
 export class StudioAccess {
   constructor(private readonly pool:Pick<Pool,'query'>){}
 
@@ -78,7 +72,7 @@ export class StudioAccess {
     if(created.rowCount)return true;
     // При одновременной вставке отдельный запрос увидит владельца после фиксации другой транзакции.
     const role=await this.permission(identity,itemId);
-    return role==='owner' || role==='admin' || role==='editor';
+    return role==='owner' || role==='admin';
   }
 
   async owner(actor:Actor,itemId:string):Promise<string|null>{
@@ -89,31 +83,4 @@ export class StudioAccess {
     return rows[0].owner_id;
   }
 
-  async grants(actor:Actor,itemId:string):Promise<Grant[]>{
-    check(actor,itemId);
-    const {rows}=await this.pool.query<{user_id:string|null;role:Role|null}>(`
-      SELECT g.user_id,g.role FROM (${managed}) i
-      LEFT JOIN studio_item_grants g USING (workspace_id,item_id) ORDER BY g.user_id`,
-      [actor.workspaceId,itemId,actor.userId,actor.admin]);
-    if(!rows.length)denied();
-    return rows.flatMap(r=>r.user_id && r.role?[{userId:r.user_id,role:r.role}]:[]);
-  }
-
-  async grant(actor:Actor,itemId:string,userId:string,role:Role|null):Promise<void>{
-    check(actor,itemId,userId);
-    if(role!==null && role!=='editor' && role!=='viewer')denied();
-    const params=[actor.workspaceId,itemId,actor.userId,actor.admin,userId];
-    // Проверка управляющего и изменение выполняются одним запросом, включая повторный отзыв.
-    const mutation=role===null?`
-      DELETE FROM studio_item_grants g USING target t
-      WHERE g.workspace_id=t.workspace_id AND g.item_id=t.item_id AND g.user_id=$5`:`
-      INSERT INTO studio_item_grants (workspace_id,item_id,user_id,role)
-      SELECT workspace_id,item_id,$5,$6 FROM target
-      ON CONFLICT (workspace_id,item_id,user_id) DO UPDATE SET role=EXCLUDED.role`;
-    const result=await this.pool.query(`
-      WITH target AS (${managed} AND owner_id IS DISTINCT FROM $5),
-           changed AS (${mutation})
-      SELECT 1 FROM target`,role===null?params:[...params,role]);
-    if(!result.rowCount)denied();
-  }
 }

@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { changeWebMaterial, compileWebModel, demoWebSpec, materialOptions } from '@bazis/web-model';
 import { migrate } from '@bazis/storage';
@@ -30,7 +31,7 @@ describe.skipIf(!db)('Студия по приглашениям сайта',()=
 
   async function create(origin=staging,enabled='1'){
     const site=webConfig({
-      BAZIS_WEB_INVITES:'alice:fixture-alice,bob:fixture-bob',BAZIS_WEB_SYSADMIN_HANDLES:'alice',
+      BAZIS_WEB_INVITES:'alice:fixture-alice,bob:fixture-bob,eve:fixture-eve',BAZIS_WEB_SYSADMIN_HANDLES:'alice',
       BAZIS_CAD_OBJECT_ROOT:directory,PERO_STUDIO_ENABLED:enabled,WEB_DEMO_ENABLED:'1',
       BAZIS_B3D_EXPORTER:process.env.BAZIS_B3D_EXPORTER??'pero-b3d-export',
     },root,origin);
@@ -152,6 +153,37 @@ describe.skipIf(!db)('Студия по приглашениям сайта',()=
     await app.inject({url:'/api/web/session',method:'DELETE',headers:{...headers,cookie}});
     expect((await app.inject({url:items,headers:{cookie}})).statusCode).toBe(401);
   });
+
+  it.each([[staging,'pero-staging'],[production,'pero-production']])(
+    'изолирует список, историю, вложения и команды разных владельцев на %s',async(origin,workspace)=>{
+      const site=await create(origin);
+      try{
+        const owner=await invite('bob',site,origin),other=await invite('eve',site,origin),chief=await invite('alice',site,origin);
+        const items=api+'items',id=randomUUID(),path=items+'/'+id,photo=randomUUID();
+        const post=(cookie:string,url:string,payload:object)=>site.inject({method:'POST',url,headers:{...headers,origin,cookie},payload});
+        const get=(cookie:string,url:string)=>site.inject({url,headers:{cookie}});
+        const bytes=await sharp({create:{width:2,height:2,channels:3,background:'#abcdab'}}).png().toBuffer();
+        const title='Проверка '+id;
+        const message={id:photo,input:{text:title,images:[{type:'image',mimeType:'image/png',data:bytes.toString('base64')}]},
+          profile:'deepseek-high',mode:'now'};
+        expect((await post(owner,path+'/messages',message)).statusCode).toBe(202);
+        await pool.query('INSERT INTO studio_item_grants (workspace_id,item_id,user_id,role) VALUES ($1,$2,$3,$4)',
+          [workspace,id,'employee:eve','editor']);
+        const image=path+'/images/'+photo+'/0';
+        for(const who of [owner,chief]){
+          expect((await get(who,items)).body).toContain(title);
+          expect((await get(who,image)).rawPayload).toEqual(bytes);
+          expect((await get(who,path+'/access')).statusCode).toBe(404);
+          expect((await post(who,path+'/access',{userId:'employee:eve',role:'viewer'})).statusCode).toBe(404);
+        }
+        expect((await get(other,items)).body).not.toContain(id);
+        for(const url of [path,image,path+'/access',path+'/revisions/'+randomUUID()+'/thumbnail']){
+          expect((await get(other,url)).statusCode).toBe(404);
+        }
+        expect((await post(other,path+'/messages',{...message,id:randomUUID()})).statusCode).toBe(404);
+        expect((await get(owner,path)).json().events).toHaveLength(1);
+      }finally{await site.close();}
+    });
 
   it('требует заголовки студии для записи, принимает большой JSON и ставит задание внешнему исполнителю',async()=>{
     const cookie=await invite('alice');
