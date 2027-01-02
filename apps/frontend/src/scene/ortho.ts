@@ -1,6 +1,30 @@
-import {Box3, MathUtils, Matrix4, Vector2, Vector3, type LineSegments, type Mesh, type OrthographicCamera} from 'three';
+import {Box3, MathUtils, Matrix4, OrthographicCamera, Vector2, Vector3, type LineSegments, type Mesh} from 'three';
 
 export const minZoom = .1, maxZoom = 16;
+
+export const createViewCamera = (far: number) => new OrthographicCamera(-1, 1, 1, -1, 0, far);
+
+const quarter = Math.PI / 2;
+const aligned = MathUtils.degToRad(1.5);
+const free = MathUtils.degToRad(6);
+
+// Орбита хранит каждый шаг мыши или пальца. Выравниваем только изображение
+// текущего кадра, без обратной связи с управлением и без движения по таймеру.
+export function syncViewCamera(view: OrthographicCamera, orbit: OrthographicCamera, center: Vector3) {
+  view.copy(orbit, false);
+  const x = orbit.position.x - center.x, z = orbit.position.z - center.z;
+  const yaw = Math.atan2(x, z);
+  const axis = Math.round(yaw / quarter) * quarter;
+  const delta = yaw - axis;
+  if ((x || z) && Math.abs(delta) < free) {
+    const angle = axis + delta * MathUtils.smoothstep(Math.abs(delta), aligned, free);
+    const radius = Math.hypot(x, z);
+    view.position.x = center.x + radius * Math.sin(angle);
+    view.position.z = center.z + radius * Math.cos(angle);
+    view.lookAt(center);
+  }
+  view.updateMatrixWorld();
+}
 
 export function zoomStep(zoom: number, mode: 'zoom-in' | 'zoom-out') {
   return MathUtils.clamp(zoom * (mode === 'zoom-in' ? 1.18 : 1 / 1.18), minZoom, maxZoom);

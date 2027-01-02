@@ -1,12 +1,13 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react';
 import {
-  Box3Helper, GridHelper, LineBasicMaterial, MathUtils, Mesh, PerspectiveCamera, Raycaster, Scene,
+  Box3Helper, GridHelper, LineBasicMaterial, MathUtils, Mesh, Raycaster, Scene,
   Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { CameraAction, ViewProps } from '../types.js';
 import { createCabinet, selectablePart, slide, travel } from './cabinet.js';
 import { dimensionLines } from './dimensions.js';
+import { createViewCamera, frameOrtho, keepPivot, minZoom, maxZoom, phoneFrame, projectBounds, syncViewCamera, zoomStep } from './ortho.js';
 import { decorate, grainTexture, lightStudio } from './studioLight.js';
 
 const distance = 4200;
@@ -17,10 +18,12 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
   if (!context) return null;
   const renderer = new WebGLRenderer({ canvas, context, alpha: true });
   const scene = new Scene();
-  const camera = new PerspectiveCamera(20, 1, 120, 18000);
+  const camera = createViewCamera(18000);
+  const display = camera.clone();
+  const center = new Vector3(0, 400, 0), pan = new Vector2();
   const controls = new OrbitControls(camera, canvas);
-  controls.minDistance = 1150;
-  controls.maxDistance = 12500;
+  controls.minZoom = minZoom;
+  controls.maxZoom = maxZoom;
   controls.rotateSpeed = 0.72;
   const model = createCabinet();
   const grain = grainTexture();
@@ -42,6 +45,24 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
   const drawers = model.children.filter(p => p.name.startsWith('drawer-')).map(part => ({
     part, from: 0, to: 0, start: 0,
   }));
+  // Границы считаем один раз. Весь ход ящиков прямолинейный, поэтому
+  // достаточно закрытого корпуса и крайнего положения выдвинутых деталей.
+  const home = new Vector3(0.56, 0.32, 1);
+  function aim(direction: Vector3) {
+    controls.target.copy(center);
+    camera.position.copy(direction).setLength(distance).add(center);
+    controls.update();
+  }
+  aim(home);
+  syncViewCamera(display, camera, center);
+  model.updateMatrixWorld();
+  const closed = projectBounds(display, surfaces);
+  const sliding = surfaces.filter(mesh => mesh.parent?.name.startsWith('drawer-'));
+  const shift = new Vector3(0, 0, travel).applyQuaternion(display.quaternion.clone().invert());
+  const bounds = projectBounds(display, sliding).translate(shift).union(closed);
+  const extent = new Vector2(2 * Math.max(-bounds.min.x, bounds.max.x), 2 * Math.max(-bounds.min.y, bounds.max.y));
+  const mobile = phoneFrame(closed, bounds);
+  const phone = window.matchMedia('(max-width:780px)');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let frame = 0;
   function schedule() {
@@ -55,20 +76,25 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
       slide(d.part, t === 1 ? d.to : MathUtils.lerp(d.from, d.to, t * t * (3 - 2 * t)));
       if (t < 1) schedule();
     }
-    renderer.render(scene, camera);
-    if (state.dimensions) dimensionLines(labels, camera, state.dark);
+    syncViewCamera(display, camera, center);
+    renderer.render(scene, display);
+    if (state.dimensions) dimensionLines(labels, display, state.dark);
   }
   function view(mode: CameraAction) {
     if (mode === 'zoom-in' || mode === 'zoom-out') {
-      const length = controls.getDistance() * (mode === 'zoom-in' ? 0.82 : 1 / 0.82);
-      camera.position.sub(controls.target).setLength(length).add(controls.target);
+      camera.zoom = zoomStep(camera.zoom, mode);
+      camera.updateProjectionMatrix();
+      controls.update();
     } else {
-      controls.target.set(0, 390, 0);
+      if (mode === 'home') {
+        camera.zoom = 1;
+        pan.set(0, 0);
+        if (camera.view) frameOrtho(camera, extent, camera.view.fullWidth, camera.view.fullHeight, pan, phone.matches ? mobile : undefined);
+      }
       const direction = mode === 'top' ? new Vector3(0, 1, 0.00001)
-        : mode === 'front' ? new Vector3(0, 0, 1) : new Vector3(0.56, 0.32, 1);
-      camera.position.copy(direction).setLength(distance).add(controls.target);
+        : mode === 'front' ? new Vector3(0, 0, 1) : mode === 'side' ? new Vector3(1, 0, 0) : home;
+      aim(direction);
     }
-    controls.update();
   }
   function resize() {
     const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -78,12 +104,7 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
     renderer.setSize(width, height, false);
     labels.width = Math.round(width * dpr);
     labels.height = Math.round(height * dpr);
-    // На телефоне оставляем справа место под вертикальную панель инструментов.
-    const narrow = width < 610, short = height < 460;
-    camera.setViewOffset(width, height, narrow ? 14 : 0, short ? height * 0.14 : 0, width, height);
-    const span = Math.max(1490 / (narrow ? 0.73 : 0.77) / camera.aspect, 1010 / (short ? 0.56 : 0.72));
-    camera.fov = MathUtils.radToDeg(2 * Math.atan(span / (2 * distance)));
-    camera.updateProjectionMatrix();
+    frameOrtho(camera, extent, width, height, pan, phone.matches ? mobile : undefined);
     schedule();
   }
   function update(next: ViewProps) {
@@ -132,14 +153,19 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
     const pointer = new Vector2(2 * (event.clientX - rect.left) / rect.width - 1,
       1 - 2 * (event.clientY - rect.top) / rect.height);
     const ray = new Raycaster();
-    ray.setFromCamera(pointer, camera);
+    ray.setFromCamera(pointer, display);
     const hit = ray.intersectObjects(surfaces, false)[0];
     const id = hit ? selectablePart(hit.object) : null;
     if (hit && !id) return;
     state.onSelect(id, event.shiftKey || event.ctrlKey || event.metaKey);
   }
 
-  controls.addEventListener('change', schedule);
+  function changeView() {
+    keepPivot(camera, center, controls.target, pan);
+    schedule();
+  }
+  controls.addEventListener('change', changeView);
+  phone.addEventListener('change', resize);
   canvas.addEventListener('webglcontextrestored', schedule);
   canvas.addEventListener('pointerdown', down);
   canvas.addEventListener('pointermove', move);
@@ -147,7 +173,6 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
   canvas.addEventListener('pointerup', pick);
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
-  view('home');
   resize();
 
   return {
@@ -155,7 +180,8 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
     dispose() {
       observer.disconnect();
       cancelAnimationFrame(frame);
-      controls.removeEventListener('change', schedule);
+      controls.removeEventListener('change', changeView);
+      phone.removeEventListener('change', resize);
       controls.dispose();
       canvas.removeEventListener('webglcontextrestored', schedule);
       canvas.removeEventListener('pointerdown', down);

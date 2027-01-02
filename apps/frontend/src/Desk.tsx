@@ -418,7 +418,7 @@ export function Desk({ item, dark, viewer, persist, history, create }: DeskProps
             </button>
             {menu === 'camera' && (
               <div className="popover list views">
-                <button onClick={() => move('home')}>Перспектива</button>
+                <button onClick={() => move('home')}>Общий вид</button>
                 <button onClick={() => move('front')}>Фасад</button>
                 <button onClick={() => move('top')}>Сверху</button>
               </div>
