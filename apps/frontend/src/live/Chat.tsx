@@ -2,7 +2,7 @@ import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'rea
 import {ArrowUp,LoaderCircle,PenLine,Plus,Square,X} from 'lucide-react';
 import {Start} from '../app/work/Start';
 import {Thread} from '../app/work/Thread';
-import type {Answers} from '../app/work/Message';
+import {answerList,type Answers} from '../app/work/Questions';
 import {WorkState,StopDialog,stopTarget} from '../app/work/WorkState';
 import type {ChatProps,EventRow,ImageData,Input,Pin} from './types';
 import {conversation} from './ChatThread';
@@ -48,8 +48,8 @@ export function Chat(chat:ChatProps & {fresh?:boolean;stage?:EventRow['stage'];o
     [m.event.input?.text?.trim()||'Сообщение '+m.seq]:[]),[messages]);
   const [values,setValues]=useState<{seq?:number;answers:Answers}>({answers:{}});
   const answers=values.seq===waiting?values.answers:emptyAnswers;
-  const changeAnswer=useCallback((seq:number,index:number,answer:string)=>{
-    setValues(prev=>({seq,answers:{...(prev.seq===seq?prev.answers:emptyAnswers),[index]:answer}}));
+  const changeAnswer=useCallback((seq:number,answers:Answers)=>{
+    setValues({seq,answers});
   },[]);
   const [body,setBody]=useState('');
   const [notes,setNotes]=useState<Record<string,string>>({});
@@ -62,13 +62,16 @@ export function Chat(chat:ChatProps & {fresh?:boolean;stage?:EventRow['stage'];o
   const dialog=useRef<HTMLDialogElement>(null);
   const file=useRef<HTMLInputElement>(null);
   const compose=useRef<HTMLTextAreaElement>(null);
+  const applyAnswers=useCallback(()=>compose.current?.form?.requestSubmit(),[]);
   const processing=useRef(false);
   const questions=events.find(e=>e.seq===waiting)?.questions;
   const stopping=messages.some(m=>m.kind==='reply' && !m.end && m.stopping);
   const ready=!pending && !sending && !stopping && !blocked && recovery?.phase!=='waiting';
   const hasText=!!body.trim();
-  const canSend=ready && (pins.length?pins.every(p=>notes[pinKey(p)]?.trim()||hasText):
-    hasText || uploads.length>0 || Object.values(answers).some(v=>v.trim()));
+  const list=questions?answerList(questions,answers):[];
+  const incomplete=questions&&Object.keys(answers).length>0&&list.length!==questions.length;
+  const canSend=ready && !incomplete && (pins.length?pins.every(p=>notes[pinKey(p)]?.trim()||hasText):
+    hasText || uploads.length>0 || list.length>0);
   const entry=events.at(-1);
 
   useLayoutEffect(()=>{
@@ -103,7 +106,6 @@ export function Chat(chat:ChatProps & {fresh?:boolean;stage?:EventRow['stage'];o
   async function send(mode:'now'|'queue',action?:string){
     if(processing.current||!canSend&&!(action&&ready&&!pins.length))return;
     processing.current=true;
-    const list=questions?.flatMap((q,i)=>answers[i]?.trim()?[{question:q.question,answer:answers[i]}]:[])??[];
     const input:Input={};
     if(hasText)input.text=body;
     else if(action)input.text=action;
@@ -131,7 +133,7 @@ export function Chat(chat:ChatProps & {fresh?:boolean;stage?:EventRow['stage'];o
     }} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDrag(false);}}
        onDrop={e=>{e.preventDefault();setDrag(false);void attach(Array.from(e.dataTransfer.files));}}>
       <Thread chat={chat} thread={thread} firstVersion={firstVersion} waiting={waiting} answers={answers}
-        change={changeAnswer} view={setPreview} toLatest={latest}/>
+        change={changeAnswer} apply={canSend?applyAnswers:undefined} view={setPreview} toLatest={latest}/>
       {chat.paused&&recovery&&recovery.phase!=='waiting'&&<div className="live-paused live-recovery" role="status">
         <strong>{recovery.phase==='blocked'?'Не удалось проверить рабочую модель':
           recovery.checkpoint?'Рабочая модель сохранена':'Можно повторить запрос'}</strong>
