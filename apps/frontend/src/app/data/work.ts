@@ -230,7 +230,6 @@ export function createWork(input:WorkInput):WorkStore{
         if(end.assemblyCleared||end.mountPending)next.assembly=undefined;
         else if(target)next.assembly={target,automatic:true};
         else if(previous.assembly?.target.revisionId!==end.revisionId)next.assembly=undefined;
-        if(previous.narrow&&end.status==='completed')next.hidden=true;
       }
       if((end&&queued)||!data.active)next.following=false;
     }else if(!after&&!data.events.length)next.hidden=false;
@@ -303,7 +302,21 @@ export function createWork(input:WorkInput):WorkStore{
             return screenFor(s.events,{...d.display,capture:input.capture()});
           });
       retry=envelope;
-      await request(base+'/messages',{method:'POST',body:envelope.body});
+      try{
+        await request(base+'/messages',{method:'POST',body:envelope.body});
+      }catch(error){
+        if(operation!==generation)return;
+        if(error instanceof RequestError&&error.status>=400&&error.status<500)throw error;
+        // Если ответ потерялся, сверяем уже отправленный номер. Повторного POST нет.
+        const after=state.get().events.at(-1)?.seq??0;
+        const detail=await request<Detail>(base+'?after='+after).catch(e=>{
+          if(e instanceof RequestError&&(e.status===401||e.status===403))throw e;
+          return undefined;
+        });
+        if(operation!==generation)return;
+        const received=(event:EventRow)=>event.kind==='input'&&event.id===envelope.id;
+        if(!state.get().events.some(received)&&!detail?.events.some(received))throw error;
+      }
       if(operation!==generation)return;
       retry=undefined;
       set(s1=>({submitted:true,pins:[],active:true,following:
@@ -311,8 +324,9 @@ export function createWork(input:WorkInput):WorkStore{
       restart();
     }catch(e){
       if(operation!==generation)return;
+      if(e instanceof RequestError&&[401,403,404].includes(e.status)){fail(e);throw e;}
       if(e instanceof RequestError&&e.status===409){retry=undefined;restart();}
-      set({error:errorText(e)});
+      set({error:errorText(e,'send')});
       throw e;
     }finally{if(operation===generation)set({sending:false});}
   }
@@ -328,7 +342,8 @@ export function createWork(input:WorkInput):WorkStore{
       restart();
     }catch(e){
       if(operation!==generation)return;
-      set({discarding:undefined,error:errorText(e)});restart();
+      if(e instanceof RequestError&&[401,403,404].includes(e.status)){fail(e);return;}
+      set({discarding:undefined,error:errorText(e,'stop')});restart();
     }
   }
   function select(revision:string,target?:AssemblyRef){
@@ -363,10 +378,12 @@ export function createWork(input:WorkInput):WorkStore{
       const response=await fetch('studio-api/view/'+format,{method:'POST',headers:{
         'content-type':'application/octet-stream','x-pero-request':'1'},body:file,signal:operation.signal});
       const data=await response.json();
-      if(!response.ok)throw new Error(data.error||'Файл не открылся.');
+      if(!response.ok)throw new RequestError(response.status,data.error||'Файл не открылся.');
       if(!operation.signal.aborted)set({imported:{...data,title:file.name.slice(0,-4)||data.title}});
     }catch(error){
-      if(!operation.signal.aborted)set({importError:errorText(error)});
+      if(operation.signal.aborted)return;
+      if(error instanceof RequestError&&error.status===401){input.onSessionLost();return;}
+      set({importError:errorText(error)});
     }finally{
       if(transfer===operation){set({importing:false});transfer=null;}
     }

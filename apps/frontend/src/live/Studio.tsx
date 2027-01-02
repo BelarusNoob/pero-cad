@@ -340,7 +340,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           <IconButton icon={<PanelLeft size={17}/>} label="Изделия" onClick={onBrowse}/>
           <strong>{working?.title||d.current?.title||title||'Новое изделие'}</strong>
           <IconButton icon={<SquarePen size={17}/>} label="Новое изделие" onClick={onCreate}/>
-          {scene&&<IconButton icon={<X size={17}/>} label="Скрыть чат" onClick={()=>work.set({hidden:true})}/>}
+          {scene&&!s.narrow&&<IconButton icon={<X size={17}/>} label="Скрыть чат" onClick={()=>work.set({hidden:true})}/>}
         </div>}
         {working||recovery?null:editing&&label?<div className="live-parent" role="status">
           {pending?'Загружаем сборку ':'Правки к сборке '}
@@ -348,6 +348,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           {otherAssembly&&(active?'. Выполним после текущего задания.':'. Вопросы агента относятся к другой сборке.')}
         </div>:d.pinned&&<div className="live-parent">Изменения создадут вариант от редакции {revisions.findIndex(r=>r.id===revision)+1}</div>}
         <Chat fresh={start} itemId={id} events={events} active={active} paused={!!paused} recovery={recovery}
+          stage={working?.stage} onShowModel={geometry&&s.narrow?()=>work.set({hidden:true}):undefined}
           sending={sending||!!discarding} pins={pins} profiles={profiles}
           profile={profile} onRemovePin={work.removePin}
           onSend={work.send} onStop={()=>void work.stopJob()} imageUrl={(msg,i)=>endpoint+'/'+id+'/images/'+encodeURIComponent(msg)+'/'+i}
