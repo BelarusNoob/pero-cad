@@ -12,7 +12,7 @@ import {Modal,Panel,Popover} from '../../apps/frontend/src/app/ui/Surface.js';
 import {Notice,Status} from '../../apps/frontend/src/app/ui/Status.js';
 import {Swatch,Thumb} from '../../apps/frontend/src/app/ui/Swatch.js';
 import {Tabs} from '../../apps/frontend/src/app/ui/Tabs.js';
-import {Expenses} from '../../apps/frontend/src/live/Expenses.js';
+import {Expenses} from '../../apps/frontend/src/app/pages/ExpensesTeam.js';
 
 const h=createElement;
 const html=<P,>(type:ComponentType<P>,props:P,...children:ReactNode[])=>renderToStaticMarkup(h(type,props,...children));

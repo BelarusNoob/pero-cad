@@ -8,7 +8,7 @@ import './Shell.css';
 type Props={
   items:ItemSummary[];id?:string;fresh:boolean;viewer:boolean;dark:boolean;account?:string;
   onCreate:()=>void;onView:()=>void;onItems:()=>void;onChoose:(id:string)=>void;
-  onTheme:()=>void;onRefresh:()=>void;onExpenses?:()=>void;onLeave?:()=>void;
+  onTheme:()=>void;onRefresh:()=>void;onExpenses?:()=>void;onLeave?:()=>void;onProfile?:()=>void;
   children:ReactNode;
 };
 
@@ -19,7 +19,7 @@ export function Mark({size=24}:{size?:number}){
 }
 
 const overlayQuery='(max-width:1110px)';
-export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItems,onChoose,onTheme,onRefresh,onExpenses,onLeave,children}:Props){
+export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItems,onChoose,onTheme,onRefresh,onExpenses,onLeave,onProfile,children}:Props){
   const [compact,setCompact]=useState(()=>typeof matchMedia!=='undefined'&&matchMedia(overlayQuery).matches);
   const [expanded,setExpanded]=useState(()=>!compact&&fresh&&!viewer);
   const [filter,setFilter]=useState('');
@@ -86,6 +86,7 @@ export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItem
     </button>
     {profile&&<Popover label="Профиль" onClose={()=>setProfile(false)}>
       <strong>{name}</strong>
+      {onProfile&&<Button variant="ghost" onClick={()=>choose(onProfile)}>Кабинет</Button>}
       <Button variant="ghost" icon={themeIcon} onClick={onTheme}>{theme}</Button>
       {onExpenses&&<Button variant="ghost" icon={<ChartColumn size={17}/>} onClick={()=>choose(onExpenses)}>Расходы на ИИ</Button>}
       {onLeave&&<Button variant="ghost" icon={<LogOut size={17}/>} onClick={()=>choose(onLeave)}>Выйти</Button>}
