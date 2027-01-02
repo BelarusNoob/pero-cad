@@ -1,6 +1,6 @@
 import type {ReactNode} from 'react';
 import {Folder} from 'lucide-react';
-import {Mark} from '../shell/Shell';
+import {Mark} from '../ui';
 import './Start.css';
 
 // Форма остаётся смонтированной при переходе к ленте, включая вложения и фокус ввода.

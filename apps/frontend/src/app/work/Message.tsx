@@ -111,7 +111,7 @@ export function sameEntry(a:Entry,b:Entry){
   if(a.end)return true;
   return a.text===b.text&&a.stopping===b.stopping&&a.steps.length===b.steps.length&&a.steps.every((step,i)=>{
     const next=b.steps[i];
-    return step.id===next.id&&step.ok===next.ok&&step.label===next.label&&step.durationMs===next.durationMs;
+    return step.id===next.id&&step.tool===next.tool&&step.ok===next.ok&&step.label===next.label&&step.durationMs===next.durationMs;
   });
 }
 

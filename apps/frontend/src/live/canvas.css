@@ -325,11 +325,6 @@
   color: var(--sub);
 }
 .lc-figure svg { width: 34px; height: 34px; stroke-width: 1.2; }
-.lc-spin { color: var(--accent); }
-@media (prefers-reduced-motion: no-preference) {
-  .lc-spin { animation: lc-spin 1.4s linear infinite; }
-}
-@keyframes lc-spin { to { transform: rotate(1turn); } }
 @container model (max-width: 610px) {
   .lc-measurement .live-measure { font-size: 12px; line-height: 1.32; }
   .lc-measurement .live-measure output { font-size: 13px; }

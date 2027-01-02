@@ -10,20 +10,11 @@
   display: grid;
   place-items: center;
 }
-.ui-status_progress .ui-status__icon {
-  color: var(--accent);
-  animation: ui-spin 1.2s linear infinite;
-}
 .ui-status_good {
   color: var(--ac-good);
 }
 .ui-status_bad {
   color: var(--ac-bad);
-}
-@keyframes ui-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 .ui-notice {
   display: flex;

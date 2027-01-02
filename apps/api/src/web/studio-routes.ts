@@ -29,7 +29,7 @@ export async function registerStudioRoutes(app:FastifyInstance,pool:Pool,options
   const html=(await readFile(join(staticRoot,'index.html'),'utf8'))
     .replace('<head>','<head><script src="/assets/pero-client-entry.js"></script>')
     .replace('</head>','<meta name="pero-live" content="team"></head>');
-  const files=await studioAssets(staticRoot);
+  const files=await studioAssets(staticRoot,html);
 
   app.get('/studio',async(request,reply)=>{
     reply.header('Referrer-Policy','no-referrer');

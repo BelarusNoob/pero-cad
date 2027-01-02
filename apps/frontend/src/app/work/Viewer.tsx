@@ -1,7 +1,7 @@
 import {useEffect,useRef,type ReactNode,type RefObject} from 'react';
-import {Box,FileUp,LoaderCircle,TriangleAlert,X} from 'lucide-react';
+import {Box,FileUp,TriangleAlert,X} from 'lucide-react';
 import type {WorkStore} from '../data/work';
-import {Button,IconButton} from '../ui';
+import {Button,IconButton,Mark} from '../ui';
 import './Viewer.css';
 
 export function ViewerStart({choose,browse}:{choose?:()=>void;browse:()=>void}){
@@ -20,7 +20,7 @@ export function ViewerMessage({reading,dragging,error,cancel,choose,retry,close}
   reading:boolean;dragging?:boolean;error:string;cancel:()=>void;choose:()=>void;retry?:()=>void;close:()=>void;
 }){
   if(reading||dragging)return <div className="viewer-drop" role="status">
-    {reading?<LoaderCircle className="lc-spin" size={30}/>:<Box size={32}/>}
+    {reading?<Mark mode="analyze" size={30}/>:<Box size={32}/>}
     <strong>{reading?'Открываем файл…':'Перетащите модель сюда'}</strong>
     <span>БАЗИС B3D или SketchUp SKP до 250 МиБ</span>
     {reading&&<Button onClick={cancel}>Отменить</Button>}

@@ -12,7 +12,9 @@ let app:FastifyInstance;
 beforeEach(async()=>{
   root=await mkdtemp(join(tmpdir(),'studio-local-'));
   await mkdir(join(root,'assets'));
-  await writeFile(join(root,'index.html'),'<html><head></head><body></body></html>');
+  await writeFile(join(root,'index.html'),'<html><head><link rel="icon" href="/assets/favicon-local.svg"></head><body></body></html>');
+  await writeFile(join(root,'assets','favicon-local.svg'),'<svg/>');
+  await writeFile(join(root,'assets','favicon-other.svg'),'private');
   await writeFile(join(root,'assets','app-test.js'),'safe');
   await writeFile(join(root,'assets','app.css'),"@font-face{src:url('./plex.woff2')}@font-face{src:url(/assets/code.woff2)}");
   await writeFile(join(root,'assets','plex.woff2'),'cyrillic');
@@ -44,6 +46,13 @@ it('отдаёт только подключённые из CSS файлы WOFF2
   expect(font.body).toBe('cyrillic');
   expect((await asset('code.woff2')).body).toBe('mono');
   expect((await asset('unrelated.woff2')).statusCode).toBe(404);
+});
+
+it('отдаёт только значок этой сборки и закрывает доступ к другим SVG',async()=>{
+  const icon=await app.inject({url:'/assets/favicon-local.svg',headers:{host}});
+  expect(icon.headers['content-type']).toContain('image/svg+xml');
+  expect(icon.body).toBe('<svg/>');
+  expect((await app.inject({url:'/assets/favicon-other.svg',headers:{host}})).statusCode).toBe(404);
 });
 
 it('отклоняет чужой Host, межсайтовые чтения и команды без Origin',async()=>{

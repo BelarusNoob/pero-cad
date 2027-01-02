@@ -1,5 +1,6 @@
 import {memo,useEffect,useImperativeHandle,useLayoutEffect,useRef,useState,type Ref} from 'react';
-import {ArrowUp,LoaderCircle,Plus,Square,X} from 'lucide-react';
+import {ArrowUp,Plus,Square,X} from 'lucide-react';
+import {Mark} from '../ui';
 import type {ChatProps,ImageData,Input,Pin} from '../../live/types';
 import {displayText} from '../../live/ChatText';
 import {Mention} from './Mention';
@@ -161,7 +162,7 @@ export const Composer=memo(function Composer({controls,model,action,placeholder,
           disabled={stopping||sending} onClick={onStop}><Square fill="currentColor" size={12}/></button>
       </>}
       <button className="lc-send" type="submit" disabled={!canSend} aria-label={action} title={action}>
-        {sending?<LoaderCircle className="lc-spin" size={17}/>:<ArrowUp size={19}/>}
+        {sending?<Mark size={20} mode="analyze"/>:<ArrowUp size={19}/>}
       </button>
     </div>
   </form>

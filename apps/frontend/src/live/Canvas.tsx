@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Box, LoaderCircle, X } from 'lucide-react';
+import { Box, X } from 'lucide-react';
+import { Mark } from '../app/ui';
 import type { CameraAction } from '../types';
 import { Tool } from '../controls';
 import type { CanvasProps, LiveArtifact, Revision } from './types';
@@ -73,7 +74,7 @@ function References({ urls, active, waitingForReply, chatHidden, onToggleChat }:
         </button>)}
       </div>}
       <figcaption role="status">
-        {active ? <><LoaderCircle className="lc-spin" size={16} />Агент работает</>
+        {active ? <><Mark mode="analyze" size={18}/>Агент работает</>
           : waitingForReply ? <>Ждём вашего ответа
             {chatHidden && <button onClick={onToggleChat}>Ответить</button>}</>
           : 'Исходное изображение'}
@@ -89,7 +90,7 @@ function Waiting({ active, loading, missing, viewer, blocked }: {
     : missing ? 'Модель недоступна' : 'Здесь появится 3D-модель';
   return (
     <div className="lc-wait" role="status">
-      <span className="lc-figure">{active || loading ? <LoaderCircle className="lc-spin" /> : <Box />}</span>
+      <span className="lc-figure">{!blocked&&(active||loading) ? <Mark mode="analyze" size={34}/> : <Box />}</span>
       <strong>{title}</strong>
       {!loading && <span>{blocked ? 'Посмотрите сообщение в чате.'
         : viewer ? 'Откройте файл B3D или SKP либо выберите изделие из списка.'

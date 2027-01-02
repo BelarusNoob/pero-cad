@@ -1,6 +1,6 @@
 import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
 import {Box,ChartColumn,Ellipsis,FolderOpen,LogOut,Moon,PanelLeft,PanelLeftClose,Plus,Search,SquarePen,Sun} from 'lucide-react';
-import {Avatar,Button,IconButton,Popover,SearchField} from '../ui';
+import {Avatar,Button,IconButton,Mark,Popover,SearchField} from '../ui';
 import {visibleItems} from '../pages/Items';
 import type {ItemSummary} from '../../live/types';
 import './Shell.css';
@@ -11,12 +11,6 @@ type Props={
   onTheme:()=>void;onRefresh:()=>void;onExpenses?:()=>void;onLeave?:()=>void;onProfile?:()=>void;
   children:ReactNode;
 };
-
-export function Mark({size=24}:{size?:number}){
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="var(--accent)" aria-hidden="true">
-    {Array.from({length:12},(_,i)=><path key={i} d={i%2?'M12 1v7':'M12 2v6'} transform={'rotate('+i*30+' 12 12)'}/>)}
-  </svg>;
-}
 
 const overlayQuery='(max-width:1110px)';
 export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItems,onChoose,onTheme,onRefresh,onExpenses,onLeave,onProfile,children}:Props){
