@@ -1,8 +1,8 @@
-import { Vector2, Vector3, type PerspectiveCamera } from 'three';
+import { Vector2, Vector3, type Camera } from 'three';
 
 // Выносные линии привязаны к габариту закрытого изделия. При вращении
 // выбираем край силуэта для каждой оси, вырожденные проекции не рисуем.
-export function dimensionLines(canvas: HTMLCanvasElement, camera: PerspectiveCamera, dark: boolean,
+export function dimensionLines(canvas: HTMLCanvasElement, camera: Camera, dark: boolean,
   size = new Vector3(1400, 800, 450)) {
   const width = canvas.clientWidth, height = canvas.clientHeight;
   const ctx = canvas.getContext('2d')!;
