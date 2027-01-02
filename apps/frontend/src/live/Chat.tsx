@@ -1,8 +1,9 @@
 import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
-import {ArrowUp,LoaderCircle,PenLine,Plus,Square,X} from 'lucide-react';
+import {ArrowUp,LoaderCircle,Plus,Square,X} from 'lucide-react';
 import {Start} from '../app/work/Start';
 import {Thread} from '../app/work/Thread';
 import {answerList,type Answers} from '../app/work/Questions';
+import {Mention,resolveMention,useMentions} from '../app/work/Mention';
 import {WorkState,StopDialog,stopTarget} from '../app/work/WorkState';
 import type {ChatProps,EventRow,ImageData,Input,Pin} from './types';
 import {conversation} from './ChatThread';
@@ -68,9 +69,11 @@ export function Chat(chat:ChatProps & {fresh?:boolean;stage?:EventRow['stage'];o
   const stopping=messages.some(m=>m.kind==='reply' && !m.end && m.stopping);
   const ready=!pending && !sending && !stopping && !blocked && recovery?.phase!=='waiting';
   const hasText=!!body.trim();
+  const mentions=useMentions();
+  const missingPin=mentions&&pins.some(pin=>!resolveMention(mentions.index,mentions.revisionId,pin));
   const list=questions?answerList(questions,answers):[];
   const incomplete=questions&&Object.keys(answers).length>0&&list.length!==questions.length;
-  const canSend=ready && !incomplete && (pins.length?pins.every(p=>notes[pinKey(p)]?.trim()||hasText):
+  const canSend=ready && !incomplete && !missingPin && (pins.length?pins.every(p=>notes[pinKey(p)]?.trim()||hasText):
     hasText || uploads.length>0 || list.length>0);
   const entry=events.at(-1);
 
@@ -168,11 +171,11 @@ export function Chat(chat:ChatProps & {fresh?:boolean;stage?:EventRow['stage'];o
           {pins.map(pin=>{
             const key=pinKey(pin);
             return <div key={key}>
-              <label>
-                <span><PenLine size={13}/>{displayText(pin.name)}</span>
+              <div className="pin-fields">
+                <Mention target={pin} label={pin.name} disabled={sending}/>
                 <input value={notes[key]??''} disabled={sending} placeholder="Пометка к детали"
                   aria-label={'Пометка к детали '+displayText(pin.name)} onChange={e=>setNotes(prev=>({...prev,[key]:e.target.value}))}/>
-              </label>
+              </div>
               <button type="button" className="icon" aria-label={'Убрать пометку '+displayText(pin.name)}
                 disabled={sending} onClick={()=>chat.onRemovePin(pin)}><X/></button>
             </div>;

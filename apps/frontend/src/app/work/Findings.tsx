@@ -3,9 +3,10 @@ import {CircleAlert} from 'lucide-react';
 import type {FindingFocus,LiveArtifact} from '../../live/types';
 import {partLookup} from '../../live/GeometryReview';
 import {Button} from '../ui';
+import {Mention,useMentions} from './Mention';
 import './Findings.css';
 
-type Issue={title:string;description:string;labels:string[];focus?:FindingFocus};
+type Issue={title:string;description:string;labels:string[];sources:string[];focus?:FindingFocus};
 const percent=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1});
 
 export function reviewFindings(artifact:LiveArtifact) {
@@ -16,7 +17,7 @@ export function reviewFindings(artifact:LiveArtifact) {
     const matches=sources.map(lookup);
     const partIds=matches.flatMap(m=>m?[m.part.id]:[]);
     const complete=partIds.length>0&&partIds.length===sources.length&&new Set(partIds).size===sources.length;
-    issues.push({title,description,labels:matches.flatMap(m=>m?[m.label]:[]),
+    issues.push({title,description,sources,labels:matches.flatMap(m=>m?[m.label]:[]),
       focus:complete?{artifact,partIds}:undefined});
   }
   if(!review)return {issues,missing:['Нет отчёта о геометрии. Нужна проверка этой версии.']};
@@ -51,11 +52,14 @@ export function Findings({artifact,onInspect,compact=false}:{
   artifact:LiveArtifact;onInspect?:(focus:FindingFocus)=>void;compact?:boolean;
 }){
   const {issues,missing}=useMemo(()=>reviewFindings(artifact),[artifact]);
+  const revisionId=useMentions()?.revisionId;
   const review=artifact.geometryReview;
   if(compact&&(!review||!issues.length&&!missing.length))return null;
-  const problem=({title,labels,description,focus}:Issue,index:number)=><div className="finding-problem" key={index}>
+  const problem=({title,labels,sources,description,focus}:Issue,index:number)=><div className="finding-problem" key={index}>
     <strong><CircleAlert aria-hidden="true" size={16}/>{title}</strong>
-    {labels.length>0&&<span>{labels.join(', ')}</span>}
+    {compact&&revisionId&&focus?<span className="mention-list">{labels.map((label,i)=>
+      <Mention key={sources[i]} target={{revisionId,partId:sources[i]}} label={label}/>)}</span>:
+      labels.length>0&&<span>{labels.join(', ')}</span>}
     <p>{description}</p>
     {!focus?<small>Нет однозначной связи с деталями этой модели.</small>:
       onInspect&&<Button size="sm" variant="ghost" onClick={()=>onInspect(focus)}>Осмотреть узел</Button>}
