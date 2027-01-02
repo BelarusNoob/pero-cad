@@ -169,7 +169,7 @@ export function workingPreview(target?:Checkpoint,loaded?:WorkingView){
   if(loaded.checkpointSeq<target.checkpointSeq||acceptCheckpoint(loaded,target))return loaded;
 }
 
-type ScreenSelection={revisionId?:string;current:LiveArtifact|null;showing?:AssemblyView;
+export type ScreenSelection={revisionId?:string;current:LiveArtifact|null;showing?:AssemblyView;
   candidate?:AssemblyChoice;capture?:CaptureView;working?:WorkingView;mountPending?:boolean};
 
 export function revisionUrl(itemId:string,revisionId:string,viewer:boolean){

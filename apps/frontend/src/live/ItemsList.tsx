@@ -1,9 +1,9 @@
 import { useState, type ReactNode, type RefObject } from 'react';
 import { Box, SquarePen, UsersRound, X } from 'lucide-react';
 import { Button, IconButton, ListRow, SearchField } from '../app/ui';
+import { itemsEndpoint } from '../app/data/client';
 import type { ItemSummary } from './types';
 
-const endpoint = 'studio-api/items';
 
 /** Изделия, в названии которых есть текст поиска; пустой поиск показывает все. */
 export function visibleItems(items: ItemSummary[], filter: string): ItemSummary[] {
@@ -17,7 +17,7 @@ const day = new Intl.DateTimeFormat('ru-RU');
 function Preview({ item }: { item: ItemSummary }) {
   const [unavailable, setUnavailable] = useState(false);
   return item.revisionId && !unavailable
-    ? <img loading="lazy" alt="" src={endpoint + '/' + item.id + '/revisions/' + item.revisionId + '/thumbnail'}
+    ? <img loading="lazy" alt="" src={itemsEndpoint + '/' + item.id + '/revisions/' + item.revisionId + '/thumbnail'}
         onError={() => setUnavailable(true)} />
     : <Box size={18} />;
 }
