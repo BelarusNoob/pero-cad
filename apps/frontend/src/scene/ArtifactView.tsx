@@ -16,8 +16,10 @@ import { illuminate, paintModel } from './artifact-light.js';
 import { dimensionLines } from './dimensions.js';
 import { captureJpeg, viewDetails, type CaptureSlot } from './screen-capture.js';
 import type { CaptureView } from '../live/types.js';
+import { RenderFailure } from '../app/work/Viewer';
 
 const lastOrbit = new OrbitMemory();
+class WebglUnavailable extends Error {}
 
 export function openingAt(state:Pick<ArtifactViewProps,'opened'|'inspection'>,id:string) {
   return state.inspection?.positions.get(id) ?? Number(state.opened.has(id));
@@ -54,7 +56,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   const { size, frame, primitives } = model;
   const meshes = primitives.map(({ mesh }) => mesh);
   const context = canvas.getContext('webgl2', { alpha: true, antialias: true });
-  if (!context) throw new Error('Требуется WebGL 2.');
+  if (!context) throw new WebglUnavailable('Требуется WebGL 2.');
   // При смене редакции сам холст и его контекст остаются прежними. Не переносим
   // режим загрузки CanvasTexture в служебные 3D-текстуры нового рендерера.
   context.pixelStorei(context.UNPACK_FLIP_Y_WEBGL, false);
@@ -336,7 +338,8 @@ const ArtifactCanvas = memo(function ArtifactCanvas(props: Props) {
   const labels = useRef<HTMLCanvasElement>(null);
   const latest = useRef(props);
   const instance = useRef<ReturnType<typeof mount> | null>(null);
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState<'loading'|'webgl'|'model'|''>('loading');
+  const [attempt,setAttempt]=useState(0);
   useLayoutEffect(() => {
     if (!sceneEqual(latest.current,props)) instance.current?.update(props);
     latest.current = props;
@@ -356,7 +359,7 @@ const ArtifactCanvas = memo(function ArtifactCanvas(props: Props) {
   }, [props.capture, props.artifact, props.viewKey]);
   useLayoutEffect(() => {
     const loading = new AbortController();
-    setStatus('Загружаем модель…');
+    setStatus('loading');
     readScene(props.artifact.glb, loading.signal).then(({root,edges}) => {
       if (loading.signal.aborted) {disposeScene(root);return;}
       try{
@@ -366,21 +369,22 @@ const ArtifactCanvas = memo(function ArtifactCanvas(props: Props) {
         disposeScene(root);
         throw error;
       }
-    }).catch(() => {
-      if (!loading.signal.aborted) setStatus('Не удалось открыть 3D. Проверьте файл и поддержку WebGL 2 в браузере.');
+    }).catch(error => {
+      if (!loading.signal.aborted) setStatus(error instanceof WebglUnavailable?'webgl':'model');
     });
     return () => {
       loading.abort();
       instance.current?.dispose();
       instance.current = null;
     };
-  }, [props.artifact, props.viewKey]);
+  }, [props.artifact, props.viewKey, attempt]);
 
   return <div style={{ position: 'relative', height: '100%', width: '100%', overflow: 'hidden' }}>
     <canvas ref={canvas} aria-label={props.artifact.sourceFormat==='skp'?'Модель из SKP':'Модель из B3D'} aria-description="Перетаскивайте для вращения, нажмите на деталь для выбора"
       style={{ display: 'block', height: '100%', width: '100%', cursor: 'grab', opacity: status ? 0 : 1 }} />
     <canvas ref={labels} aria-hidden="true"
       style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', opacity: status ? 0 : 1 }} />
-    {status && <div role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center' }}>{status}</div>}
+    {status==='loading'&&<div role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center' }}>Загружаем модель…</div>}
+    {(status==='webgl'||status==='model')&&<RenderFailure webgl={status==='webgl'} retry={()=>setAttempt(n=>n+1)}/>}
   </div>;
 }, (a,b) => a.capture === b.capture && sceneEqual(a,b));

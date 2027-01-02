@@ -100,6 +100,7 @@ export type CanvasProps={
   itemId:string;
   viewer?:boolean;
   openFile?:()=>void;
+  createItem?:()=>void;
   closingFile?:()=>void;
   importing?:boolean;
   referenceUrls?:string[];
