@@ -310,3 +310,112 @@ test('Статус через штатную CLI скрывает отпечат
   assert.equal(status.accepted.revision, release('a').revision);
   for (const name of ['accepted', 'previous', 'failed', 'transaction']) assert.equal(status[name].fingerprint, undefined);
 });
+
+async function studio(t) {
+  const f = await fixture(t);
+  Object.assign(f.runtime, {
+    studio: true,
+    verify(item) {
+      f.events.push(['verify', item.revision[0]]);
+      if (item.revision[0] === this.bad) throw new Error('Проверка сайта');
+    },
+    backup(previous, next) {
+      f.events.push(['backup', previous.revision[0], next.revision[0]]);
+      if (this.failCopy) throw new Error('Архив повреждён');
+      return '/private/backup';
+    },
+  });
+  f.seed({ accepted: { ...release('a'), mode: 'studio' } });
+  f.select('b');
+  return f;
+}
+
+test('Студия принимает только точно установленную ревизию, сохраняет старое состояние и пропускает повтор', async t => {
+  const f = await studio(t);
+  const old = f.accepted('d');
+  f.seed({ accepted: old });
+  await assert.rejects(() => f.watcher().run(), /adopt/u);
+  const { adopt } = await import('./watch-studio.mjs');
+  await assert.rejects(() => adopt(f.watcher(), release('c').revision), /revision/u);
+  f.runtime.bad = 'b';
+  await assert.rejects(() => adopt(f.watcher(), release('b').revision), /Проверка сайта/u);
+  assert.deepEqual(f.watcher().state.accepted, old);
+  f.runtime.bad = null;
+  const backup = await adopt(f.watcher(), release('b').revision);
+  assert.deepEqual(JSON.parse(readFileSync(backup)).accepted, old);
+  f.events.length = 0;
+  assert.match(await f.watcher().run(), /already accepted/u);
+  assert.deepEqual(f.events, []);
+  f.assertWindow('b');
+});
+
+test('Студия откладывает занятый выпуск, затем делает резерв и принимает обе службы без вызова модели', async t => {
+  const f = await studio(t);
+  f.runtime.duringPull = true;
+  assert.equal(await f.watcher().run(), f.DEFERRED);
+  assert.ok(!f.events.some(([action]) => action === 'backup' || action === 'install'));
+  f.events.length = 0;
+  f.runtime.duringPull = f.runtime.busy = false;
+  await f.watcher().run();
+  assert.deepEqual(f.events.slice(f.events.findIndex(([a]) => a === 'claim-idle')), [
+    ['claim-idle'], ['drain'], ['backup','a','b'], ['install','b'], ['verify','b'], ['gate',false],
+  ]);
+  assert.equal(f.watcher().state.accepted.mode, 'studio');
+  f.assertWindow('b','a');
+});
+
+test('Неисправный резерв не меняет образы студии и возвращает приём заданий', async t => {
+  const f = await studio(t);
+  f.runtime.failCopy = true;
+  await assert.rejects(() => f.watcher().run());
+  assert.equal(f.runtime.paused, false);
+  assert.ok(!f.events.some(([action]) => action === 'install'));
+  assert.equal(f.watcher().state.accepted.revision, release('a').revision);
+});
+
+test('При сбое новой студии проверяет откат и сохраняет блокировку до его завершения', async t => {
+  const f = await studio(t);
+  f.runtime.bad = 'b';
+  await assert.rejects(() => f.watcher().run());
+  assert.deepEqual(f.events.slice(-3), [['install','a'], ['verify','a'], ['gate',false]]);
+  f.seed({ accepted: { ...release('a'), mode:'studio' }, transaction: { release:release('b'), phase:'testing', mode:'studio' } });
+  f.runtime.bad = 'a';
+  await assert.rejects(() => f.watcher().run());
+  assert.equal(f.runtime.paused, true);
+  assert.equal(f.watcher().state.transaction.phase, 'testing');
+  f.runtime.bad = null;
+  assert.match(await f.watcher().run(), /Recovered/u);
+  assert.equal(f.runtime.paused, false);
+  assert.equal(f.watcher().state.transaction, undefined);
+});
+
+
+test('Проверяет закреплённые образы и ревизию исполнителя, доступность страницы студии', async t => {
+  const { StudioRuntime } = await import('./watch-studio.mjs');
+  const f = await fixture(t);
+  const target = release('a');
+  const services = ['web', 'studio-worker', 'opencode', 'studio-vm', 'postgres'];
+  let stale = false, html = '<meta name="pero-live" content="team">';
+  const runtime = new StudioRuntime(f.root, 120, { run(cmd, args) {
+    const name = args.at(-1);
+    const ok = stdout => ({ status: 0, stdout });
+    if (cmd === 'curl') return ok(html);
+    if (args.includes('ps')) return ok(String(services.indexOf(name) + 1).repeat(64));
+    if (args[0] === 'inspect') {
+      const service = services[Number(name[0]) - 1];
+      if (service === 'opencode') return ok('running ' + target.opencode);
+      return ok('healthy ' + target.web + ' ' + name);
+    }
+    if (args[0] === 'image') return ok(stale && name[0] === '2' ? 'b'.repeat(40) : target.revision);
+    if (args.includes('exec')) return ok('');
+    assert.fail('Неожиданная команда');
+  } });
+  writeFileSync(runtime.file, 'CAD_WEB_IMAGE=old\n');
+  assert.throws(() => runtime.verify(target), /pins/u);
+  writeFileSync(runtime.file, 'CAD_WEB_IMAGE=' + target.web + '\nCAD_OPENCODE_IMAGE=' + target.opencode + '\n');
+  runtime.verify(target);
+  stale = true;
+  assert.throws(() => runtime.verify(target), /studio-worker/u);
+  stale = false; html = '<h1>Идёт обновление</h1>';
+  assert.throws(() => runtime.verify(target), /Public studio/u);
+});

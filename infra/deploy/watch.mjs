@@ -93,12 +93,13 @@ export class Watcher {
       }
       if (phase === 'installing' || phase === 'testing') {
         await this.runtime.gate(true);
-        if (phase === 'testing') await this.runtime.stopQa(transaction.report);
+        if (phase === 'testing' && !this.runtime.studio) await this.runtime.stopQa(transaction.report);
         await this.runtime.drain();
         const previous = this.state.accepted;
         if (previous) {
           await this.runtime.images(previous, false);
           await this.runtime.install(previous);
+          if (this.runtime.studio) await this.runtime.verify(previous);
         } else {
           await this.runtime.stopFirstCandidate(target);
         }
@@ -110,6 +111,9 @@ export class Watcher {
   }
 
   async run(options = {}) {
+    // У студии уже есть работающий выпуск. Его сначала явно привязывают к stable.
+    check(!!this.runtime.studio === (this.state.accepted?.mode === 'studio'),
+      'Use the matching watcher or adopt the running studio release first.');
     // Пока проверяется указатель, снимок принятого выпуска не используется для удаления образов.
     try {
       unlinkSync(this.retentionSnapshot);
@@ -142,10 +146,11 @@ export class Watcher {
       this.state.latest = candidate;
       this.save();
     }
-    const config = fingerprint(this.root, candidate.opencodeInputs);
+    const studio = this.runtime.studio;
+    const config = studio ? candidate.manifestDigest : fingerprint(this.root, candidate.opencodeInputs);
     const accepted = this.state.accepted;
     const manifest = join(this.root, 'state', 'reference-suite', 'manifest.json');
-    const corpus = statSync(manifest, { throwIfNoEntry: false })?.isFile() ? hexHash(readFileSync(manifest)) : null;
+    const corpus = !studio && statSync(manifest, { throwIfNoEntry: false })?.isFile() ? hexHash(readFileSync(manifest)) : null;
     const credentialsChanged = !accepted || accepted.fingerprint !== config;
     const same = accepted?.manifestDigest === candidate.manifestDigest;
     // Старый выпуск впервые получает привязку корпуса при обычной выкладке.
@@ -159,13 +164,17 @@ export class Watcher {
       return 'The candidate was rejected. Use --force-retry after resolving the cause.';
     }
     if (accepted && await this.runtime.activeTurns()) return DEFERRED;
-    const mode = full || credentialsChanged || corpusChanged ? 'public' : 'mini';
+    const mode = studio ? 'studio' : full || credentialsChanged || corpusChanged ? 'public' : 'mini';
     const output = join(this.root, 'state', 'acceptance', candidate.manifestDigest.slice(7, 19) + '-' + randomBytes(5).toString('hex'));
     const transaction = {
       release: candidate, fingerprint: config, mode, phase: 'draining',
-      referenceManifestSha256: corpus, report: join(output, 'acceptance.json'), startedAt: now(),
+      referenceManifestSha256: corpus, report: studio ? null : join(output, 'acceptance.json'), startedAt: now(),
     };
     try {
+      if (studio) {
+        await this.runtime.images(accepted, false);
+        await this.runtime.verify(accepted);
+      }
       await this.runtime.images(candidate);
       if (accepted) transaction.phase = 'reserving';
       this.state.transaction = transaction;
@@ -182,21 +191,30 @@ export class Watcher {
         await this.runtime.gate(true);
       }
       await this.runtime.drain();
+      if (studio) await this.runtime.backup(accepted, candidate);
       transaction.phase = 'installing';
       this.save();
       await this.runtime.install(candidate);
-      await this.runtime.preflight();
+      if (!studio) await this.runtime.preflight();
       transaction.phase = 'testing';
       this.save();
-      await this.runtime.accept(candidate, mode, output);
-      check(fingerprint(this.root, candidate.opencodeInputs) === config,
-        'Provider configuration changed during acceptance.');
+      if (studio) await this.runtime.verify(candidate);
+      else {
+        await this.runtime.accept(candidate, mode, output);
+        check(fingerprint(this.root, candidate.opencodeInputs) === config,
+          'Provider configuration changed during acceptance.');
+      }
       if (corpus !== null) {
         check(hexHash(readFileSync(manifest)) === corpus, 'Reference corpus changed during acceptance.');
       }
     } catch (error) {
-      if (!(error instanceof ReleaseError) && !fileOrFormatError(error)) throw error;
+      if (!studio && !(error instanceof ReleaseError) && !fileOrFormatError(error)) throw error;
       const detail = error instanceof ReleaseError ? error.message : invalidMetadata;
+      if (studio && this.state.transaction && transaction.phase === 'draining') {
+        // Резерв мог исчерпать диск. До смены образов разрешаем запросы ещё до записи ошибки.
+        await this.runtime.gate(false);
+        delete this.state.transaction;
+      }
       if (transaction.phase !== 'reserving') this.failed(transaction, detail);
       if (this.state.transaction) await this.recover();
       throw new ReleaseError(detail);
@@ -211,6 +229,7 @@ export class Watcher {
     transaction.phase = 'opening';
     this.save();
     await this.recover();
+    if (studio) return 'Accepted studio release ' + candidate.revision + '.';
     return 'Accepted ' + candidate.revision + ' using ' + mode + ' browser QA.';
   }
 }
