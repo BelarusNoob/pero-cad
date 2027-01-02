@@ -60,7 +60,7 @@
 .lc-sheet-sizes dl > div { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 10px; }
 .lc-sheet-sizes dl > div + div { margin-top:4px; }
 .lc-sheet-sizes dt { flex:1 1 124px; color:var(--sub); }
-.lc-sheet-sizes dd { margin:0; font-weight:600; }
+.lc-sheet-sizes dd { margin:0; font:500 13px/1.45 var(--font-mono); }
 .lc-sheet-sizes .lc-sheet-check { margin:3px 0 5px; }
 .lc-sheet-pages { display:flex; align-items:center; justify-content:space-between; color:var(--sub); }
 .lc-sheet-pages button { min-width:32px; min-height:30px; border-radius:7px; }

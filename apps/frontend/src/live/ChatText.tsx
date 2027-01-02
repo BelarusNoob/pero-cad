@@ -20,6 +20,13 @@ function reference(address: string) {
   }
 }
 
+// Разметка не меняет копируемый текст, включая разделители тысяч и дробную часть.
+export function withDimensions(value:string) {
+  const size=/(?<![\p{L}\d])(\d+(?:[ \u00a0\u202f]\d{3})*(?:[.,]\d+)?(?:\s*[×хx]\s*\d+(?:[ \u00a0\u202f]\d{3})*(?:[.,]\d+)?){0,2}\s*мм)(?!\p{L})/giu;
+  return value.split(size).map((text,index)=>index%2
+    ? <span className="lc-dimension" key={index}>{text}</span> : text);
+}
+
 function inline(value: string) {
   // Источник остаётся копируемым текстом. Ссылок с параметрами доступа и удалённых картинок нет.
   const clean = value
@@ -32,10 +39,10 @@ function inline(value: string) {
     .replace(/(?:^|\s)[·•](?:\s|$)/gu, ' ');
   return clean.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, index) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4)
-      return <strong key={index}>{part.slice(2, -2)}</strong>;
+      return <strong key={index}>{withDimensions(part.slice(2, -2))}</strong>;
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2)
       return <code key={index}>{part.slice(1, -1)}</code>;
-    return part;
+    return withDimensions(part);
   });
 }
 

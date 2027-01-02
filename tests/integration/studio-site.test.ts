@@ -70,7 +70,9 @@ describe.skipIf(!db)('Студия по приглашениям сайта',()=
     await writeFile(join(root,'apps','web','dist','index.html'),'Действующий сайт');
     await writeFile(join(page,'index.html'),'<html><head></head><body><script src="./assets/test.js"></script></body></html>');
     await writeFile(join(page,'assets','test.js'),'window.loaded=true');
-    await writeFile(join(page,'assets','test.css'),'body{margin:0}');
+    await writeFile(join(page,'assets','test.css'),'@font-face{src:url("font.woff2")}body{margin:0}');
+    await writeFile(join(page,'assets','font.woff2'),'test-font');
+    await writeFile(join(page,'assets','extra.woff2'),'unrelated');
     await writeFile(join(page,'assets','test.js.map'),'Недоступная карта');
     app=await create();
     await app.ready();
@@ -122,7 +124,10 @@ describe.skipIf(!db)('Студия по приглашениям сайта',()=
     expect(page.headers['referrer-policy']).toBe('no-referrer');
     expect((await app.inject({url:base+'assets/test.js'})).body).toBe('window.loaded=true');
     expect((await app.inject({url:base+'assets/test.css'})).headers['content-type']).toContain('text/css');
-    for(const file of ['test.js.map','..%2Findex.html','..%5Cindex.html','something.session','missing.js']){
+    const font=await app.inject({url:base+'assets/font.woff2'});
+    expect(font.headers['content-type']).toBe('font/woff2');
+    expect(font.body).toBe('test-font');
+    for(const file of ['test.js.map','..%2Findex.html','..%5Cindex.html','something.session','missing.js','extra.woff2']){
       expect((await app.inject({url:base+'assets/'+file})).statusCode).toBe(404);
     }
     for(const [origin,flag] of [[staging,''],[production,''],[staging+'.example.org','1'],[production+'.example.org','1']]){

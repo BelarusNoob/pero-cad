@@ -139,6 +139,7 @@
   border-radius: 3px;
   border: 1px solid color-mix(in srgb, var(--text) 20%, transparent);
 }
+.live-measure output, .lc-contacts button span:last-child, .lc-opening-check dd { font-family:var(--font-mono); }
 .lc-measurement { grid-column: 1 / -1; padding-right: 6px; min-width: 0; }
 .lc-measurement:has(.lc-contact-toggle) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .lc-measurement .live-measure, .live-measure + .lc-contact-toggle, .lc-contacts { grid-column: 1 / -1; }
@@ -304,7 +305,7 @@
 }
 .lc-wait strong {
   margin-top: 20px;
-  font: normal clamp(22px, 3.8cqw, 31px) / 1.21 Georgia, serif;
+  font: 500 clamp(22px, 3.8cqw, 31px) / 1.21 var(--font-sans);
   letter-spacing: -.55px;
 }
 .lc-wait > span:last-child {

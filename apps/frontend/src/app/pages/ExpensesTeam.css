@@ -1,6 +1,6 @@
 .studio-expenses{color:var(--ink);font-size:14px;font-variant-numeric:tabular-nums}
 .studio-expenses header{display:flex;align-items:center;gap:7px;margin-bottom:18px}
-.studio-expenses h2{flex:1;margin:0;font:400 clamp(29px,3vw,39px)/1.15 var(--font-serif);overflow-wrap:anywhere;min-width:0}
+.studio-expenses h2{flex:1;margin:0;font:500 clamp(29px,3vw,39px)/1.15 var(--font-sans);overflow-wrap:anywhere;min-width:0}
 .studio-expenses header a{height:34px;padding:0 12px;color:inherit;text-decoration:none}
 .studio-expenses header a:hover{background:var(--soft)}
 .xp-filters{display:grid;grid-template-columns:repeat(2,134px) repeat(3,minmax(0,1fr)) auto;align-items:end;gap:10px}
@@ -13,6 +13,7 @@
 .studio-expenses p[role="alert"]{color:var(--accent)}
 .studio-expenses dl{margin:22px 0 0;padding:17px 18px;display:grid;grid-template-columns:1.55fr 1fr 1fr .65fr;gap:16px;background:var(--soft);border-radius:13px}
 .studio-expenses dt,.xp-incomplete{font-size:13px;color:var(--sub)}
+.studio-expenses dd, .xp-details td, .xp-row summary>span:nth-of-type(2), .xp-chart button { font-family:var(--font-mono); }
 .studio-expenses dd{margin:3px 0 0;font-size:clamp(16px,2.1vw,22px);font-weight:550;overflow-wrap:anywhere;letter-spacing:-.3px}
 .studio-expenses dd span,.xp-details td span,.xp-details small{display:block}
 .xp-incomplete{display:flex;gap:3px 16px;flex-wrap:wrap;align-items:baseline;margin:9px 0 0}
@@ -49,11 +50,11 @@
   .xp-details tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;padding:12px 4px;border-top:1px solid var(--line);text-align:left}
   .xp-details th:first-child{width:auto;grid-column:1/-1;font-weight:550}
   .xp-details th,.xp-details td{border:0;padding:0;white-space:normal;overflow-wrap:anywhere}
-  .xp-details td:before{display:block;content:attr(data-label);font-size:12px;font-weight:400;color:var(--sub)}
+  .xp-details td:before{font-family:var(--font-sans);display:block;content:attr(data-label);font-size:12px;font-weight:400;color:var(--sub)}
   .xp-details small{font-weight:400}
 }
 .xp-list-title { display:flex; align-items:center; justify-content:space-between; margin-block:24px 12px; }
-.xp-list-title h3 { margin:0; font:400 23px/1.2 var(--font-serif); }
+.xp-list-title h3 { margin:0; font:500 23px/1.2 var(--font-sans); }
 .xp-chart { display:flex; gap:8px; overflow:auto; padding:8px 0 12px; border-bottom:1px solid var(--line); scrollbar-width:thin; }
 .xp-chart button { flex:1 0 78px; display:flex; flex-direction:column; justify-content:flex-end; padding:5px; font-size:11px; gap:5px; min-width:0; overflow-wrap:anywhere; border-radius:9px; }
 .xp-chart i { width:80%; max-width:42px; background:var(--accent); opacity:.72; border-radius:6px 6px 0 0; }

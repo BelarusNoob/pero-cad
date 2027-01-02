@@ -14,6 +14,7 @@ const result = await build({
     write: false,
     target: 'es2022',
     cssCodeSplit: false,
+    assetsInlineLimit: file => file.endsWith('.woff2') ? true : undefined,
     rollupOptions: {
       input: join(root, 'src/main.tsx'),
       output: { inlineDynamicImports: true, format: 'iife' },
@@ -29,7 +30,7 @@ const entry = '<script type="module" src="/src/main.tsx"></script>';
 if (!html.includes(entry)) throw Error('Не найдена точка входа приложения');
 const tag = '<script>' + js.code.replace(/<\/script/gi, '<\\/script') + '</script>';
 const policy =
-  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'\">";
+  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: blob:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'\">";
 const attachments = await embeddedArtifacts(process.argv.slice(2));
 const portable = html
   .replace('</head>', () => policy + '<style>' + css.source + '</style></head>')

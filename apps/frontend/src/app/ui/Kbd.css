@@ -7,6 +7,6 @@
   border-radius: 6px;
   background: var(--soft);
   color: var(--muted);
-  font: 500 12px/1 'Segoe UI', Arial, sans-serif;
+  font: 500 12px/1 var(--font-mono);
   flex-shrink: 0;
 }

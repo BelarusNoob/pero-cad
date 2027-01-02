@@ -20,7 +20,7 @@
 }
 .enter-logo svg { color: var(--accent); }
 .enter-logo span { font-weight: 300; color: var(--muted); }
-.studio-enter h1 { text-align:center; margin: 38px 0 15px; font: 400 clamp(29px,6vw,34px)/1.14 var(--font-serif); }
+.studio-enter h1 { text-align:center; margin: 38px 0 15px; font: 500 clamp(29px,6vw,34px)/1.14 var(--font-sans); }
 .studio-enter p { text-align:center; color: var(--muted); margin: 0 0 28px; }
 .studio-enter form>label { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
 .studio-enter .ui-field { margin-bottom:17px }

@@ -58,7 +58,7 @@
 }
 .ui-modal__title {
   margin: 0;
-  font: 500 18px/1.25 var(--font-serif);
+  font: 500 18px/1.25 var(--font-sans);
   letter-spacing: -0.2px;
 }
 .ui-modal__body {

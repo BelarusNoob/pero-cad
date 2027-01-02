@@ -23,7 +23,7 @@
 .items-versions {display:grid;gap:3px;padding:4px 8px 12px 76px}
 .items-versions button {padding:8px 10px;justify-content:space-between;flex-wrap:wrap;border-radius:8px;font-size:13px}
 .items-versions button:hover {background:var(--soft)}
-.items-versions span {color:var(--muted)}
+.items-versions span {font-family:var(--font-mono);color:var(--muted)}
 @media(max-width:640px) {
   .items-page {width:100%;max-width:none;max-height:none;height:100dvh;border:0;border-radius:0}
   .items-page .ui-page {padding-block:calc(18px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-bottom))}

@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ChatText } from '../../apps/frontend/src/live/ChatText.js';
 
 const css = readFileSync(resolve('apps/frontend/src/style.css'), 'utf8');
 
@@ -49,9 +52,36 @@ test('тени панелей, кнопка отправки, фон сцены 
   expect(dark).toContain('--scene-c: #232425;');
 });
 
-test('базовая типографика 14/1,45 Segoe UI, заголовки и ответы Georgia', () => {
-  expect(css).toMatch(/:root \{[^}]*font:\s*14px\/1\.45 'Segoe UI',\s*Arial,\s*sans-serif;/u);
-  expect(css).toContain("--font-serif: Georgia, 'Times New Roman', serif;");
+test('студия использует локальные Plex Sans и Mono с кириллицей и латиницей', () => {
+  expect(light).toContain("--font-sans: 'IBM Plex Sans'");
+  expect(light).toContain("--font-mono: 'IBM Plex Mono'");
+  expect(light).toContain('font: 14px/1.45 var(--font-sans)');
+  expect(light).toContain('font-variant-numeric: lining-nums');
+  const fonts=readFileSync(resolve('apps/frontend/src/fonts/plex.css'),'utf8');
+  expect(fonts).not.toMatch(/url\(\s*['"]?https?:/);
+  for(const name of ['sans','mono'])for(const subset of ['cyrillic','latin']){
+    const file=fonts.match(new RegExp('url\\(\\./(ibm-plex-'+name+'-'+subset+'-[\\w-]+\\.woff2)\\)'))?.[1];
+    expect(file).toBeDefined();
+    expect(readFileSync(resolve('apps/frontend/src/fonts',file!)).toString('ascii',0,4)).toBe('wOF2');
+  }
+});
+
+test('типографика диалога различает сообщения, ответы и технические данные',()=>{
+  const read=(name:string)=>readFileSync(resolve('apps/frontend/src/app/work/'+name+'.css'),'utf8');
+  expect(read('Start')).toMatch(/500 clamp\(28px,\s*3vw,\s*36px\)\/1\.18 var\(--font-sans\)/);
+  expect(read('Thread')).toMatch(/\.lc-user\s*\{[^}]*font-size:\s*16px/);
+  expect(read('Thread')).toMatch(/\.lc-markdown\s*\{[^}]*17px\/1\.53 var\(--font-sans\)/);
+  expect(read('Thread')).toMatch(/@media\s*\(max-width:\s*780px\)[^{]*\{[^}]*\.lc-markdown[^}]*font-size:\s*16px/);
+  expect(read('SceneFrame')).toContain('var(--font-mono)');
+});
+
+test('выделяет размер как одно техническое значение и сохраняет исходный текст ответа',()=>{
+  const text='Версия 12, **460 × 520 × 600 мм**, зазор 2,5 мм. Артикул `F-12`';
+  const html=renderToStaticMarkup(createElement(ChatText,{text}));
+  expect(html).toContain('<strong><span class="lc-dimension">460 × 520 × 600 мм</span></strong>');
+  expect(html).toContain('<span class="lc-dimension">2,5 мм</span>');
+  expect(html).toContain('<code>F-12</code>');
+  expect(html.replace(/<[^>]+>/g,'')).toBe('Версия 12, 460 × 520 × 600 мм, зазор 2,5 мм. Артикул F-12');
 });
 
 test('контур клавиатурного фокуса — 2 px акцентом с отступом 3', () => {
