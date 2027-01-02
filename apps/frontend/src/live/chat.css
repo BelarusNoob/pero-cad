@@ -11,7 +11,6 @@
   overflow-wrap: anywhere;
 }
 .live-chat > *, .live-chat fieldset { min-width: 0; }
-.lc-stop:hover { background:var(--soft); }
 .lc-runner {
   container-type:inline-size;
   background:var(--surface);
@@ -164,54 +163,11 @@
   .lc-runner > div {padding:0 9px 10px}
   .lc-runner tr th:first-child {width:40%}
 }
-.lc-compose small { display: block; color: var(--sub); font-size: 13px; }
+.lc-ask ::placeholder { color:var(--sub); }
 .ui-iconbtn.lc-latest {
   width: 31px; height: 31px; display: grid; place-items: center;
   background: var(--surface); border-radius: 50%; box-shadow: var(--shadow);
   position: relative; z-index: 1; margin: -38px auto 7px; flex-shrink: 0; border: 1px solid var(--line);
-}
-.lc-compose {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  flex-shrink: 0;
-  border-radius: 20px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  margin: 9px calc(var(--lc-gap) - 4px) clamp(12px, 2.3vh, 23px);
-  padding: 12px 12px 10px;
-  max-height: min(53%,410px);
-  overflow-y: auto;
-  scrollbar-width: thin;
-  box-shadow: var(--shadow);
-}
-.lc-compose:focus-within { border-color: color-mix(in srgb,var(--sub) 50%,var(--line)); }
-.lc-compose > textarea {
-  resize: none; width: 100%; border: none; background: none; padding: 2px 3px; min-height: 38px; outline: none;
-  line-height: 1.4; font-size: 15px; flex-shrink: 0; scrollbar-width: thin;
-}
-.lc-compose ::placeholder, .lc-ask ::placeholder { color:var(--sub); }
-.lc-inputbar { display:flex; align-items:center; gap:8px; }
-.lc-inputbar > button { flex-shrink:0; }
-.lc-inputbar > button:first-of-type { margin-right:auto; }
-.lc-profile { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:12px; }
-.lc-send, .lc-stop {
-  display: grid; place-items: center; width: 31px; height: 31px; border-radius: 10px;
-  border: 1px solid var(--line);
-}
-.lc-send { color:white; background: var(--send); border:none; }
-.lc-send:not(:disabled):hover { background:var(--send-hover); }
-.lc-pins { display: grid; gap: 7px; max-height: 150px; overflow: auto; scrollbar-width: thin; flex-shrink: 0; }
-.lc-pins > div { display: flex; align-items: center; gap: 3px; background: var(--soft); border-radius: 11px; padding: 5px 5px 5px 10px; }
-.lc-pins input { background:none; border:none; font-size:14px; width:100%; min-width:0; padding:4px 1px; }
-.lc-error { display: flex; align-items: flex-start; gap: 8px; line-height: 1.4; }
-.lc-error button { color: var(--sub); margin-left: auto; }
-.lc-uploads { display:flex; gap:8px; padding:5px 4px 0; overflow-x:auto; scrollbar-width: thin; flex-shrink:0; }
-.lc-uploads > div { position:relative; }
-.lc-uploads img { width:60px; height:56px; }
-.lc-uploads > div button + button {
-  position:absolute; top:-5px; right:-4px; width:21px; height:21px;
-  background:var(--text); border-radius:50%; color:var(--page);
 }
 .lc-drop {
   position: absolute; inset:10px; z-index: 5; border:2px dashed var(--accent); background: color-mix(in srgb, var(--page) 94%, transparent);
@@ -224,11 +180,8 @@
 .lc-preview img { max-width:94vw; max-height:90dvh; object-fit:contain; display:block; }
 .lc-preview .icon { position:absolute; right:10px; top:10px; background:var(--surface); color:var(--text); border-radius:50%; }
 @media (max-height: 530px) {
-  .lc-compose { padding: 7px 10px; margin-top: 5px; margin-bottom:6px; gap:5px; }
-  .lc-compose > textarea { min-height:30px; }
   .lc-messages { padding-top: 8px; padding-bottom: 11px; }
-  .lc-pins { max-height:65px; }
 }
 @media (max-width: 460px) {
-  .lc-compose > textarea, .lc-ask textarea, .lc-pins input { font-size: 16px; }
+  .lc-ask textarea { font-size: 16px; }
 }
