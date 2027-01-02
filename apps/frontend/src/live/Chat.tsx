@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronRight, Clock3, Eye, Layers,
   LoaderCircle, Plus, PenLine, Square, TriangleAlert, X } from 'lucide-react';
 import {Start} from '../app/work/Start';
+import {Findings} from '../app/work/Findings';
 import {WorkState,StopDialog,stopTarget} from '../app/work/WorkState';
 import type { ChatProps, EventRow, ImageData, Input, Pin, Question } from './types';
 import { conversation, type Reply } from './ChatThread';
@@ -232,7 +233,7 @@ export function Chat(chat:ChatProps & {fresh?:boolean;stage?:EventRow['stage'];o
     const prompt=node?.querySelector<HTMLElement>('.lc-ask');
     if(node && prompt)node.scrollTop=prompt.offsetTop-8;
     else latest();
-  },[entry?.seq]);
+  },[entry?.seq,chat.findings?.artifact]);
   useLayoutEffect(()=>{
     const el=compose.current;
     if(el){el.style.height='auto';el.style.height=Math.min(el.scrollHeight,122)+'px';}
@@ -327,6 +328,8 @@ export function Chat(chat:ChatProps & {fresh?:boolean;stage?:EventRow['stage'];o
               onClick={()=>openVersion(revisionId)}>
               <Layers size={15}/>{variant?'Редакция '+rev+', вариант '+variant:'Редакция '+rev}<ArrowUpRight size={15}/>
             </button>}
+            {chat.findings&&chat.findings.seq===end?.seq&&<Findings compact
+              artifact={chat.findings.artifact} onInspect={chat.findings.onInspect}/>}
           </article>;
         })}
       </div>

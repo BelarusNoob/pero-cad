@@ -14,7 +14,7 @@ import {acceptCheckpoint,acceptPreview,checkpointUrl} from './assembly';
 import {useStore} from '../app/data/store';
 import {RequestError,errorText,itemsEndpoint,request} from '../app/data/client';
 import {createWork,deriveWork,type WorkState} from '../app/data/work';
-import type { AgentProfile, CaptureView, ItemSummary, LiveArtifact } from './types';
+import type { AgentProfile, CaptureView, FindingFocus, ItemSummary, LiveArtifact } from './types';
 import './studio.css';
 import './viewer.css';
 
@@ -231,6 +231,17 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   const {events,revisions,active,pausedJobId:paused,sending,discarding,pins,hidden,view,imported,importError,importing,
     dragging,error,syncError,previewError,workError}=s;
   const [shownModel,setShownModel]=useState(false);
+  const [finding,setFinding]=useState<FindingFocus>();
+  const reviewed=!viewer&&!working&&!recovery&&file.artifact?.geometryReview?file.artifact:undefined;
+  const reviewedSeq=reviewed&&revisions.find(r=>r.id===file.revisionId)?.seq;
+  useLayoutEffect(()=>{
+    if(finding&&(finding.artifact!==reviewed||inspection))setFinding(undefined);
+  },[reviewed,finding,inspection]);
+  function focusFinding(next?:FindingFocus){
+    if(next&&next.artifact!==reviewed)return;
+    setFinding(next);
+    if(next)work.set({pose:undefined,hidden:s.narrow||s.hidden});
+  }
   const geometry=!!file.artifact&&!viewer;
   // Между загрузками версий сохраняем рабочую область единственной сцены.
   useLayoutEffect(()=>{if(geometry)setShownModel(true);},[geometry]);
@@ -348,6 +359,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           {otherAssembly&&(active?'. Выполним после текущего задания.':'. Вопросы агента относятся к другой сборке.')}
         </div>:d.pinned&&<div className="live-parent">Изменения создадут вариант от редакции {revisions.findIndex(r=>r.id===revision)+1}</div>}
         <Chat fresh={start} itemId={id} events={events} active={active} paused={!!paused} recovery={recovery}
+          findings={reviewed&&reviewedSeq?{artifact:reviewed,seq:reviewedSeq,onInspect:focusFinding}:undefined}
           stage={working?.stage} onShowModel={geometry&&s.narrow?()=>work.set({hidden:true}):undefined}
           sending={sending||!!discarding} pins={pins} profiles={profiles}
           profile={profile} onRemovePin={work.removePin}
@@ -377,6 +389,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           </div>}
         </>}
         <Canvas itemId={viewer&&imported?imported.sha256:id} capture={viewer?undefined:capture}
+          finding={finding} onFocus={reviewed?focusFinding:undefined}
           recoveryBlocked={recovery?.phase==='blocked'}
           inspection={inspection} onEndInspection={()=>work.set({pose:undefined})}
           artifact={viewer&&imported?imported:file.artifact} dark={dark}

@@ -18,7 +18,8 @@ export function reviewNotice(review?:GeometryReview,motionCount=0) {
   }
   const checks=[review,contacts,motion].filter(check=>!!check);
   if(checks.every(check=>check.coverage==='unavailable'))return 'Проверка недоступна';
-  if(checks.some(check=>check.coverage!=='checked'))return 'Проверено частично';
+  if(checks.some(check=>check.coverage!=='checked')||!review.examined||motionCount&&(!motion||!motion.examined))
+    return 'Не хватает данных';
 }
 
 export function partLookup(parts:Part[]){

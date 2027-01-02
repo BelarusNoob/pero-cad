@@ -49,6 +49,7 @@ export type LiveArtifact = Omit<Artifact,'b3d'|'parts'> & {
   geometryReview?:GeometryReview;
   panelSheet?:PanelSheet;
 };
+export type FindingFocus={artifact:LiveArtifact;partIds:string[]};
 export type AssemblyRef={revisionId:string;jobId:string;sha256?:string};
 export type MotionTarget={jobId:string;revisionId:string;sha256:string};
 export type MountFinding={
@@ -69,6 +70,7 @@ export type InspectionActions={artifact:LiveArtifact&AssemblyRef;current?:Inspec
 export type CaptureView=(artifact:LiveArtifact)=>ViewFrame|undefined;
 export type RecoveryPhase='paused'|'waiting'|'active'|'blocked';
 export type ChatProps={
+  findings?:{artifact:LiveArtifact;seq:number;onInspect:(focus:FindingFocus)=>void};
   recovery?:{phase:RecoveryPhase;checkpoint?:{checkpointSeq:number}};
   inspection?:InspectionActions;
   onPreview?:(ref:AssemblyRef)=>void;
@@ -86,6 +88,7 @@ export type ChatProps={
   partLabel?:(id:string,revisionId:string)=>string;
 };
 export type CanvasProps={
+  finding?:FindingFocus;onFocus?:(focus?:FindingFocus)=>void;
   recoveryBlocked?:boolean;
   inspection?:Inspection;
   onEndInspection?:()=>void;

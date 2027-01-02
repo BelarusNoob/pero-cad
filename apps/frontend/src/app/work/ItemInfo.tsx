@@ -1,6 +1,7 @@
 import {useMemo,useState} from 'react';
 import {Blend,Check,EyeOff,RotateCcw,X} from 'lucide-react';
-import type {LiveArtifact} from '../../live/types';
+import type {FindingFocus,LiveArtifact} from '../../live/types';
+import {Findings} from './Findings';
 import {partLookup,ReviewDetails} from '../../live/GeometryReview';
 import {motionLabels} from '../../live/MotionChecks';
 import {PanelMaterials} from '../../live/PanelMaterials';
@@ -44,9 +45,10 @@ type Props={
   artifact:LiveArtifact;selected:string|null;hiddenIds:ReadonlySet<string>;transparentIds:ReadonlySet<string>;
   onSelect:(part:Part)=>void;onPin?:(part:Part)=>void;onRestore:()=>void;onClose:()=>void;
   viewer?:boolean;stage?:string;overview?:boolean;
+  onInspect?:(focus:FindingFocus)=>void;
 };
 
-export function ItemInfo({artifact,selected,hiddenIds,transparentIds,onSelect,onPin,onRestore,onClose,viewer,stage,overview}:Props){
+export function ItemInfo({artifact,selected,hiddenIds,transparentIds,onSelect,onPin,onRestore,onClose,viewer,stage,overview,onInspect}:Props){
   const [query,setQuery]=useState('');
   const [filter,setFilter]=useState<Filter>('all');
   const rows=useMemo(()=>indexParts(artifact),[artifact]);
@@ -75,8 +77,11 @@ export function ItemInfo({artifact,selected,hiddenIds,transparentIds,onSelect,on
           ?'Сведения об отверстиях доступны по панелям.':'Нет отчёта по панелям.'}</p>
         <PanelMaterials value={panelSheet} viewer={viewer}/>
         <p><strong>Источники</strong> {sourceFormat?'Данные модели '+sourceFormat.toUpperCase()+'.':'Данные текущей версии.'} Внешние источники не указаны.</p>
-        <p><strong>Проверки</strong> {geometryReview?'Проверка геометрии не заменяет инженерное заключение.':'Нет отчёта о геометрии.'}</p>
-        {geometryReview&&<ReviewDetails review={geometryReview} parts={parts} motions={motions} onSelect={onSelect} onPin={onPin}/>}
+        <strong>Проверки</strong>
+        <Findings artifact={artifact} onInspect={onInspect}/>
+        {geometryReview&&<details><summary>Подробности проверки геометрии</summary>
+          <ReviewDetails review={geometryReview} parts={parts} motions={motions} onSelect={onSelect} onPin={onPin}/>
+        </details>}
         {artifact.issues.length>0&&<ul>{artifact.issues.map((warning,i)=><li key={i}>{warning}</li>)}</ul>}
       </details>}
       <p className="item-count" role="status">{results.length?'Состав изделия. Найдено '+results.length+' из '+rows.length:'Ничего не найдено'}</p>

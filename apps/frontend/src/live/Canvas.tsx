@@ -7,6 +7,7 @@ import { Changes } from './Changes';
 import { Measure } from './Measure';
 import { partLookup, reviewNotice } from './GeometryReview';
 import { ItemInfo, dimensions } from '../app/work/ItemInfo';
+import { visibleFocus } from '../app/work/Findings';
 import { workStages } from '../app/work/WorkState';
 import { openingGroups, Opening } from '../app/work/Opening';
 import { Toolbar } from '../app/work/Toolbar';
@@ -106,12 +107,13 @@ function useDisplaySettings() {
 }
 
 function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, canPin, viewer, capture, display, stage, allowReviewPin,
-  requestedView, menu, toggle, dismiss, inspection, onEndInspection }: {
+  requestedView, menu, toggle, dismiss, inspection, onEndInspection, finding, onFocus }: {
   artifact: LiveArtifact; itemId: string; revisions: Revision[]; selected: string | null; pick: (sourceId: string | null) => void;
   dark: boolean; revisionId: string; onPin: CanvasProps['onPin']; viewer?: boolean; canPin?: CanvasProps['canPin'];
   chatHidden: boolean; onToggleChat: () => void; requestedView?: CanvasProps['requestedView'];
   capture?: CanvasProps['capture'];
   stage?:string; allowReviewPin:boolean;
+  finding?:CanvasProps['finding'];onFocus?:CanvasProps['onFocus'];
   inspection?: CanvasProps['inspection']; onEndInspection?: CanvasProps['onEndInspection'];
   display: ReturnType<typeof useDisplaySettings>;
   menu: Menu | null; toggle: (menu: Menu) => void; dismiss: () => void;
@@ -129,10 +131,14 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   const [hiddenIds, setHiddenIds] = useState(() => new Set<string>());
   const [transparentIds, setTransparentIds] = useState(() => new Set<string>());
   const [measuredIds, setMeasuredIds] = useState(() => new Set<string>());
+  const highlight=inspection?undefined:visibleFocus(artifact,finding);
+  const focusIds=inspection?.partIds??highlight;
+  const marked=useMemo(()=>highlight?new Set(highlight.slice(1)):measuredIds,[highlight,measuredIds]);
+  const focused=highlight?.[0]??selected;
   // При проверке обе детали видны. По выходе возвращаем выбор, скрытые
   // детали, прозрачность и замеры в состояние до проверки.
   function showPair(ids: Set<string>) {
-    return inspection && ids.size ? new Set([...ids].filter(id => !inspection.partIds.includes(id))) : ids;
+    return focusIds && ids.size ? new Set([...ids].filter(id => !focusIds.includes(id))) : ids;
   }
   const hidden = showPair(hiddenIds), transparent = showPair(transparentIds);
   const previous = useRef(artifact);
@@ -153,6 +159,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
     setHiddenIds(shown);
   }, [artifact, selected, hiddenIds, transparentIds, measuredIds]);
   function select(id: string | null) {
+    if(highlight)onFocus?.();
     const next = id ? artifact.parts.find(p => p.id === id) : undefined;
     if (!next) setMeasuredIds(new Set());
     pick(next?.sourceId ?? null);
@@ -171,7 +178,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   const { motions } = artifact;
   const caption = inspection && positionLabel(inspection.finding, motions.find(m => m.id === inspection.finding.motionId));
   const groups = useMemo(() => openingGroups(artifact), [artifact]);
-  const part = artifact.parts.find(p => p.id === selected);
+  const part = artifact.parts.find(p => p.id === focused);
   const label = useMemo(()=>part&&partLookup(artifact.parts)(part.sourceId)?.label,[part,artifact.parts]);
   const contacts = artifact.geometryReview?.contacts;
   const moving = part && groups.find(g => g.partIds.has(part.id));
@@ -193,14 +200,15 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   return <>
     <div className="lc-viewport">
       <Suspense fallback={<div className="loading">Загружаем модель…</div>}>
-        <View artifact={artifact} dark={dark} opened={opened} selected={inspection?.partIds[0] ?? selected}
+        <View artifact={artifact} dark={dark} opened={opened} selected={inspection?.partIds[0] ?? focused}
           inspection={inspection} capture={capture}
-          onSelect={select} xray={xray} grid={grid} dimensions={measure} camera={camera}
-          hiddenIds={hidden} transparentIds={transparent} measuredIds={measuredIds} viewKey={itemId} />
+          onSelect={select} xray={xray||!!highlight} grid={grid} dimensions={measure} camera={camera}
+          hiddenIds={hidden} transparentIds={transparent} measuredIds={marked} viewKey={itemId} />
       </Suspense>
     </div>
-    {(menu==='parts'||menu==='details')&&<ItemInfo artifact={artifact} viewer={viewer} selected={selected}
+    {(menu==='parts'||menu==='details')&&<ItemInfo artifact={artifact} viewer={viewer} selected={focused}
       stage={stage} overview={menu==='details'} hiddenIds={hidden} transparentIds={transparent} onClose={dismiss}
+      onInspect={onFocus?focus=>{onFocus(focus);dismiss();}:undefined}
       onSelect={p=>{select(p.id);dismiss();}}
       onRestore={()=>{setHiddenIds(new Set());setTransparentIds(new Set());setXray(false);}}
       onPin={!allowReviewPin?undefined:p=>{
@@ -210,7 +218,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
       onParts={()=>toggle('parts')} onClose={dismiss}/>}
     {menu === 'changes' && <Changes itemId={itemId} revisionId={revisionId} revisions={revisions}
       onSelect={sourceId => select(artifact.parts.find(p => p.sourceId === sourceId)?.id ?? null)} onClose={dismiss} />}
-    {part && <SelectionCard name={label??part.name} hidden={!!menu||!!inspection} onClear={()=>select(null)}
+    {part && <SelectionCard name={label??part.name} hidden={!!menu||!!inspection} onClear={()=>highlight?onFocus?.():select(null)}
       onHide={()=>{
         setHiddenIds(new Set(hiddenIds).add(part.id));
         const transparent=new Set(transparentIds);
@@ -237,13 +245,17 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
         <span title="Габариты детали по осям изделия в закрытом положении">{dimensions(part)}</span>
       </div>
       <div className="lc-measurement">
-        <Measure key={artifact.sha256} artifact={artifact} selected={selected} onChange={setMeasuredIds} compact={!!contacts} />
+        <Measure key={artifact.sha256} artifact={artifact} selected={focused} onChange={setMeasuredIds} compact={!!contacts} />
         {contacts && <PartContacts key={part.id} part={part} parts={artifact.parts} contacts={contacts} onSelect={select} />}
         <PanelMaterials key={'sheet/'+part.id} value={artifact.panelSheet} viewer={viewer}
           part={part} assembly={artifact.sourceFormat==='b3d'}/>
       </div>
     </SelectionCard>}
     <div className="lc-bottom">
+      {highlight&&!menu&&<div className="finding-banner" role="status">
+        <span>Осмотр узла. Подсвечено деталей — {highlight.length}.</span>
+        <Tool icon={X} label="Выйти из осмотра узла" onClick={()=>onFocus?.()}/>
+      </div>}
       {inspection && caption && !menu && <div className="lc-bar lc-hit-banner" role="group" aria-label="Проверяемое положение">
         <div>
           <strong title={caption.full}>
@@ -256,9 +268,9 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
         </div>
         <Tool icon={X} label="Выйти из проверки открывания" onClick={() => onEndInspection?.()} />
       </div>}
-      <Toolbar groups={groups} opened={opened} grid={grid} xray={xray} measure={measure} menu={menu}
+      <Toolbar groups={groups} opened={opened} grid={grid} xray={xray||!!highlight} measure={measure} menu={menu}
         move={move} toggle={toggle} onMotion={toggleMotion} onGrid={()=>setGrid(!grid)}
-        onXray={()=>setXray(!xray)} onMeasure={()=>setMeasure(!measure)}/>
+        onXray={()=>{if(highlight)onFocus?.();setXray(!highlight&&!xray);}} onMeasure={()=>setMeasure(!measure)}/>
     </div>
   </>;
 }
