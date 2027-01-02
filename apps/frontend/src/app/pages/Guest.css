@@ -1,0 +1,8 @@
+.app.guest-page {align-items:center;justify-content:center;text-align:center;padding:24px;overflow:auto}
+.guest-page section {max-width:390px}
+.guest-page svg {color:var(--accent)}
+.guest-page h1 {font:400 clamp(27px,4vw,34px)/1.2 var(--font-serif);margin:18px 0 12px}
+.guest-page p {color:var(--muted);margin:0;line-height:1.55}
+@media(prefers-color-scheme:dark){
+  .app.guest-page {background:#282825;color:#efeee9;--muted:#b3b0a7;--accent:#ec956b}
+}

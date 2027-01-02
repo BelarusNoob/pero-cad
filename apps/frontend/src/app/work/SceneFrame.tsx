@@ -2,6 +2,7 @@ import type {ReactNode} from 'react';
 import {FileUp,SquarePen,ClipboardCheck,Link2,PanelLeft,PanelLeftClose,TriangleAlert,X} from 'lucide-react';
 import type {CanvasProps} from '../../live/types';
 import {Button,IconButton} from '../ui';
+import {clientLinkNotice} from '../data/shares';
 import {History,type HistoryProps} from './History';
 export {versionDate} from './History';
 import './SceneFrame.css';
@@ -13,7 +14,7 @@ type Props=HistoryProps&Pick<CanvasProps,'openFile'|'createItem'|'closingFile'|'
 };
 
 const reasons={
-  share:'Ссылка для клиента пока недоступна. Сервер не поддерживает гостевой доступ к выбранным версиям.',
+  share:clientLinkNotice,
   production:'Подготовка пока недоступна. Для выдачи B3D нужно положительное заключение независимого инженера именно по этой сборке.',
 };
 export function SceneFrame({menu,toggle,title,stage,notice,dimensions,children,format,viewer,chatHidden,onToggleChat,
