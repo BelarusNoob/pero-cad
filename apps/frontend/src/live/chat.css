@@ -203,8 +203,6 @@
 .lc-send:not(:disabled):hover { background:var(--send-hover); }
 .lc-pins { display: grid; gap: 7px; max-height: 150px; overflow: auto; scrollbar-width: thin; flex-shrink: 0; }
 .lc-pins > div { display: flex; align-items: center; gap: 3px; background: var(--soft); border-radius: 11px; padding: 5px 5px 5px 10px; }
-.lc-pins label { flex: 1; min-width:0; }
-.lc-pins label span { display:flex; align-items:center; gap:5px; font-size:13px; line-height:1.45; font-weight: 500; }
 .lc-pins input { background:none; border:none; font-size:14px; width:100%; min-width:0; padding:4px 1px; }
 .lc-error { display: flex; align-items: flex-start; gap: 8px; line-height: 1.4; }
 .lc-error button { color: var(--sub); margin-left: auto; }

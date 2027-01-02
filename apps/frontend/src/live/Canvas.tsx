@@ -8,6 +8,7 @@ import { Measure } from './Measure';
 import { partLookup, reviewNotice } from './GeometryReview';
 import { ItemInfo, dimensions } from '../app/work/ItemInfo';
 import { visibleFocus } from '../app/work/Findings';
+import { useMentions } from '../app/work/Mention';
 import { workStages } from '../app/work/WorkState';
 import { openingGroups, Opening } from '../app/work/Opening';
 import { Toolbar } from '../app/work/Toolbar';
@@ -132,7 +133,9 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   const [transparentIds, setTransparentIds] = useState(() => new Set<string>());
   const [measuredIds, setMeasuredIds] = useState(() => new Set<string>());
   const highlight=inspection?undefined:visibleFocus(artifact,finding);
-  const focusIds=inspection?.partIds??highlight;
+  const mentions=useMentions();
+  const preview=!inspection&&mentions?.revisionId===revisionId?mentions.preview:undefined;
+  const focusIds=inspection?.partIds??(preview?[preview]:highlight);
   const marked=useMemo(()=>highlight?new Set(highlight.slice(1)):measuredIds,[highlight,measuredIds]);
   const focused=highlight?.[0]??selected;
   // При проверке обе детали видны. По выходе возвращаем выбор, скрытые
@@ -200,7 +203,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
   return <>
     <div className="lc-viewport">
       <Suspense fallback={<div className="loading">Загружаем модель…</div>}>
-        <View artifact={artifact} dark={dark} opened={opened} selected={inspection?.partIds[0] ?? focused}
+        <View artifact={artifact} dark={dark} opened={opened} selected={preview??inspection?.partIds[0]??focused}
           inspection={inspection} capture={capture}
           onSelect={select} xray={xray||!!highlight} grid={grid} dimensions={measure} camera={camera}
           hiddenIds={hidden} transparentIds={transparent} measuredIds={marked} viewKey={itemId} />
@@ -212,6 +215,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
       onSelect={p=>{select(p.id);dismiss();}}
       onRestore={()=>{setHiddenIds(new Set());setTransparentIds(new Set());setXray(false);}}
       onPin={!allowReviewPin?undefined:p=>{
+        if(mentions&&mentions.index.get(p.sourceId)?.part.id!==p.id)return;
         select(p.id);dismiss();onPin({revisionId,partId:p.sourceId,name:partLookup(artifact.parts)(p.sourceId)?.label??p.name});
       }}/>}
     {menu === 'motions' && <Opening groups={groups} opened={opened} onMotion={toggleMotion} onAll={toggleAll}
@@ -234,7 +238,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
       }}
       motion={moving&&{open:opened.has(moving.id),reason:moving.reason,
         onClick:()=>moving.reason?toggle('motions'):toggleMotion(moving.id)}}
-      onPin={!viewer&&(!canPin||canPin(part))
+      onPin={!viewer&&(!canPin||canPin(part))&&(!mentions||mentions.index.get(part.sourceId)?.part.id===part.id)
         ?()=>onPin({revisionId,partId:part.sourceId,name:label??part.name}):undefined}>
       <div className="lc-part-text">
         <div className="lc-material">
@@ -295,10 +299,13 @@ function ItemCanvas(props: CanvasProps) {
   useEffect(dismiss, [revisionId, working?.jobId, assembly?.ref.jobId, inspection, dismiss]);
 
   // Идентификаторы сцены БАЗИСа могут измениться при каждой записи файла.
+  const mentions=useMentions();
+  const linked=!viewer&&!working&&revisionId&&mentions?.revisionId===revisionId?mentions:undefined;
   const [choice, setChoice] = useState<{sourceId:string;file?:string}>();
   const sourceId = choice?.file && choice.file !== artifact?.sha256 ? undefined : choice?.sourceId;
   function pick(id: string | null) {
     if (inspection) props.onEndInspection?.();
+    if(linked){linked.pick(id);return;}
     // У добавленных механизмов бывает только локальный ID. Он может
     // указывать на другую деталь после следующего сохранения B3D.
     setChoice(id ? {sourceId:id, file:artifact?.parts.some(p => p.id===id) ? artifact.sha256 : undefined} : undefined);
@@ -328,7 +335,7 @@ function ItemCanvas(props: CanvasProps) {
     props.onPin(note);
   };
   const matches = visible && sourceId ? artifact.parts.filter(p => p.sourceId === sourceId) : [];
-  const selected = matches.length === 1 ? matches[0].id : null;
+  const selected = linked?linked.selected??null:matches.length===1?matches[0].id:null;
   const notice = reviewNotice(artifact?.geometryReview, artifact?.motions.length);
   useEffect(() => {
     if (visible && !selected && choice) setChoice(undefined);

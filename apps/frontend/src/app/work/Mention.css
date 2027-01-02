@@ -1,0 +1,19 @@
+.part-mention {
+  max-width:100%;
+  border-radius:4px;
+  padding:0;
+  text-decoration:underline dotted;
+  text-underline-offset:3px;
+  text-align:left;
+  justify-content:flex-start;
+  overflow-wrap:anywhere;
+}
+.live-chat .part-mention:is(:hover,:focus-visible,[aria-pressed=true],[data-preview=true]),
+.finding-problem .part-mention:is(:hover,:focus-visible,[aria-pressed=true],[data-preview=true]) {
+  color:var(--accent);
+  background:color-mix(in srgb,var(--accent) 8%,transparent);
+}
+.mention-missing { color:var(--ac-bad); font-size:13px; overflow-wrap:anywhere; }
+.lc-pins .pin-fields { min-width:0; flex:1; }
+.lc-pins .pin-fields .part-mention { font-size:13px; font-weight:500; line-height:1.55; }
+.finding-problem .mention-list { display:flex; flex-wrap:wrap; gap:4px 10px; }

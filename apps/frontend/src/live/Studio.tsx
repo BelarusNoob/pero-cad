@@ -3,6 +3,7 @@ import { Box, PanelLeft, SquarePen, X } from 'lucide-react';
 import {Shell} from '../app/shell/Shell';
 import {availableItems,pageHash,readPage,type Page} from '../app/shell/route';
 import {IconButton,Split} from '../app/ui';
+import {MentionScope} from '../app/work/Mention';
 import { Chat } from './Chat';
 import { Expenses } from './Expenses';
 import { SignIn } from './SignIn';
@@ -339,6 +340,12 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     if(s.pose&&!inspection)work.set({pose:undefined});
   },[s.pose,inspection,work]);
   function showChat(){openChat();work.set({hidden:false});}
+  function openMention(target:string){
+    if(viewer||recovery||!revisions.some(r=>r.id===target))return;
+    setFinding(undefined);
+    if(target!==revision||working)work.select(target);
+    work.set(current=>({pose:undefined,hidden:current.narrow||current.hidden}));
+  }
   return <>
     {(error||syncError)&&<div className="live-error" role="alert">
       {error||syncError}<button onClick={()=>{work.set(previous=>({error:'',loadKey:previous.loadKey+1}));work.refresh();}}>Обновить</button>
@@ -351,6 +358,8 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
       {workError}<button type="button" onClick={()=>work.set(previous=>({workAttempt:previous.workAttempt+1}))}>Повторить загрузку</button>
     </div>}
     {file.mountPending&&<div className="live-parent" role="status">Монтаж не завершён. Можно продолжить в чате.</div>}
+    <MentionScope revisionId={viewer||working?undefined:revision} onOpen={openMention}
+      artifact={viewer||working||recovery?null:file.artifact} source={showing?d.current:undefined}>
     <main ref={area} className={'live-work'+(!scene?' before-model':viewer||hidden?' hide-thread':'')}>
       {!s.readOnly&&!s.denied&&<aside className="live-panel" id="work-chat" aria-label="Обсуждение">
         {!start&&<div className="desk-title">
@@ -413,5 +422,6 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           viewer={viewer} onToggleChat={viewer?()=>{work.set({imported:undefined});onBrowse();}:hidden?showChat:()=>work.set({hidden:true})}/>
       </section>}
     </main>
+    </MentionScope>
   </>;
 }

@@ -1,5 +1,5 @@
 import {memo} from 'react';
-import {ArrowUpRight,Clock3,PenLine,TriangleAlert} from 'lucide-react';
+import {ArrowUpRight,Clock3,TriangleAlert} from 'lucide-react';
 import type {ChatProps,EventRow} from '../../live/types';
 import type {conversation} from '../../live/ChatThread';
 import {ChatText,displayText} from '../../live/ChatText';
@@ -8,6 +8,7 @@ import {assemblyLabel} from '../../live/assembly';
 import {ActionsSummary} from './ActionsSummary';
 import {Findings} from './Findings';
 import {VersionCard} from './VersionCard';
+import {Mention} from './Mention';
 
 import {Questions,type Answers} from './Questions';
 const reasons:Record<NonNullable<EventRow['issue']>['kind'],string>={
@@ -83,10 +84,8 @@ function UserMessage({event,queued,view,chat,versions}:{
       {input?.notes?.map((note,i)=>{
         const rev=versions.get(note.revisionId);
         return <div className="lc-citation" key={i}>
-          <button disabled={!!chat.recovery} onClick={()=>chat.onRevision(note.revisionId)}>
-            <PenLine size={13}/>{displayText(chat.partLabel?.(note.partId,note.revisionId) || 'Пометка к детали')}
-            {rev && <small>Версия {rev}</small>}
-          </button>
+          <Mention target={note} version={rev} disabled={!!chat.recovery} onRevision={chat.onRevision}
+            label={chat.partLabel?.(note.partId,note.revisionId) || 'Пометка к детали'}/>
           {note.text!==input.text && <p>{displayText(note.text)}</p>}
         </div>;
       })}
