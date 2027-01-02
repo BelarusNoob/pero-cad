@@ -22,7 +22,7 @@
   padding:9px 12px;
   font-size:14px;
   line-height:1.4;
-  transition:background-color 150ms ease;
+  transition:background-color var(--motion-hover) var(--motion-ease);
 }
 .question-choice:focus-visible { outline-offset:-3px; }
 .question-choice+.question-choice { border-top:1px solid var(--line); }

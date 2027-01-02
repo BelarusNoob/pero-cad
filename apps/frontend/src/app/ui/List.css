@@ -6,7 +6,7 @@
   min-height: 56px;
   padding: 0 8px;
   border-radius: 10px;
-  transition: background-color 150ms ease;
+  transition: background-color var(--motion-hover) var(--motion-ease);
 }
 .ui-row:hover,
 .ui-row_selected {

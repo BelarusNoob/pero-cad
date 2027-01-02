@@ -1,0 +1,43 @@
+/* Движение рабочего интерфейса. Шкала не управляет кинематикой модели. */
+.app.live {
+  --motion-ease: cubic-bezier(0.2, 0, 0, 1);
+  --motion-press: 90ms;
+  --motion-hover: 120ms;
+  --motion-menu: 160ms;
+  --motion-enter: 180ms;
+  --motion-view: 200ms;
+  --motion-theme: 220ms;
+  --motion-panel: 240ms;
+  --motion-control:
+    background-color var(--motion-hover) var(--motion-ease),
+    color var(--motion-hover) var(--motion-ease),
+    border-color var(--motion-hover) var(--motion-ease),
+    opacity var(--motion-hover) var(--motion-ease),
+    translate var(--motion-press) var(--motion-ease);
+  --motion-colors:
+    background-color var(--motion-theme) var(--motion-ease),
+    color var(--motion-theme) var(--motion-ease),
+    border-color var(--motion-theme) var(--motion-ease);
+  transition: var(--motion-colors);
+}
+
+/* Для наследуемого текста достаточно перехода на общей поверхности. */
+.live :where(.live-panel, .scene-header, .lc-compose, .ui-tabs, .account-page, .ui-panel, .ui-modal) {
+  transition: var(--motion-colors), box-shadow var(--motion-theme) var(--motion-ease);
+}
+.live :where(.lc-send, .lc-stop, .scene-current) {
+  transition: var(--motion-control);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live :is(.ui-btn, .ui-iconbtn, .lc-send, .lc-stop):enabled:active {
+    translate: 0 1px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app.live, .app.live *, .app.live *::before, .app.live *::after, .app.live dialog::backdrop {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}

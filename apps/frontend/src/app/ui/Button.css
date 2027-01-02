@@ -1,4 +1,4 @@
-/* Кнопки: смена фона и цвета за 140–160 мс, как в утверждённом макете. */
+/* Общие состояния кнопок с текстом и кнопок со значком. */
 .ui-btn,
 .ui-iconbtn {
   font: inherit;
@@ -10,7 +10,7 @@
   gap: 8px;
   border: 1px solid transparent;
   background: none;
-  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+  transition: var(--motion-control);
 }
 .ui-btn {
   min-height: 36px;
