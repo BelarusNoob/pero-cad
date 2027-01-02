@@ -20,7 +20,7 @@
   color: var(--text);
   font-weight: 500;
 }
-.lc-version:hover, .lc-option:hover, .lc-stop:hover { background:var(--soft); }
+.lc-version:hover, .lc-stop:hover { background:var(--soft); }
 .lc-runner {
   container-type:inline-size;
   background:var(--surface);
@@ -173,38 +173,7 @@
   .lc-runner > div {padding:0 9px 10px}
   .lc-runner tr th:first-child {width:40%}
 }
-.lc-ask { padding: 15px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
-.lc-ask h3 { font: 22px/1.2 Georgia, serif; margin: 0 0 14px; }
-.lc-ask fieldset { padding: 0; margin: 0 0 12px; border: none; }
-.lc-ask fieldset + fieldset { margin-top: 20px; }
-.lc-ask legend { font-weight: 500; padding: 0; margin: 0 0 9px; line-height: 1.45; }
-.lc-ask legend span { margin-right: 5px; color: var(--sub); }
-.lc-ask .lc-pictures { margin-bottom: 10px; }
-.lc-ask small, .lc-compose small { display: block; color: var(--sub); font-size: 13px; }
-.lc-option, .lc-ask textarea {
-  display: flex;
-  justify-content: flex-start;
-  align-items: flex-start;
-  gap: 9px;
-  line-height: 1.42;
-  font-size: 14px;
-  margin: 6px 0 0;
-  padding: 8px 10px;
-  width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  text-align: left;
-}
-.lc-option > span {
-  width: 16px; height: 16px; flex-shrink: 0; margin-top: 2px;
-  border-radius: 50%; border: 1px solid var(--sub); display: grid; place-items: center;
-}
-.live-chat .lc-option[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
-}
-.lc-option[aria-pressed='true'] > span { border-color: var(--accent); background: var(--accent); color: var(--page); }
-.lc-ask textarea { display: block; resize: vertical; background: none; max-height: 160px; field-sizing: content; }
+.lc-compose small { display: block; color: var(--sub); font-size: 13px; }
 .ui-iconbtn.lc-latest {
   width: 31px; height: 31px; display: grid; place-items: center;
   background: var(--surface); border-radius: 50%; box-shadow: var(--shadow);

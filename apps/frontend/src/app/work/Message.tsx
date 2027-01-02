@@ -1,6 +1,6 @@
 import {memo} from 'react';
-import {ArrowUpRight,Check,Clock3,Eye,Layers,PenLine,TriangleAlert} from 'lucide-react';
-import type {ChatProps,EventRow,Question} from '../../live/types';
+import {ArrowUpRight,Clock3,Layers,PenLine,TriangleAlert} from 'lucide-react';
+import type {ChatProps,EventRow} from '../../live/types';
 import type {conversation} from '../../live/ChatThread';
 import {ChatText,displayText} from '../../live/ChatText';
 import {RunnerMeasurements} from '../../live/RunnerMeasurements';
@@ -8,7 +8,7 @@ import {assemblyLabel} from '../../live/assembly';
 import {ActionsSummary} from './ActionsSummary';
 import {Findings} from './Findings';
 
-const views = { front:'Фасад', top:'Вид сверху', corner:'Общий вид', side:'Вид сбоку' };
+import {Questions,type Answers} from './Questions';
 const reasons:Record<NonNullable<EventRow['issue']>['kind'],string>={
   authentication:'Сервис ИИ не принял данные для подключения. Попросите администратора проверить доступ.',
   access:'Сервис ИИ отказал студии в доступе к модели.',
@@ -93,44 +93,11 @@ function UserMessage({event,queued,view,chat,versions}:{
   );
 }
 
-export type Answers = Record<number,string>;
-
-function Questions({list,interactive,values,change,imageId,view,chat}:{
-  list:Question[]; interactive:boolean; values:Answers; change:(n:number,value:string)=>void;
-  imageId?:string;view:PhotoView;chat:ChatProps;
-}) {
-  if(!interactive)return <details className="lc-previous">
-    <summary>Вопросы агента</summary>
-    {list.map((q,i)=><p key={i}>{displayText(q.question)}</p>)}
-  </details>;
-  return <section aria-label="Вопросы агента" className="lc-ask">
-    <h3>Уточним детали</h3>
-    {list.map((q,i)=>{
-      const url=imageId && q.imageIndex!==undefined?chat.imageUrl(imageId,q.imageIndex):undefined;
-      const value=values[i]??'';
-      return <fieldset key={i} disabled={chat.sending}>
-        <legend>{list.length>1 && <span>{i+1}.</span>}{displayText(q.question)}</legend>
-        {(url || q.view) && <div className="lc-pictures">
-          {url && <button type="button" onClick={()=>view(url)}><img src={url} alt="Открыть изображение к вопросу"/></button>}
-          {q.view && <button className="lc-base" type="button" onClick={()=>chat.onView(q.view!)}><Eye size={14}/>{views[q.view]}</button>}
-        </div>}
-        {q.options?.map((option,k)=><button type="button" className="lc-option" key={k}
-          aria-pressed={option===value} onClick={()=>change(i,option===value?'':option)}>
-          <span aria-hidden="true">{option===value && <Check size={13}/>}</span>{displayText(option)}
-        </button>)}
-        <textarea rows={1} placeholder="Свой ответ" aria-label={'Ответ на вопрос '+(i+1)}
-          value={q.options?.includes(value)?'':value} onChange={e=>change(i,e.target.value)}/>
-      </fieldset>;
-    })}
-    <small>Выберите варианты или напишите ответ в чате.</small>
-  </section>;
-}
-
 type Entry=ReturnType<typeof conversation>['messages'][number];
 export type MessageProps={
   m:Entry;chat:ChatProps;versions:Map<string,number>;firstVersion?:number;
   multiple:boolean;inspectionSeq?:number;interactive:boolean;answers:Answers;
-  change:(seq:number,index:number,answer:string)=>void;view:PhotoView;
+  change:(seq:number,answers:Answers)=>void;view:PhotoView;apply?:()=>void;
 };
 
 // Журнал только дополняется. При опросе conversation заново создаёт объекты,
@@ -163,7 +130,7 @@ export function sameMessage(a:MessageProps,b:MessageProps){
   if(!end)return true;
   if(a.multiple!==b.multiple||a.inspectionSeq!==b.inspectionSeq||a.interactive!==b.interactive||
     (a.firstVersion!==undefined&&a.firstVersion<end.seq)!==(b.firstVersion!==undefined&&b.firstVersion<end.seq))return false;
-  if(a.interactive&&(a.answers!==b.answers||a.change!==b.change||x.sending!==y.sending||x.onView!==y.onView||x.imageUrl!==y.imageUrl))return false;
+  if(a.interactive&&(a.answers!==b.answers||a.change!==b.change||a.apply!==b.apply||x.sending!==y.sending||x.onView!==y.onView||x.imageUrl!==y.imageUrl))return false;
   if((x.findings?.seq===end.seq||y.findings?.seq===end.seq)&&x.findings!==y.findings)return false;
   if(end.revisionId&&(a.versions.get(end.revisionId)!==b.versions.get(end.revisionId)||
     x.assemblyJobId!==y.assemblyJobId||x.version!==y.version||
@@ -171,7 +138,7 @@ export function sameMessage(a:MessageProps,b:MessageProps){
   return true;
 }
 
-export const Message=memo(function Message({m,chat,versions,firstVersion,multiple,inspectionSeq,interactive,answers,view,change}:MessageProps){
+export const Message=memo(function Message({m,chat,versions,firstVersion,multiple,inspectionSeq,interactive,answers,view,change,apply}:MessageProps){
   const {events,recovery}=chat;
   if(m.kind==='user')return <UserMessage chat={chat} versions={versions} event={m.event} view={view} queued={m.queued}/>;
   const end=m.end;
@@ -198,9 +165,9 @@ export const Message=memo(function Message({m,chat,versions,firstVersion,multipl
       key={chat.itemId+'/'+reportJob+'/'+end.revisionId} itemId={chat.itemId} jobId={reportJob}
       revisionId={end.revisionId} number={rev} current={!!recovery||(target?target.jobId===chat.assemblyJobId:rev===chat.version)}
       onRevision={openVersion}/>}
-    {!failure&&end?.questions && <Questions chat={chat} list={end.questions} interactive={interactive}
-      imageId={m.imageId} view={view} values={answers}
-      change={(index,answer)=>change(end.seq,index,answer)}/>}
+    {!failure&&end?.questions && <Questions key={end.seq} list={end.questions} interactive={interactive} apply={apply}
+      imageId={m.imageId} imageUrl={chat.imageUrl} onView={chat.onView} sending={chat.sending} view={view} values={answers}
+      change={next=>change(end.seq,next)}/>}
     {failure&&<Failure end={end} saved={firstVersion!==undefined&&firstVersion<end.seq}/>}
     {!recovery && rev && revisionId && end?.status==='completed' && <button type="button" className="lc-version"
       aria-label={variant?'Открыть вариант '+variant+' редакции '+rev:undefined}

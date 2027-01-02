@@ -6,7 +6,7 @@ import {Message,type MessageProps} from './Message';
 import {IconButton} from '../ui';
 import './Thread.css';
 
-type Props=Pick<MessageProps,'chat'|'view'|'answers'|'change'|'firstVersion'>&{
+type Props=Pick<MessageProps,'chat'|'view'|'answers'|'change'|'firstVersion'|'apply'>&{
   thread:ReturnType<typeof conversation>;waiting?:number;toLatest:Ref<()=>void>;
 };
 
@@ -20,10 +20,10 @@ export function sameThread(a:Props,b:Props){
     a.toLatest===b.toLatest&&a.firstVersion===b.firstVersion&&x.itemId===y.itemId&&x.version===y.version&&
     !!x.recovery===!!y.recovery&&x.assemblyJobId===y.assemblyJobId&&x.inspection===y.inspection&&
     x.findings===y.findings&&x.onPreview===y.onPreview&&x.onRevision===y.onRevision&&x.onView===y.onView&&
-    x.partLabel===y.partLabel&&x.imageUrl===y.imageUrl&&(a.waiting===undefined||x.sending===y.sending);
+    x.partLabel===y.partLabel&&x.imageUrl===y.imageUrl&&(a.waiting===undefined||x.sending===y.sending&&a.apply===b.apply);
 }
 
-export const Thread=memo(function Thread({chat,thread,waiting,firstVersion,answers,change,view,toLatest}:Props){
+export const Thread=memo(function Thread({chat,thread,waiting,firstVersion,answers,change,apply,view,toLatest}:Props){
   const {messages,versions,runnerInspections}=thread;
   const scroll=useRef<HTMLDivElement>(null);
   const [away,setAway]=useState(false);
@@ -56,7 +56,7 @@ export const Thread=memo(function Thread({chat,thread,waiting,firstVersion,answe
           return <Message key={m.seq} m={m} chat={chat} versions={versions} firstVersion={firstVersion}
             multiple={!!end?.revisionId&&(variants.get(end.revisionId)??0)>1}
             inspectionSeq={m.kind==='reply'?runnerInspections.get(m.measurementJobId??m.jobId):undefined}
-            interactive={!!end&&waiting===end.seq} view={view} answers={answers} change={change}/>;
+            interactive={!!end&&waiting===end.seq} view={view} answers={answers} change={change} apply={apply}/>;
         })}
       </div>
     </div>
