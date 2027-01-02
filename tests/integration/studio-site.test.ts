@@ -68,7 +68,9 @@ describe.skipIf(!db)('Студия по приглашениям сайта',()=
     await mkdir(join(page,'assets'),{recursive:true});
     await mkdir(join(root,'apps','web','dist'),{recursive:true});
     await writeFile(join(root,'apps','web','dist','index.html'),'Действующий сайт');
-    await writeFile(join(page,'index.html'),'<html><head></head><body><script src="./assets/test.js"></script></body></html>');
+    await writeFile(join(page,'index.html'),'<html><head><link rel="icon" href="./assets/favicon-test.svg"></head><body><script src="./assets/test.js"></script></body></html>');
+    await writeFile(join(page,'assets','favicon-test.svg'),'<svg/>');
+    await writeFile(join(page,'assets','other.svg'),'private');
     await writeFile(join(page,'assets','test.js'),'window.loaded=true');
     await writeFile(join(page,'assets','test.css'),'@font-face{src:url("font.woff2")}body{margin:0}');
     await writeFile(join(page,'assets','font.woff2'),'test-font');
@@ -127,7 +129,10 @@ describe.skipIf(!db)('Студия по приглашениям сайта',()=
     const font=await app.inject({url:base+'assets/font.woff2'});
     expect(font.headers['content-type']).toBe('font/woff2');
     expect(font.body).toBe('test-font');
-    for(const file of ['test.js.map','..%2Findex.html','..%5Cindex.html','something.session','missing.js','extra.woff2']){
+    const icon=await app.inject({url:base+'assets/favicon-test.svg'});
+    expect(icon.headers['content-type']).toContain('image/svg+xml');
+    expect(icon.body).toBe('<svg/>');
+    for(const file of ['test.js.map','..%2Findex.html','..%5Cindex.html','something.session','missing.js','extra.woff2','other.svg']){
       expect((await app.inject({url:base+'assets/'+file})).statusCode).toBe(404);
     }
     for(const [origin,flag] of [[staging,''],[production,''],[staging+'.example.org','1'],[production+'.example.org','1']]){

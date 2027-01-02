@@ -1,7 +1,6 @@
 import {useRef, useState, type FormEvent} from 'react';
-import {ArrowRight, LoaderCircle} from 'lucide-react';
-import {Mark} from '../app/shell/Shell';
-import {Button, TextField} from '../app/ui';
+import {ArrowRight} from 'lucide-react';
+import {Button, Mark, TextField} from '../app/ui';
 import {enterStudio} from './invitation';
 import './sign-in.css';
 
@@ -35,7 +34,7 @@ export function SignIn({notice,onSuccess}:{notice:string;onSuccess:()=>Promise<v
         <input ref={input} id="enter-code" type="password" autoComplete="off" autoCapitalize="off"
           spellCheck={false} readOnly={busy} aria-invalid={!!error} aria-describedby={error||notice?'enter-message':undefined}/>
         {(error||notice)&&<div id="enter-message" role="alert">{error||notice}</div>}
-        <Button type="submit" variant="primary" disabled={busy}>{busy?<><LoaderCircle className="lc-spin" size={17}/>Проверяем код…</>:<>Войти<ArrowRight size={17}/></>}</Button>
+        <Button type="submit" variant="primary" disabled={busy}>{busy?'Проверяем код…':<>Войти<ArrowRight size={17}/></>}</Button>
       </form>
     </div>
   </main>;

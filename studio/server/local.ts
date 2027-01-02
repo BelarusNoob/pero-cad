@@ -28,7 +28,7 @@ export async function localStudio(port:number,root:string,register:(app:FastifyI
   });
   const html=(await readFile(join(root,'index.html'),'utf8')).replace('</head>','<meta name="pero-live" content="local"></head>');
   app.get('/',async(_,reply)=>reply.type('text/html; charset=utf-8').send(html));
-  const files=await studioAssets(root);
+  const files=await studioAssets(root,html);
   app.get<{Params:{file:string}}>('/assets/:file',async(req,reply)=>{
     const asset=files.get(req.params.file);
     if(!asset)return reply.code(404).send();

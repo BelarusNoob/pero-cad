@@ -59,12 +59,6 @@
 .lc-actions > div { margin: 7px 0 7px 12px; }
 .lc-actions time { white-space: nowrap; margin-left:auto; }
 .lc-working { color:var(--text); font-size:16px; margin:0 0 6px; }
-.lc-working svg, .lc-spin { animation: lc-spin 1.5s linear infinite; }
-.lc-working svg { color:var(--accent); }
-@keyframes lc-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .lc-working svg, .lc-spin { animation: none; }
-}
 .lc-failure, .lc-error { font-size: 14px; color: var(--accent); }
 .lc-provider-issue {
   display: grid;

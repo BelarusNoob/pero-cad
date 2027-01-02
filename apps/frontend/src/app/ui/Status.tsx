@@ -1,12 +1,13 @@
 import type { ReactNode } from 'react';
-import { CircleAlert, CircleCheck, Clock3, Info, LoaderCircle } from 'lucide-react';
+import { CircleAlert, CircleCheck, Clock3, Info } from 'lucide-react';
+import { Mark } from './Mark';
 import './Status.css';
 
 export type Tone = 'waiting' | 'progress' | 'good' | 'bad' | 'neutral';
 
 const icons: Record<Tone, ReactNode> = {
   waiting: <Clock3 size={16} />,
-  progress: <LoaderCircle size={16} />,
+  progress: <Mark size={18} mode="analyze" />,
   good: <CircleCheck size={16} />,
   bad: <CircleAlert size={16} />,
   neutral: <Info size={16} />,

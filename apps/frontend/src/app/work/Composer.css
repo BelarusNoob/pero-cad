@@ -29,6 +29,7 @@
   border: 1px solid var(--line);
 }
 .lc-send { color:white; background: var(--send); border:none; }
+.lc-send:has(.ui-mark) { background:var(--soft); opacity:1; }
 .lc-send:not(:disabled):hover { background:var(--send-hover); }
 .lc-pins { display: flex; flex-wrap:wrap; gap: 7px; max-height: 90px; overflow: auto; scrollbar-width: thin; flex-shrink: 0; }
 .lc-pins > div { display: flex; flex:1 1 152px; min-width:0; max-width:100%; align-items: center; gap: 3px; background: var(--soft); border-radius: 11px; padding: 5px 5px 5px 10px; }

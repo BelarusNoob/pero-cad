@@ -2,6 +2,7 @@ export { Avatar } from './Avatar.js';
 export { Button, ButtonLink, IconButton } from './Button.js';
 export { SearchField, SelectField, TextField } from './Field.js';
 export { Kbd } from './Kbd.js';
+export { Mark, type MarkMode } from './Mark.js';
 export { ListRow } from './List.js';
 export { Menu, MenuItem } from './Menu.js';
 export { Page, SectionTitle } from './Page.js';

@@ -1,6 +1,6 @@
 import type { Activity, EventRow } from './types';
 
-type Action = { id?:string; label: string; ok?: boolean; durationMs?: number };
+type Action = { id?:string; tool?:string; label: string; ok?: boolean; durationMs?: number };
 export type Reply = {
   kind: 'reply';
   seq: number;
@@ -125,7 +125,7 @@ function record(reply: Reply, activity?: Activity) {
       reply.text += activity.delta ?? '';
       break;
     case 'tool_start':
-      reply.steps.push({id:activity.id,label:activity.label || 'Работа с моделью'});
+      reply.steps.push({id:activity.id,tool:activity.tool,label:activity.label || 'Работа с моделью'});
       break;
     case 'tool_end': {
       // Сверки монтажа завершаются внутри правки отделки.

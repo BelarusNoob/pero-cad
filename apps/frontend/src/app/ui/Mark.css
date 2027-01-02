@@ -1,0 +1,6 @@
+svg.ui-mark {
+  flex: none;
+  color: var(--accent);
+  vertical-align: middle;
+  pointer-events: none;
+}
