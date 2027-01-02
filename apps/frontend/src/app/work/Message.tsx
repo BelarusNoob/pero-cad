@@ -1,5 +1,5 @@
 import {memo} from 'react';
-import {ArrowUpRight,Clock3,Layers,PenLine,TriangleAlert} from 'lucide-react';
+import {ArrowUpRight,Clock3,PenLine,TriangleAlert} from 'lucide-react';
 import type {ChatProps,EventRow} from '../../live/types';
 import type {conversation} from '../../live/ChatThread';
 import {ChatText,displayText} from '../../live/ChatText';
@@ -7,6 +7,7 @@ import {RunnerMeasurements} from '../../live/RunnerMeasurements';
 import {assemblyLabel} from '../../live/assembly';
 import {ActionsSummary} from './ActionsSummary';
 import {Findings} from './Findings';
+import {VersionCard} from './VersionCard';
 
 import {Questions,type Answers} from './Questions';
 const reasons:Record<NonNullable<EventRow['issue']>['kind'],string>={
@@ -66,7 +67,7 @@ function UserMessage({event,queued,view,chat,versions}:{
       {queued && <div className="lc-caption"><Clock3 size={14}/>В очереди</div>}
       {base && <button className="lc-base" disabled={!!chat.recovery} onClick={()=>event.baseJobId&&chat.onPreview
         ?chat.onPreview({revisionId:baseRevisionId!,jobId:event.baseJobId}):chat.onRevision(baseRevisionId!)}>
-        {event.baseJobId?'Из сборки редакции':'Из редакции'} {base}<ArrowUpRight size={14}/></button>}
+        {event.baseJobId?'Из сборки версии':'Из версии'} {base}<ArrowUpRight size={14}/></button>}
       {input?.images?.length && id ? <div className="lc-pictures">
         {input.images.map(({index})=>{
           const url=chat.imageUrl(id,index);
@@ -84,7 +85,7 @@ function UserMessage({event,queued,view,chat,versions}:{
         return <div className="lc-citation" key={i}>
           <button disabled={!!chat.recovery} onClick={()=>chat.onRevision(note.revisionId)}>
             <PenLine size={13}/>{displayText(chat.partLabel?.(note.partId,note.revisionId) || 'Пометка к детали')}
-            {rev && <small>Ред. {rev}</small>}
+            {rev && <small>Версия {rev}</small>}
           </button>
           {note.text!==input.text && <p>{displayText(note.text)}</p>}
         </div>;
@@ -132,7 +133,7 @@ export function sameMessage(a:MessageProps,b:MessageProps){
     (a.firstVersion!==undefined&&a.firstVersion<end.seq)!==(b.firstVersion!==undefined&&b.firstVersion<end.seq))return false;
   if(a.interactive&&(a.answers!==b.answers||a.change!==b.change||a.apply!==b.apply||x.sending!==y.sending||x.onView!==y.onView||x.imageUrl!==y.imageUrl))return false;
   if((x.findings?.seq===end.seq||y.findings?.seq===end.seq)&&x.findings!==y.findings)return false;
-  if(end.revisionId&&(a.versions.get(end.revisionId)!==b.versions.get(end.revisionId)||
+  if(end.revisionId&&(a.versions.get(end.revisionId)!==b.versions.get(end.revisionId)||x.revisions!==y.revisions||
     x.assemblyJobId!==y.assemblyJobId||x.version!==y.version||
     (x.assemblyJobId===(m.measurementJobId??m.jobId)&&x.inspection!==y.inspection)))return false;
   return true;
@@ -146,6 +147,8 @@ export const Message=memo(function Message({m,chat,versions,firstVersion,multipl
   const content=failure?'':end?.answer ?? (!end || end.status==='questions'?m.text:'');
   const rev=end?.revisionId && versions.get(end.revisionId);
   const revisionId=end?.revisionId;
+  const revision=rev?chat.revisions?.[rev-1]:undefined;
+  const parent=revision?.parentId??end?.parentId;
   const jobId=end?.hasAssembly?m.jobId:end?.assemblyJobId;
   const reportJob=m.measurementJobId??m.jobId;
   const target=revisionId&&jobId&&chat.onPreview?{revisionId,jobId}:undefined;
@@ -169,11 +172,11 @@ export const Message=memo(function Message({m,chat,versions,firstVersion,multipl
       imageId={m.imageId} imageUrl={chat.imageUrl} onView={chat.onView} sending={chat.sending} view={view} values={answers}
       change={next=>change(end.seq,next)}/>}
     {failure&&<Failure end={end} saved={firstVersion!==undefined&&firstVersion<end.seq}/>}
-    {!recovery && rev && revisionId && end?.status==='completed' && <button type="button" className="lc-version"
-      aria-label={variant?'Открыть вариант '+variant+' редакции '+rev:undefined}
-      onClick={()=>openVersion(revisionId)}>
-      <Layers size={15}/>{variant?'Редакция '+rev+', вариант '+variant:'Редакция '+rev}<ArrowUpRight size={15}/>
-    </button>}
+    {!recovery&&rev&&revisionId&&end?.status==='completed'&&(!revision||end.seq===revision.seq||end.hasAssembly)&&
+      <VersionCard itemId={chat.itemId} revisionId={revisionId} jobId={jobId} number={rev} entry={end}
+        parent={parent?versions.get(parent):undefined} variant={variant}
+        current={chat.version===rev&&(jobId?chat.assemblyJobId===jobId:!chat.assemblyJobId)}
+        onRevision={chat.onRevision} onPreview={chat.onPreview}/>}
     {chat.findings&&chat.findings.seq===end?.seq&&<Findings compact
       artifact={chat.findings.artifact} onInspect={chat.findings.onInspect}/>}
   </article>;

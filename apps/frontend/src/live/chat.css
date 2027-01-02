@@ -11,16 +11,7 @@
   overflow-wrap: anywhere;
 }
 .live-chat > *, .live-chat fieldset { min-width: 0; }
-.lc-version {
-  padding: 8px 11px;
-  margin-top: 5px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--text);
-  font-weight: 500;
-}
-.lc-version:hover, .lc-stop:hover { background:var(--soft); }
+.lc-stop:hover { background:var(--soft); }
 .lc-runner {
   container-type:inline-size;
   background:var(--surface);

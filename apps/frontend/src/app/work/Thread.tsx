@@ -3,6 +3,7 @@ import {ArrowDown} from 'lucide-react';
 import type {ChatProps} from '../../live/types';
 import type {conversation} from '../../live/ChatThread';
 import {Message,type MessageProps} from './Message';
+import {branchMessages} from './History';
 import {IconButton} from '../ui';
 import './Thread.css';
 
@@ -17,7 +18,7 @@ export function readingAbove(view:Pick<HTMLElement,'scrollTop'|'scrollHeight'|'c
 export function sameThread(a:Props,b:Props){
   const x:ChatProps=a.chat,y:ChatProps=b.chat;
   return a.thread===b.thread&&a.waiting===b.waiting&&a.answers===b.answers&&a.change===b.change&&a.view===b.view&&
-    a.toLatest===b.toLatest&&a.firstVersion===b.firstVersion&&x.itemId===y.itemId&&x.version===y.version&&
+    a.toLatest===b.toLatest&&a.firstVersion===b.firstVersion&&x.itemId===y.itemId&&x.version===y.version&&x.revisions===y.revisions&&
     !!x.recovery===!!y.recovery&&x.assemblyJobId===y.assemblyJobId&&x.inspection===y.inspection&&
     x.findings===y.findings&&x.onPreview===y.onPreview&&x.onRevision===y.onRevision&&x.onView===y.onView&&
     x.partLabel===y.partLabel&&x.imageUrl===y.imageUrl&&(a.waiting===undefined||x.sending===y.sending&&a.apply===b.apply);
@@ -28,6 +29,9 @@ export const Thread=memo(function Thread({chat,thread,waiting,firstVersion,answe
   const scroll=useRef<HTMLDivElement>(null);
   const [away,setAway]=useState(false);
   const entry=chat.events.at(-1);
+  const selected=chat.version?chat.revisions?.[chat.version-1]?.id:undefined;
+  const branch=useMemo(()=>chat.revisions?branchMessages(messages,chat.revisions,selected):messages,
+    [messages,chat.revisions,selected]);
   // Несколько ответов могут менять фурнитуру в одной и той же геометрии.
   const variants=useMemo(()=>{
     const counts=new Map<string,number>();
@@ -40,6 +44,7 @@ export const Thread=memo(function Thread({chat,thread,waiting,firstVersion,answe
     if(node){node.scrollTop=node.scrollHeight;setAway(false);}
   }
   useImperativeHandle(toLatest,()=>latest,[]);
+  useLayoutEffect(()=>{if(selected)latest();},[selected]);
   useLayoutEffect(()=>{
     if(away)return;
     const node=scroll.current;
@@ -51,13 +56,18 @@ export const Thread=memo(function Thread({chat,thread,waiting,firstVersion,answe
     <div ref={scroll} className="lc-messages" role="log" aria-label="История обсуждения" aria-live="off"
       onScroll={e=>setAway(readingAbove(e.currentTarget))}>
       <div className="thread-inner">
-        {messages.map(m=>{
+        {branch.map(m=>{
           const end=m.kind==='reply'?m.end:undefined;
           return <Message key={m.seq} m={m} chat={chat} versions={versions} firstVersion={firstVersion}
             multiple={!!end?.revisionId&&(variants.get(end.revisionId)??0)>1}
             inspectionSeq={m.kind==='reply'?runnerInspections.get(m.measurementJobId??m.jobId):undefined}
             interactive={!!end&&waiting===end.seq} view={view} answers={answers} change={change} apply={apply}/>;
         })}
+        {!chat.recovery&&branch.length!==messages.length&&<details className="thread-versions" key={selected}>
+          <summary>Другие версии</summary>
+          {chat.revisions?.map((row,i)=>row.id!==selected&&<button type="button" key={row.id}
+            onClick={()=>chat.onRevision(row.id)}>Версия {i+1}</button>)}
+        </details>}
       </div>
     </div>
     {away&&<IconButton className="lc-latest" label="К последнему сообщению" icon={<ArrowDown size={16}/>} onClick={latest}/>}
