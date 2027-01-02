@@ -39,26 +39,28 @@ it('при смене файла той же редакции переносит
   expect(state.measuredIds.size).toBe(2);
 });
 
-it('оставляет единственную ссылку на показанную модель и доступ к истории',()=>{
-  const ready=render({downloadUrl:url,assembly:{ref:target,label:'№1',showing:true,loading:false}});
-  expect(ready.match(/download=/g)).toHaveLength(1);
-  expect(ready).toContain('href="'+url+'"');
-  expect(ready).toContain('aria-label="Скачать B3D"');
-  expect(ready).toContain('aria-label="Редакция 1"');
+it('доступ к истории сохраняется, прежняя ссылка и монтаж не разрешают выдачу без ревью',()=>{
+  const legacy={downloadUrl:url};
+  const ready=render({...legacy,assembly:{ref:target,label:'№1',showing:true,loading:false}});
+  expect(ready).not.toMatch(/download=|runners\/b3d|Скачать B3D/);
+  expect(ready).toContain('Подготовить к производству');
+  expect(ready).toContain('независим');
+  expect(ready).toContain('Ссылка для клиента');
+  expect(ready).toContain('aria-label="Версия 1"');
   expect(ready).not.toMatch(/Вид редакции|lc-assembly-switch|Эскиз|монтажную копию/);
   expect(render({active:true})).not.toContain('download=');
-  expect(render({artifact:null,loading:true,downloadUrl:url})).not.toContain('download=');
-  expect(render({downloadUrl:url,assembly:{ref:target,label:'№1',showing:false,loading:true}})).not.toContain('download=');
+  expect(render({artifact:null,loading:true,...legacy})).not.toContain('download=');
+  expect(render({...legacy,assembly:{ref:target,label:'№1',showing:false,loading:true}})).not.toContain('download=');
 });
 
 const stages={shape:'Собрана форма',runners:'Добавлены направляющие',joints:'Добавлен крепёж',hardware:'Добавлена фурнитура'};
 for(const stage of Object.keys(stages) as (keyof typeof stages)[]){
   it('показывает промежуточный результат без скачивания и переключателя. '+stages[stage],()=>{
     const working={stage,jobId:'j2',checkpointSeq:12};
-    const html=render({working,active:true,revisionId:'draft',downloadUrl:url});
+    const html=render({working,active:true,revisionId:'draft'});
     expect(html).toContain(stages[stage]);
     expect(html).not.toMatch(/download=|Вид редакции|lc-assembly-switch|lc-spin|Готово к производству/);
-    for(const label of ['Детали','Размеры','Рентген','Сведения о модели','Редакции'])
+    for(const label of ['Детали','Размеры','Рентген','Сведения о модели','Версии'])
       expect(html).toContain('aria-label="'+label+'"');
     // В исходном примере у ящика нет ни дорожек, ни привязки фасада к коробу.
     expect(html).toContain('Открывание');

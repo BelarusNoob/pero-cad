@@ -34,5 +34,4 @@
   .shell-rail{position:absolute;top:7px;left:8px;width:34px;height:34px;padding:0;border:0;background:transparent}
   .shell-rail>:not(:first-child),.dialog-shell .desk-title>button:first-child{display:none}
   .dialog-shell .live-panel .desk-title{padding-left:48px}
-  .dialog-shell .lc-top{left:48px}
 }
