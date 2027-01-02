@@ -89,7 +89,7 @@ function Waiting({ active, loading, missing, viewer, blocked }: {
   const title = blocked ? 'Рабочая модель недоступна' : loading ? 'Открываем модель' : active ? 'Агент работает'
     : missing ? 'Модель недоступна' : 'Здесь появится 3D-модель';
   return (
-    <div className="lc-wait" role="status">
+    <div className="lc-wait" role="status" aria-busy={loading}>
       <span className="lc-figure">{!blocked&&(active||loading) ? <Mark mode="analyze" size={34}/> : <Box />}</span>
       <strong>{title}</strong>
       {!loading && <span>{blocked ? 'Посмотрите сообщение в чате.'
@@ -109,13 +109,14 @@ function useDisplaySettings() {
   return { grid, setGrid, xray, setXray, measure, setMeasure, pose, setPose };
 }
 
-function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, canPin, viewer, capture, display, stage, allowReviewPin,
+function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, onPin, canPin, viewer, capture, display, stage, allowReviewPin, suspended,
   requestedView, menu, toggle, dismiss, inspection, onEndInspection, finding, onFocus }: {
   artifact: LiveArtifact; itemId: string; revisions: Revision[]; selected: string | null; pick: (sourceId: string | null) => void;
   dark: boolean; revisionId: string; onPin: CanvasProps['onPin']; viewer?: boolean; canPin?: CanvasProps['canPin'];
   chatHidden: boolean; onToggleChat: () => void; requestedView?: CanvasProps['requestedView'];
   capture?: CanvasProps['capture'];
   stage?:string; allowReviewPin:boolean;
+  suspended:boolean;
   finding?:CanvasProps['finding'];onFocus?:CanvasProps['onFocus'];
   inspection?: CanvasProps['inspection']; onEndInspection?: CanvasProps['onEndInspection'];
   display: ReturnType<typeof useDisplaySettings>;
@@ -203,14 +204,15 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
     setOpened(next);
   }
   return <>
-    <div className="lc-viewport">
-      <Suspense fallback={<div className="loading">Загружаем модель…</div>}>
+    <div className="lc-viewport" hidden={suspended}>
+      <Suspense fallback={<div className="loading scene-loading">Загружаем модель…</div>}>
         <View artifact={artifact} dark={dark} opened={opened} selected={preview??inspection?.partIds[0]??focused}
           inspection={inspection} capture={capture}
           onSelect={select} xray={xray||!!highlight} grid={grid} dimensions={measure} camera={camera}
           hiddenIds={hidden} transparentIds={transparent} measuredIds={marked} viewKey={itemId} />
       </Suspense>
     </div>
+    {!suspended&&<>
     {(menu==='parts'||menu==='details')&&<ItemInfo artifact={artifact} viewer={viewer} selected={focused}
       stage={stage} overview={menu==='details'} hiddenIds={hidden} transparentIds={transparent} onClose={dismiss}
       onInspect={onFocus?focus=>{onFocus(focus);dismiss();}:undefined}
@@ -278,6 +280,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
         move={move} toggle={toggle} onMotion={toggleMotion} onGrid={()=>setGrid(!grid)}
         onXray={()=>{if(highlight)onFocus?.();setXray(!highlight&&!xray);}} onMeasure={()=>setMeasure(!measure)}/>
     </div>
+    </>}
   </>;
 }
 
@@ -310,6 +313,15 @@ function ItemCanvas(props: CanvasProps) {
     setChoice(id ? {sourceId:id, file:artifact?.parts.some(p => p.id===id) ? artifact.sha256 : undefined} : undefined);
   }
   const visible = artifact && revisionId && !loading;
+  // Пока читается другая версия того же изделия, оставляем единственный холст
+  // смонтированным, но скрытым, без управления, подписей и захвата экрана.
+  const [last,setLast]=useState<{artifact:LiveArtifact;revisionId:string}>();
+  const waiting=loading&&!viewer&&!props.recoveryBlocked;
+  useLayoutEffect(()=>{
+    if(visible)setLast({artifact,revisionId});
+    else if(!waiting)setLast(undefined);
+  },[visible,artifact,revisionId,waiting]);
+  const model=visible?{artifact,revisionId}:waiting?last:undefined;
   const screen = useMemo(() => {
     if (!props.capture || viewer || !visible || !artifact || assembly?.loading) return;
     if (artifact.sourceFormat && !(artifact.sourceFormat === 'b3d' && (assembly?.showing || working))) return;
@@ -343,16 +355,16 @@ function ItemCanvas(props: CanvasProps) {
   }, [visible, selected, choice]);
   return (
     <section ref={root} className="live-canvas" aria-label="3D-модель">
-      {visible ? <Model key={revisionId} {...props} revisionId={revisionId} artifact={artifact} capture={screen} onPin={pin}
+      {model&&<Model {...props} {...model} suspended={!visible} capture={screen} onPin={pin}
         stage={stage} allowReviewPin={!viewer&&saved&&!assembly?.showing}
         inspection={inspection} display={display} canPin={saved?props.canPin:()=>false}
-        selected={selected} pick={pick} menu={menu} toggle={toggle} dismiss={dismiss} />
-        : viewer&&!loading&&!revisions.length&&!props.recoveryBlocked
+        selected={selected} pick={pick} menu={menu} toggle={toggle} dismiss={dismiss} />}
+      {!visible&&(viewer&&!loading&&!revisions.length&&!props.recoveryBlocked
           ? <ViewerStart choose={props.openFile} browse={onToggleChat}/>
         : !viewer && !loading && !revisions.length && props.referenceUrls?.length
           ? <References urls={props.referenceUrls} active={active} waitingForReply={props.waitingForReply}
               chatHidden={chatHidden} onToggleChat={onToggleChat} />
-          : <Waiting active={active} loading={loading} missing={!!revisions.length} viewer={viewer} blocked={props.recoveryBlocked} />}
+          : <Waiting active={active} loading={loading} missing={!!revisions.length} viewer={viewer} blocked={props.recoveryBlocked} />)}
       <SceneFrame menu={menu} toggle={toggle} title={visible?artifact.title:undefined}
         stage={stage} notice={notice} format={artifact?.sourceFormat} viewer={viewer}
         chatHidden={chatHidden} onToggleChat={()=>{beforeChat();onToggleChat();}}

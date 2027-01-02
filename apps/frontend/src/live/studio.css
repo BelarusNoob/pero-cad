@@ -7,6 +7,34 @@
 .live-panel .desk-title strong{min-width:0;margin:0 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-size:15px;letter-spacing:-.25px;font-weight:600}
 .live-visual{display:flex;position:relative;min-width:0;min-height:0;flex:1}
 .live-work.hide-thread .live-panel{display:none}
+/* Появляется только целевой экран. На смене изделия и пользователя прежнее
+   содержимое удаляется сразу, без снимков с данными старого сеанса. */
+@keyframes work-arrive { from {opacity:0} to {opacity:1} }
+@keyframes work-split { from {width:100%} }
+@media (prefers-reduced-motion: no-preference) {
+  .live .work-pane:not([hidden]), .live .account-page {
+    animation:work-arrive var(--motion-view) var(--motion-ease);
+  }
+  .live .lc-viewport .scene-ready canvas {
+    transition:opacity var(--motion-view) var(--motion-ease);
+  }
+  .live .scene-loading, .live .lc-wait[aria-busy=true] {
+    animation:work-arrive var(--motion-hover) var(--motion-ease) var(--motion-menu) backwards;
+  }
+}
+@media (min-width:781px) and (prefers-reduced-motion: no-preference) {
+  /* Сцена сразу получает конечный размер. По мере сужения чата не нужно
+     заново рассчитывать проекцию и менять размер WebGL на каждом кадре. */
+  .live-work:not(.before-model,.hide-thread) > .live-panel {
+    z-index:1;
+    animation:work-split var(--motion-panel) var(--motion-ease);
+  }
+  .live-work:not(.before-model,.hide-thread) > .live-visual {
+    position:absolute;
+    inset:0 0 0 var(--chat-width,clamp(353px,33.5%,950px));
+    animation:work-arrive var(--motion-panel) var(--motion-ease);
+  }
+}
 .live-error{display:flex;align-items:center;justify-content:center;gap:12px;padding:9px 16px;font-size:14px;color:var(--accent);border-bottom:1px solid var(--line)}
 .live-error button{text-decoration:underline}
 .live-paused{display:grid;gap:6px;border:1px solid var(--line);border-radius:12px;padding:12px;font-size:13px;line-height:1.4;margin:0 12px 10px;background:var(--surface)}

@@ -1,7 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import {
   Box3, GridHelper, LineSegments, LoadingManager, MathUtils, Mesh, PCFSoftShadowMap,
-  OrthographicCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Group,
+  OrthographicCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Color, type Group,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -18,7 +18,10 @@ import { captureJpeg, viewDetails, type CaptureSlot } from './screen-capture.js'
 import type { CaptureView } from '../live/types.js';
 import { RenderFailure } from '../app/work/Viewer';
 
-const lastOrbit = new OrbitMemory();
+type ViewMemory = {
+  orbit: OrbitMemory;
+  finishes?: Map<string,Color>;
+};
 class WebglUnavailable extends Error {}
 
 export function openingAt(state:Pick<ArtifactViewProps,'opened'|'inspection'>,id:string) {
@@ -50,7 +53,7 @@ async function readScene(base64: string, signal: AbortSignal) {
 }
 
 function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group, initial: ArtifactViewProps,
-  nativeEdges: GlbNativeEdges) {
+  nativeEdges: GlbNativeEdges, memory: ViewMemory, ready:()=>void) {
   const { artifact } = initial;
   const model = prepareArtifact(root, artifact);
   const { size, frame, primitives } = model;
@@ -108,7 +111,13 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     }
     includeBounds(box);
   }
-  const paint = paintModel(model, nativeEdges);
+  const paint = paintModel(model, nativeEdges, initial.viewKey ? {
+    key:initial.viewKey, parts:artifact.parts, previous:memory.finishes,
+  } : undefined);
+  memory.finishes=undefined;
+  const duration = getComputedStyle(canvas).getPropertyValue('--motion-view').trim();
+  const fadeMs = (parseFloat(duration)||0) * (duration.endsWith('ms')?1:1000);
+  let firstFrame:number|undefined;
   const lighting = xrayLight(scene, renderer, grid);
   const distance = radius * 4;
   controls.target.copy(center);
@@ -144,8 +153,11 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
       model.pose(fractions);
       renderer.shadowMap.needsUpdate = true;
     }
+    firstFrame??=now;
+    const progress=reduced.matches||!fadeMs ? 1 : MathUtils.clamp((now-firstFrame)/fadeMs,0,1);
+    if (paint.blend(progress)) schedule();
     draw();
-    painted = true;
+    if (!painted) { painted=true; ready(); }
   }
   function draw() {
     renderer.render(scene, camera);
@@ -252,7 +264,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   canvas.addEventListener('pointermove', move);
   canvas.addEventListener('pointerup', pick);
   canvas.addEventListener('pointercancel', cancel);
-  const previous = lastOrbit.restore(initial.viewKey, size);
+  const previous = memory.orbit.restore(initial.viewKey, size);
   if (previous) {
     preset = previous.mode;
     camera.zoom = previous.zoom;
@@ -270,10 +282,13 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     // открывающийся ящик и нарушил очередь кадров анимации.
     capture() {
       if (!painted || !context) return;
+      // Промежуточный цвет анимации не должен попасть в контекст новой версии.
+      paint.blend(1);
       return { fractions, jpeg: captureJpeg(canvas, state.dimensions ? labels : undefined, context, draw) };
     },
     dispose() {
-      lastOrbit.save(initial.viewKey, size, preset, camera.position, controls.target, camera.zoom, pan);
+      memory.orbit.save(initial.viewKey, size, preset, camera.position, controls.target, camera.zoom, pan);
+      if (painted) memory.finishes=paint.finishes();
       observer.disconnect();
       cancelAnimationFrame(pending);
       controls.removeEventListener('change', changeView);
@@ -334,6 +349,8 @@ export function ArtifactView(props: Props) {
 }
 
 const ArtifactCanvas = memo(function ArtifactCanvas(props: Props) {
+  // Память живёт ровно столько, сколько холст этого изделия в текущем сеансе.
+  const [memory] = useState<ViewMemory>(()=>({orbit:new OrbitMemory()}));
   const canvas = useRef<HTMLCanvasElement>(null);
   const labels = useRef<HTMLCanvasElement>(null);
   const latest = useRef(props);
@@ -363,8 +380,9 @@ const ArtifactCanvas = memo(function ArtifactCanvas(props: Props) {
     readScene(props.artifact.glb, loading.signal).then(({root,edges}) => {
       if (loading.signal.aborted) {disposeScene(root);return;}
       try{
-        instance.current = mount(canvas.current!, labels.current!, root, latest.current, edges);
-        setStatus('');
+        instance.current = mount(canvas.current!, labels.current!, root, latest.current, edges, memory, ()=>{
+          if (!loading.signal.aborted) setStatus('');
+        });
       }catch(error){
         disposeScene(root);
         throw error;
@@ -377,14 +395,14 @@ const ArtifactCanvas = memo(function ArtifactCanvas(props: Props) {
       instance.current?.dispose();
       instance.current = null;
     };
-  }, [props.artifact, props.viewKey, attempt]);
+  }, [props.artifact, props.viewKey, attempt, memory]);
 
-  return <div style={{ position: 'relative', height: '100%', width: '100%', overflow: 'hidden' }}>
+  return <div className={status?'':'scene-ready'} style={{ position: 'relative', height: '100%', width: '100%', overflow: 'hidden' }}>
     <canvas ref={canvas} aria-label={props.artifact.sourceFormat==='skp'?'Модель из SKP':'Модель из B3D'} aria-description="Перетаскивайте для вращения, нажмите на деталь для выбора"
       style={{ display: 'block', height: '100%', width: '100%', cursor: 'grab', opacity: status ? 0 : 1 }} />
     <canvas ref={labels} aria-hidden="true"
       style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', opacity: status ? 0 : 1 }} />
-    {status==='loading'&&<div role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center' }}>Загружаем модель…</div>}
+    {status==='loading'&&<div className="scene-loading" role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center' }}>Загружаем модель…</div>}
     {(status==='webgl'||status==='model')&&<RenderFailure webgl={status==='webgl'} retry={()=>setAttempt(n=>n+1)}/>}
   </div>;
 }, (a,b) => a.capture === b.capture && sceneEqual(a,b));

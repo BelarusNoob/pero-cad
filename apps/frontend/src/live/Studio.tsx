@@ -191,8 +191,8 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
     {err&&<div className="live-error" role="alert">{err}<button onClick={()=>void refresh()}>Повторить</button></div>}
     {team&&!opened.fresh&&!selected?<div hidden={!!cabinet} className="live-error" role="alert">Изделие недоступно.
       <button onClick={browse}>Мои изделия</button><button onClick={create}>Новое изделие</button>
-    </div>:<div className="work-pane" hidden={!!cabinet}>
-      <Work key={opened.id+'/'+opened.instance+'/'+initiallyReadOnly} id={opened.id} title={selected?.title}
+    </div>:<div key={opened.id+'/'+opened.instance+'/'+initiallyReadOnly} className="work-pane" hidden={!!cabinet}>
+      <Work id={opened.id} title={selected?.title}
         startRevision={opened.startRevision} startJob={opened.startJob} userId={directory.principal?.userId}
         fresh={opened.fresh&&!selected} initiallyReadOnly={initiallyReadOnly}
         onReadOnly={setReadOnly} onSessionLost={expire} onRefresh={refresh} dark={dark} viewer={viewing}

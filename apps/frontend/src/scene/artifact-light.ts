@@ -1,7 +1,7 @@
 import {
   BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, Float32BufferAttribute, HemisphereLight,
   LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry,
-  Scene, Texture, Vector3, type BufferAttribute, type Object3D,
+  Scene, Texture, Vector3, type BufferAttribute, type Color, type Object3D,
 } from 'three';
 import type { Artifact, ArtifactViewProps } from '../artifacts.js';
 import type { prepareArtifact } from './artifact-model.js';
@@ -47,7 +47,34 @@ function outline(parent: Object3D, geometry: BufferGeometry): Outline {
   return edge;
 }
 
-export function paintModel(model: Model, nativeEdges: ReadonlyMap<Object3D, BufferAttribute | null> = new Map()) {
+type Finishes = {
+  key: string;
+  parts: (Artifact['parts'][number] & {sourceId?: string})[];
+  previous?: ReadonlyMap<string,Color>;
+};
+
+// Берём только однозначную ссылку программы и прежние габариты. Нативный ID
+// может принадлежать другой детали после переоткрытия файла.
+function finishKeys({key,parts}: Finishes) {
+  const seen = new Set(parts.map(p=>p.id));
+  const unique = new Map<string,string>();
+  for (const {id,sourceId} of parts) {
+    if (!sourceId) continue;
+    if (seen.has(sourceId)) unique.delete(sourceId);
+    else unique.set(sourceId,id);
+    seen.add(sourceId);
+  }
+  const keys = new Map<string,string>();
+  for (const {id,sourceId,min,max} of parts)
+    if (sourceId && unique.get(sourceId)===id) keys.set(id,JSON.stringify([key,sourceId,min,max]));
+  return keys;
+}
+
+export function paintModel(model: Model, nativeEdges: ReadonlyMap<Object3D, BufferAttribute | null> = new Map(),
+  finishes?: Finishes) {
+  const keys = finishes && finishKeys(finishes);
+  const colors = new Map<string,Color>();
+  const fades: {color: Color; from: Color; to: Color}[] = [];
   let grain: ReturnType<typeof grainTexture> | undefined;
   const textures = new Set<Texture>();
   const maps = ['map','normalMap','metalnessMap','roughnessMap','aoMap','emissiveMap','alphaMap'] as const;
@@ -75,6 +102,15 @@ export function paintModel(model: Model, nativeEdges: ReadonlyMap<Object3D, Buff
     if (main && part.surface === 'metal') {
       surface.metalness = 0.28;
       surface.roughness = 0.31;
+    }
+    // У текстуры GLB собственная окраска. Для простых материалов меняется
+    // только основной цвет, отдельно от подсветки и состояния механизма.
+    const key = main && !original.map && keys?.get(part.id);
+    if (key) {
+      colors.set(key,surface.color);
+      const from = finishes?.previous?.get(key);
+      if (from && !from.equals(surface.color))
+        fades.push({color:surface.color,from,to:surface.color.clone()});
     }
     mesh.material = surface;
     for (const key of maps) {
@@ -174,7 +210,18 @@ export function paintModel(model: Model, nativeEdges: ReadonlyMap<Object3D, Buff
     textures.clear();
     for (const bitmap of bitmaps) bitmap.close();
   }
-  return { update, dispose };
+  function blend(t:number) {
+    const mix=t*t*(3-2*t);
+    for (const {color,from,to} of fades) {
+      if (t===1) color.copy(to);
+      else color.lerpColors(from,to,mix);
+    }
+    if (t===1) fades.length=0;
+    return fades.length>0;
+  }
+  // При быстром переключении берём последний отрисованный цвет без хранения 3D-объектов.
+  return { update, dispose, blend,
+    finishes:()=>new Map([...colors].map(([key,color])=>[key,color.clone()])) };
 }
 
 // Мягкое рассеяние на полу и контактные тени по опорным пятнам текущего изделия.
