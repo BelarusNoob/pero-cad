@@ -227,7 +227,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   const s=useStore(work.state,whole);
   const d=useMemo(()=>deriveWork(s,{id,fromViewer}),[s,id,fromViewer]);
   const {viewer,recovery,workOnly,revision,working,editing,label,showing,pending,mountedUrl,
-    inspection,inspected,file,canDownload,checkpoint,referenceUrls,otherAssembly}=d;
+    inspection,inspected,file,checkpoint,referenceUrls,otherAssembly}=d;
   const {events,revisions,active,pausedJobId:paused,sending,discarding,pins,hidden,view,imported,importError,importing,
     dragging,error,syncError,previewError,workError}=s;
   const [shownModel,setShownModel]=useState(false);
@@ -286,7 +286,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
       if(signal.aborted)return;
       if(e instanceof RequestError&&e.status===401){work.sessionLost();return;}
       if(e instanceof RequestError&&e.status===403)work.accessLost();
-      work.set({previewError:{message:errorText(e),allowFile:e instanceof RequestError&&e.status===422}});
+      work.set({previewError:{message:errorText(e)}});
     });
     return ()=>controller.abort();
   },[mountedUrl,d.previewJob,d.previewSHA,revision,s.loaded,s.previewAttempt,work]);
@@ -329,7 +329,6 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     {!working&&!viewer&&mountedUrl&&previewError&&<div className="live-error" role="alert">
       {previewError.message}
       <button type="button" onClick={()=>work.set(previous=>({previewAttempt:previous.previewAttempt+1}))}>Повторить загрузку</button>
-      {previewError.allowFile&&canDownload&&<a href={mountedUrl+'/b3d'} download>Скачать B3D</a>}
     </div>}
     {checkpoint&&workError&&<div className="live-error" role="alert">
       {workError}<button type="button" onClick={()=>work.set(previous=>({workAttempt:previous.workAttempt+1}))}>Повторить загрузку</button>
@@ -389,7 +388,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           openFile={viewer?()=>uploadInput.current?.click():undefined} importing={importing}
           closingFile={viewer&&imported?()=>work.set({imported:undefined,importError:''}):undefined}
           onPin={pin=>{work.addPin(pin);showChat();}}
-          downloadUrl={file.downloadUrl} requestedView={view} chatHidden={viewer||hidden}
+          events={events} requestedView={view} chatHidden={viewer||hidden}
           referenceUrls={referenceUrls} waitingForReply={events.at(-1)?.status==='questions'}
           viewer={viewer} onToggleChat={viewer?()=>{work.set({imported:undefined});onBrowse();}:hidden?showChat:()=>work.set({hidden:true})}/>
       </section>}

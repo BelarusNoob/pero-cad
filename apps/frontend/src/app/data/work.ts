@@ -19,7 +19,7 @@ export type WorkState={
   hidden:boolean;narrow:boolean;pins:Pin[];view:CanvasProps['requestedView']|undefined;pose:Inspection|undefined;
   // Файлы изделия
   artifact:RevisionView|undefined;error:string;loadKey:number;
-  preview:AssemblyView|undefined;previewError:{message:string;allowFile:boolean}|undefined;previewAttempt:number;
+  preview:AssemblyView|undefined;previewError:{message:string}|undefined;previewAttempt:number;
   workImage:WorkingView|undefined;workError:string;workAttempt:number;
   imported:LiveArtifact|undefined;importing:boolean;importError:string;dragging:boolean;
   // Обмен с сервером
@@ -91,7 +91,9 @@ export function deriveWork(s:WorkState,{id,fromViewer}:{id:string;fromViewer:boo
   const display:ScreenSelection={revisionId:revision,current:workOnly?null:current,showing:workOnly?undefined:showing,
     candidate:editing,working,mountPending:!workOnly&&unfinished};
   const fromHistory=!recovery&&s.active&&s.manual&&!s.following;
-  const canDownload=!viewer&&!recovery&&(!s.active||fromHistory);
+  // Текущий журнал не содержит независимого допуска к выдаче байтов этой сборки.
+  // Готовность монтажа и выбор в истории не дают такого разрешения.
+  const canDownload=false;
   const file=itemFile(id,display,canDownload);
   // Отчёт может догрузиться после выбора другой редакции. Только явный выбор
   // пары в отчёте действующей сборки устанавливает положение её механизмов.

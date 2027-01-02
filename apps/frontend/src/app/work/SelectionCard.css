@@ -1,0 +1,41 @@
+.selection-card {
+  --offset: 66px;
+  position: absolute;
+  z-index: 2;
+  right: 14px;
+  top: var(--offset);
+  width: max-content;
+  max-width: min(310px,100cqw - 28px);
+  max-height: calc(100cqh - var(--offset) - 78px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  padding: 6px 9px 9px;
+  color: var(--ink);
+  font-size: 13px;
+  box-shadow: var(--shadow-panel);
+}
+.selection-card header, .selection-actions, .selection-visibility { display: flex; align-items: center; gap: 4px; }
+.selection-card header strong { margin: 0 auto 0 3px; font-weight: 500; overflow-wrap: anywhere; }
+.selection-card header .ui-iconbtn { color: var(--ink); width: 24px; height: 24px; padding: 0; }
+.selection-actions { margin-top: 5px; flex-wrap: wrap; }
+.selection-actions .ui-btn { background: var(--soft); padding: 0 8px; gap: 6px; font-size: 12px; }
+.selection-actions .ui-btn:hover { color: var(--accent); }
+.selection-extra { margin-top: 7px; padding: 7px 3px 0; border-top: 1px solid var(--line); }
+.selection-extra .lc-part-text { padding-top: 4px; margin-bottom: 8px; }
+.selection-visibility { float: right; }
+.selection-card:has(.selection-extra:not([hidden])) { width: min(340px,100cqw - 28px); max-width: none; }
+@container model (max-width: 620px) {
+  .selection-card { --offset: 128px; }
+}
+@container model (max-height: 390px) {
+  .selection-card { --offset: 62px; }
+}
+@media (max-width:780px) {
+  .live-canvas:has(.scene-prepare) .selection-card {
+    max-height: max(66px,100cqh - var(--offset) - 117px - env(safe-area-inset-bottom));
+  }
+}

@@ -271,7 +271,8 @@ it('производные величины экрана вычисляются 
   const derived=deriveWork(work.state.get(),{id:ITEM,fromViewer:false});
   expect(derived.revision).toBe('r1');
   expect(derived.recovery).toBeUndefined();
-  expect(derived.canDownload).toBe(true);
+  expect(derived.canDownload).toBe(false);
+  expect(derived.file.downloadUrl).toBeUndefined();
   expect(derived.file.revisionId).toBe('r1');
   expect(derived.current).toBeNull();
   work.dispose();

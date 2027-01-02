@@ -102,7 +102,7 @@ export type CanvasProps={
   waitingForReply?:boolean;
   artifact:LiveArtifact|null; dark:boolean; loading:boolean; active:boolean;
   revisions:Revision[]; revisionId?:string; onRevision:(id:string)=>void;
-  onPin:(pin:Pin)=>void; downloadUrl?:string;
+  onPin:(pin:Pin)=>void; events?:readonly EventRow[];
   requestedView?:{mode:'front'|'top'|'corner'|'side';seq:number};
   chatHidden:boolean; onToggleChat:()=>void;
 };

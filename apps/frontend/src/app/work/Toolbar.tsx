@@ -7,7 +7,7 @@ import './Toolbar.css';
 type Menu='parts'|'camera'|'motions'|'details';
 export function Toolbar({groups,opened,grid,xray,measure,menu,move,toggle,onGrid,onXray,onMeasure,onMotion}:{
   groups:OpeningGroup[];opened:ReadonlySet<string>;grid:boolean;xray:boolean;measure:boolean;
-  menu:Menu|'changes'|'versions'|null;move:(action:CameraAction)=>void;toggle:(id:Menu)=>void;
+  menu:string|null;move:(action:CameraAction)=>void;toggle:(id:Menu)=>void;
   onGrid:()=>void;onXray:()=>void;onMeasure:()=>void;onMotion:(id:string)=>void;
 }){
   const single=groups.length===1?groups[0]:undefined;

@@ -1,7 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Blend, Box, Check, ChevronDown, ClipboardPenLine, Columns2, Download, EyeOff, History, RotateCcw, TriangleAlert,
-  Info, LoaderCircle, MessageSquare, PanelLeft, PanelLeftClose, Search, X,
+  Blend, Box, Check, EyeOff, LoaderCircle, RotateCcw, Search, X,
 } from 'lucide-react';
 import type { Point3 } from '../artifacts';
 import type { CameraAction } from '../types';
@@ -12,6 +11,8 @@ import { Measure } from './Measure';
 import { ReviewDetails, reviewNotice } from './GeometryReview';
 import { openingGroups, Opening } from '../app/work/Opening';
 import { Toolbar } from '../app/work/Toolbar';
+import { SceneFrame, type SceneMenu } from '../app/work/SceneFrame';
+import { SelectionCard } from '../app/work/SelectionCard';
 import { positionLabel } from './assembly-motion';
 import { displayText } from './ChatText';
 import { PartContacts } from './PartContacts';
@@ -20,7 +21,7 @@ import { sceneCapture, transferPartState } from '../scene/screen-capture';
 import './canvas.css';
 
 const View = lazy(() => import('../scene/ArtifactView').then(m => ({ default: m.ArtifactView })));
-type Menu = 'details' | 'versions' | 'camera' | 'motions' | 'parts' | 'changes';
+type Menu = SceneMenu | 'camera' | 'motions' | 'parts';
 const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
 const stages = {
   shape: 'Собрана форма', runners: 'Добавлены направляющие',
@@ -52,38 +53,6 @@ function SizeCaption({bounds,panelBounds}: Pick<LiveArtifact,'bounds'|'panelBoun
     }
   }
   return <span aria-label="Габариты изделия" title="Общие габариты, включая выступающие детали">{full}</span>;
-}
-
-function Versions({ revisions, revisionId, onRevision, active, toggle, compare }: {
-  revisions: Revision[]; revisionId?: string; onRevision: CanvasProps['onRevision'];
-  active: boolean; toggle: () => void; compare?: () => void;
-}) {
-  const numbers = new Map(revisions.map((revision, i) => [revision.id, i + 1]));
-  const number = numbers.get(revisionId ?? '');
-  return (
-    <div className="lc-versions" data-menu="">
-      <button className="lc-current" aria-expanded={active} onClick={toggle}
-        aria-label={number ? 'Редакция ' + number : 'Редакции'}>
-        <History size={16} /><span>{number ? 'Редакция' : 'Редакции'}</span>{number}<ChevronDown size={14} />
-      </button>
-      {active && <div className="lc-menu lc-editions" role="group" aria-label="История редакций">
-        <h2>История редакций</h2>
-        {compare && <button className="lc-compare" onClick={compare}><Columns2 size={16}/>Сравнить редакции</button>}
-        {revisions.slice().reverse().map(v => {
-          const parent = v.parentId && numbers.get(v.parentId);
-          return <button key={v.id} aria-pressed={v.id === revisionId} onClick={() => {
-            toggle();
-            if (v.id !== revisionId) onRevision(v.id);
-          }}>
-            <span>Редакция {numbers.get(v.id)}
-              <small>{parent ? 'На основе редакции ' + parent : 'Исходная модель'}</small>
-            </span>
-            {v.id === revisionId && <Check size={16} />}
-          </button>;
-        })}
-      </div>}
-    </div>
-  );
 }
 
 type Part = LiveArtifact['parts'][number];
@@ -298,9 +267,25 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
       onParts={()=>toggle('parts')} onClose={dismiss}/>}
     {menu === 'changes' && <Changes itemId={itemId} revisionId={revisionId} revisions={revisions}
       onSelect={sourceId => select(artifact.parts.find(p => p.sourceId === sourceId)?.id ?? null)} onClose={dismiss} />}
-    {part && <div className="lc-part lc-bar" role="group" aria-label="Выбранная деталь" hidden={!!menu || !!inspection}>
+    {part && <SelectionCard name={part.name} hidden={!!menu||!!inspection} onClear={()=>select(null)}
+      onHide={()=>{
+        setHiddenIds(new Set(hiddenIds).add(part.id));
+        const transparent=new Set(transparentIds);
+        transparent.delete(part.id);
+        setTransparentIds(transparent);
+        select(null);
+      }}
+      transparent={transparentIds.has(part.id)} onTransparent={()=>{
+        const ids=new Set(transparentIds);
+        if(ids.has(part.id))ids.delete(part.id);
+        else ids.add(part.id);
+        setTransparentIds(ids);
+      }}
+      motion={moving&&{open:opened.has(moving.id),reason:moving.reason,
+        onClick:()=>moving.reason?toggle('motions'):toggleMotion(moving.id)}}
+      onPin={!viewer&&(!canPin||canPin(part))
+        ?()=>onPin({revisionId,partId:part.sourceId,name:part.name}):undefined}>
       <div className="lc-part-text">
-        <strong title={part.name}>{part.name}</strong>
         <div className="lc-material">
           <span className="lc-sample" aria-hidden="true" style={{ backgroundColor: part.color }} />
           <span title={part.material}>{part.material}</span>
@@ -308,39 +293,13 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
         {part.appearanceEstimate&&<span className="lc-color-note">Оттенок примерный</span>}
         <span title="Габариты детали по осям изделия в закрытом положении">{dimensions(part)}</span>
       </div>
-      <div className="lc-part-actions">
-        <Tool icon={EyeOff} label="Скрыть деталь" onClick={() => {
-          setHiddenIds(new Set(hiddenIds).add(part.id));
-          const transparent = new Set(transparentIds);
-          transparent.delete(part.id);
-          setTransparentIds(transparent);
-          select(null);
-        }} />
-        <Tool icon={Blend} label={transparentIds.has(part.id) ? 'Вернуть непрозрачность' : 'Сделать прозрачной'}
-          active={transparentIds.has(part.id)} onClick={() => {
-            const ids = new Set(transparentIds);
-            if (ids.has(part.id)) ids.delete(part.id);
-            else ids.add(part.id);
-            setTransparentIds(ids);
-          }} />
-        {moving?.reason && <button className="lc-action" data-menu="" title={moving.reason}
-          aria-description={moving.reason} onClick={()=>toggle('motions')}>Ограничение</button>}
-        {moving && !moving.reason && <button className="lc-action" onClick={() => toggleMotion(moving.id)}>
-          {opened.has(moving.id) ? 'Закрыть' : 'Открыть'}
-        </button>}
-        {!viewer && (!canPin||canPin(part)) && <button className="lc-action lc-pin" title="Добавить пометку" aria-label="Добавить пометку"
-          onClick={() => onPin({revisionId, partId: part.sourceId, name: part.name})}>
-          <ClipboardPenLine size={17} /><span>Пометка</span>
-        </button>}
-      </div>
-      <Tool icon={X} label="Снять выбор" onClick={() => select(null)} />
       <div className="lc-measurement">
         <Measure key={artifact.sha256} artifact={artifact} selected={selected} onChange={setMeasuredIds} compact={!!contacts} />
         {contacts && <PartContacts key={part.id} part={part} parts={artifact.parts} contacts={contacts} onSelect={select} />}
         <PanelMaterials key={'sheet/'+part.id} value={artifact.panelSheet} viewer={viewer}
           part={part} assembly={artifact.sourceFormat==='b3d'}/>
       </div>
-    </div>}
+    </SelectionCard>}
     <div className="lc-bottom">
       {inspection && caption && !menu && <div className="lc-bar lc-hit-banner" role="group" aria-label="Проверяемое положение">
         <div>
@@ -366,7 +325,7 @@ export function Canvas(props: CanvasProps) {
 }
 
 function ItemCanvas(props: CanvasProps) {
-  const { artifact, loading, active, revisions, revisionId, onRevision, chatHidden, onToggleChat, downloadUrl, viewer, assembly, working } = props;
+  const { artifact, loading, active, revisions, revisionId, onRevision, chatHidden, onToggleChat, viewer, assembly, working } = props;
   // Вид принадлежит изделию и переживает смену файлов и догрузку фурнитуры.
   const display = useDisplaySettings();
   const inspection = !viewer && !working && assembly?.showing && !assembly.loading &&
@@ -432,50 +391,18 @@ function ItemCanvas(props: CanvasProps) {
           ? <References urls={props.referenceUrls} active={active} waitingForReply={props.waitingForReply}
               chatHidden={chatHidden} onToggleChat={onToggleChat} />
           : <Waiting active={active} loading={loading} missing={!!revisions.length} viewer={viewer} blocked={props.recoveryBlocked} />}
-      <div className="lc-top">
-        {viewer ? <button className="lc-chat" onClick={onToggleChat} aria-label="Изделия" title="Изделия">
-          <PanelLeft size={18} />
-        </button> : chatHidden && <button className="lc-chat" onClick={() => { beforeChat(); onToggleChat(); }} aria-label="Показать чат" title="Показать чат">
-          <MessageSquare size={18} />
-        </button>}
-        {!viewer && !chatHidden && visible && <button className="lc-chat" onClick={onToggleChat}
-          aria-label="Развернуть модель" title="Развернуть модель"><PanelLeftClose size={18}/></button>}
-        {visible && <div className="lc-name">
-          <h1 title={artifact.title}>{artifact.title}</h1>
-          <div className="lc-info">
-            <SizeCaption bounds={artifact.bounds} panelBounds={artifact.panelBounds} />
-            <button data-menu="" className={'lc-status'+(notice?' lc-notice':'')+(stage?' lc-stage':'')} aria-label="Сведения о модели"
-              aria-description={notice ?? stage} aria-expanded={menu === 'details'} title={notice??'Сведения о модели'}
-              onClick={() => toggle('details')}>
-              {notice ? <TriangleAlert size={14} /> : <Info size={14} />}
-              <span aria-live={stage?'polite':undefined}>{stage ?? notice ?? (active ? 'Агент работает' :
-                viewer && artifact.sourceFormat ? artifact.sourceFormat.toUpperCase() : 'Для согласования')}</span>
-            </button>
-          </div>
-          {menu === 'details' && <Details artifact={artifact} assembly={assembly?.showing} viewer={viewer} stage={stage} onSelect={show}
-            onPin={viewer||!saved||assembly?.showing ? undefined : part => {
-              show(part);
-              pin({revisionId,partId:part.sourceId,name:part.name});
-            }} />}
-        </div>}
-        {props.openFile && <div className="lc-file-choice">
-          <button type="button" className="lc-save" onClick={props.openFile} disabled={props.importing}
-            aria-label="Открыть файл" title="Открыть файл B3D или SKP">
-            <Box size={16}/><span>Открыть файл</span>
-          </button>
-          {props.closingFile&&<button type="button" className="icon" aria-label="Закрыть файл"
-            title="Вернуться к изделию" onClick={props.closingFile}><X size={16}/></button>}
-        </div>}
-        {revisions.length > 0 && <div className="lc-files">
-          <Versions revisions={revisions} revisionId={saved?revisionId:undefined} onRevision={onRevision} active={menu === 'versions'}
-            toggle={() => toggle('versions')}
-            compare={visible && saved && revisions.length > 1 ? () => toggle('changes') : undefined} />
-          {visible && saved && !assembly?.loading && downloadUrl && <a className="lc-save" href={downloadUrl} download
-            aria-label="Скачать B3D" title="Скачать B3D выбранной модели">
-            <Download size={16} /><span>Скачать B3D</span>
-          </a>}
-        </div>}
-      </div>
+      <SceneFrame menu={menu} toggle={toggle} title={visible?artifact.title:undefined}
+        stage={stage} notice={notice} format={artifact?.sourceFormat} viewer={viewer}
+        chatHidden={chatHidden} onToggleChat={()=>{beforeChat();onToggleChat();}}
+        active={active} openFile={props.openFile} closingFile={props.closingFile} importing={props.importing}
+        events={props.events} revisions={revisions} revisionId={saved?revisionId:undefined} onRevision={onRevision}
+        dimensions={visible&&<SizeCaption bounds={artifact.bounds} panelBounds={artifact.panelBounds}/>}>
+        {visible&&menu==='details'&&<Details artifact={artifact} assembly={assembly?.showing} viewer={viewer}
+          stage={stage} onSelect={show} onPin={viewer||!saved||assembly?.showing?undefined:part=>{
+            show(part);
+            pin({revisionId,partId:part.sourceId,name:part.name});
+          }}/>}
+      </SceneFrame>
     </section>
   );
 }

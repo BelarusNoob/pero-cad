@@ -1,0 +1,130 @@
+.live-canvas {
+  display: grid;
+  grid-template: 56px minmax(0,1fr) / minmax(0,1fr);
+}
+.scene-header {
+  grid-area: 1 / 1;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  color: var(--ink);
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.scene-header .ui-iconbtn { color: var(--ink); }
+.scene-header .ui-iconbtn:hover, .scene-current:hover, .scene-current[aria-expanded=true] { background:var(--soft); }
+.scene-versions { position: relative; flex-shrink: 0; }
+.scene-current {
+  height: 34px;
+  border-radius: 8px;
+  padding: 0 7px;
+  gap: 7px;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.scene-current[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.scene-current .scene-number { display: none; }
+.scene-versions .lc-editions {
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(248px, 100cqw - 65px);
+  max-height: min(65cqh, 600px);
+  font-size: 13px;
+}
+.scene-files, .scene-access {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.scene-access .scene-prepare { border-radius: 9px; font-size: 13px; font-weight: 600; }
+.scene-filename {
+  min-width: 0;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scene-explanation {
+  position: absolute;
+  top: 62px;
+  right: 12px;
+  z-index: 5;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: min(340px,100cqw - 24px);
+  padding: 14px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-panel);
+  font-size: 13px;
+}
+.scene-explanation .ui-iconbtn { height: 23px; width: 23px; }
+.scene-summary {
+  position: absolute;
+  top: 70px;
+  left: 26px;
+  z-index: 1;
+  width: fit-content;
+  max-width: min(350px,100cqw - 52px);
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--ink);
+  pointer-events: none;
+}
+.scene-status {
+  min-height: 20px;
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  color: var(--muted);
+  font-weight: normal;
+  padding: 0;
+  pointer-events: auto;
+}
+.scene-status:hover, .scene-status[aria-expanded=true], .scene-notice { color: var(--accent); }
+.scene-notice { display: inline-flex; gap: 4px; align-items: center; }
+@container model (max-width: 620px) {
+  .scene-header { padding: 0 8px; gap: 2px; }
+  .scene-access, .scene-files { gap: 3px; }
+  .scene-summary { left: 14px; max-width: calc(100cqw - 28px); font-size: 12px; }
+  .scene-files .ui-btn__label { display: none; }
+  .scene-files .ui-btn { padding: 0 9px; }
+}
+@container model (max-width: 520px) {
+  .scene-current .scene-date { display: none; }
+  .scene-current .scene-number { display: inline; }
+}
+@media (min-width: 781px) {
+  @container model (max-width: 435px) {
+    .scene-prepare .scene-long { display: none; }
+    .scene-access .scene-prepare { padding: 0 9px; }
+  }
+}
+@media (max-width: 780px) {
+  .scene-header { padding: 0 9px 0 47px; }
+  .scene-header:has(.scene-access) .scene-versions { position: absolute; top: 62px; right: 10px; }
+  .scene-header:has(.scene-access) .scene-versions .lc-editions { left: auto; right: 0; width: min(248px, 100cqw - 24px); }
+  .scene-header:not(:has(.scene-access)) .scene-versions .lc-editions { width: min(248px, 100cqw - 100px); }
+  .scene-header:has(.scene-versions):has(.scene-access) ~ .scene-summary { max-width: calc(100cqw - 135px); }
+  .scene-access .scene-prepare {
+    position: absolute;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .live-canvas:has(.scene-prepare) .lc-bottom { bottom: calc(61px + env(safe-area-inset-bottom)); }
+  .live-canvas:has(.scene-prepare) .lc-viewport { padding-bottom: 55px; }
+  .live-canvas:has(.scene-prepare) .scene-explanation { top: auto; bottom: calc(112px + env(safe-area-inset-bottom)); }
+}
