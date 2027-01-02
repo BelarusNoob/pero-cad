@@ -1,7 +1,7 @@
 import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
 import {Box,ChartColumn,Ellipsis,FolderOpen,LogOut,Moon,PanelLeft,PanelLeftClose,Plus,Search,SquarePen,Sun} from 'lucide-react';
 import {Avatar,Button,IconButton,Popover,SearchField} from '../ui';
-import {visibleItems} from '../../live/ItemsList';
+import {visibleItems} from '../pages/Items';
 import type {ItemSummary} from '../../live/types';
 import './Shell.css';
 
@@ -99,6 +99,7 @@ export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItem
     <SearchField id="shell-search" value={filter} onChange={setFilter} label="Поиск по изделиям" placeholder="Поиск"/>
     <Button variant="ghost" aria-current={fresh&&!viewer?'page':undefined} icon={<SquarePen size={16}/>} onClick={()=>choose(onCreate)}>Новое изделие</Button>
     <Button variant="ghost" aria-current={viewer?'page':undefined} icon={<Box size={16}/>} onClick={()=>choose(onView)}>Просмотр</Button>
+    <Button variant="ghost" icon={<FolderOpen size={16}/>} onClick={compact?()=>choose(onItems):onItems}>Мои изделия</Button>
     <div className="shell-history" ref={list}>
       {!filter&&<><h2>Проекты</h2><p>Проекты пока недоступны</p></>}
       <h2>{filter?'Результаты поиска':'Недавние изделия'}</h2>

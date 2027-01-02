@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { PanelLeft, SquarePen, X } from 'lucide-react';
 import {Shell} from '../app/shell/Shell';
 import {ChatPane,phonePane} from '../app/work/ChatPane';
@@ -9,7 +9,7 @@ import { Chat } from './Chat';
 import { Expenses } from './Expenses';
 import { SignIn } from './SignIn';
 import { leaveStudio } from './invitation';
-import { ItemsList } from './ItemsList';
+import {Items} from '../app/pages/Items';
 import { Canvas } from './Canvas';
 import {followMarker} from './state';
 import {acceptCheckpoint,acceptPreview,checkpointUrl} from './assembly';
@@ -52,14 +52,13 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
   const [opened,setOpened]=useState<Selection>();
   const [readOnly,setReadOnly]=useState<boolean>();
   const expenses=page.panel==='expenses'&&!!admin;
-  const drawer=useRef<HTMLDialogElement>(null);
+  const selectVersion=useRef<((id:string)=>void)|null>(null);
   const lookup=useRef<AbortController|null>(null);
   const signedIn=useRef<Principal|undefined>(undefined);
   const expire=useCallback((notice='Сеанс изменился. Войдите заново.')=>{
     const hadSession=!!signedIn.current;
     signedIn.current=undefined;
     lookup.current?.abort();
-    drawer.current?.close();
     setDirectory(undefined);setOpened(undefined);setReadOnly(undefined);
     setFilter('');
     setLeaveError('');
@@ -147,17 +146,16 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
     window.addEventListener('hashchange',changed);
     return ()=>window.removeEventListener('hashchange',changed);
   },[]);
-  useEffect(()=>{
-    const list=drawer.current;
-    if(!list||page.panel!=='items')return;
-    if(!list.open)list.showModal();
-    const cancel=()=>navigate({viewer:page.viewer});
-    list.addEventListener('cancel',cancel);
-    return ()=>{list.removeEventListener('cancel',cancel);list.close();};
-  },[page,!!directory]);
+  const denied=useCallback((status:number)=>{
+    if(status===401)expire();
+    else void refresh();
+  },[expire,refresh]);
   function choose(id:string,startRevision?:string){
     navigate({viewer:false});
-    if(id===opened?.id&&!expenses&&!startRevision)return;
+    if(id===opened?.id&&!expenses){
+      if(startRevision&&initialSelection(location.search)?.startRevision!==startRevision)selectVersion.current?.(startRevision);
+      return;
+    }
     setOpened(prev=>({id,startRevision,fresh:false,instance:(prev?.instance??0)+1}));
     setReadOnly(undefined);
     history.replaceState(null,'','?item='+id+(startRevision?'&revision='+startRevision:''));
@@ -168,7 +166,7 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
     setOpened({id,fresh:true,instance:0});
     history.replaceState(null,'',location.pathname);
   }
-  const browse=()=>{setFilter('');navigate({viewer:page.viewer,panel:'items'});void refresh();};
+  const browse=()=>{navigate({viewer:page.viewer,panel:'items'});void refresh();};
   const theme='app live'+(teamPage?' team':'')+(dark?' dark':'');
   if(leaving||leaveError)return <div className={theme}>
     {leaving?<div role="status">Завершаем сеанс…</div>:<div className="live-error" role="alert">{leaveError}
@@ -195,23 +193,23 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
         startRevision={opened.startRevision} startJob={opened.startJob} userId={directory.principal?.userId}
         fresh={opened.fresh&&!selected} initiallyReadOnly={initiallyReadOnly}
         onReadOnly={setReadOnly} onSessionLost={expire} onRefresh={refresh} dark={dark} viewer={viewing}
-        onBrowse={browse} onCreate={create} profiles={profiles} profile={profile}
+        onBrowse={browse} onCreate={create} profiles={profiles} profile={profile} selectVersion={selectVersion}
         openChat={()=>navigate({viewer:false})}/>
     </div>}
     </Shell>
-    <ItemsList dialogRef={drawer} items={items} filter={filter} onFilter={setFilter} currentId={opened.id}
-      onChoose={choose} onClose={()=>navigate({viewer:page.viewer})} onCreate={create}/>
+    {page.panel==='items'&&<Items items={items} admin={admin} filter={filter} onFilter={setFilter} currentId={opened.id}
+      onChoose={choose} onClose={()=>navigate({viewer:page.viewer})} onCreate={create} onDenied={denied}/>}
     {expenses&&<Expenses onClose={()=>navigate({viewer:page.viewer})} onOpen={choose}/>}
   </div>;
 }
 
 type WorkProps={id:string;title?:string;dark:boolean;viewer:boolean;onBrowse:()=>void;onCreate:()=>void;
   initiallyReadOnly:boolean;onReadOnly:(v:boolean)=>void;fresh:boolean;startRevision?:string;startJob?:string;userId?:string;
-  onSessionLost:()=>void;onRefresh:()=>void;
+  onSessionLost:()=>void;onRefresh:()=>void;selectVersion:Ref<(id:string)=>void>;
   openChat:()=>void;profiles:AgentProfile[];profile:string};
 const whole=(s:WorkState)=>s;
 
-function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profiles,profile,
+function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profiles,profile,selectVersion,
   initiallyReadOnly,onReadOnly,fresh,startRevision,startJob,userId,onSessionLost,onRefresh}:WorkProps){
   // Свойства и колбэки меняются каждую отрисовку: хранилище читает их свежие значения через ссылки.
   const latest=useRef({fromViewer,userId,profile,narrow:matchMedia('(max-width:780px)').matches});
@@ -229,6 +227,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     onReadOnly:value=>callbacks.current.onReadOnly(value),onSessionLost:()=>callbacks.current.onSessionLost(),
     onAccessLost:()=>callbacks.current.onRefresh()}));
   const s=useStore(work.state,whole);
+  useImperativeHandle(selectVersion,()=>work.select,[work]);
   const d=useMemo(()=>deriveWork(s,{id,fromViewer}),[s,id,fromViewer]);
   const {viewer,recovery,workOnly,revision,working,editing,label,showing,pending,mountedUrl,
     inspection,inspected,file,checkpoint,referenceUrls,otherAssembly}=d;
