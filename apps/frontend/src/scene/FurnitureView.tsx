@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { CameraAction, ViewProps } from '../types.js';
 import { createCabinet, selectablePart, slide, travel } from './cabinet.js';
 import { dimensionLines } from './dimensions.js';
-import { createViewCamera, frameOrtho, keepPivot, minZoom, maxZoom, phoneFrame, projectBounds, syncViewCamera, zoomStep } from './ortho.js';
+import {createViewCamera, PerspectiveFrame} from './perspective.js';
 import { decorate, grainTexture, lightStudio } from './studioLight.js';
 
 const distance = 4200;
@@ -18,12 +18,9 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
   if (!context) return null;
   const renderer = new WebGLRenderer({ canvas, context, alpha: true });
   const scene = new Scene();
-  const camera = createViewCamera(18000);
-  const display = camera.clone();
-  const center = new Vector3(0, 400, 0), pan = new Vector2();
+  const camera = createViewCamera(Math.hypot(1400,800,450));
+  const center = new Vector3(0, 400, 0);
   const controls = new OrbitControls(camera, canvas);
-  controls.minZoom = minZoom;
-  controls.maxZoom = maxZoom;
   controls.rotateSpeed = 0.72;
   const model = createCabinet();
   const grain = grainTexture();
@@ -48,20 +45,21 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
   // Границы считаем один раз. Весь ход ящиков прямолинейный, поэтому
   // достаточно закрытого корпуса и крайнего положения выдвинутых деталей.
   const home = new Vector3(0.56, 0.32, 1);
-  function aim(direction: Vector3) {
+  function aim(direction: Vector3, distance: number) {
     controls.target.copy(center);
     camera.position.copy(direction).setLength(distance).add(center);
     controls.update();
   }
-  aim(home);
-  syncViewCamera(display, camera, center);
+  aim(home,distance);
   model.updateMatrixWorld();
-  const closed = projectBounds(display, surfaces);
-  const sliding = surfaces.filter(mesh => mesh.parent?.name.startsWith('drawer-'));
-  const shift = new Vector3(0, 0, travel).applyQuaternion(display.quaternion.clone().invert());
-  const bounds = projectBounds(display, sliding).translate(shift).union(closed);
-  const extent = new Vector2(2 * Math.max(-bounds.min.x, bounds.max.x), 2 * Math.max(-bounds.min.y, bounds.max.y));
-  const mobile = phoneFrame(closed, bounds);
+  const projection = new PerspectiveFrame(camera, center, surfaces);
+  for (const {part} of drawers) slide(part,1);
+  model.updateMatrixWorld();
+  projection.includeTravel(surfaces.filter(mesh => mesh.parent?.name.startsWith('drawer-')));
+  for (const {part} of drawers) slide(part,0);
+  model.updateMatrixWorld();
+  controls.minDistance = projection.minDistance;
+  controls.maxDistance = projection.maxDistance;
   const phone = window.matchMedia('(max-width:780px)');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let frame = 0;
@@ -76,24 +74,18 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
       slide(d.part, t === 1 ? d.to : MathUtils.lerp(d.from, d.to, t * t * (3 - 2 * t)));
       if (t < 1) schedule();
     }
-    syncViewCamera(display, camera, center);
-    renderer.render(scene, display);
-    if (state.dimensions) dimensionLines(labels, display, state.dark);
+    renderer.render(scene, camera);
+    if (state.dimensions) dimensionLines(labels, camera, state.dark);
   }
   function view(mode: CameraAction) {
     if (mode === 'zoom-in' || mode === 'zoom-out') {
-      camera.zoom = zoomStep(camera.zoom, mode);
-      camera.updateProjectionMatrix();
+      projection.zoomStep(mode);
       controls.update();
     } else {
-      if (mode === 'home') {
-        camera.zoom = 1;
-        pan.set(0, 0);
-        if (camera.view) frameOrtho(camera, extent, camera.view.fullWidth, camera.view.fullHeight, pan, phone.matches ? mobile : undefined);
-      }
+      if (mode === 'home') projection.reset();
       const direction = mode === 'top' ? new Vector3(0, 1, 0.00001)
         : mode === 'front' ? new Vector3(0, 0, 1) : mode === 'side' ? new Vector3(1, 0, 0) : home;
-      aim(direction);
+      aim(direction,controls.getDistance());
     }
   }
   function resize() {
@@ -104,7 +96,7 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
     renderer.setSize(width, height, false);
     labels.width = Math.round(width * dpr);
     labels.height = Math.round(height * dpr);
-    frameOrtho(camera, extent, width, height, pan, phone.matches ? mobile : undefined);
+    projection.resize(width, height, phone.matches);
     schedule();
   }
   function update(next: ViewProps) {
@@ -153,7 +145,7 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
     const pointer = new Vector2(2 * (event.clientX - rect.left) / rect.width - 1,
       1 - 2 * (event.clientY - rect.top) / rect.height);
     const ray = new Raycaster();
-    ray.setFromCamera(pointer, display);
+    ray.setFromCamera(pointer, camera);
     const hit = ray.intersectObjects(surfaces, false)[0];
     const id = hit ? selectablePart(hit.object) : null;
     if (hit && !id) return;
@@ -161,7 +153,7 @@ function mountScene(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, initia
   }
 
   function changeView() {
-    keepPivot(camera, center, controls.target, pan);
+    projection.keepPivot(controls.target);
     schedule();
   }
   controls.addEventListener('change', changeView);

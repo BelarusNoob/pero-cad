@@ -1,7 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import {
-  Box3, GridHelper, LineSegments, LoadingManager, MathUtils, Mesh, PCFSoftShadowMap,
-  Matrix4, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Color, type Group,
+  GridHelper, LineSegments, LoadingManager, MathUtils, Mesh, PCFSoftShadowMap,
+  Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Color, type Group,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -11,7 +11,7 @@ import { applyGlbProjectiveTextures } from '../../../web/src/three-projective-te
 import { disposeScene, readGlbNativeEdges, type GlbNativeEdges } from '../../../web/src/three-assets.js';
 import { xrayLight } from './xray-light.js';
 import { OrbitMemory, pickPart, type Preset } from './artifact-inspect.js';
-import { createViewCamera, fitExtent, frameOrtho, keepPivot, lineThreshold, minZoom, maxZoom, phoneFrame, projectBounds, syncViewCamera, zoomStep } from './ortho.js';
+import {createViewCamera, PerspectiveFrame, lineThreshold} from './perspective.js';
 import { illuminate, paintModel } from './artifact-light.js';
 import { dimensionLines } from './dimensions.js';
 import { captureJpeg, viewDetails, type CaptureSlot } from './screen-capture.js';
@@ -70,13 +70,9 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   renderer.shadowMap.autoUpdate = false;
   const scene = new Scene();
   const radius = Math.max(1, size.length());
-  const camera = createViewCamera(radius * 20);
-  const display = camera.clone();
+  const camera = createViewCamera(radius);
   const center = new Vector3(0, size.y / 2, 0);
-  const pan = new Vector2();
   const controls = new OrbitControls(camera, canvas);
-  controls.minZoom = minZoom;
-  controls.maxZoom = maxZoom;
   controls.rotateSpeed = 0.72;
   const gridSize = artifactGrid(radius);
   const grid = new GridHelper(gridSize.span, gridSize.divisions, 0x7d7a72, 0x938e85);
@@ -89,14 +85,6 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
 
   // При начальном кадрировании учитываем также ход ящика и дугу поворота двери.
   // При открывании и смене выделения камера остаётся на месте.
-  const targets: Vector3[] = [];
-  function includeBounds(box: Box3) {
-    if (box.isEmpty()) return;
-    for (let i = 0; i < 8; i++) {
-      targets.push(new Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y,
-        i & 4 ? box.max.z : box.min.z));
-    }
-  }
   const tracks = artifact.motions.flatMap(m => m.tracks);
   const moving = new Set(tracks.flatMap(track => track.partIds));
   const travelMeshes = primitives.filter(({part})=>moving.has(part.id)).map(({mesh})=>mesh);
@@ -106,26 +94,16 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   controls.target.copy(center);
   camera.position.copy(artifactDirection(artifact,'home')).setLength(distance).add(center);
   controls.update();
-  syncViewCamera(display, camera, center);
   model.pose(0);
-  includeBounds(new Box3().setFromObject(frame, true));
-  const closed = projectBounds(display,meshes);
-  const travel = closed.clone(), matrix = new Matrix4(), corners = new Box3();
+  frame.updateMatrixWorld();
+  const projection = new PerspectiveFrame(camera, center, meshes);
   for (let i = 1; i <= steps && moving.size; i++) {
     model.pose(i / steps);
     frame.updateMatrixWorld();
-    const box = new Box3();
-    for (const mesh of travelMeshes) {
-      box.expandByObject(mesh);
-      // Для запаса на движение достаточно габаритов каждого узла. Общее
-      // положение корпуса зафиксировано до начала прохода и не пересчитывается.
-      if (mesh.geometry.boundingBox) {
-        matrix.multiplyMatrices(display.matrixWorldInverse,mesh.matrixWorld);
-        travel.union(corners.copy(mesh.geometry.boundingBox).applyMatrix4(matrix));
-      }
-    }
-    includeBounds(box);
+    projection.includeTravel(travelMeshes);
   }
+  controls.minDistance = projection.minDistance;
+  controls.maxDistance = projection.maxDistance;
   const paint = paintModel(model, nativeEdges, initial.viewKey ? {
     key:initial.viewKey, parts:artifact.parts, previous:memory.finishes,
   } : undefined);
@@ -135,8 +113,6 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   let firstFrame:number|undefined;
   const lighting = xrayLight(scene, renderer, grid);
   const phone = window.matchMedia('(max-width:780px)');
-  const mobileFrame = phoneFrame(closed,travel);
-  const extent = fitExtent(display, targets);
   let state = initial;
   let pending = 0;
   const fractions = new Map<string, number>();
@@ -173,10 +149,9 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     if (!painted) { painted=true; ready(); }
   }
   function draw() {
-    syncViewCamera(display, camera, center);
-    renderer.render(scene, display);
+    renderer.render(scene, camera);
     if (state.dimensions && labels.clientWidth && labels.clientHeight)
-      dimensionLines(labels, display, state.dark, size);
+      dimensionLines(labels, camera, state.dark, size);
   }
 
   let preset: Preset = 'home';
@@ -188,26 +163,22 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     renderer.setSize(w, h, false);
     labels.width = Math.round(w * dpr);
     labels.height = Math.round(h * dpr);
-    frameOrtho(camera, extent, w, h, pan, phone.matches?mobileFrame:undefined);
+    projection.resize(w, h, phone.matches);
     schedule();
   }
   function view(mode: ArtifactViewProps['camera']['mode']) {
     if (mode === 'zoom-in' || mode === 'zoom-out') {
-      camera.zoom = zoomStep(camera.zoom,mode);
-      camera.updateProjectionMatrix();
+      projection.zoomStep(mode);
       controls.update();
       return;
     }
     preset = mode;
-    if (mode === 'home') {
-      camera.zoom = 1;
-      pan.set(0,0);
-    }
+    if (mode === 'home') projection.reset();
     controls.target.copy(center);
     const direction = artifactDirection(artifact,mode);
-    camera.position.copy(direction).setLength(distance).add(controls.target);
+    const currentDistance = camera.position.distanceTo(center);
+    camera.position.copy(direction).setLength(currentDistance).add(controls.target);
     controls.update();
-    if (camera.view) frameOrtho(camera,extent,camera.view.fullWidth,camera.view.fullHeight,pan,phone.matches?mobileFrame:undefined);
   }
   function update(next: ArtifactViewProps) {
     if (state.camera.seq !== next.camera.seq) view(next.camera.mode);
@@ -260,9 +231,9 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
     const rect = canvas.getBoundingClientRect();
     const ray = new Raycaster();
     ray.setFromCamera(new Vector2(2 * (event.clientX - rect.left) / rect.width - 1,
-      1 - 2 * (event.clientY - rect.top) / rect.height), display);
+      1 - 2 * (event.clientY - rect.top) / rect.height), camera);
     // Three.js измеряет порог линий в локальных метрах GLB без масштаба родительской группы.
-    ray.params.Line.threshold=lineThreshold(display,rect.height);
+    ray.params.Line.threshold=lineThreshold(camera,rect.height,controls.getDistance());
     state.onSelect(pickPart(ray, meshes, state.transparentIds));
   }
 
@@ -270,7 +241,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   observer.observe(canvas);
   phone.addEventListener('change',resize);
   function changeView() {
-    keepPivot(camera,center,controls.target,pan);
+    projection.keepPivot(controls.target);
     schedule();
   }
   controls.addEventListener('change', changeView);
@@ -282,8 +253,8 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
   const previous = memory.orbit.restore(initial.viewKey, size);
   if (previous) {
     preset = previous.mode;
-    camera.zoom = previous.zoom;
-    pan.copy(previous.pan);
+    projection.setZoom(previous.zoom);
+    projection.pan.copy(previous.pan);
     controls.target.copy(previous.target);
     camera.position.copy(previous.position);
     controls.update();
@@ -302,7 +273,7 @@ function mount(canvas: HTMLCanvasElement, labels: HTMLCanvasElement, root: Group
       return { fractions, jpeg: captureJpeg(canvas, state.dimensions ? labels : undefined, context, draw) };
     },
     dispose() {
-      memory.orbit.save(initial.viewKey, size, preset, camera.position, controls.target, camera.zoom, pan);
+      memory.orbit.save(initial.viewKey, size, preset, camera.position, controls.target, projection.zoom, projection.pan);
       if (painted) memory.finishes=paint.finishes();
       observer.disconnect();
       phone.removeEventListener('change',resize);
