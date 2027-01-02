@@ -15,34 +15,8 @@
 .live-recovery .lc-resume{background:var(--accent);color:var(--page);border-radius:8px;padding:7px 12px}
 .live-recovery small{color:var(--sub);font-size:12px}
 .live-parent{padding:7px 20px;font-size:13px;background:var(--soft);color:var(--sub)}
-.live-list{background:var(--page);color:var(--text);border:1px solid var(--line);padding:0;box-shadow:0 15px 70px #17191e26;max-width:calc(100vw - 32px);width:540px;border-radius:20px}
-.live-list::backdrop{background:#19181152}
-.live-list>div{display:flex;flex-direction:column;max-height:80dvh;padding:18px}
-.live-list header{display:flex;align-items:center;justify-content:space-between;padding:0 2px 14px 6px}
-.live-list h2{margin:0;font:500 27px/1.12 Georgia,serif}
-.live-list section{min-height:0;overflow:auto;scrollbar-width:thin;margin-top:8px}
-.live-list section p{color:var(--sub);padding-left:12px}
-.live-list .live-create{margin-top:8px;color:var(--accent);font-weight:600;width:100%;justify-content:flex-start}
-.live-list .ui-row{padding:0}
-.live-item .ui-row__main{gap:12px;padding:9px 10px}
-.live-item .ui-row__icon{display:grid;place-items:center;width:52px;height:46px;border-radius:7px;border:0;overflow:hidden;background:var(--surface);color:var(--sub);box-shadow:var(--shadow)}
-.live-item .ui-row__icon img{width:100%;height:100%;object-fit:contain}
-.live-item .ui-row__caption{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:12px}
-.live-item .ui-row__trailing .ui-btn{margin-right:6px;color:var(--sub)}
-.live-item .ui-row__trailing .ui-btn:hover{background:var(--surface);color:var(--text)}
-@media(max-width:900px){.live .prototype{display:none}.live .system{gap:4px}}
 @media(max-width:780px){
   .live-panel{min-width:100%;max-width:100%}
   .live-work:not(.hide-thread) .live-visual{display:none}
   .live-panel .desk-title{height:48px;padding:6px 9px}
 }
-@media(max-width:470px){
-  .live-list>div{padding:12px}
-  .live-item .ui-row__trailing .ui-btn__label{display:none}
-  .live-item .ui-row__icon{width:40px;height:40px}
-  .live-item .ui-row__main{gap:8px;padding:8px}
-  .live .top{padding:0 8px}
-  .live nav button{padding:0 7px}
-  .live .logo svg{width:21px}
-}
-@media(max-width:360px){.live .top{padding:0 4px}.live nav button{padding:0 5px}.live .system{gap:0}}

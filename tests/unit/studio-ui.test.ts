@@ -13,52 +13,12 @@ import {Notice,Status} from '../../apps/frontend/src/app/ui/Status.js';
 import {Swatch,Thumb} from '../../apps/frontend/src/app/ui/Swatch.js';
 import {Tabs} from '../../apps/frontend/src/app/ui/Tabs.js';
 import {Expenses} from '../../apps/frontend/src/live/Expenses.js';
-import {ItemsList,visibleItems} from '../../apps/frontend/src/live/ItemsList.js';
-import type {ItemSummary} from '../../apps/frontend/src/live/types.js';
 
 const h=createElement;
 const html=<P,>(type:ComponentType<P>,props:P,...children:ReactNode[])=>renderToStaticMarkup(h(type,props,...children));
 const text=(mark:string)=>mark.replace(/<[^>]+>/g,'');
 const Icon=()=>h('svg',{viewBox:'0 0 10 10'});
-const item=(id:string,patch:Partial<ItemSummary>={}):ItemSummary=>({id,title:'Тумба '+id,updatedAt:'2026-12-29T11:35:10.000Z',
-  revisionId:'rev-'+id,access:'owner',...patch});
 const labels=(mark:string)=>[...mark.matchAll(/<label class="ui-field__label" for="([^"]+)">/gu)].map(([,id])=>id);
-
-it('список изделий собран из элементов набора: закрытие, поиск, строки с действием справа, создание',()=>{
-  const items=[item('a'),item('b',{access:'viewer'}),item('c',{access:'owner',title:'Полка'})];
-  expect(visibleItems(items,'')).toEqual(items);
-  expect(visibleItems(items,' тум ')).toEqual([items[0],items[1]]);
-  expect(visibleItems(items,'полка')).toEqual([items[2]]);
-  const list=html(ItemsList,{dialogRef:{current:null},items,filter:'',onFilter:()=>{},currentId:'a',onChoose:()=>{},
-    onClose:()=>{},onCreate:()=>{},onShare:()=>{}});
-  expect(list).toContain('<dialog class="live-list" aria-labelledby="live-list-heading"');
-  expect(list).toContain('<h2 id="live-list-heading">Изделия</h2>');
-  expect(list.match(/class="ui-iconbtn"/gu)).toHaveLength(1);
-  expect(list).toContain('aria-label="Закрыть список"');
-  expect(list).toContain('type="search"');
-  expect(list).toContain('aria-label="Поиск по изделиям"');
-  expect(list).toContain('placeholder="Поиск по изделиям"');
-  expect(list.match(/class="ui-row[^"]* live-item/gu)).toHaveLength(3);
-  expect(list.match(/aria-current="true"/gu)).toHaveLength(1);
-  expect(list).toContain('Тумба a');
-  expect(list).toContain('Только просмотр');
-  // «Доступ» — только у владельца и администратора; действие справа не вложено в основную кнопку строки.
-  expect(list.match(/aria-label="Доступ к изделию «/gu)).toHaveLength(2);
-  expect(list).not.toContain('aria-label="Доступ к изделию «Тумба b»"');
-  expect(list.match(/class="ui-btn ui-btn_ghost ui-btn_sm"/gu)).toHaveLength(2);
-  expect(list).toContain('class="ui-btn ui-btn_ghost live-create"');
-  // Щелчок по кнопкам набора не передаёт событие в действия списка и создания.
-  expect(list).toContain('Новое изделие');
-  expect(list).toContain('/items/a/revisions/rev-a/thumbnail');
-  const bare=html(ItemsList,{dialogRef:{current:null},items,filter:'полка',onFilter:()=>{},onChoose:()=>{},onClose:()=>{}});
-  expect(bare).not.toContain('Новое изделие');
-  expect(bare).not.toContain('Доступ');
-  expect(text(bare)).toContain('Полка');
-  const empty=html(ItemsList,{dialogRef:{current:null},items,filter:'нет такого',onFilter:()=>{},onChoose:()=>{},onClose:()=>{}});
-  expect(empty).toContain('Ничего не найдено');
-  expect(html(ItemsList,{dialogRef:{current:null},items:[],filter:'',onFilter:()=>{},onChoose:()=>{},onClose:()=>{}}))
-    .toContain('Здесь появятся созданные изделия.');
-});
 
 it('расходы на элементах набора: инструменты с подписями, подписи полей связаны с полями, сброс и статус',()=>{
   const xp=html(Expenses,{onClose:()=>{},onOpen:()=>{}});
