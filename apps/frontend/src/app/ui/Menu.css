@@ -1,8 +1,8 @@
-/* Меню появляется за 190 мс со смещением 6 px; строки от 47. */
+/* Смещение меню 6 px, высота строк от 47 px. */
 .ui-menu {
   display: flex;
   flex-direction: column;
-  animation: ui-popover-in 190ms ease-out;
+  animation: ui-popover-in var(--motion-menu) var(--motion-ease);
 }
 .ui-menu__item {
   display: flex;
@@ -17,7 +17,7 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color 150ms ease;
+  transition: background-color var(--motion-hover) var(--motion-ease);
 }
 .ui-menu__item + .ui-menu__item {
   box-shadow: 0 -1px 0 var(--line);

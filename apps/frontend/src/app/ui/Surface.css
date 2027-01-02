@@ -16,7 +16,7 @@
   padding: 15px;
   box-shadow: var(--shadow-panel);
   overflow-wrap: anywhere;
-  animation: ui-popover-in 190ms ease-out;
+  animation: ui-popover-in var(--motion-menu) var(--motion-ease);
 }
 @keyframes ui-popover-in {
   from {
@@ -42,7 +42,7 @@
 .ui-modal[open] {
   display: flex;
   flex-direction: column;
-  animation: ui-popover-in 190ms ease-out;
+  animation: ui-popover-in var(--motion-view) var(--motion-ease);
 }
 .ui-modal::backdrop {
   background: #201d1366;

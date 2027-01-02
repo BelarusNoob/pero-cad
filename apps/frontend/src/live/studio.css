@@ -1,3 +1,4 @@
+@import '../app/motion.css';
 @import './panel-materials.css';
 
 .live-work{display:flex;flex:1;min-height:0;min-width:0;position:relative;isolation:isolate}
