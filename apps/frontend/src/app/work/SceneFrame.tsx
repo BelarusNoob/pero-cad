@@ -27,7 +27,7 @@ export function SceneFrame({menu,toggle,title,stage,notice,dimensions,children,f
     <header className="scene-header" aria-label={title||'Модель'}>
       {viewer&&createItem?<Button variant="ghost" size="sm" onClick={createItem}
         icon={<SquarePen size={16}/>}>Создать</Button>:
-        <IconButton icon={viewer||chatHidden?<PanelLeft size={17}/>:<PanelLeftClose size={17}/>} label={chatLabel} onClick={onToggleChat}/>}
+        <IconButton className="scene-toggle" icon={viewer||chatHidden?<PanelLeft size={17}/>:<PanelLeftClose size={17}/>} label={chatLabel} onClick={onToggleChat}/>}
       {history.revisions.length>0&&<History {...history} active={menu==='versions'} toggle={()=>toggle('versions')}
         compare={dimensions&&history.revisionId&&history.revisions.length>1?()=>toggle('changes'):undefined}/>}
       {viewer&&title&&<strong className="scene-filename" title={title}>{title}</strong>}

@@ -31,6 +31,8 @@
 .shell-overlay::backdrop{background:#201d1340}
 .shell-overlay .shell-nav{width:min(290px,86vw);height:100%;padding-bottom:max(10px,env(safe-area-inset-bottom))}
 @media(max-width:780px){
+  .dialog-shell,.shell-overlay{max-height:var(--phone-height,100dvh)}
+  .shell-overlay .shell-nav{padding-top:env(safe-area-inset-top)}
   .shell-rail{position:absolute;top:7px;left:8px;width:34px;height:34px;padding:0;border:0;background:transparent}
   .shell-rail>:not(:first-child),.dialog-shell .desk-title>button:first-child{display:none}
   .dialog-shell .live-panel .desk-title{padding-left:48px}

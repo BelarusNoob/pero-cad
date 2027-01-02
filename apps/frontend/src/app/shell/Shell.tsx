@@ -26,6 +26,7 @@ export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItem
   const [profile,setProfile]=useState(false);
   const [focusSearch,setFocusSearch]=useState(false);
   const overlay=useRef<HTMLDialogElement>(null);
+  const shell=useRef<HTMLDivElement>(null);
   const list=useRef<HTMLDivElement>(null);
   const scrollTop=useRef(0);
   const shown=visibleItems(items,filter);
@@ -44,6 +45,19 @@ export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItem
     action();
   }
   useEffect(()=>{if(!fresh)close();},[fresh]);
+  // При экранной клавиатуре браузер может уменьшать только видимую часть страницы.
+  useLayoutEffect(()=>{
+    const viewport=window.visualViewport;
+    const node=shell.current;
+    if(!viewport||!node)return;
+    const fit=()=>{
+      if(viewport.scale===1&&innerWidth<=780)node.style.setProperty('--phone-height',viewport.height+'px');
+      else node.style.removeProperty('--phone-height');
+    };
+    fit();
+    viewport.addEventListener('resize',fit);
+    return ()=>viewport.removeEventListener('resize',fit);
+  },[]);
   useEffect(()=>{
     const mq=matchMedia(overlayQuery);
     const resize=()=>{setCompact(mq.matches);close();};
@@ -85,7 +99,7 @@ export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItem
     </div>
     <div className="shell-footer">{profileButton}<IconButton label={theme} icon={themeIcon} onClick={onTheme}/></div>
   </aside>;
-  return <div className="dialog-shell">
+  return <div className="dialog-shell" ref={shell}>
     {(!expanded||compact)&&<aside className="shell-rail" aria-label="Разделы">
       <IconButton label="Открыть меню" icon={<PanelLeft size={17}/>} onClick={()=>open()}/>
       <IconButton label="Новое изделие" icon={<Plus size={18}/>} onClick={onCreate}/>

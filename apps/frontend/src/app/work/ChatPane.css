@@ -1,0 +1,35 @@
+.phone-tabs {
+  position:absolute;
+  top:7px;
+  left:50%;
+  transform:translateX(-50%);
+  width:min(188px,100% - 104px);
+  z-index:4;
+  border-radius:9px;
+}
+.phone-tabs .ui-tabs__tab {flex:1;min-width:0;padding:0 6px;border-radius:6px;font-size:12px;min-height:29px}
+.hide-thread .phone-tabs {top:10px}
+.phone-tabs ~ .live-panel .desk-title {justify-content:flex-end}
+.phone-tabs ~ .live-panel .desk-title strong,.phone-tabs ~ .live-visual .scene-toggle {display:none}
+.phone-tabs ~ .live-visual .scene-access>span[role=status]{display:none}
+.phone-tabs ~ .live-visual .scene-header .scene-versions {position:absolute;top:62px;right:10px}
+.phone-tabs ~ .live-visual .scene-header .scene-versions .lc-editions {left:auto;right:0;width:min(248px,100cqw - 24px)}
+@media(max-width:780px){
+  .live-panel .live-chat {--lc-gap:16px}
+  .live-panel .lc-messages {padding-top:17px}
+  .live-panel .lc-compose {margin-bottom:calc(12px + env(safe-area-inset-bottom))}
+  .live-panel .work-ready:has(.ui-status_neutral) {justify-content:center}
+  .live-panel .work-ready .ui-status_neutral {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+  .live-panel .work-ready .ui-btn {min-height:34px;background:var(--soft);border-color:transparent}
+  .phone-tabs ~ .live-visual .lc-bottom {bottom:calc(61px + env(safe-area-inset-bottom))}
+  .phone-tabs ~ .live-visual .work-tools,.phone-tabs ~ .live-visual .work-motion {height:40px}
+  .phone-tabs ~ .live-visual .scene-prepare {bottom:calc(12px + env(safe-area-inset-bottom))}
+  .live-visual .scene-summary {font-size:11.5px}
+  .live-visual .scene-summary .scene-status {font-size:11.5px}
+}
+@media(min-width:380px) and (max-width:470px){
+  .phone-tabs ~ .live-visual .work-toolbar .work-motion {width:auto;padding-inline:7px;gap:4px;font-size:12px}
+  .phone-tabs ~ .live-visual .work-motion .ui-btn__label {display:inline}
+  .phone-tabs ~ .live-visual .work-tools .ui-iconbtn:not(.work-angles),
+  .phone-tabs ~ .live-visual .work-tools .work-front {width:clamp(24px, (100cqw - 166px)/9,30px)}
+}

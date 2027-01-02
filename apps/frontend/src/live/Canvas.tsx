@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, LoaderCircle, X } from 'lucide-react';
 import type { CameraAction } from '../types';
 import { Tool, useDismiss } from '../controls';
@@ -331,6 +331,7 @@ function ItemCanvas(props: CanvasProps) {
   function beforeChat() {
     if (screen && chatHidden && matchMedia('(max-width:780px)').matches) screen.remember();
   }
+  useImperativeHandle(props.beforeChat,()=>beforeChat,[screen,chatHidden]);
   const pin: CanvasProps['onPin'] = note => {
     beforeChat();
     props.onPin(note);

@@ -45,8 +45,8 @@ export function RenderFailure({webgl,retry}:{webgl:boolean;retry:()=>void}){
   </div>;
 }
 
-export function Viewer({enabled,work,input,children}:{
-  enabled:boolean;work:WorkStore;input:RefObject<HTMLInputElement|null>;children:ReactNode;
+export function Viewer({enabled,work,input,children,tabPanel}:{
+  enabled:boolean;work:WorkStore;input:RefObject<HTMLInputElement|null>;children:ReactNode;tabPanel?:boolean;
 }){
   const retry=useRef<File|undefined>(undefined);
   const {dragging,importing,importError}=work.state.get();
@@ -59,7 +59,8 @@ export function Viewer({enabled,work,input,children}:{
     if(!enabled&&(dragging||importing||importError)){work.cancelUpload();work.set({importError:'',dragging:false});}
     if(!enabled||!importing&&!importError)retry.current=undefined;
   },[enabled,work,dragging,importing,importError]);
-  return <section className="live-visual" onDragOver={e=>{
+  return <section className="live-visual" id="work-model" role={tabPanel?'tabpanel':undefined}
+    aria-labelledby={tabPanel?'work-model-tab':undefined} onDragOver={e=>{
     if(!e.dataTransfer.types.includes('Files'))return;
     e.preventDefault();
     if(enabled&&!dragging&&!importing)work.set({dragging:true});

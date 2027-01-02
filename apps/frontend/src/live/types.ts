@@ -89,6 +89,7 @@ export type ChatProps={
   partLabel?:(id:string,revisionId:string)=>string;
 };
 export type CanvasProps={
+  beforeChat?:{current:(()=>void)|null};
   finding?:FindingFocus;onFocus?:(focus?:FindingFocus)=>void;
   recoveryBlocked?:boolean;
   inspection?:Inspection;
