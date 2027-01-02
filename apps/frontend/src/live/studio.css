@@ -1,13 +1,11 @@
 @import './panel-materials.css';
 
 .live-work{display:flex;flex:1;min-height:0;min-width:0;position:relative;isolation:isolate}
-.live-panel{display:flex;position:relative;flex:0 0 auto;flex-direction:column;background:var(--page);border-right:1px solid var(--line);width:clamp(355px,30.5vw,515px);max-width:54vw;min-height:0}
+.live-panel{display:flex;position:relative;flex:0 0 auto;flex-direction:column;background:var(--page);width:var(--chat-width,clamp(353px,33.5%,950px));min-height:0}
 .live-panel .desk-title{height:56px;padding:10px 14px;display:flex;gap:4px;align-items:center}
 .live-panel .desk-title strong{min-width:0;margin:0 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-size:15px;letter-spacing:-.25px;font-weight:600}
 .live-visual{display:flex;position:relative;min-width:0;min-height:0;flex:1}
 .live-work.hide-thread .live-panel{display:none}
-.live-resize{position:absolute;top:0;bottom:0;right:-4px;width:8px;cursor:col-resize;touch-action:none;z-index:10}
-.live-resize:hover,.live-resize:focus-visible{background:color-mix(in srgb,var(--accent) 25%,transparent)}
 .live-error{display:flex;align-items:center;justify-content:center;gap:12px;padding:9px 16px;font-size:14px;color:var(--accent);border-bottom:1px solid var(--line)}
 .live-error button{text-decoration:underline}
 .live-paused{display:grid;gap:6px;border:1px solid var(--line);border-radius:12px;padding:12px;font-size:13px;line-height:1.4;margin:0 12px 10px;background:var(--surface)}
@@ -33,10 +31,9 @@
 .live-item .ui-row__trailing .ui-btn{margin-right:6px;color:var(--sub)}
 .live-item .ui-row__trailing .ui-btn:hover{background:var(--surface);color:var(--text)}
 @media(max-width:900px){.live .prototype{display:none}.live .system{gap:4px}}
-@media(max-width:760px){
+@media(max-width:780px){
   .live-panel{min-width:100%;max-width:100%}
   .live-work:not(.hide-thread) .live-visual{display:none}
-  .live-resize{display:none}
   .live-panel .desk-title{height:48px;padding:6px 9px}
 }
 @media(max-width:470px){

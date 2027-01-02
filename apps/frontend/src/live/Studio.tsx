@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Box, PanelLeft, SquarePen, X } from 'lucide-react';
 import {Shell} from '../app/shell/Shell';
 import {availableItems,pageHash,readPage,type Page} from '../app/shell/route';
-import {IconButton} from '../app/ui';
+import {IconButton,Split} from '../app/ui';
 import { Chat } from './Chat';
 import { Expenses } from './Expenses';
 import { SignIn } from './SignIn';
@@ -212,12 +212,13 @@ const whole=(s:WorkState)=>s;
 function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profiles,profile,
   initiallyReadOnly,onReadOnly,fresh,startRevision,startJob,userId,onSessionLost,onRefresh}:WorkProps){
   // Свойства и колбэки меняются каждую отрисовку: хранилище читает их свежие значения через ссылки.
-  const latest=useRef({fromViewer,userId,profile,narrow:matchMedia('(max-width:760px)').matches});
+  const latest=useRef({fromViewer,userId,profile,narrow:matchMedia('(max-width:780px)').matches});
   latest.current.fromViewer=fromViewer;latest.current.userId=userId;latest.current.profile=profile;
   const callbacks=useRef({onReadOnly,onSessionLost,onRefresh});
   callbacks.current={onReadOnly,onSessionLost,onRefresh};
   const capture=useRef<CaptureView|undefined>(undefined);
   const uploadInput=useRef<HTMLInputElement>(null);
+  const area=useRef<HTMLElement>(null);
   const [work]=useState(()=>createWork({id,startRevision,startJob,fresh,readOnly:initiallyReadOnly,
     userId:()=>latest.current.userId,narrow:()=>latest.current.narrow,viewer:()=>latest.current.fromViewer,
     capture:()=>capture.current,profile:()=>latest.current.profile,historyState:()=>history.state,
@@ -227,7 +228,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   const d=useMemo(()=>deriveWork(s,{id,fromViewer}),[s,id,fromViewer]);
   const {viewer,recovery,workOnly,revision,working,editing,label,showing,pending,mountedUrl,
     inspection,inspected,file,canDownload,checkpoint,referenceUrls,otherAssembly}=d;
-  const {events,revisions,active,pausedJobId:paused,sending,discarding,pins,hidden,width,view,imported,importError,importing,
+  const {events,revisions,active,pausedJobId:paused,sending,discarding,pins,hidden,view,imported,importError,importing,
     dragging,error,syncError,previewError,workError}=s;
   const [shownModel,setShownModel]=useState(false);
   const geometry=!!file.artifact&&!viewer;
@@ -238,7 +239,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   useEffect(()=>{work.start();return ()=>work.dispose();},[work]);
   useEffect(()=>{if(s.submitted&&fresh)onRefresh();},[s.submitted,fresh,onRefresh]);
   useEffect(()=>{
-    const mq=matchMedia('(max-width:760px)');
+    const mq=matchMedia('(max-width:780px)');
     const onResize=()=>{latest.current.narrow=mq.matches;work.set({narrow:mq.matches});};
     latest.current.narrow=mq.matches;
     mq.addEventListener('change',onResize);
@@ -334,8 +335,8 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
       {workError}<button type="button" onClick={()=>work.set(previous=>({workAttempt:previous.workAttempt+1}))}>Повторить загрузку</button>
     </div>}
     {file.mountPending&&<div className="live-parent" role="status">Монтаж не завершён. Можно продолжить в чате.</div>}
-    <main className={'live-work'+(!scene?' before-model':viewer||hidden?' hide-thread':'')}>
-      {!s.readOnly&&!s.denied&&<aside className="live-panel" aria-label="Обсуждение" style={scene&&width?{width}:undefined}>
+    <main ref={area} className={'live-work'+(!scene?' before-model':viewer||hidden?' hide-thread':'')}>
+      {!s.readOnly&&!s.denied&&<aside className="live-panel" id="work-chat" aria-label="Обсуждение">
         {!start&&<div className="desk-title">
           <IconButton icon={<PanelLeft size={17}/>} label="Изделия" onClick={onBrowse}/>
           <strong>{working?.title||d.current?.title||title||'Новое изделие'}</strong>
@@ -356,11 +357,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           onRevision={work.select} onView={work.view}
           version={revisions.findIndex(r=>r.id===revision)+1||undefined}
           partLabel={work.partLabel}/>
-        {scene&&<div className="live-resize" role="separator" aria-label="Ширина чата" aria-orientation="vertical"
-          tabIndex={0} onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
-          onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))work.set({width:Math.min(innerWidth*.54,Math.max(320,e.clientX))});}}
-          onKeyDown={e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft')work.set({width:Math.min(innerWidth*.54,Math.max(320,
-            (width??innerWidth*.305)+(e.key==='ArrowLeft'?-32:32)))});}}/>}
+        {scene&&<Split area={area} controls="work-chat"/>}
       </aside>}
       {scene&&<section className="live-visual" onDragOver={e=>{
         if(e.dataTransfer.types.includes('Files')){e.preventDefault();if(viewer)work.set({dragging:true});}

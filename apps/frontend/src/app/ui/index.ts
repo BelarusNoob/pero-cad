@@ -9,3 +9,4 @@ export { Modal, Panel, Popover } from './Surface.js';
 export { Notice, Status } from './Status.js';
 export { Swatch, Thumb } from './Swatch.js';
 export { Tabs } from './Tabs.js';
+export { Split } from './Split.js';
