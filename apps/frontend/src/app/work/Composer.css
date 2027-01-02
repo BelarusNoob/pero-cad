@@ -14,6 +14,7 @@
   box-shadow: var(--shadow);
 }
 .lc-compose:focus-within { border-color: color-mix(in srgb,var(--sub) 50%,var(--line)); }
+.lc-compose:has(> textarea:focus-visible) { outline:2px solid var(--accent);outline-offset:3px; }
 .lc-compose > textarea {
   resize: none; width: 100%; border: none; background: none; padding: 2px 3px; min-height: 38px; outline: none;
   line-height: 1.4; font-size: 15px; flex-shrink: 0; scrollbar-width: thin;

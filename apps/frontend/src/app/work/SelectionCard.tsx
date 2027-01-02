@@ -11,7 +11,15 @@ type Props={
 
 export function SelectionCard({name,hidden,onClear,onHide,transparent,onTransparent,onPin,motion,children}:Props){
   const [more,setMore]=useState(false);
-  return <div className="selection-card" role="group" aria-label="Выбранная деталь" hidden={hidden}>
+  return <div className="selection-card" role="group" aria-label="Выбранная деталь" hidden={hidden}
+    onKeyDown={e=>{
+      if(e.key!=='Escape'||e.defaultPrevented)return;
+      e.preventDefault();
+      if(more){
+        setMore(false);
+        e.currentTarget.querySelector<HTMLButtonElement>('header button[aria-expanded]')?.focus();
+      }else onClear();
+    }}>
     <header>
       <strong title={name}>{name}</strong>
       <IconButton icon={<Ellipsis size={16}/>} label="Свойства и замер" expanded={more} onClick={()=>setMore(!more)}/>

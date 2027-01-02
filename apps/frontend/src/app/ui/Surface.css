@@ -15,7 +15,7 @@
   border-radius: 16px;
   padding: 15px;
   box-shadow: var(--shadow-panel);
-  outline: none;
+  overflow-wrap: anywhere;
   animation: ui-popover-in 190ms ease-out;
 }
 @keyframes ui-popover-in {
