@@ -44,7 +44,7 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
   const [directory,setDirectory]=useState<Directory>();
   const {profiles=[],admin,team}=directory??{};
   const items=useMemo(()=>availableItems(directory?.items??[],!!admin),[directory,admin]);
-  const [profile,setProfile]=useState(readSetting('profile')??'');
+  const profile=profiles[0]?.id??'';
   const [err,setErr]=useState('');
   const [filter,setFilter]=useState('');
   const [opened,setOpened]=useState<Selection>();
@@ -59,7 +59,7 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
     lookup.current?.abort();
     drawer.current?.close();
     setDirectory(undefined);setOpened(undefined);setReadOnly(undefined);
-    setFilter('');setProfile('');
+    setFilter('');
     setLeaveError('');
     // Ссылка из отчёта должна открыть нужную редакцию после первоначального входа.
     if(hadSession||!teamPage){history.replaceState(null,'',location.pathname);setPage({viewer:false});}
@@ -81,7 +81,6 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
       signedIn.current=data.principal;
       setInvitation(undefined);
       setDirectory(data);
-      setProfile(prev=>data.profiles.some(p=>p.id===prev)?prev:data.profiles[0]?.id??'');
       const link=initialSelection(location.search)??{id:crypto.randomUUID(),fresh:true,instance:0};
       setOpened(prev=>{
         if(!prev)return link;
@@ -195,7 +194,6 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
         fresh={opened.fresh&&!selected} initiallyReadOnly={initiallyReadOnly}
         onReadOnly={setReadOnly} onSessionLost={expire} onRefresh={refresh} dark={dark} viewer={viewing}
         onBrowse={browse} onCreate={create} profiles={profiles} profile={profile}
-        changeProfile={value=>{storeSetting('profile',value);setProfile(value);}}
         openChat={()=>navigate({viewer:false})}/>
     </div>}
     </Shell>
@@ -208,10 +206,10 @@ export function Studio({teamPage=false}:{teamPage?:boolean}){
 type WorkProps={id:string;title?:string;dark:boolean;viewer:boolean;onBrowse:()=>void;onCreate:()=>void;
   initiallyReadOnly:boolean;onReadOnly:(v:boolean)=>void;fresh:boolean;startRevision?:string;startJob?:string;userId?:string;
   onSessionLost:()=>void;onRefresh:()=>void;
-  openChat:()=>void;profiles:AgentProfile[];profile:string;changeProfile:(v:string)=>void};
+  openChat:()=>void;profiles:AgentProfile[];profile:string};
 const whole=(s:WorkState)=>s;
 
-function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profiles,profile,changeProfile,
+function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profiles,profile,
   initiallyReadOnly,onReadOnly,fresh,startRevision,startJob,userId,onSessionLost,onRefresh}:WorkProps){
   // Свойства и колбэки меняются каждую отрисовку: хранилище читает их свежие значения через ссылки.
   const latest=useRef({fromViewer,userId,profile,narrow:matchMedia('(max-width:760px)').matches});
@@ -231,6 +229,12 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
     inspection,inspected,file,canDownload,checkpoint,referenceUrls,otherAssembly}=d;
   const {events,revisions,active,pausedJobId:paused,sending,discarding,pins,hidden,width,view,imported,importError,importing,
     dragging,error,syncError,previewError,workError}=s;
+  const [shownModel,setShownModel]=useState(false);
+  const geometry=!!file.artifact&&!viewer;
+  // Между загрузками версий сохраняем рабочую область единственной сцены.
+  useLayoutEffect(()=>{if(geometry)setShownModel(true);},[geometry]);
+  const scene=viewer||geometry||shownModel;
+  const start=fresh&&!s.submitted;
   useEffect(()=>{work.start();return ()=>work.dispose();},[work]);
   useEffect(()=>{if(s.submitted&&fresh)onRefresh();},[s.submitted,fresh,onRefresh]);
   useEffect(()=>{
@@ -330,35 +334,35 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
       {workError}<button type="button" onClick={()=>work.set(previous=>({workAttempt:previous.workAttempt+1}))}>Повторить загрузку</button>
     </div>}
     {file.mountPending&&<div className="live-parent" role="status">Монтаж не завершён. Можно продолжить в чате.</div>}
-    <main className={'live-work'+(viewer||hidden?' hide-thread':'')}>
-      {!s.readOnly&&!s.denied&&<aside className="live-panel" aria-label="Обсуждение" style={width?{width}:undefined}>
-        <div className="desk-title">
+    <main className={'live-work'+(!scene?' before-model':viewer||hidden?' hide-thread':'')}>
+      {!s.readOnly&&!s.denied&&<aside className="live-panel" aria-label="Обсуждение" style={scene&&width?{width}:undefined}>
+        {!start&&<div className="desk-title">
           <IconButton icon={<PanelLeft size={17}/>} label="Изделия" onClick={onBrowse}/>
           <strong>{working?.title||d.current?.title||title||'Новое изделие'}</strong>
           <IconButton icon={<SquarePen size={17}/>} label="Новое изделие" onClick={onCreate}/>
-          <IconButton icon={<X size={17}/>} label="Скрыть чат" onClick={()=>work.set({hidden:true})}/>
-        </div>
+          {scene&&<IconButton icon={<X size={17}/>} label="Скрыть чат" onClick={()=>work.set({hidden:true})}/>}
+        </div>}
         {working||recovery?null:editing&&label?<div className="live-parent" role="status">
           {pending?'Загружаем сборку ':'Правки к сборке '}
           {label} редакции {revisions.findIndex(r=>r.id===revision)+1}
           {otherAssembly&&(active?'. Выполним после текущего задания.':'. Вопросы агента относятся к другой сборке.')}
         </div>:d.pinned&&<div className="live-parent">Изменения создадут вариант от редакции {revisions.findIndex(r=>r.id===revision)+1}</div>}
-        <Chat itemId={id} events={events} active={active} paused={!!paused} recovery={recovery}
+        <Chat fresh={start} itemId={id} events={events} active={active} paused={!!paused} recovery={recovery}
           sending={sending||!!discarding} pins={pins} profiles={profiles}
-          profile={profile} onProfile={changeProfile} onRemovePin={work.removePin}
+          profile={profile} onRemovePin={work.removePin}
           onSend={work.send} onStop={()=>void work.stopJob()} imageUrl={(msg,i)=>endpoint+'/'+id+'/images/'+encodeURIComponent(msg)+'/'+i}
           onPreview={viewer||recovery?undefined:work.chooseAssembly} assemblyJobId={working?undefined:showing?.jobId} otherAssembly={otherAssembly}
           inspection={inspected?{artifact:inspected,current:inspection,show:work.showPose}:undefined}
           onRevision={work.select} onView={work.view}
           version={revisions.findIndex(r=>r.id===revision)+1||undefined}
           partLabel={work.partLabel}/>
-        <div className="live-resize" role="separator" aria-label="Ширина чата" aria-orientation="vertical"
+        {scene&&<div className="live-resize" role="separator" aria-label="Ширина чата" aria-orientation="vertical"
           tabIndex={0} onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
           onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))work.set({width:Math.min(innerWidth*.54,Math.max(320,e.clientX))});}}
           onKeyDown={e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft')work.set({width:Math.min(innerWidth*.54,Math.max(320,
-            (width??innerWidth*.305)+(e.key==='ArrowLeft'?-32:32)))});}}/>
+            (width??innerWidth*.305)+(e.key==='ArrowLeft'?-32:32)))});}}/>}
       </aside>}
-      <section className="live-visual" onDragOver={e=>{
+      {scene&&<section className="live-visual" onDragOver={e=>{
         if(e.dataTransfer.types.includes('Files')){e.preventDefault();if(viewer)work.set({dragging:true});}
       }} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))work.set({dragging:false});}}
         onDrop={e=>{e.preventDefault();work.set({dragging:false});void work.upload(e.dataTransfer.files[0]);}}>
@@ -391,7 +395,7 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           downloadUrl={file.downloadUrl} requestedView={view} chatHidden={viewer||hidden}
           referenceUrls={referenceUrls} waitingForReply={events.at(-1)?.status==='questions'}
           viewer={viewer} onToggleChat={viewer?()=>{work.set({imported:undefined});onBrowse();}:hidden?showChat:()=>work.set({hidden:true})}/>
-      </section>
+      </section>}
     </main>
   </>;
 }

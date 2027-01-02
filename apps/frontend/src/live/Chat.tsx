@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, Clock3, Eye, Layers,
-  LoaderCircle, Paperclip, PenLine, Square, TriangleAlert, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronRight, Clock3, Eye, Layers,
+  LoaderCircle, Plus, PenLine, Square, TriangleAlert, X } from 'lucide-react';
+import {Start} from '../app/work/Start';
 import type { ChatProps, EventRow, ImageData, Input, Pin, Question } from './types';
 import { conversation, type Reply } from './ChatThread';
 import { ChatText, displayText } from './ChatText';
@@ -9,9 +10,6 @@ import { assemblyLabel } from './assembly';
 import './chat.css';
 
 const views = { front:'Фасад', top:'Вид сверху', corner:'Общий вид', side:'Вид сбоку' };
-const levels:Record<string,string> = {
-  minimal:'Минимальный', low:'Низкий', medium:'Средний', high:'Высокий', xhigh:'Очень высокий', max:'Максимальный',
-};
 const reasons:Record<NonNullable<EventRow['issue']>['kind'],string>={
   authentication:'Сервис ИИ не принял данные для подключения. Попросите администратора проверить доступ.',
   access:'Сервис ИИ отказал студии в доступе к модели.',
@@ -176,9 +174,10 @@ function Questions({list,interactive,values,change,imageId,view,chat}:{
   </section>;
 }
 
-export function Chat(chat:ChatProps) {
+export function Chat(chat:ChatProps & {fresh?:boolean}) {
   const {events,active,sending,pins,profiles,profile}=chat;
   const selectedProfile=profiles.find(p=>p.id===profile);
+  const model=selectedProfile&&displayText(selectedProfile.title);
   const {messages,versions,waiting:pendingQuestions,runnerInspections}=useMemo(()=>conversation(events),[events]);
   const firstVersion=events.find(e=>e.kind==='end'&&e.status==='completed'&&e.revisionId)?.seq;
   // Несколько ответов могут менять фурнитуру в одной и той же геометрии.
@@ -277,20 +276,16 @@ export function Chat(chat:ChatProps) {
     }finally{processing.current=false;}
   }
   const action=queuedAssembly?'В очередь для выбранной сборки':active?'Отправить уточнение':questions?'Отправить ответы':'Отправить';
-  const empty=!events.length && !active;
+  const empty=chat.fresh!==false&&!events.length&&!active;
   const failedStart=firstVersion===undefined&&entry?.kind==='end'&&
     (entry.status==='failed'||entry.status==='unknown'||entry.status==='cancelled');
   return (
-    <div className="live-chat" onDragOver={e=>{
+    <div className={'live-chat'+(empty?' is-start':'')} onDragOver={e=>{
       if(e.dataTransfer.types.includes('Files')){e.preventDefault();if(!blocked)setDrag(true);}
     }} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDrag(false);}}
        onDrop={e=>{e.preventDefault();setDrag(false);void attach(Array.from(e.dataTransfer.files));}}>
       <div ref={scroll} className="lc-messages" role="log" aria-label="История обсуждения" aria-live="off"
         onScroll={e=>{const el=e.currentTarget;setAway(el.scrollHeight-el.scrollTop-el.clientHeight>64);}}>
-        {empty && <div className="lc-intro">
-          <Signature/><h2>Что спроектируем?</h2>
-          <p>Прикрепите эскиз, фото или опишите изделие. Если знаете размеры, добавьте их к сообщению.</p>
-        </div>}
         {messages.map(m=>{
           if(m.kind==='user')return <UserMessage key={m.seq} chat={chat} versions={versions} event={m.event} view={setPreview} queued={m.queued}/>;
           const end=m.end;
@@ -353,6 +348,7 @@ export function Chat(chat:ChatProps) {
           {firstVersion===undefined?'Начать заново':'Отменить очередь'}
         </button>
       </div>}
+      <Start empty={empty} model={model}>
       <form className="lc-compose" onSubmit={e=>{e.preventDefault();void send('now');}}>
         {pins.length>0 && <div className="lc-pins" aria-label="Пометки">
           {pins.map(pin=>{
@@ -378,10 +374,10 @@ export function Chat(chat:ChatProps) {
           <button type="button" aria-label="Закрыть сообщение" onClick={()=>setError('')}><X size={15}/></button>
         </div>}
         {pending && <small role="status">Загружаю изображения…</small>}
-        <textarea aria-label="Сообщение агенту" ref={compose} rows={2} disabled={sending||blocked}
+        <textarea aria-label="Сообщение агенту" ref={compose} rows={1} disabled={sending||blocked}
           value={body} onChange={e=>setBody(e.target.value)}
           placeholder={blocked?'Отправка приостановлена':pins.length?'Общие пожелания к деталям…':recovery?'Добавьте уточнение…':chat.otherAssembly?'Что изменить в выбранной сборке?':
-            active?'Добавьте уточнение…':empty?'Опишите изделие…':questions?'Ответьте своими словами…':
+            active?'Добавьте уточнение…':empty?'Опишите мебель или прикрепите изображение':questions?'Дополните ответы…':
               failedStart?'Напишите сообщение…':'Что изменить в изделии?'}
           onPaste={e=>{
             const files=Array.from(e.clipboardData.files);
@@ -392,24 +388,12 @@ export function Chat(chat:ChatProps) {
               e.preventDefault();void send('now');
             }
           }}/>
-        <div className="lc-bar">
+        <div className="lc-inputbar">
           <input type="file" hidden ref={file} multiple accept={formats.join(',')}
             onChange={e=>{void attach(Array.from(e.target.files??[]));e.target.value='';}}/>
           <button className="icon" type="button" aria-label="Прикрепить фото" title="Прикрепить фото"
-            disabled={sending || pending || blocked} onClick={()=>file.current?.click()}><Paperclip/></button>
-          {profiles.length>0 && <div className="lc-profile">
-            {selectedProfile&&<div className="lc-profile-name" aria-hidden="true">
-              {displayText(selectedProfile.title)}
-              {selectedProfile.reasoning&&<small>{displayText(levels[selectedProfile.reasoning]??selectedProfile.reasoning)} уровень</small>}
-            </div>}
-            <select aria-label="Модель и уровень рассуждения" title="Модель и уровень рассуждения" value={profile} disabled={sending || active}
-              onChange={e=>chat.onProfile(e.target.value)}>
-              {profiles.map(p=><option key={p.id} value={p.id}>
-                {displayText(p.title)}{p.reasoning?' ('+displayText(levels[p.reasoning]??p.reasoning)+')':''}
-              </option>)}
-            </select>
-            <ChevronDown size={13}/>
-          </div>}
+            disabled={sending || pending || blocked} onClick={()=>file.current?.click()}><Plus/></button>
+          {!empty&&<span className="lc-profile" title={model}>{model}</span>}
           {active && recovery?.phase!=='waiting' && <>
             {!queuedAssembly&&<button className="icon" type="button" aria-label="В очередь" title="В очередь"
               disabled={!canSend} onClick={()=>void send('queue')}><Clock3/></button>}
@@ -421,6 +405,7 @@ export function Chat(chat:ChatProps) {
           </button>
         </div>
       </form>
+      </Start>
       {drag && <div className="lc-drop">Отпустите фото здесь</div>}
       <dialog ref={dialog} className="lc-preview" aria-label="Просмотр вложения" onClose={()=>setPreview('')}
         onClick={e=>{if(e.target===e.currentTarget)e.currentTarget.close();}}>
