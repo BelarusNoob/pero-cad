@@ -29,11 +29,12 @@ describe.skipIf(!db)('Студия по приглашениям сайта',()=
   let pool:pg.Pool;
   let created=false;
 
-  async function create(origin=staging,enabled='1'){
+  async function create(origin=staging,enabled='1',overrides:Record<string,string>={}){
     const site=webConfig({
       BAZIS_WEB_INVITES:'alice:fixture-alice,bob:fixture-bob,eve:fixture-eve',BAZIS_WEB_SYSADMIN_HANDLES:'alice',
       BAZIS_CAD_OBJECT_ROOT:directory,PERO_STUDIO_ENABLED:enabled,WEB_DEMO_ENABLED:'1',
       BAZIS_B3D_EXPORTER:process.env.BAZIS_B3D_EXPORTER??'pero-b3d-export',
+      ...overrides,
     },root,origin);
     return buildApp({
       cfg:{postgres:{host:'',port:0,database:'',user:'',password:''},apiHost:'127.0.0.1',
@@ -145,13 +146,34 @@ describe.skipIf(!db)('Студия по приглашениям сайта',()=
     const other=await invite('bob');
     const directory=await app.inject({url:items,headers:{cookie}});
     expect(directory.json()).toMatchObject({team:true,admin:true,principal:{userId:'employee:alice'},profiles:[
-      {id:'deepseek-high',reasoning:'high'},{id:'deepseek-low',reasoning:'low'},{id:'deepseek-max',reasoning:'max'},
+      {id:'deepseek-high',reasoning:'high'},
     ]});
     expect(directory.body).not.toContain('fixture-');
     expect((await app.inject({url:api+'expenses',headers:{cookie:other}})).statusCode).toBe(403);
     expect((await app.inject({url:api+'expenses',headers:{cookie}})).statusCode).toBe(200);
     await app.inject({url:'/api/web/session',method:'DELETE',headers:{...headers,cookie}});
     expect((await app.inject({url:items,headers:{cookie}})).statusCode).toBe(401);
+  });
+
+  it('показывает только назначенный профиль и отклоняет подмену до постановки в очередь',async()=>{
+    const site=await create(staging,'1',{PERO_STUDIO_ASTRA_OWNERS:'bob',PERO_APPROVAL3D_PROFILE_OWNERS:'bob,alice',
+      PERO_APPROVAL3D_PROFILES:'openai:gpt-6.3-astra',PERO_APPROVAL3D_OPENAI_BASE_URL:'https://relay.peromebel.by/v1',
+      PERO_APPROVAL3D_OPENAI_RELAY_KEY:'fixture-relay',PERO_APPROVAL3D_OPENAI_API_KEY:'fixture-secret',
+      PERO_APPROVAL3D_OPENAI_MAX_CALLS:'unlimited'});
+    try{
+      for(const [name,allowed,wrong] of [['bob','astra-high','deepseek-high'],['alice','deepseek-high','astra-high'],
+        ['eve','deepseek-high','deepseek-max']]){
+        const cookie=await invite(name,site);
+        const list=await site.inject({url:api+'items',headers:{cookie}});
+        expect(list.json().profiles.map((p:{id:string})=>p.id)).toEqual([allowed]);
+        expect(list.body).not.toContain('fixture-');
+        const id=randomUUID();
+        const denied=await site.inject({method:'POST',url:api+'items/'+id+'/messages',headers:{...headers,cookie},
+          payload:{id:randomUUID(),input:{text:'Полка'},mode:'now',profile:wrong}});
+        expect(denied.statusCode).toBe(400);
+        expect((await pool.query('SELECT 1 FROM studio_dispatch WHERE item_id=$1',[id])).rowCount).toBe(0);
+      }
+    }finally{await site.close();}
   });
 
   it.each([[staging,'pero-staging'],[production,'pero-production']])(

@@ -38,10 +38,11 @@ export type TeamIdentity=TeamRoster & {
 type Execution =
   | {execution:'external';backend:StudioStorage;onReport?:never}
   | {execution?:'embedded';backend:StudioBackend;onReport?:()=>Promise<void>};
+type PublicProfile={id:string;title:string;reasoning?:string};
 type Service = Execution & ({team:TeamIdentity;userId?:never;admin?:never}|{team?:never;userId:string;admin?:boolean}) & {
   workspaceId: string;
   origin?:string;
-  profiles: { id: string; title: string; reasoning?: string }[];
+  profiles: PublicProfile[]|((userId:string)=>PublicProfile);
   skpConverter?:string;
 };
 
@@ -300,7 +301,10 @@ export function registerApi(app:FastifyInstance, service:Service) {
   const geometry=new GeometryQueue();
   const boringQueue=new BoringQueue();
   const motionQueue=new MotionQueue();
-  const profiles=service.profiles.map(({id,title,reasoning})=>({id,title,reasoning}));
+  const profilesFor=(userId:string)=>{
+    const list=typeof service.profiles==='function'?[service.profiles(userId)]:service.profiles;
+    return list.map(({id,title,reasoning})=>({id,title,reasoning}));
+  };
   const titles=new Map<string,string>();
   const archive=new SessionArchive(backend.privateArchive);
   const journal=new SessionJournal(backend.pool);
@@ -366,7 +370,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
         return {id:row.item_id,title:caption||'Изделие по фото',updatedAt:row.updated.toISOString(),access,
           revisionId:row.revision??undefined};
       });
-      return {items,profiles,admin:actor.admin && !!service.origin,team:!!team,principal:team?principal(actor):undefined};
+      return {items,profiles:profilesFor(actor.userId),admin:actor.admin && !!service.origin,team:!!team,principal:team?principal(actor):undefined};
     });
 
     // Старая ссылка управления правами не раскрывает список сотрудников и не изменяет историю.
@@ -433,7 +437,7 @@ export function registerApi(app:FastifyInstance, service:Service) {
       const {userId}=actor;
       const data=message.parse(request.body);
       if(data.baseJobId!==undefined&&!data.baseRevisionId)return invalid(reply);
-      if(!profiles.some(p=>p.id===data.profile))return invalid(reply);
+      if(!profilesFor(userId).some(p=>p.id===data.profile))return invalid(reply);
       if(service.team && !roles.has(request) && (data.resumeJobId || data.baseRevisionId || data.screen || data.input.notes?.length))return missing(reply);
       try {userMessage(data.input,Date.now());} catch {return invalid(reply);}
       for(const image of data.input.images??[])if(!await imageBytes(image))return invalid(reply);

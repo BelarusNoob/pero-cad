@@ -20,3 +20,9 @@ export type Profile = {
 type ResolvedKey = {apiKey:string; onPaidResponse?:()=>void};
 export type Connection = ResolvedKey & {headers: Record<string, string>};
 export type SecretResolver = (ref: string) => Promise<ResolvedKey & {provider: string; baseUrl: string}>;
+export type AssignedProvider = {
+  profile:Profile;
+  resolver:SecretResolver;
+  fetchImpl:typeof fetch;
+  tariffAtCall?:(now:Date)=>NonNullable<Profile['tariff']>;
+};

@@ -9,7 +9,6 @@ import { studioLocation } from './studio-entry.js';
 import type { Session } from './storage.js';
 
 const prefix='/api/web/studio/';
-const efforts=['high','low','max'] as const;
 const policy=[
   "default-src 'self'", "script-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'",
   "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "connect-src 'self' blob: data:",
@@ -60,7 +59,7 @@ export async function registerStudioRoutes(app:FastifyInstance,pool:Pool,options
       execution:'external',workspaceId,origin:publicOrigin+prefix,skpConverter,
       team:{invites,systemAdministratorOwners,currentSession},
       backend:{pool,privateArchive,exporter},
-      profiles:efforts.map(reasoning=>({id:'deepseek-'+reasoning,title:'DeepSeek V4.1 Flash 1214',reasoning})),
+      profiles:studio.profileFor,
     });
   },{prefix:'/studio'});
 }
