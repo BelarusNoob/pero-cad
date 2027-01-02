@@ -25,6 +25,7 @@ export function Popover({
   useLayoutEffect(() => {
     function keyboard(e: KeyboardEvent) {
       if (e.key !== 'Escape'||e.defaultPrevented) return;
+      if (e.target instanceof Element && e.target.closest('[role="combobox"][aria-expanded="true"]')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       close.current();

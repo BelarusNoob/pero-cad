@@ -7,7 +7,8 @@
 .xp-filters .ui-field{min-width:0}
 .xp-filters .ui-field__label{color:var(--sub);font-size:12px;font-weight:400}
 .xp-filters .ui-field__input{min-height:36px;height:36px;padding:4px 7px;font-size:13px;border-radius:8px}
-.xp-filters .ui-field__control select{padding-right:30px}
+.xp-filters .ui-select-trigger{gap:5px;padding:6px 7px}
+@media(min-width:781px) and (pointer:fine){.xp-filters .ui-select-trigger{min-height:36px}}
 .xp-filters>.ui-btn{min-height:36px;color:var(--sub)}
 .studio-expenses p{padding:38px 0;text-align:center;color:var(--sub)}
 .studio-expenses p[role="alert"]{color:var(--accent)}

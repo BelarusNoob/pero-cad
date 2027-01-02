@@ -34,19 +34,7 @@
   color: var(--ac-bad);
 }
 .ui-field__control {
-  position: relative;
-  display: grid;
-  align-items: center;
-}
-.ui-field__control select {
-  appearance: none;
-  padding-right: 34px;
-}
-.ui-field__control svg {
-  position: absolute;
-  right: 12px;
-  pointer-events: none;
-  color: var(--muted);
+  min-width: 0;
 }
 .ui-search {
   display: flex;

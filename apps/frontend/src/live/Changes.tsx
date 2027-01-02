@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, Check, ChevronDown, Minus, Pencil, Plus, Search, X } from 'lucide-react';
+import { ArrowUpRight, Check, Minus, Pencil, Plus, Search, X } from 'lucide-react';
+import { Select } from '../app/ui';
 import type { Revision } from './types';
 import './changes.css';
 
@@ -141,12 +142,10 @@ function Panel({itemId,revisionId,revisions,onSelect,onClose}:Props) {
       <button className="icon" aria-label="Закрыть сравнение" onClick={onClose}><X size={17}/></button>
     </header>
     <label className="cad-diff-select">Сравнить с
-      <select aria-label="Редакция для сравнения" value={before} onChange={event=>setChosen(event.target.value)}>
-        {revisions.filter(r=>r.id!==revisionId).map(r=><option key={r.id} value={r.id}>
-          Редакция {numbers.get(r.id)}{r.id===current.parentId?' (основа)':''}
-        </option>)}
-      </select>
-      <ChevronDown size={14} aria-hidden="true"/>
+      <Select label="Редакция для сравнения" value={before} onChange={setChosen}
+        options={revisions.filter(r=>r.id!==revisionId).map(r=>({
+          value:r.id,label:'Редакция '+numbers.get(r.id)+(r.id===current.parentId?' (основа)':''),
+        }))}/>
     </label>
     <Report key={url} url={url} onPick={id=>{onSelect(id);onClose();}}/>
   </section>;

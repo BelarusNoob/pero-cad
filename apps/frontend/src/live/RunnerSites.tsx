@@ -1,5 +1,6 @@
 import {useState} from 'react';
 import {ChevronDown} from 'lucide-react';
+import {Select} from '../app/ui';
 import {displayText} from './ChatText';
 
 type Side='left'|'right';
@@ -125,10 +126,8 @@ export function RunnerSites(props:Props){
     </summary>
     <div className="lc-sites-choice">
       <b>{displayText(article)}</b>
-      {drawers===1?<span>{options[0]}</span>:<select aria-label="Ящик для замера креплений" value={current.index}
-        onChange={e=>select(Number(e.target.value))}>
-        {options.map((name,i)=><option key={i} value={i}>{name}</option>)}
-      </select>}
+      {drawers===1?<span>{options[0]}</span>:<Select label="Ящик для замера креплений" value={String(current.index)}
+        onChange={value=>select(Number(value))} options={options.map((label,i)=>({value:String(i),label}))}/>}
     </div>
     <div key={current.index} className="lc-connection-list" tabIndex={0} role="region" aria-label="Координаты креплений">
       {current.clips.length>0&&<p>Точки в клипсах показывают проходы в самих фиксаторах.

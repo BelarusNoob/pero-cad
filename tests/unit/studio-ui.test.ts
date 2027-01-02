@@ -32,6 +32,9 @@ it('расходы на элементах набора: инструменты 
   for(const label of ['Начало периода','Конец периода','Сотрудник','Модель','Изделие'])expect(xp).toContain('>'+label+'</label>');
   expect(xp).toContain('type="date"');
   expect(xp).toContain('class="ui-field__control"');
+  expect(xp.match(/role="combobox"/g)).toHaveLength(3);
+  expect(xp).not.toContain('<select');
+  for(const name of ['Вся команда','Все модели','Все изделия'])expect(text(xp)).toContain(name);
   expect(xp).toContain('class="ui-btn ui-btn_ghost ui-btn_sm"');
   expect(xp).toContain('Сбросить');
   expect(xp).toContain('role="status"');
@@ -62,9 +65,27 @@ it('поля: подпись, подсказка и ошибка связаны 
   expect(search).toContain('aria-label="Поиск"');
   expect(search).toContain('placeholder="Имя или почта"');
   expect(html(SearchField,{value:'шку',onChange:()=>{},label:'Поиск'})).toContain('aria-label="Очистить"');
-  const select=html(SelectField,{label:'Период',value:'7',onChange:()=>{}},h('option',{value:'7'},'7 дней'));
-  expect(select).toContain('<select');
+  const select=html(SelectField,{label:'Период',value:'7',onChange:()=>{},options:[{value:'7',label:'7 дней'}]});
+  expect(select).toContain('role="combobox"');
+  expect(select).toContain('aria-haspopup="listbox"');
+  expect(select).toContain('aria-expanded="false"');
+  expect(select).not.toContain('<select');
   expect(select).toContain('7 дней');
+});
+
+it('поле выбора передаёт значение в форму, учитывает значение по умолчанию и недоступные пункты',()=>{
+  const options=[{value:'one',label:'Первый',disabled:true},{value:'two',label:'Второй'},{value:'three',label:'Третий'}];
+  const field={id:'level',name:'level',label:'Уровень',options};
+  const result=html(SelectField,{...field,defaultValue:'three'});
+  expect(result).toContain('for="level"');
+  expect(result).toMatch(/<button[^>]*id="level"[^>]*role="combobox"/);
+  expect(result).toMatch(/<input[^>]*type="hidden"[^>]*name="level"[^>]*value="three"/);
+  expect(text(result)).toContain('Третий');
+  expect(text(html(SelectField,field))).toContain('Второй');
+  const blocked=html(SelectField,{...field,disabled:true,value:'two'});
+  expect(blocked).toMatch(/<button[^>]*disabled/);
+  expect(blocked).toMatch(/<input[^>]*disabled/);
+  expect(html(SelectField,{...field,options:[]})).toMatch(/<button[^>]*disabled/);
 });
 
 it('окно: заголовок связан с диалогом, внутри прокрутка, закрытие названо; панель и всплывающая область',()=>{

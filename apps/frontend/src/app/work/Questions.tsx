@@ -82,7 +82,7 @@ function ActiveQuestions({list,values,change,imageId,view,imageUrl,onView,sendin
     function keydown(event:KeyboardEvent){
       if(event.defaultPrevented||sending||event.isComposing||event.repeat||!root.current?.getClientRects().length||
         document.querySelector('dialog[open],[role="dialog"]'))return;
-      const editing=event.target instanceof Element&&!!event.target.closest('input,textarea,select,[contenteditable],[role="textbox"]');
+      const editing=event.target instanceof Element&&!!event.target.closest('input,textarea,select,[contenteditable],[role="textbox"],[role="combobox"]');
       const n=digitIndex(event.key,labels.length,editing,event.ctrlKey||event.metaKey||event.altKey||event.shiftKey);
       if(n!==undefined){event.preventDefault();choose(n);}
     }

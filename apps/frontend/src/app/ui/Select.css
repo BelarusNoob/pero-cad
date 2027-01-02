@@ -1,0 +1,91 @@
+.ui-select {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  font: 450 13px/1.4 var(--font-sans);
+}
+.ui-select > .ui-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 39px;
+  padding: 8px 11px 8px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--paper);
+  text-align: left;
+  font: inherit;
+  transition: background-color var(--motion-menu), border-color var(--motion-menu);
+}
+.ui-select-trigger > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.ui-select-trigger > svg {
+  color: var(--muted);
+  flex: none;
+  transition: transform var(--motion-enter) var(--motion-ease), color var(--motion-menu);
+}
+.ui-select > .ui-select-trigger[aria-expanded=true] > svg { transform: rotate(180deg); color: var(--accent) }
+.ui-select > .ui-select-trigger:not(:disabled):hover { border-color: var(--muted); background: var(--paper) }
+.ui-select > .ui-select-trigger:focus-visible,
+.ui-select > .ui-select-trigger[aria-expanded=true] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-color: transparent;
+}
+.ui-select > .ui-select-trigger:disabled { opacity: .55; cursor: default }
+.ui-select-list {
+  box-sizing: border-box;
+  position: fixed;
+  z-index: 99;
+  inset: auto;
+  margin: 0;
+  padding: 5px;
+  width: max-content;
+  max-height: 308px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: var(--shadow-panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  text-align: left;
+  font: inherit;
+  animation: select-enter var(--motion-menu) var(--motion-ease);
+}
+.ui-select-list[data-side=top] { --lift: 4px }
+.ui-select-list [role=option] {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) 17px;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 10px;
+  min-height: 36px;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--motion-hover);
+}
+.ui-select-list [aria-selected=true] { background: var(--soft); font-weight: 500 }
+.ui-select-list [aria-selected=true] svg { color: var(--accent) }
+.ui-select-list [aria-disabled=true] { opacity: .5; cursor: default }
+@media (hover: hover) {
+  .ui-select-list [role=option]:not([aria-disabled=true]):hover {
+    background: color-mix(in srgb, var(--accent) 10%, var(--paper));
+  }
+}
+.ui-select-list [data-active] { outline: 2px solid var(--accent); outline-offset: -2px }
+@keyframes select-enter { from { opacity: 0; transform: translateY(var(--lift, -4px)) } }
+@media (pointer: coarse), (max-width: 780px) {
+  .ui-select > .ui-select-trigger, .ui-select-list [role=option] { min-height: 44px }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-select-list, .ui-select .ui-select-trigger, .ui-select-trigger > svg, .ui-select-list [role=option] {
+    animation: none;
+    transition: none;
+  }
+}
