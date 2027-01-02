@@ -1,6 +1,7 @@
 import {useRef, useState, type FormEvent} from 'react';
 import {ArrowRight, LoaderCircle} from 'lucide-react';
-import {Brand} from '../App';
+import {Mark} from '../app/shell/Shell';
+import {Button, TextField} from '../app/ui';
 import {enterStudio} from './invitation';
 import './sign-in.css';
 
@@ -25,16 +26,16 @@ export function SignIn({notice,onSuccess}:{notice:string;onSuccess:()=>Promise<v
   return <main className="studio-enter">
     <div>
       <form aria-labelledby="enter-title" onSubmit={submit} autoComplete="off">
-        <a className="enter-logo" href={globalThis.location?.pathname||'/'} aria-label="PERO CAD, на главную">
-          <Brand/>PERO <span>CAD</span>
-        </a>
-        <h1 id="enter-title">Вход в студию</h1>
-        <p>Используйте личное приглашение в PERO CAD.</p>
+        <div className="enter-logo"><Mark/>PERO <span>CAD</span></div>
+        <h1 id="enter-title">Вход в PERO CAD</h1>
+        <p>Вход по почте пока недоступен.<br/>Используйте личный код приглашения.</p>
+        <TextField type="email" label="Электронная почта" disabled autoComplete="off"/>
+        <TextField type="password" label="Пароль" disabled autoComplete="off"/>
         <label htmlFor="enter-code">Код приглашения</label>
         <input ref={input} id="enter-code" type="password" autoComplete="off" autoCapitalize="off"
           spellCheck={false} readOnly={busy} aria-invalid={!!error} aria-describedby={error||notice?'enter-message':undefined}/>
         {(error||notice)&&<div id="enter-message" role="alert">{error||notice}</div>}
-        <button type="submit" disabled={busy}>{busy?<><LoaderCircle className="lc-spin" size={17}/>Проверяем код…</>:<>Войти<ArrowRight size={17}/></>}</button>
+        <Button type="submit" variant="primary" disabled={busy}>{busy?<><LoaderCircle className="lc-spin" size={17}/>Проверяем код…</>:<>Войти<ArrowRight size={17}/></>}</Button>
       </form>
     </div>
   </main>;

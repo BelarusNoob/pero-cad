@@ -1,35 +1,31 @@
 .studio-enter {
   flex: 1;
-  background: var(--stage);
+  background: var(--bg);
   display: grid;
   place-items: center;
   overflow: auto;
   padding: clamp(14px,4vw,36px);
 }
-.studio-enter > div { width: min(415px,100%); min-width: 0; }
-.studio-enter form {
-  padding: clamp(22px,6vw,36px);
-  border: 1px solid var(--line);
-  background: var(--page);
-  box-shadow: var(--shadow);
-  border-radius: 21px;
-}
+.studio-enter > div { width: min(375px,100%); min-width: 0; }
+.studio-enter form { display:flex; flex-direction:column; }
 .enter-logo {
   display: inline-flex;
   color: inherit;
-  text-decoration: none;
+  justify-content:center;
   align-items: center;
   gap: 8px;
   font-size: 18px;
   font-weight: 700;
   letter-spacing: 1.2px;
 }
-.enter-logo:hover { color: var(--accent); }
-.enter-logo span { font-size: 12px; font-weight: 500; color: var(--sub); margin-top: 3px; }
-.studio-enter h1 { margin: 28px 0 7px; font: 400 clamp(29px,6vw,36px)/1.14 Georgia,serif; }
-.studio-enter p { color: var(--sub); margin: 0 0 25px; }
-.studio-enter label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 7px; }
-.studio-enter input, .studio-enter button { width: 100%; min-height: 46px; border-radius: 10px; }
+.enter-logo svg { color: var(--accent); }
+.enter-logo span { font-weight: 300; color: var(--muted); }
+.studio-enter h1 { text-align:center; margin: 38px 0 15px; font: 400 clamp(29px,6vw,34px)/1.14 var(--font-serif); }
+.studio-enter p { text-align:center; color: var(--muted); margin: 0 0 28px; }
+.studio-enter form>label { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.studio-enter .ui-field { margin-bottom:17px }
+.studio-enter form input, .studio-enter form button { width: 100%; min-height: 46px; border-radius: 11px; }
+.studio-enter input:disabled { cursor:not-allowed; background:var(--soft) }
 .studio-enter input {
   padding: 8px 13px;
   font-size: 16px;
@@ -42,5 +38,5 @@
   background: var(--text);
   margin-top: 20px;
 }
-.studio-enter button:not(:disabled):hover { filter: brightness(1.2); }
+.studio-enter .ui-btn__label { display:flex; align-items:center; gap:9px; }
 .studio-enter [role=alert] { padding-top: 12px; font-size: 14px; color: var(--accent); }
