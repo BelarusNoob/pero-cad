@@ -427,7 +427,7 @@ function ItemCanvas(props: CanvasProps) {
   useLayoutEffect(() => {
     if (!screen || !props.capture) return;
     const release = screen.bind(props.capture);
-    const narrow = matchMedia('(max-width:760px)');
+    const narrow = matchMedia('(max-width:780px)');
     narrow.addEventListener('change', screen.resume);
     return () => {
       narrow.removeEventListener('change', screen.resume);
@@ -436,7 +436,7 @@ function ItemCanvas(props: CanvasProps) {
   }, [screen, props.capture]);
   useLayoutEffect(() => { if (chatHidden) screen?.resume(); }, [chatHidden, screen]);
   function beforeChat() {
-    if (screen && chatHidden && matchMedia('(max-width:760px)').matches) screen.remember();
+    if (screen && chatHidden && matchMedia('(max-width:780px)').matches) screen.remember();
   }
   const pin: CanvasProps['onPin'] = note => {
     beforeChat();

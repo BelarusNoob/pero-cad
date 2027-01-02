@@ -16,7 +16,7 @@ export type WorkState={
   // Выбранная версия, сборка и отслеживаемый ход
   chosen:string|undefined;assembly:AssemblyChoice|undefined;manual:boolean;following:boolean|string;
   // Экран
-  hidden:boolean;narrow:boolean;width:number|undefined;pins:Pin[];view:CanvasProps['requestedView']|undefined;pose:Inspection|undefined;
+  hidden:boolean;narrow:boolean;pins:Pin[];view:CanvasProps['requestedView']|undefined;pose:Inspection|undefined;
   // Файлы изделия
   artifact:RevisionView|undefined;error:string;loadKey:number;
   preview:AssemblyView|undefined;previewError:{message:string;allowFile:boolean}|undefined;previewAttempt:number;
@@ -60,7 +60,7 @@ export type Derived={
 export const initialWork=():WorkState=>({
   events:[],loaded:false,active:false,pausedJobId:undefined,revisions:[],readOnly:false,denied:false,syncError:'',submitted:false,
   chosen:undefined,assembly:undefined,manual:false,following:false,
-  hidden:false,narrow:false,width:undefined,pins:[],view:undefined,pose:undefined,
+  hidden:false,narrow:false,pins:[],view:undefined,pose:undefined,
   artifact:undefined,error:'',loadKey:0,preview:undefined,previewError:undefined,previewAttempt:0,
   workImage:undefined,workError:'',workAttempt:0,imported:undefined,importing:false,importError:'',dragging:false,
   sending:false,discarding:undefined,
