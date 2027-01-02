@@ -20,30 +20,16 @@
   scrollbar-width: thin;
   padding: clamp(16px, 2.8vh, 32px) var(--lc-gap) 22px;
 }
-.lc-intro {
-  display: grid;
-  align-content: center;
-  min-height: 82%;
-  gap: 12px;
-  padding: 6px;
-}
-.lc-intro h2 {
-  font: normal clamp(26px, 2.1vw, 32px)/1.16 Georgia, serif;
-  letter-spacing: -.5px;
-  margin: 0;
-}
-.lc-intro p { margin: 0; color: var(--sub); line-height: 1.55; max-width: 310px; }
 .lc-signature { stroke: currentColor; color: var(--accent); display: block; }
-.lc-intro .lc-signature { width: 31px; height: 31px; margin-bottom: 4px; }
 .lc-user {
   width: fit-content;
-  max-width: 92%;
+  max-width: min(86%,565px);
   margin-left: auto;
-  border-radius: 17px 17px 4px 17px;
-  padding: 11px 15px;
-  background: var(--soft);
-  font-size: 15px;
-  line-height: 1.54;
+  border-radius: 11px;
+  padding: 11px 16px;
+  background: var(--own-bubble);
+  font-size: 15.5px;
+  line-height: 1.43;
 }
 .lc-user p { margin: 0; white-space: pre-wrap; }
 .lc-user + .lc-user { margin-top: 8px; }
@@ -105,7 +91,7 @@
 .lc-provider-issue strong { font-weight: 600; }
 .lc-provider-issue p { margin: 5px 0 0; }
 .lc-provider-issue small { display: block; margin-top: 6px; color: var(--sub); font-size: 12px; }
-.lc-markdown { font-size: 15px; line-height: 1.58; }
+.lc-markdown { font:18px/1.48 var(--font-serif); }
 .lc-markdown p, .lc-markdown ul, .lc-markdown ol { margin: 8px 0; }
 .lc-markdown ul, .lc-markdown ol { padding-left: 20px; }
 .lc-markdown li { margin: 4px 0; }
@@ -323,7 +309,7 @@
   flex-direction: column;
   gap: 10px;
   flex-shrink: 0;
-  border-radius: 19px;
+  border-radius: 20px;
   border: 1px solid var(--line);
   background: var(--surface);
   margin: 9px calc(var(--lc-gap) - 4px) clamp(12px, 2.3vh, 23px);
@@ -335,28 +321,20 @@
 }
 .lc-compose:focus-within { border-color: color-mix(in srgb,var(--sub) 50%,var(--line)); }
 .lc-compose > textarea {
-  resize: none; width: 100%; border: none; background: none; padding: 2px 3px; min-height: 48px; outline: none;
+  resize: none; width: 100%; border: none; background: none; padding: 2px 3px; min-height: 38px; outline: none;
   line-height: 1.4; font-size: 15px; flex-shrink: 0; scrollbar-width: thin;
 }
 .lc-compose ::placeholder, .lc-ask ::placeholder { color:var(--sub); }
-.lc-compose > .lc-bar { display: flex; align-items: center; gap: 4px; }
-.lc-compose > .lc-bar > button { flex-shrink:0; }
-.lc-profile { position: relative; min-width: 0; margin-right: auto; }
-.lc-profile select {
-  display: block; width: 100%; cursor: pointer; appearance: none;
-  font-size: 12px; border: 0; padding: 7px 19px 7px 6px; line-height: 1.35;
-  border-radius: 8px; color: var(--sub); background: transparent; text-overflow: ellipsis;
-}
-.lc-profile select:not(:disabled):hover { background:var(--soft); color:var(--text); }
-.lc-profile select option { background:var(--surface); color:var(--text); }
-.lc-profile > svg { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); pointer-events:none; }
+.lc-inputbar { display:flex; align-items:center; gap:8px; }
+.lc-inputbar > button { flex-shrink:0; }
+.lc-inputbar > button:first-of-type { margin-right:auto; }
+.lc-profile { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:12px; }
 .lc-send, .lc-stop {
-  display: grid; place-items: center; width: 33px; height: 33px; border-radius: 50%;
+  display: grid; place-items: center; width: 31px; height: 31px; border-radius: 10px;
   border: 1px solid var(--line);
 }
-.lc-send { color:var(--page); background: var(--accent); border: none; }
-.lc-send:disabled { background: var(--active); color: var(--sub); opacity: 1; }
-.lc-send:not(:disabled):hover { filter: brightness(.91); }
+.lc-send { color:white; background: var(--send); border:none; }
+.lc-send:not(:disabled):hover { background:var(--send-hover); }
 .lc-pins { display: grid; gap: 7px; max-height: 150px; overflow: auto; scrollbar-width: thin; flex-shrink: 0; }
 .lc-pins > div { display: flex; align-items: center; gap: 3px; background: var(--soft); border-radius: 11px; padding: 5px 5px 5px 10px; }
 .lc-pins label { flex: 1; min-width:0; }
@@ -386,9 +364,7 @@
   .lc-compose > textarea { min-height:30px; }
   .lc-messages { padding-top: 8px; padding-bottom: 11px; }
   .lc-pins { max-height:65px; }
-  .lc-intro { min-height: 0; }
 }
 @media (max-width: 460px) {
   .lc-compose > textarea, .lc-ask textarea, .lc-pins input { font-size: 16px; }
-  .lc-profile select { font-size: 13px; }
 }

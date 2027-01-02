@@ -43,6 +43,7 @@ export function Shell({items,id,fresh,viewer,dark,account,onCreate,onView,onItem
     close();
     action();
   }
+  useEffect(()=>{if(!fresh)close();},[fresh]);
   useEffect(()=>{
     const mq=matchMedia(overlayQuery);
     const resize=()=>{setCompact(mq.matches);close();};

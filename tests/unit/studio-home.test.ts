@@ -1,11 +1,9 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {expect,it,vi} from 'vitest';
-import {Home} from '../../apps/frontend/src/live/Home.js';
+import {expect,it} from 'vitest';
 import {initialSelection} from '../../apps/frontend/src/live/Studio.js';
 import {SignIn} from '../../apps/frontend/src/live/SignIn.js';
 
-vi.mock('../../apps/frontend/src/App.js',()=>({Brand:()=>null}));
 
 const item='40000000-0000-4000-8000-000000000001';
 const revision='40000000-0000-4000-8000-000000000002';
@@ -25,14 +23,6 @@ it('сохраняет точную ссылку на изделие, редак
     expect(target?.startRevision).toBeUndefined();
     expect(target?.startJob).toBeUndefined();
   }
-});
-
-it('на главной только два крупных действия с собственными иллюстрациями, без истории и сетевых картинок',()=>{
-  const html=renderToStaticMarkup(createElement(Home,{onView:()=>{},onCreate:()=>{}}));
-  const buttons=html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g)??[];
-  expect(buttons.map(b=>b.replace(/<[^>]+>/g,'').trim())).toEqual(['Просмотр','Создать']);
-  for(const b of buttons)expect(b).toMatch(/<svg[^>]*\bviewBox="0 0 [1-9]\d{2,} [1-9]\d{2,}"/);
-  expect(html).not.toMatch(/<nav\b|<img\b|<image\b|studio-api|К основному интерфейсу/);
 });
 
 it('оставляет вход по приглашению без ссылки в прежний CAD',()=>{

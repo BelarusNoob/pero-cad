@@ -75,7 +75,7 @@ export type ChatProps={
   assemblyJobId?:string;otherAssembly?:boolean;
   itemId:string;
   events:EventRow[]; active:boolean; sending:boolean; pins:Pin[]; paused?:boolean;
-  profiles:AgentProfile[]; profile:string; onProfile:(id:string)=>void;
+  profiles:AgentProfile[]; profile:string; onProfile?:(id:string)=>void;
   onRemovePin:(pin:Pin)=>void;
   onSend:(input:Input,mode:'now'|'queue')=>Promise<void>;
   onStop:()=>void;
