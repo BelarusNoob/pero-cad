@@ -60,7 +60,10 @@ for(const stage of Object.keys(stages) as (keyof typeof stages)[]){
     expect(html).not.toMatch(/download=|Вид редакции|lc-assembly-switch|lc-spin|Готово к производству/);
     for(const label of ['Детали','Размеры','Рентген','Сведения о модели','Редакции'])
       expect(html).toContain('aria-label="'+label+'"');
-    expect(html).toContain('Открыть ящик');
+    // В исходном примере у ящика нет ни дорожек, ни привязки фасада к коробу.
+    expect(html).toContain('Открывание');
+    expect(html).toContain('короб');
+    expect(html).not.toContain('Открыть ящик');
     const first=render({working,active:true,revisions:[],revisionId:'draft'});
     expect(first).toContain(stages[stage]);
     expect(first).not.toContain('Скачать B3D');
