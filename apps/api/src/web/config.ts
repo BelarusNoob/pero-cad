@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { studioSite, type SiteWorkspace } from '../../../../studio/server/site.js';
+import { assignment } from '../../../../studio/server/providers.js';
 import type { callModel } from '../../../../packages/web-model/src/go.js';
 import { approvalProfileConfig, type ApprovalProfileConfig } from './approval3d-model-profiles.js';
 import { productionKitConfig, type ProductionKitProvider } from './approval3d-production-catalog.js';
@@ -24,7 +25,8 @@ export interface WebOptions {
   staticRoot: string;
   brandFontsRoot?: string;
   cadObjectRoot?: string;
-  studio?: { workspaceId: SiteWorkspace; staticRoot: string; exporter: string; skpConverter?: string };
+  studio?: { workspaceId: SiteWorkspace; staticRoot: string; exporter: string; skpConverter?: string;
+    profileFor: ReturnType<typeof assignment> };
   convertCadImport?: CadImportConvert;
   readCadNativeCamera?: CadNativeCameraReader;
   assemblyPush?: AssemblyPushOptions;
@@ -99,8 +101,10 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
   const cadObjectRoot = configuredObjectRoot === undefined ? undefined : resolve(configuredObjectRoot);
   const local = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(publicOrigin);
   const workspaceId = local ? 'pero-staging' : studioSite(publicUrl)?.workspaceId;
+  const approvalProfiles=approvalProfileConfig(env,invites);
   const studio: WebOptions['studio'] = env.PERO_STUDIO_ENABLED === '1' && workspaceId && cadObjectRoot
-    ? { workspaceId, staticRoot: resolve(root, 'apps/frontend/dist'), exporter, skpConverter: env.BAZIS_SKP_IMPORTER || undefined }
+    ? { workspaceId, staticRoot: resolve(root, 'apps/frontend/dist'), exporter, skpConverter: env.BAZIS_SKP_IMPORTER || undefined,
+      profileFor:assignment(env.PERO_STUDIO_ASTRA_OWNERS,invites,approvalProfiles) }
     : undefined;
   if (studio && cadObjectRoot) checkCadObjectPaths(cadObjectRoot, studio.staticRoot);
   const roots = { staticRoot, brandFontsRoot, cadObjectRoot };
@@ -109,7 +113,7 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
     invites, systemAdministratorOwners, publicOrigin, secureCookies, trustedProxyIp,
     sendConfirmation: registrationMailer(env),
     assemblyPush: configureAssemblyPush(env),
-    approvalProfiles: approvalProfileConfig(env, invites),
+    approvalProfiles,
     productionKit, runners: runnerConfig(env, invites, roots, productionKit),
     knowledge: knowledgeConfig(env, invites, roots),
     demoEnabled: (env.WEB_DEMO_ENABLED ?? env.BAZIS_WEB_DEMO) === '1',

@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import type { Library } from '../library/tools.js';
 import type { Reference } from '../library/references.js';
-import type { Profile, SecretResolver } from '../provider/types.js';
+import type { AssignedProvider, Profile, SecretResolver } from '../provider/types.js';
 import { createProvider } from '../provider/agent.js';
 import { createKernel, type KernelProfile, type prepareKernel } from '../kernel/runtime/program.js';
 import { UsageLedger } from '../usage/ledger.js';
@@ -52,14 +52,15 @@ export type StudioStorage={
 
 export type StudioBackend=StudioStorage & {
   kernel:KernelProfile | ReturnType<typeof prepareKernel>;
-  resolveProfile:(workspaceId:string,userId:string,id:string)=>Profile;
-  resolver:SecretResolver;
-  tariffAtCall?:(now:Date)=>NonNullable<Profile['tariff']>;
   mayRun?:(scope:SessionKey,userId:string)=>Promise<boolean>;
   library?:Library;
   references?:readonly Reference[];
+} & ({providerFor:(workspaceId:string,userId:string,id:string)=>AssignedProvider} | {
+  resolveProfile:(workspaceId:string,userId:string,id:string)=>Profile;
+  resolver:SecretResolver;
+  tariffAtCall?:(now:Date)=>NonNullable<Profile['tariff']>;
   fetchImpl?:typeof fetch;
-};
+});
 
 function delivery(session:DesignSession,exporter:string){
   return async (revision:string,signal?:AbortSignal)=>{
@@ -91,8 +92,10 @@ export function openItem(scope:SessionKey,backend:StudioBackend,client?:PoolClie
       'calculate' in backend.kernel ? backend.kernel.calculate : createKernel(backend.kernel),
       backend.exporter,previous),
     provider:job=>createProvider({
-      ledger,resolver:backend.resolver,fetchImpl:backend.fetchImpl,tariffAtCall:backend.tariffAtCall,
-      profile:backend.resolveProfile(key.workspaceId,job.userId,job.profile),
+      ledger,...('providerFor' in backend?backend.providerFor(key.workspaceId,job.userId,job.profile):{
+        resolver:backend.resolver,fetchImpl:backend.fetchImpl,tariffAtCall:backend.tariffAtCall,
+        profile:backend.resolveProfile(key.workspaceId,job.userId,job.profile),
+      }),
       task:{...key,userId:job.userId,jobId:job.jobId,operation:job.operation,role:'designer',revisionId:null},
     }),
   });

@@ -11,6 +11,7 @@ import {loadJointCatalog} from '../library/joint-catalog.js';
 import {loadSnapshot} from '../library/files.js';
 import {manualTool,type Reference} from '../library/references.js';
 import {goBackend} from '../provider/go.js';
+import {siteProvider} from './providers.js';
 import {runStudioWorker} from './worker.js';
 import {studioSite} from './site.js';
 
@@ -28,10 +29,21 @@ export async function startStaging(env:Record<string,string>,postgres:AppConfig[
     throw Error('Проверьте параметры исполнителя студии.');
 
   // Приглашения и администраторы проверяются по тем же правилам, что при входе на сайт.
-  const {invites,systemAdministratorOwners,cadObjectRoot,studio}=webConfig({
+  const {invites,systemAdministratorOwners,cadObjectRoot,studio,approvalProfiles}=webConfig({
     PERO_STUDIO_ENABLED:env.PERO_STUDIO_ENABLED,BAZIS_CAD_OBJECT_ROOT:env.BAZIS_CAD_OBJECT_ROOT,
     BAZIS_B3D_EXPORTER:env.BAZIS_B3D_EXPORTER,BAZIS_WEB_INVITES:env.BAZIS_WEB_INVITES,
     BAZIS_WEB_SYSADMIN_HANDLES:env.BAZIS_WEB_SYSADMIN_HANDLES,
+    ...(env.PERO_STUDIO_ASTRA_OWNERS?.trim()&&{
+      PERO_STUDIO_ASTRA_OWNERS:env.PERO_STUDIO_ASTRA_OWNERS,
+      PERO_APPROVAL3D_PROFILE_OWNERS:env.PERO_APPROVAL3D_PROFILE_OWNERS,
+      PERO_APPROVAL3D_PROFILES:env.PERO_APPROVAL3D_PROFILES,
+      PERO_APPROVAL3D_OPENAI_BASE_URL:env.PERO_APPROVAL3D_OPENAI_BASE_URL,
+      PERO_APPROVAL3D_OPENAI_API_KEY:env.PERO_APPROVAL3D_OPENAI_API_KEY,
+      PERO_APPROVAL3D_OPENAI_RELAY_KEY:env.PERO_APPROVAL3D_OPENAI_RELAY_KEY,
+      PERO_APPROVAL3D_OPENAI_MAX_CALLS:env.PERO_APPROVAL3D_OPENAI_MAX_CALLS,
+      PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY:env.PERO_APPROVAL3D_GO_SUBSCRIPTION_ONLY,
+      OPENCODE_GO_API_KEY:env.OPENCODE_GO_API_KEY,
+    }),
   },ROOT_DIR,site.origin);
   if(!studio || !cadObjectRoot || !invites.size)throw Error('Для студии нужны приглашения и каталог изделий.');
 
@@ -77,7 +89,8 @@ export async function startStaging(env:Record<string,string>,postgres:AppConfig[
     const running=runStudioWorker({
       workspaceId:studio.workspaceId,team:{invites,systemAdministratorOwners},signal,
       backend:{
-        ...provider,pool,privateArchive,exporter:studio.exporter,library,references,
+        providerFor:siteProvider(studio.workspaceId,studio.profileFor,approvalProfiles,provider),
+        pool,privateArchive,exporter:studio.exporter,library,references,
         kernel:{runtime:'vm',image,vmSocket,timeoutMs:480000},
       },
       onError:()=>console.error('Не удалось обработать очередь студии.'),

@@ -149,12 +149,31 @@ it('запускает только командную очередь со сн�
     privateArchive:join(env.BAZIS_CAD_OBJECT_ROOT,'studio-private'),exporter:env.BAZIS_B3D_EXPORTER,
     library:{snapshot:{data:{id:snapshotId}},visual:true},references:[reference],
     kernel:{runtime:'vm',image:env.PERO_STUDIO_KERNEL_ID,vmSocket:'/run/pero/kernel.sock',timeoutMs:480000},
-    tariffAtCall:expect.any(Function),
+    providerFor:expect.any(Function),
   });
+  if(!('providerFor' in config.backend))throw Error('Нет назначения поставщика.');
+  const {providerFor}=config.backend;
+  expect(providerFor(config.workspaceId,'employee:alice','deepseek-high').tariffAtCall)
+    .toEqual(expect.any(Function));
+  expect(()=>providerFor(config.workspaceId,'employee:alice','astra-high')).toThrow();
   expect(config.signal).toBe(stop.signal);
   stop.abort();
   await worker;
   expect(call.close).toHaveBeenCalledOnce();
+});
+
+it('включает Astra только для отдельно назначенного пользователя и не переносит тариф Go',async()=>{
+  await startStaging({...env,PERO_STUDIO_ASTRA_OWNERS:'alice',PERO_APPROVAL3D_PROFILE_OWNERS:'alice,bob',
+    PERO_APPROVAL3D_PROFILES:'openai:gpt-6.3-astra',PERO_APPROVAL3D_OPENAI_BASE_URL:'https://relay.peromebel.by/v1',
+    PERO_APPROVAL3D_OPENAI_RELAY_KEY:'fixture-relay',PERO_APPROVAL3D_OPENAI_API_KEY:'fixture-api',
+    PERO_APPROVAL3D_OPENAI_MAX_CALLS:'unlimited'},postgres,new AbortController().signal,call.ready);
+  const {backend,workspaceId}=vi.mocked(runStudioWorker).mock.calls[0][0];
+  if(!('providerFor' in backend))throw Error('Нет назначения поставщика.');
+  const provider=backend.providerFor(workspaceId,'employee:alice','astra-high');
+  expect(provider.profile.provider).toBe('openai');
+  expect(provider.tariffAtCall).toBeUndefined();
+  expect(()=>backend.providerFor(workspaceId,'employee:bob','astra-high')).toThrow();
+  expect(JSON.stringify(backend)).not.toMatch(/fixture-api|fixture-relay/);
 });
 
 it('открывает рабочему процессу только подтверждённую библиотеку фурнитуры',async()=>{
