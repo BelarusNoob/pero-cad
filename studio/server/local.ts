@@ -1,6 +1,7 @@
 import Fastify, {type FastifyInstance} from 'fastify';
 import {join} from 'node:path';
-import {readFile,readdir} from 'node:fs/promises';
+import {readFile} from 'node:fs/promises';
+import {studioAssets} from './assets.js';
 
 /** Отдельный локальный стенд одного сотрудника. Многопользовательский вход подключается на сервере сайта. */
 export async function localStudio(port:number,root:string,register:(app:FastifyInstance)=>void){
@@ -27,16 +28,11 @@ export async function localStudio(port:number,root:string,register:(app:FastifyI
   });
   const html=(await readFile(join(root,'index.html'),'utf8')).replace('</head>','<meta name="pero-live" content="local"></head>');
   app.get('/',async(_,reply)=>reply.type('text/html; charset=utf-8').send(html));
-  const assets=join(root,'assets');
-  const files=new Map<string,Buffer>();
-  for(const entry of await readdir(assets,{withFileTypes:true})){
-    if(entry.isFile() && /^[a-zA-Z0-9._-]+\.(js|css)$/.test(entry.name))
-      files.set(entry.name,await readFile(join(assets,entry.name)));
-  }
+  const files=await studioAssets(root);
   app.get<{Params:{file:string}}>('/assets/:file',async(req,reply)=>{
-    const bytes=files.get(req.params.file);
-    if(!bytes)return reply.code(404).send();
-    return reply.type(req.params.file.endsWith('.js')?'text/javascript':'text/css').send(bytes);
+    const asset=files.get(req.params.file);
+    if(!asset)return reply.code(404).send();
+    return reply.type(asset.type).send(asset.body);
   });
   app.setErrorHandler((err,_,reply)=>{
     const status=err instanceof Error && 'statusCode' in err ? err.statusCode:undefined;

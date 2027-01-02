@@ -14,6 +14,10 @@ beforeEach(async()=>{
   await mkdir(join(root,'assets'));
   await writeFile(join(root,'index.html'),'<html><head></head><body></body></html>');
   await writeFile(join(root,'assets','app-test.js'),'safe');
+  await writeFile(join(root,'assets','app.css'),"@font-face{src:url('./plex.woff2')}@font-face{src:url(/assets/code.woff2)}");
+  await writeFile(join(root,'assets','plex.woff2'),'cyrillic');
+  await writeFile(join(root,'assets','code.woff2'),'mono');
+  await writeFile(join(root,'assets','unrelated.woff2'),'private');
   await writeFile(join(root,'accidental.json'),'secret');
   app=await localStudio(5191,root,s=>{
     s.get('/studio-api/items',async()=>({ok:true}));
@@ -31,6 +35,15 @@ it('отдаёт рабочую страницу и только ресурсы 
   expect((await app.inject({url:'/assets/app-test.js',headers:{host}})).body).toBe('safe');
   expect((await app.inject({url:'/accidental.json',headers:{host}})).statusCode).toBe(404);
   expect((await app.inject({url:'/assets/%2e%2e%2faccidental.json',headers:{host}})).body).not.toContain('secret');
+});
+
+it('отдаёт только подключённые из CSS файлы WOFF2 с корректным MIME',async()=>{
+  const asset=(file:string)=>app.inject({url:'/assets/'+file,headers:{host}});
+  const font=await asset('plex.woff2');
+  expect(font.headers['content-type']).toBe('font/woff2');
+  expect(font.body).toBe('cyrillic');
+  expect((await asset('code.woff2')).body).toBe('mono');
+  expect((await asset('unrelated.woff2')).statusCode).toBe(404);
 });
 
 it('отклоняет чужой Host, межсайтовые чтения и команды без Origin',async()=>{

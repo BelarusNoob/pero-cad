@@ -9,7 +9,7 @@ export function dimensionLines(canvas: HTMLCanvasElement, camera: Camera, dark: 
   ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
   ctx.clearRect(0, 0, width, height);
   const compact = width < 610 || height < 460;
-  ctx.font = '500 ' + (compact ? 11 : 13) + 'px "Segoe UI", sans-serif';
+  ctx.font = '500 ' + (compact ? 11 : 13) + 'px "IBM Plex Mono", Consolas, monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const corners = Array.from({ length: 8 }, (_, i) => {

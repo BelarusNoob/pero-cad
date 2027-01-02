@@ -2,7 +2,7 @@ import {memo} from 'react';
 import {ArrowUpRight,Clock3,TriangleAlert} from 'lucide-react';
 import type {ChatProps,EventRow} from '../../live/types';
 import type {conversation} from '../../live/ChatThread';
-import {ChatText,displayText} from '../../live/ChatText';
+import {ChatText,displayText,withDimensions} from '../../live/ChatText';
 import {RunnerMeasurements} from '../../live/RunnerMeasurements';
 import {assemblyLabel} from '../../live/assembly';
 import {ActionsSummary} from './ActionsSummary';
@@ -77,7 +77,7 @@ function UserMessage({event,queued,view,chat,versions}:{
           </button>;
         })}
       </div>:null}
-      {input?.text && <p>{displayText(input.text)}</p>}
+      {input?.text && <p>{withDimensions(displayText(input.text))}</p>}
       {input?.answers?.map((row,i)=><div className="lc-citation" key={i}>
         <span>{displayText(row.question)}</span><p>{displayText(row.answer)}</p>
       </div>)}

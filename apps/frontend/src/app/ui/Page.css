@@ -35,7 +35,7 @@
 }
 .ui-page__title {
   margin: 0;
-  font: 400 clamp(29px, 3vw, 39px)/1.15 var(--font-serif);
+  font: 500 clamp(29px, 3vw, 39px)/1.15 var(--font-sans);
   letter-spacing: -0.5px;
 }
 .ui-page__meta {
@@ -45,7 +45,7 @@
 }
 .ui-section-title {
   margin: 26px 0 10px;
-  font: 400 23px/1.2 var(--font-serif);
+  font: 500 23px/1.2 var(--font-sans);
   letter-spacing: -0.3px;
 }
 @container (max-width: 640px) {

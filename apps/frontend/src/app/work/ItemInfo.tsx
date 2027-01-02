@@ -89,7 +89,7 @@ export function ItemInfo({artifact,selected,hiddenIds,transparentIds,onSelect,on
         aria-pressed={selected===part.id} disabled={ambiguous} onClick={()=>onSelect(part)}>
         <Swatch color={part.color} label="Цвет детали"/>
         <span><strong>{label}</strong>{group&&<small>{group}</small>}<small>{part.material}</small>
-          <small>{dimensions(part)}</small>
+          <small className="lc-dimension">{dimensions(part)}</small>
           {ambiguous&&<small>Нет однозначной связи с деталью</small>}</span>
         {hiddenIds.has(part.id)?<EyeOff size={16} aria-label="Скрыта"/>:transparentIds.has(part.id)?
           <Blend size={16} aria-label="Прозрачная"/>:part.id===selected&&<Check size={16}/>}

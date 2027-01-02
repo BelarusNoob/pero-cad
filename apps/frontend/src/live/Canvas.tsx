@@ -247,7 +247,7 @@ function Model({ artifact, itemId, revisions, selected, pick, dark, revisionId, 
           <span title={part.material}>{part.material}</span>
         </div>
         {part.appearanceEstimate&&<span className="lc-color-note">Оттенок примерный</span>}
-        <span title="Габариты детали по осям изделия в закрытом положении">{dimensions(part)}</span>
+        <span className="lc-dimension" title="Габариты детали по осям изделия в закрытом положении">{dimensions(part)}</span>
       </div>
       <div className="lc-measurement">
         <Measure key={artifact.sha256} artifact={artifact} selected={focused} onChange={setMeasuredIds} compact={!!contacts} />

@@ -1,3 +1,5 @@
+@import './fonts/plex.css';
+
 * {
   box-sizing: border-box;
 }
@@ -20,11 +22,10 @@
   --scene-a: #fcfbf8;
   --scene-b: #f5f4ef;
   --scene-c: #efeee9;
-  --font-serif: Georgia, 'Times New Roman', serif;
-  font:
-    14px/1.45 'Segoe UI',
-    Arial,
-    sans-serif;
+  --font-sans: 'IBM Plex Sans', 'Segoe UI', Arial, sans-serif;
+  --font-mono: 'IBM Plex Mono', Consolas, monospace;
+  font: 14px/1.45 var(--font-sans);
+  font-variant-numeric: lining-nums;
   color-scheme: light;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -46,6 +47,10 @@ textarea,
 select {
   font: inherit;
   color: inherit;
+}
+code, kbd, samp, time, .lc-dimension {
+  font-family: var(--font-mono);
+  font-variant-numeric: lining-nums tabular-nums;
 }
 button {
   border: none;
@@ -212,8 +217,7 @@ nav [aria-current='page'] {
 }
 .home h1 {
   font:
-    42px/1.1 Georgia,
-    serif;
+    500 42px/1.1 var(--font-sans);
   margin: 16px 0;
 }
 .home p,

@@ -11,7 +11,7 @@
 }
 .viewer-start { grid-row:2; align-self:center; justify-self:center; max-width:540px; max-height:100%; }
 .viewer-start > svg, .model-failure > svg { color:var(--accent); flex-shrink:0; }
-.viewer-start h2, .viewer-drop strong { font:normal clamp(23px,3cqw,34px)/1.15 var(--font-serif); margin:0; }
+.viewer-start h2, .viewer-drop strong { font:500 clamp(23px,3cqw,34px)/1.15 var(--font-sans); margin:0; }
 .viewer-start p, .viewer-error p { margin:0; }
 .viewer-start > div, .viewer-error > div { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin:5px 0; }
 .viewer-start small { color:var(--muted); font-size:13px; max-width:350px; }

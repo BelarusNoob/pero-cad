@@ -8,7 +8,7 @@
 .finding-problem > span { display: block; margin-top: 6px; font-weight: 500; }
 .finding-problem .ui-btn { background:var(--soft); }
 .lc-reply .work-findings { margin: 20px 0 4px; }
-.lc-reply .work-findings p { font: 17px/1.45 var(--font-serif); }
+.lc-reply .work-findings p { font: 17px/1.53 var(--font-sans); }
 .lc-reply .work-findings strong { font-size: 15px; }
 .finding-banner {
   display: flex;
@@ -23,3 +23,5 @@
   box-shadow: var(--shadow-panel);
   font-size: 13px;
 }
+
+@media (max-width:780px) { .lc-reply .work-findings p { font-size:16px; } }

@@ -1,8 +1,9 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { registerApi } from '../../../../studio/server/api.js';
+import { studioAssets } from '../../../../studio/server/assets.js';
 import { CadObjects } from './cad-objects.js';
 import { assertCadObjectRoot, type WebOptions } from './config.js';
 import { studioLocation } from './studio-entry.js';
@@ -28,12 +29,7 @@ export async function registerStudioRoutes(app:FastifyInstance,pool:Pool,options
   const html=(await readFile(join(staticRoot,'index.html'),'utf8'))
     .replace('<head>','<head><script src="/assets/pero-client-entry.js"></script>')
     .replace('</head>','<meta name="pero-live" content="team"></head>');
-  const assets=join(staticRoot,'assets');
-  const files=new Map<string,Buffer>();
-  for(const entry of await readdir(assets,{withFileTypes:true})){
-    if(entry.isFile() && /^[a-zA-Z0-9._-]+\.(js|css)$/.test(entry.name))
-      files.set(entry.name,await readFile(join(assets,entry.name)));
-  }
+  const files=await studioAssets(staticRoot);
 
   app.get('/studio',async(request,reply)=>{
     reply.header('Referrer-Policy','no-referrer');
@@ -50,9 +46,9 @@ export async function registerStudioRoutes(app:FastifyInstance,pool:Pool,options
     });
     studioApp.get('/',{prefixTrailingSlash:'slash'},async(_,reply)=>reply.type('text/html; charset=utf-8').send(html));
     studioApp.get<{Params:{file:string}}>('/assets/:file',async(req,reply)=>{
-      const bytes=files.get(req.params.file);
-      if(!bytes)return reply.code(404).send();
-      return reply.type(req.params.file.endsWith('.js')?'text/javascript':'text/css').send(bytes);
+      const asset=files.get(req.params.file);
+      if(!asset)return reply.code(404).send();
+      return reply.type(asset.type).send(asset.body);
     });
 
     registerApi(studioApp,{
