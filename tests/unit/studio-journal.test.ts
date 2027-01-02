@@ -132,19 +132,90 @@ it('пропуск события в журнале — сообщение о п
   work.dispose();
 });
 
-it('обновление перезапускает опрос немедленно, остановка прерывает запрос и отменяет таймер',async()=>{
-  let resolve:(value:unknown)=>void=()=>{};
-  const {work}=setup(()=>new Promise(r=>{resolve=r;}));
+it.each(['отмена','поздний ответ'])('перезапуск опроса игнорирует старый запрос (%s) и оставляет один таймер',async mode=>{
+  let release:()=>void=()=>{};
+  let calls=0;
+  const {work}=setup((_,init)=>++calls===1?new Promise((resolve,reject)=>{
+    release=()=>resolve(ok({events:[],revisions,active:false,access:'viewer'}));
+    if(mode==='отмена')init?.signal?.addEventListener('abort',()=>reject(Error('Отмена')));
+  }):ok({events:calls===2?journal:[],revisions,active:false}));
+  const errors:string[]=[];
+  work.state.subscribe(()=>{if(work.state.get().syncError)errors.push(work.state.get().syncError);});
   work.start();
   work.refresh();
   await advance(0);
-  resolve(ok({events:journal,revisions,active:false}));
+  release();
   await advance(0);
+  expect(errors).toEqual([]);
+  expect(work.state.get().readOnly).toBe(false);
   expect(work.state.get().events).toEqual(journal);
   expect(polls()).toBe('?after=0 ?after=0');
+  await advance(2700);
+  expect(polls()).toBe('?after=0 ?after=0 ?after=2');
   work.dispose();
   await advance(10000);
-  expect(polls()).toBe('?after=0 ?after=0');
+  expect(polls()).toBe('?after=0 ?after=0 ?after=2');
+});
+
+it.each(['send','stop'])('ответ на %s после закрытия изделия не возобновляет опрос',async action=>{
+  let finish:()=>void=()=>{};
+  const {work,onReadOnly}=setup((_,init)=>init?.method==='POST'
+    ?new Promise(resolve=>{finish=()=>resolve(ok({events:[],revisions,active:false}));})
+    :ok({events:[],revisions:[],active:false}),{fresh:action==='send'});
+  work.start();
+  await advance(0);
+  onReadOnly.mockClear();
+  const pending=action==='send'?work.send({text:'Тумба'},'now'):work.stopJob();
+  work.dispose();
+  finish();
+  await pending;
+  await advance(3000);
+  expect(onReadOnly).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(action==='send'?1:2);
+});
+
+it('ссылка на раннюю версию сохраняет её при загрузке истории',async()=>{
+  const {work}=setup(()=>ok({events:journal,revisions:[...revisions,rev('r2','j1',2,'r1')],active:false}),{startRevision:'r1'});
+  work.start();
+  await advance(0);
+  expect(work.derive().revision).toBe('r1');
+  work.dispose();
+});
+
+it('смена прав на просмотр очищает журнал и ссылки на вложения, следующий опрос идёт с начала',async()=>{
+  const events=[{...journal[0],input:{images:[{index:0,mimeType:'image/png'}]}},journal[1]];
+  let editor=true;
+  const {work}=setup(()=>ok({events:editor?events:[],revisions,access:editor?'editor':'viewer',active:false}));
+  work.start();
+  await advance(0);
+  expect(work.derive().referenceUrls).toHaveLength(1);
+  editor=false;
+  await advance(2700);
+  expect(work.state.get().events).toEqual([]);
+  expect(work.derive().referenceUrls).toBeUndefined();
+  await advance(2700);
+  expect(polls()).toBe('?after=0 ?after=2 ?after=0');
+  work.dispose();
+});
+
+const checkpoint=[...journal,row(3,{kind:'checkpoint',jobId:'j1',revisionId:'r1',stage:'shape'})];
+const paused=[...checkpoint,row(4,{kind:'end',jobId:'j1',status:'failed',providerPaused:true,recoverySeq:3})];
+const resumed=[...paused,row(5,{kind:'input',id:'m2',mode:'now',resumeJobId:'j1'}),row(6,{kind:'start',id:'m2',jobId:'j2'})];
+it.each<[string,EventRow[]]>([['работа',checkpoint],['пауза',paused],['продолжение',resumed]])('экран показывает рабочую геометрию (%s)',(_,events)=>{
+  const {work}=setup(()=>undefined);
+  work.set({events,active:events!==paused,pausedJobId:events===paused?'j1':undefined,following:true,workImage:{
+    jobId:'j1',revisionId:'r1',stage:'shape',checkpointSeq:3,title:'Тумба',glb:'mesh',sha256:'f'.repeat(64),b3d:'',
+    parts:[{id:'p',sourceId:'a',name:'Дно',min:[0,0,0],max:[1,1,1],material:'Материал',color:'#abcdef'}],
+    issues:[],motions:[],bounds:{min:[0,0,0],max:[1,1,1]}}});
+  expect(work.derive().file.artifact).toBe(work.state.get().workImage);
+});
+
+it.each(['waiting','blocked'])('при восстановлении %s повторная отправка запрещена',async phase=>{
+  const {work}=setup(()=>ok({events:[],revisions,active:false}));
+  work.set({events:paused,active:true,pausedJobId:phase==='waiting'?'j1':'другое'});
+  expect(work.derive().recovery?.phase).toBe(phase);
+  await expect(work.send({text:'Ещё'},'now')).rejects.toThrow('Состояние задания изменилось');
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it('сообщение отправляется, задание включается, ответ отслеживается; 409 показывает отказ сервера и перечитывает изделие',async()=>{

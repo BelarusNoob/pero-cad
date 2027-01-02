@@ -85,9 +85,9 @@ export function deriveWork(s:WorkState,{id,fromViewer}:{id:string;fromViewer:boo
   const mountedUrl=previewJob&&!workOnly?assemblyUrl(id,previewJob):undefined;
   const url=revision?revisionUrl(id,revision,viewer):'';
   const checkpoint=recovery?recovery.checkpoint:activeCheckpoint(s.events,s.active&&!viewer,s.following);
-  const working=recovery&&recovery.phase!=='active'?
-    checkpoint&&acceptCheckpoint(s.workImage,checkpoint)?s.workImage:
-    workingPreview(checkpoint,s.workImage)??(recovery?.held&&acceptCheckpoint(s.workImage,recovery.held)?s.workImage:undefined):undefined;
+  const working=recovery&&recovery.phase!=='active'
+    ?(checkpoint&&acceptCheckpoint(s.workImage,checkpoint)?s.workImage:undefined)
+    :workingPreview(checkpoint,s.workImage)??(recovery?.held&&acceptCheckpoint(s.workImage,recovery.held)?s.workImage:undefined);
   const display:ScreenSelection={revisionId:revision,current:workOnly?null:current,showing:workOnly?undefined:showing,
     candidate:editing,working,mountPending:!workOnly&&unfinished};
   const fromHistory=!recovery&&s.active&&s.manual&&!s.following;
@@ -143,13 +143,15 @@ const samePin=(a:Pin,b:Pin)=>a.revisionId===b.revisionId&&a.partId===b.partId;
 export function createWork(input:WorkInput):WorkStore{
   const {id,startRevision,startJob}=input;
   const base=itemsEndpoint+'/'+id;
-  const state=createStore<WorkState>({...initialWork(),manual:!!startRevision,narrow:input.narrow(),readOnly:!!input.readOnly});
+  const state=createStore<WorkState>({...initialWork(),chosen:startRevision,manual:!!startRevision,narrow:input.narrow(),readOnly:!!input.readOnly});
   const labels=new Map<string,string>();
   const selection={current:0};
   let retry:ReturnType<typeof prepareSend>|undefined;
   let accessLost=false;
   let transfer:AbortController|null=null;
-  let cancelled=true;
+  // Перезапуск опроса не отменяет отправку. Закрытие изделия или потеря прав отменяют её результат.
+  let generation=0;
+  let disposed=false;
   let controller:AbortController|undefined;
   let timer:ReturnType<typeof setTimeout>|undefined;
 
@@ -159,7 +161,10 @@ export function createWork(input:WorkInput):WorkStore{
     state.set(previous=>({...previous,...(typeof patch==='function'?patch(previous):patch)}));
 
   function forgetChat(next:WorkState){
+    generation++;
     retry=undefined;
+    labels.clear();
+    next.sending=false;next.discarding=undefined;next.pose=undefined;next.workError='';
     next.events=[];next.pins=[];next.active=false;next.pausedJobId=undefined;next.following=false;
     next.assembly=undefined;next.preview=undefined;next.previewError=undefined;next.workImage=undefined;
   }
@@ -172,17 +177,20 @@ export function createWork(input:WorkInput):WorkStore{
     const previous=state.get();
     const next={...previous};
     const limited=data.access==='viewer';
-    if(limited&&previous.events.length)forgetChat(next);
+    if(limited&&!previous.readOnly){
+      forgetChat(next);
+      next.artifact=undefined;next.error='';
+    }
     next.readOnly=limited;
     input.onReadOnly(limited);
     accessLost=false;
     next.denied=false;
-    const merged=mergeUpdates(previous.events,data.events);
+    const merged=limited?next.events:mergeUpdates(previous.events,data.events);
     next.syncError='';
     next.events=merged;
     next.loaded=true;
-    next.active=data.active;
-    next.pausedJobId=data.pausedJobId;
+    next.active=!limited&&data.active;
+    next.pausedJobId=limited?undefined:data.pausedJobId;
     if(previous.discarding!==data.pausedJobId)next.discarding=undefined;
     if(previous.revisions.length!==data.revisions.length)next.revisions=data.revisions;
     const resume=!limited&&data.events.length?recoveryFor(merged,data.pausedJobId,data.active):undefined;
@@ -230,7 +238,6 @@ export function createWork(input:WorkInput):WorkStore{
     const next={...state.get()};
     if(error instanceof RequestError&&[401,403,404].includes(error.status)){
       forgetChat(next);
-      labels.clear();
       next.artifact=undefined;next.revisions=[];next.chosen=undefined;next.error='';
       next.denied=true;
       input.onReadOnly(true);
@@ -240,43 +247,47 @@ export function createWork(input:WorkInput):WorkStore{
     next.syncError=errorText(error);
     commit(next);
   }
-  async function read(){
+  async function read(signal:AbortSignal){
     let delay=2700;
     try{
       const after=state.get().events.at(-1)?.seq??0;
-      const data=await request<Detail>(base+'?after='+after,{signal:controller!.signal});
-      if(cancelled)return;
+      const data=await request<Detail>(base+'?after='+after,{signal});
+      if(signal.aborted)return;
       accept(data,after);
       if(data.active)delay=650;
     }catch(e){
-      if(cancelled)return;
+      if(signal.aborted)return;
       fail(e);
-    }finally{if(!cancelled)timer=setTimeout(read,delay);}
+    }finally{if(!signal.aborted)timer=setTimeout(()=>void read(signal),delay);}
   }
   function haltPolling(){
-    cancelled=true;
     controller?.abort();
+    controller=undefined;
     clearTimeout(timer);
   }
   function restart(){
+    if(disposed)return;
     haltPolling();
     start();
   }
   function start(){
     // Чистый лист: изделие ещё не создано, опрос начинается после первого сообщения.
-    if(!cancelled||input.fresh&&!state.get().submitted)return;
-    cancelled=false;
+    disposed=false;
+    if(controller||input.fresh&&!state.get().submitted)return;
     controller=new AbortController();
-    void read();
+    void read(controller.signal);
   }
 
   async function send(text:Input,mode:'now'|'queue'){
+    if(disposed||state.get().denied||state.get().readOnly)throw Error('Нет доступа к изменению изделия.');
     if(state.get().sending||state.get().discarding)throw new Error('Сообщение уже отправляется.');
+    const operation=generation;
     const initialSelection=selection.current;
     set({sending:true,error:''});
     try{
       const s=state.get();
       const d=derive();
+      if(d.recovery?.phase==='waiting'||d.recovery?.phase==='blocked')throw Error('Состояние задания изменилось. Обновите изделие.');
       const continuing=s.active&&(mode==='now'||!!s.following);
       const profile=input.profile();
       const envelope=d.recovery&&s.pausedJobId
@@ -291,25 +302,32 @@ export function createWork(input:WorkInput):WorkStore{
           });
       retry=envelope;
       await request(base+'/messages',{method:'POST',body:envelope.body});
+      if(operation!==generation)return;
       retry=undefined;
       set(s1=>({submitted:true,pins:[],active:true,following:
         initialSelection===selection.current?(d.working&&mode==='now'&&s1.following?s1.following:envelope.id):s1.following}));
       restart();
     }catch(e){
+      if(operation!==generation)return;
       if(e instanceof RequestError&&e.status===409){retry=undefined;restart();}
       set({error:errorText(e)});
       throw e;
-    }finally{set({sending:false});}
+    }finally{if(operation===generation)set({sending:false});}
   }
   async function stopJob(){
     const s=state.get();
-    if(s.sending||s.discarding||derive().recovery?.phase==='waiting')return;
+    if(disposed||s.denied||s.readOnly||s.sending||s.discarding||derive().recovery?.phase==='waiting')return;
+    const operation=generation;
     if(s.pausedJobId)set({discarding:s.pausedJobId});
     try{
       await request(base+'/stop',{method:'POST',body:s.pausedJobId?JSON.stringify({discardJobId:s.pausedJobId}):undefined});
+      if(operation!==generation)return;
       if(s.pausedJobId){retry=undefined;set({following:false});}
       restart();
-    }catch(e){set({discarding:undefined,error:errorText(e)});restart();}
+    }catch(e){
+      if(operation!==generation)return;
+      set({discarding:undefined,error:errorText(e)});restart();
+    }
   }
   function select(revision:string,target?:AssemblyRef){
     if(derive().recovery)return;
@@ -353,7 +371,11 @@ export function createWork(input:WorkInput):WorkStore{
   }
   return{
     state,labels,start,refresh:restart,derive,set,
-    dispose(){haltPolling();transfer?.abort();},
+    dispose(){
+      disposed=true;generation++;
+      haltPolling();transfer?.abort();
+      if(state.get().sending||state.get().discarding)set({sending:false,discarding:undefined});
+    },
     followTo(value){set({following:value});},
     select,chooseAssembly,send,stopJob,
     showPose(value:Inspection){
