@@ -32,6 +32,30 @@
   .live :is(.ui-btn, .ui-iconbtn, .lc-send, .lc-stop):enabled:active {
     translate: 0 1px;
   }
+  .live .thread-in {
+    animation: message-in var(--motion-enter) var(--motion-ease);
+  }
+  .live .selection-card {
+    animation: detail-in var(--motion-enter) var(--motion-ease);
+  }
+  .live :is(.lc-menu,.work-parts,.work-opening,.cad-diff,.scene-explanation) {
+    animation: model-menu-in var(--motion-menu) var(--motion-ease);
+  }
+}
+@media (max-width:780px) and (prefers-reduced-motion: no-preference) {
+  .live-work.hide-thread > .phone-tabs ~ .live-visual,
+  .live-work:not(.hide-thread) > .phone-tabs ~ .live-panel {
+    animation: work-arrive var(--motion-view) var(--motion-ease);
+  }
+}
+@keyframes message-in {
+  from { opacity:0; translate:0 6px; }
+}
+@keyframes detail-in {
+  from { opacity:0; translate:7px 0; }
+}
+@keyframes model-menu-in {
+  from { opacity:0; translate:0 4px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,7 +1,45 @@
 import {expect,it} from 'vitest';
-import {OrthographicCamera, Vector2, Vector3} from 'three';
-import {fitExtent,frameOrtho,keepPivot,zoomStep,lineThreshold} from '../../apps/frontend/src/scene/ortho.js';
+import {BoxGeometry,Group,Mesh,OrthographicCamera, Vector2, Vector3} from 'three';
+import {fitExtent,frameOrtho,keepPivot,zoomStep,lineThreshold,projectBounds,phoneFrame} from '../../apps/frontend/src/scene/ortho.js';
 import {OrbitMemory} from '../../apps/frontend/src/scene/artifact-inspect.js';
+
+it('равняет видимые края Г-образного изделия на телефоне и отдельно вписывает ход двери',()=>{
+  const camera=new OrthographicCamera(-1,1,1,-1,.1,10000);
+  camera.position.set(2000,1100,3500);
+  camera.lookAt(0,0,0);
+  camera.updateMatrixWorld();
+  const root=new Group();
+  const body=new Mesh(new BoxGeometry(500,700,400)),wing=new Mesh(new BoxGeometry(450,280,250));
+  body.position.set(-180,70,-480);
+  wing.position.set(460,-220,330);
+  root.add(body,wing);
+  root.updateMatrixWorld();
+  const closed=projectBounds(camera,[body,wing]);
+  const travel=closed.clone();
+  travel.expandByPoint(new Vector3(-1150,-970,0));
+  const phone=phoneFrame(closed,travel);
+  const pan=new Vector2(),extent=new Vector2(2600,2600);
+  const project=(point:Vector3)=>point.clone().applyMatrix4(camera.projectionMatrix);
+  for(const [w,h] of [[390,733],[780,320]]){
+    frameOrtho(camera,extent,w,h,pan,phone);
+    const min=project(closed.min),max=project(closed.max);
+    expect(min.x+max.x).toBeCloseTo(0);
+    expect(min.y+max.y).toBeCloseTo(0);
+    expect(project(travel.min).x).toBeGreaterThanOrEqual(-.91);
+    expect(project(travel.min).y).toBeGreaterThan(-1);
+    expect(project(travel.max).x).toBeLessThanOrEqual(.91);
+  }
+  // При ручном сдвиге и увеличении не теряем исходный центр проекции.
+  camera.zoom=1.18;
+  pan.set(37,-16);
+  frameOrtho(camera,extent,390,733,pan,phone);
+  const mid=project(closed.getCenter(new Vector3()));
+  expect(mid.x*195).toBeCloseTo(-37);
+  expect(mid.y*733/2).toBeCloseTo(-16);
+  frameOrtho(camera,extent,781,733,new Vector2());
+  expect(camera.left+camera.right).toBe(0);
+  expect(camera.top+camera.bottom).toBe(0);
+});
 
 it('глубина не меняет длину, а ход механизма участвует в начальном виде',()=>{
   const camera=new OrthographicCamera(-1,1,1,-1,1,10000);

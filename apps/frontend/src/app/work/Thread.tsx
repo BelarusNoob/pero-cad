@@ -7,7 +7,8 @@ import {branchMessages} from './History';
 import {IconButton} from '../ui';
 import './Thread.css';
 
-type Props=Pick<MessageProps,'chat'|'view'|'answers'|'change'|'firstVersion'|'apply'>&{
+type Props=Pick<MessageProps,'view'|'answers'|'change'|'firstVersion'|'apply'>&{
+  chat:ChatProps & {fresh?:boolean};
   thread:ReturnType<typeof conversation>;waiting?:number;toLatest:Ref<()=>void>;
 };
 
@@ -29,6 +30,32 @@ export const Thread=memo(function Thread({chat,thread,waiting,firstVersion,answe
   const scroll=useRef<HTMLDivElement>(null);
   const [away,setAway]=useState(false);
   const entry=chat.events.at(-1);
+  const seen=useRef<number|undefined>(chat.fresh?0:undefined);
+  // Не запускаем вход для всей истории при её загрузке, возврате к ветке
+  // или обновлении текста уже начатого ответа.
+  useLayoutEffect(()=>{
+    const previous=seen.current;
+    if(!entry)return;
+    seen.current=entry.seq;
+    if(previous===undefined||previous>=entry.seq||away||!scroll.current?.clientHeight||
+      matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    let tail=scroll.current.firstElementChild?.lastElementChild;
+    while(tail){
+      const row=tail;
+      tail=tail.previousElementSibling;
+      if(!(row instanceof HTMLElement)||!row.dataset.seq)continue;
+      if(Number(row.dataset.seq)<=previous)break;
+      row.classList.add('thread-in');
+      const done=(event:AnimationEvent)=>{
+        if(event.target!==row)return;
+        row.classList.remove('thread-in');
+        row.removeEventListener('animationend',done);
+        row.removeEventListener('animationcancel',done);
+      };
+      row.addEventListener('animationend',done);
+      row.addEventListener('animationcancel',done);
+    }
+  },[entry,away]);
   const selected=chat.version?chat.revisions?.[chat.version-1]?.id:undefined;
   const branch=useMemo(()=>chat.revisions?branchMessages(messages,chat.revisions,selected):messages,
     [messages,chat.revisions,selected]);

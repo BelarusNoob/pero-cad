@@ -3,6 +3,15 @@ import {expect, it} from 'vitest';
 
 const read=(path:string)=>readFileSync('apps/frontend/src/'+path,'utf8');
 
+it('задаёт отдельные интервалы для сообщений, карточек, списков и телефона',()=>{
+  const css=read('app/motion.css');
+  for(const [selector,token] of [['.thread-in','enter'],['.selection-card','enter'],['.lc-menu','menu'],['.phone-tabs','view']]){
+    const rule=css.slice(css.indexOf(selector),css.indexOf('}',css.indexOf(selector)));
+    expect(rule).toContain('var(--motion-'+token+')');
+  }
+  expect(css).toContain('prefers-reduced-motion: no-preference');
+});
+
 it('ограничивает общую шкалу движения рабочей студией',()=>{
   expect(read('live/studio.css')).toContain("@import '../app/motion.css'");
   const css=read('app/motion.css');
