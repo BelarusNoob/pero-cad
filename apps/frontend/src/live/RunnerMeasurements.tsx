@@ -1,5 +1,6 @@
 import {useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
 import {ArrowUpRight, Box, ChevronDown, Ruler} from 'lucide-react';
+import {Select} from '../app/ui';
 import {assemblyUrl as runnerUrl} from './assembly';
 import {displayText} from './ChatText';
 import {PanelMaterials} from './PanelMaterials';
@@ -488,18 +489,16 @@ function RunnerTable(props:MeasurementProps){
   return <>
     <div className="lc-runner-selects">
       <label>Артикул <span aria-hidden="true">{displayText(options[article][0].maker)}</span>
-        <select aria-label="Артикул" value={article} onChange={e=>setArticle(Number(e.target.value))}>
-          {options.map(([item],i)=><option key={i} value={i}>{displayText(item.article)}
-            {options.some(([other],j)=>j!==i&&other.article===item.article)?' ('+displayText(item.maker)+')':''}</option>)}
-        </select>
+        <Select label="Артикул" value={String(article)} onChange={value=>setArticle(Number(value))}
+          options={options.map(([item],i)=>({value:String(i),label:displayText(item.article)+
+            (options.some(([other],j)=>j!==i&&other.article===item.article)?' ('+displayText(item.maker)+')':'')}))}/>
       </label>
       <label>Ящик
-        <select value={drawer} onChange={e=>setDrawer(e.target.value)}>
-          {Array.from(drawers,([key,label])=>{
+        <Select label="Ящик" value={drawer} onChange={setDrawer}
+          options={Array.from(drawers,([key,label])=>{
             const keys=names.get(label)!;
-            return <option key={key} value={key}>{label}{keys.length>1?' №'+(keys.indexOf(key)+1):''}</option>;
-          })}
-        </select>
+            return {value:key,label:label+(keys.length>1?' №'+(keys.indexOf(key)+1):'')};
+          })}/>
       </label>
     </div>
     {choice?<Values choice={choice}>

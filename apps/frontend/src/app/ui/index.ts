@@ -1,6 +1,7 @@
 export { Avatar } from './Avatar.js';
 export { Button, ButtonLink, IconButton } from './Button.js';
 export { SearchField, SelectField, TextField } from './Field.js';
+export { Select, type SelectOption, type SelectProps } from './Select.js';
 export { Kbd } from './Kbd.js';
 export { Mark, type MarkMode } from './Mark.js';
 export { ListRow } from './List.js';

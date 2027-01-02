@@ -201,7 +201,9 @@ it('сохраняет данные измерений без ссылки дл�
 it('находит выбранный ящик среди одноимённых по ключу и склоняет количество',()=>{
   const html=render({...trial,drawerKeys:['b'],meshes:18,runnerAxes:6});
   expect(html).toContain('1 ящик');
-  expect(html).toMatch(/<option[^>]*value="b"[^>]*selected[^>]*>Фасад №2/);
+  expect(html).toMatch(/<button[^>]*role="combobox"[^>]*aria-label="Ящик"[^>]*value="b"[^>]*><span>Фасад №2<\/span>/);
+  expect(html).toContain('aria-label="Артикул"');
+  expect(html).not.toContain('<select');
 });
 
 const hole={panel:'Стенка',panelId:55,status:'matched',side:'face',diameterMm:2.5,

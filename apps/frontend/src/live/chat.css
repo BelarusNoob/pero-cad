@@ -31,10 +31,7 @@
 .lc-runner-head button:hover, .lc-runner p button:hover {color:var(--accent)}
 .lc-runner-selects {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
 .lc-runner-selects label {font-size:12px;color:var(--sub);min-width:0}
-.lc-runner-selects select {
-  display:block;width:100%;text-overflow:ellipsis;font-size:13px;color:var(--text);background:var(--surface);
-  border-radius:8px;border:1px solid var(--line);margin-top:3px;padding:6px 3px;cursor:pointer;
-}
+.lc-runner-selects .ui-select { margin-top:3px }
 .lc-runner-result {display:block;margin:10px 0 6px;font-weight:600}
 .lc-runner-result.blocked, .lc-runner-result.change {color:var(--accent)}
 .lc-runner-trial {margin:10px 0;padding:10px;background:var(--soft);border-radius:8px;line-height:1.45}
@@ -136,7 +133,7 @@
 .lc-bearings dt {color:var(--sub)}
 .lc-bearings dd {margin:0 0 0 auto}
 .lc-sites-choice,.lc-sites-empty {display:flex;align-items:center;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin:4px 0}
-.lc-sites-choice select {font:inherit;max-width:100%;text-overflow:ellipsis;padding:4px 6px;border:1px solid var(--line);border-radius:7px;background:var(--page);color:var(--text)}
+.lc-sites-choice .ui-select { flex:1 1 124px }
 .lc-runner-sites .lc-connection-list {margin-top:5px}
 .lc-sites-empty {padding-top:6px;border-top:1px solid var(--line)}
 .lc-sites-empty span,.lc-runner-sites caption span {font-weight:400;color:var(--sub);font-size:12px}

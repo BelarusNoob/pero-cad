@@ -161,10 +161,7 @@ export function Expenses({onClose,onOpen,filters=initialFilters,onFilters,onDeni
     void read();
     return ()=>controller.abort();
   },[query,invalid,attempt,onDenied]);
-  const change=(name:keyof Filters)=>(e:{target:{value:string}})=>{
-    const value=e.target.value;
-    onFilters?.({...filters,[name]:value});
-  };
+  const change=(name:keyof Filters)=>(value:string)=>onFilters?.({...filters,[name]:value});
   const options=data?.options;
   const ready=!invalid&&!busy&&!error&&data&&data.total.attempts>0;
   const selectedModel=filters.model&&JSON.parse(filters.model);
@@ -176,23 +173,25 @@ export function Expenses({onClose,onOpen,filters=initialFilters,onFilters,onDeni
         <IconButton icon={<X size={19}/>} label="Закрыть расходы" onClick={onClose}/>
       </header>
       <div className="xp-filters">
-        <TextField type="date" label="Начало периода" value={filters.from} onChange={change('from')}/>
-        <TextField type="date" label="Конец периода" value={filters.to} onChange={change('to')}/>
-        <SelectField label="Сотрудник" value={filters.userId} onChange={change('userId')}>
-          <option value="">Вся команда</option>
-          {filters.userId&&!options?.users.includes(filters.userId)&&<option value={filters.userId}>{account(filters.userId)}</option>}
-          {options?.users.map(id=><option key={id} value={id}>{account(id)}</option>)}
-        </SelectField>
-        <SelectField label="Модель" value={filters.model} onChange={change('model')}>
-          <option value="">Все модели</option>
-          {selectedModel&&!options?.models.some(m=>modelId(m)===filters.model)&&<option value={filters.model}>{selectedModel[1]} ({selectedModel[0]})</option>}
-          {options?.models.map(m=><option key={modelId(m)} value={modelId(m)}>{m.key} ({m.provider})</option>)}
-        </SelectField>
-        <SelectField label="Изделие" value={filters.itemId} onChange={change('itemId')}>
-          <option value="">Все изделия</option>
-          {filters.itemId&&!options?.items.some(i=>i.key===filters.itemId)&&<option value={filters.itemId}>Изделие {filters.itemId.slice(0,8)}</option>}
-          {options?.items.map(i=><option key={i.key} value={i.key}>{i.title} ({i.key.slice(0,8)})</option>)}
-        </SelectField>
+        <TextField type="date" label="Начало периода" value={filters.from} onChange={e=>change('from')(e.target.value)}/>
+        <TextField type="date" label="Конец периода" value={filters.to} onChange={e=>change('to')(e.target.value)}/>
+        <SelectField label="Сотрудник" value={filters.userId} onChange={change('userId')} options={[
+          {value:'',label:'Вся команда'},
+          ...(filters.userId&&!options?.users.includes(filters.userId)?[{value:filters.userId,label:account(filters.userId)}]:[]),
+          ...(options?.users??[]).map(id=>({value:id,label:account(id)})),
+        ]}/>
+        <SelectField label="Модель" value={filters.model} onChange={change('model')} options={[
+          {value:'',label:'Все модели'},
+          ...(selectedModel&&!options?.models.some(m=>modelId(m)===filters.model)?
+            [{value:filters.model,label:selectedModel[1]+' ('+selectedModel[0]+')'}]:[]),
+          ...(options?.models??[]).map(m=>({value:modelId(m),label:m.key+' ('+m.provider+')'})),
+        ]}/>
+        <SelectField label="Изделие" value={filters.itemId} onChange={change('itemId')} options={[
+          {value:'',label:'Все изделия'},
+          ...(filters.itemId&&!options?.items.some(i=>i.key===filters.itemId)?
+            [{value:filters.itemId,label:'Изделие '+filters.itemId.slice(0,8)}]:[]),
+          ...(options?.items??[]).map(i=>({value:i.key,label:i.title+' ('+i.key.slice(0,8)+')'})),
+        ]}/>
         <Button variant="ghost" size="sm" onClick={()=>onFilters?.(initialFilters)} disabled={!query}>Сбросить</Button>
       </div>
       {invalid?<p role="alert">Укажите дату начала не позднее даты окончания.</p>

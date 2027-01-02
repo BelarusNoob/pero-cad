@@ -1,5 +1,6 @@
-import { useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
-import { ChevronDown, Search, X } from 'lucide-react';
+import { useId, type InputHTMLAttributes } from 'react';
+import { Search, X } from 'lucide-react';
+import { Select, type SelectProps } from './Select.js';
 import './Field.css';
 
 export type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'id'> & {
@@ -61,21 +62,16 @@ export function SearchField({ value, onChange, label, placeholder, id, autoFocus
   );
 }
 
-export type SelectFieldProps = Omit<SelectHTMLAttributes<HTMLSelectElement>, 'id'> & {
-  id?: string;
-  label: string;
-  children: ReactNode;
-};
+export type SelectFieldProps = SelectProps;
 
-export function SelectField({ label, children, id, className, ...select }: SelectFieldProps) {
+export function SelectField({ label, id, className, ...select }: SelectFieldProps) {
   const auto = useId();
   const fieldId = id ?? auto;
   return (
     <div className={'ui-field ui-field_select' + (className ? ' ' + className : '')}>
       <label className="ui-field__label" htmlFor={fieldId}>{label}</label>
       <div className="ui-field__control">
-        <select {...select} id={fieldId} className="ui-field__input">{children}</select>
-        <ChevronDown size={16} aria-hidden="true" />
+        <Select {...select} id={fieldId} label={label}/>
       </div>
     </div>
   );

@@ -1,5 +1,6 @@
 import {useMemo,useState} from 'react';
 import {ChevronDown,ChevronLeft,ChevronRight} from 'lucide-react';
+import {Select} from '../app/ui';
 import {grainAxis,panelDecor,type PanelBand,type PanelCard,type PanelSheet} from '../../../../studio/kernel/panel-sheet-types.js';
 import {displayText} from './ChatText';
 
@@ -139,12 +140,11 @@ function PanelPicker({panels,single}:{panels:PanelCard[];single:boolean}){
     {!single&&<>
       {plain>0&&plain<panels.length&&<div className="lc-sheet-caption">Без отверстий под крепёж по каталогу — {plain} из {panels.length}.</div>}
       <label className="lc-sheet-select">Панель
-        <select value={current.panelId} onChange={e=>setChosen(Number(e.target.value))}>
-          {panels.map(p=><option key={p.panelId} value={p.panelId}>
-            {displayText(p.name||'Панель')} №{p.panelId}, {text(p.material)}, {size(p.thicknessMm)}
-            {p.catalogHoles===0?', без отверстий по каталогу':throughBand(p)?', сверление через кромку':''}
-          </option>)}
-        </select>
+        <Select label="Панель" value={String(current.panelId)} onChange={value=>setChosen(Number(value))}
+          options={panels.map(p=>({value:String(p.panelId),
+            label:displayText(p.name||'Панель')+' №'+p.panelId+', '+text(p.material)+', '+size(p.thicknessMm)+
+              (p.catalogHoles===0?', без отверстий по каталогу':throughBand(p)?', сверление через кромку':''),
+          }))}/>
       </label>
     </>}
     <PanelInfo key={current.panelId} panel={current}/>

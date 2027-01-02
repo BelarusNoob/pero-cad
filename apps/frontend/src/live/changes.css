@@ -30,7 +30,7 @@
 .cad-diff h2 { font-size: 16px; font-weight: 600; line-height: 1.25; margin: 0; }
 .cad-diff .icon { width: 31px; height: 31px; }
 .cad-diff-select { position: relative; color: var(--sub); margin-bottom: 12px; }
-.cad-diff-select select, .cad-diff-find {
+.cad-diff-find {
   background: var(--surface);
   color: var(--text);
   height: 35px;
@@ -38,15 +38,10 @@
   border-radius: 9px;
   padding: 0 10px;
 }
-.cad-diff-select select {
+.cad-diff-select .ui-select {
   flex: 1;
-  cursor: pointer;
   min-width: 0;
-  appearance: none;
-  padding-right: 27px;
-  text-overflow: ellipsis;
 }
-.cad-diff-select svg { position: absolute; right: 9px; pointer-events: none; }
 .cad-diff-kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
 .cad-diff-kinds button {
   flex-direction: column;
@@ -122,6 +117,6 @@
   .cad-diff-kinds strong { font-size: 13px; }
   .cad-diff-kinds button { padding: 4px 2px; }
   .cad-diff-total { margin-block: 4px; }
-  .cad-diff-select select, .cad-diff-find { height: 29px; }
+  .cad-diff-find { height: 29px; }
   .cad-diff .cad-diff-rows { min-height: 60px; }
 }
