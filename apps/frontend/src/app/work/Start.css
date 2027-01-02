@@ -1,6 +1,5 @@
 .live-work.before-model .live-panel{flex:1;min-width:0;width:100%;max-width:none;border:0}
 .before-model .live-chat{--lc-gap:clamp(16px,2vw,28px)}
-.before-model .lc-messages{padding-inline:max(var(--lc-gap),calc((100% - 718px)/2));padding-top:24px}
 .before-model .lc-compose{margin-inline:max(var(--lc-gap),calc((100% - 750px)/2))}
 .before-model .live-chat.is-start{overflow-y:auto;align-items:center;padding:30px var(--lc-gap)}
 .live-chat.is-start .lc-messages{display:none}

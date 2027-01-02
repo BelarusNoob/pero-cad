@@ -11,100 +11,6 @@
   overflow-wrap: anywhere;
 }
 .live-chat > *, .live-chat fieldset { min-width: 0; }
-.lc-messages {
-  flex: 1;
-  overflow: auto;
-  overscroll-behavior: contain;
-  position: relative;
-  min-height: 0;
-  scrollbar-width: thin;
-  padding: clamp(16px, 2.8vh, 32px) var(--lc-gap) 22px;
-}
-.lc-signature { stroke: currentColor; color: var(--accent); display: block; }
-.lc-user {
-  width: fit-content;
-  max-width: min(86%,565px);
-  margin-left: auto;
-  border-radius: 11px;
-  padding: 11px 16px;
-  background: var(--own-bubble);
-  font-size: 15.5px;
-  line-height: 1.43;
-}
-.lc-user p { margin: 0; white-space: pre-wrap; }
-.lc-user + .lc-user { margin-top: 8px; }
-.lc-user > * + * { margin-top: 7px; }
-.lc-caption, .lc-base, .lc-citation button, .lc-citation span {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--sub);
-  font-size: 13px;
-  text-align: left;
-}
-.lc-user .lc-base { margin-bottom: 5px; }
-.lc-citation { border-left: 2px solid color-mix(in srgb,var(--accent) 56%,transparent); padding-left: 9px; }
-.lc-citation p { margin-top: 2px; }
-.lc-citation button { justify-content: flex-start; line-height: 1.5; }
-.lc-citation button small { white-space: nowrap; font-size: 11px; }
-.lc-base:hover, .lc-citation button:hover { color: var(--accent); }
-.lc-pictures { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
-.lc-user .lc-pictures:has(+ p) { margin-bottom: 9px; }
-.lc-pictures img, .lc-uploads img {
-  width: 86px; height: 70px; border-radius: 9px; display: block; object-fit: cover; cursor: zoom-in;
-}
-.lc-user .lc-pictures button:only-child img { width: 156px; height: 112px; object-fit: contain; }
-.lc-reply { margin: 22px 4px 25px; }
-.lc-reply:last-child { margin-bottom: 0; }
-.lc-reply .lc-signature { margin-bottom: 10px; }
-.lc-actions { margin: 8px 0; }
-.lc-actions, .lc-previous, .lc-version, .lc-working { font-size: 13px; color: var(--sub); }
-.lc-actions summary, .lc-actions > div, .lc-working {
-  display: flex; align-items: center; gap: 7px; line-height: 1.5;
-}
-.lc-actions summary, .lc-previous summary { cursor: pointer; }
-.lc-actions summary { width: fit-content; }
-.lc-actions summary::-webkit-details-marker { display:none; }
-.lc-actions[open] summary svg { transform: rotate(90deg); }
-.lc-actions > div { margin: 7px 0 7px 12px; }
-.lc-actions time { white-space: nowrap; margin-left:auto; }
-.lc-working { color:var(--text); margin:9px 0; }
-.lc-working svg, .lc-spin { animation: lc-spin 1.5s linear infinite; }
-.lc-working svg { color:var(--accent); }
-@keyframes lc-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .lc-working svg, .lc-spin { animation: none; }
-}
-.lc-failure, .lc-error { font-size: 14px; color: var(--accent); }
-.lc-provider-issue {
-  display: grid;
-  grid-template-columns: auto minmax(0,1fr);
-  gap: 9px;
-  padding: 11px 13px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--soft);
-  font-size: 14px;
-  line-height: 1.45;
-}
-.lc-provider-issue svg { color: var(--accent); margin-top: 2px; }
-.lc-provider-issue strong { font-weight: 600; }
-.lc-provider-issue p { margin: 5px 0 0; }
-.lc-provider-issue small { display: block; margin-top: 6px; color: var(--sub); font-size: 12px; }
-.lc-markdown { font:18px/1.48 var(--font-serif); }
-.lc-markdown p, .lc-markdown ul, .lc-markdown ol { margin: 8px 0; }
-.lc-markdown ul, .lc-markdown ol { padding-left: 20px; }
-.lc-markdown li { margin: 4px 0; }
-.lc-markdown h4 { font-size: 16px; font-weight: 600; margin: 14px 0 6px; }
-.lc-markdown strong { font-weight: 600; }
-.lc-markdown code { padding: 1px 3px; font-size: 13px; border-radius: 3px; background: var(--soft); }
-.lc-table { overflow: auto; margin: 10px 0; scrollbar-width: thin; }
-.lc-table table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
-.lc-table td, .lc-table th {
-  border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; min-width: 72px;
-  overflow-wrap: normal; padding: 7px 6px 6px 0;
-}
-.lc-table th { font-weight: 600; }
 .lc-version {
   padding: 8px 11px;
   margin-top: 5px;
@@ -299,7 +205,7 @@
 }
 .lc-option[aria-pressed='true'] > span { border-color: var(--accent); background: var(--accent); color: var(--page); }
 .lc-ask textarea { display: block; resize: vertical; background: none; max-height: 160px; field-sizing: content; }
-.lc-latest {
+.ui-iconbtn.lc-latest {
   width: 31px; height: 31px; display: grid; place-items: center;
   background: var(--surface); border-radius: 50%; box-shadow: var(--shadow);
   position: relative; z-index: 1; margin: -38px auto 7px; flex-shrink: 0; border: 1px solid var(--line);

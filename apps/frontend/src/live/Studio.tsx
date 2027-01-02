@@ -237,11 +237,17 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
   useLayoutEffect(()=>{
     if(finding&&(finding.artifact!==reviewed||inspection))setFinding(undefined);
   },[reviewed,finding,inspection]);
-  function focusFinding(next?:FindingFocus){
+  const focusFinding=useCallback((next?:FindingFocus)=>{
     if(next&&next.artifact!==reviewed)return;
     setFinding(next);
-    if(next)work.set({pose:undefined,hidden:s.narrow||s.hidden});
-  }
+    if(next)work.set(current=>({pose:undefined,hidden:current.narrow||current.hidden}));
+  },[reviewed,work]);
+  const findings=useMemo(()=>reviewed&&reviewedSeq?{artifact:reviewed,seq:reviewedSeq,onInspect:focusFinding}:undefined,
+    [reviewed,reviewedSeq,focusFinding]);
+  const chatInspection=useMemo(()=>inspected?{artifact:inspected,current:inspection,show:work.showPose}:undefined,
+    [inspected,inspection,work]);
+  const imageUrl=useCallback((msg:string,i:number)=>endpoint+'/'+id+'/images/'+encodeURIComponent(msg)+'/'+i,[id]);
+  const partLabel=useCallback((part:string,revision:string)=>work.partLabel(part,revision),[work,s.artifact]);
   const geometry=!!file.artifact&&!viewer;
   // Между загрузками версий сохраняем рабочую область единственной сцены.
   useLayoutEffect(()=>{if(geometry)setShownModel(true);},[geometry]);
@@ -359,16 +365,16 @@ function Work({id,title,dark,viewer:fromViewer,onBrowse,onCreate,openChat,profil
           {otherAssembly&&(active?'. Выполним после текущего задания.':'. Вопросы агента относятся к другой сборке.')}
         </div>:d.pinned&&<div className="live-parent">Изменения создадут вариант от редакции {revisions.findIndex(r=>r.id===revision)+1}</div>}
         <Chat fresh={start} itemId={id} events={events} active={active} paused={!!paused} recovery={recovery}
-          findings={reviewed&&reviewedSeq?{artifact:reviewed,seq:reviewedSeq,onInspect:focusFinding}:undefined}
+          findings={findings}
           stage={working?.stage} onShowModel={geometry&&s.narrow?()=>work.set({hidden:true}):undefined}
           sending={sending||!!discarding} pins={pins} profiles={profiles}
           profile={profile} onRemovePin={work.removePin}
-          onSend={work.send} onStop={()=>void work.stopJob()} imageUrl={(msg,i)=>endpoint+'/'+id+'/images/'+encodeURIComponent(msg)+'/'+i}
+          onSend={work.send} onStop={work.stopJob} imageUrl={imageUrl}
           onPreview={viewer||recovery?undefined:work.chooseAssembly} assemblyJobId={working?undefined:showing?.jobId} otherAssembly={otherAssembly}
-          inspection={inspected?{artifact:inspected,current:inspection,show:work.showPose}:undefined}
+          inspection={chatInspection}
           onRevision={work.select} onView={work.view}
           version={revisions.findIndex(r=>r.id===revision)+1||undefined}
-          partLabel={work.partLabel}/>
+          partLabel={partLabel}/>
         {scene&&<Split area={area} controls="work-chat"/>}
       </aside>}
       {scene&&<section className="live-visual" onDragOver={e=>{
